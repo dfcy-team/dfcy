@@ -13,8 +13,19 @@ def _client_for(tenant, username):
         tenant=tenant,
         user_type=CustomUser.UserType.INTERNAL,
     )
+    permissions = [
+        Permission.objects.get_or_create(
+            code=code,
+            defaults={"name": code, "module": "products", "action": action,
+                      "permission_type": Permission.PermissionType.ACTION},
+        )[0]
+        for code, action in (
+            ("products.master.view", "master.view"),
+            ("products.master.manage", "master.manage"),
+        )
+    ]
     role = Role.objects.create(tenant=tenant, code=f"{username}-role", name="Category metadata role")
-    role.permissions.add(*Permission.objects.filter(code__in=["products.master.view", "products.master.manage"]))
+    role.permissions.add(*permissions)
     UserRole.objects.create(tenant=tenant, user=user, role=role)
     DataScope.objects.create(tenant=tenant, role=role, scope_type=DataScope.ScopeType.ALL, config={})
     client = APIClient()

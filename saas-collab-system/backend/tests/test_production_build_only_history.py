@@ -358,7 +358,8 @@ def test_controller_helper_imports_from_repo_root_and_fingerprints_business_tree
             'apps/products/migrations/0036_monthly_cost_unknown_closing_amount.py',
             'apps/products/migrations/0037_monthly_cost_adjustments_and_reconciliation.py',
             'apps/supply_chain/migrations/0087_arrival_unreceived_reminder_days.py',
-            # V582 snapshot metadata postdates the frozen archive.
+            # Forward pause provenance and snapshot metadata postdate the frozen archive.
+            'apps/influencers/migrations/0054_outreach_pause_source.py',
             'apps/finance/migrations/0021_scheduled_summary_snapshots.py',
         }:
             continue

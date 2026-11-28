@@ -198,7 +198,7 @@ def test_twenty_owner_fingerprints_use_bounded_queries_and_shared_serializer(wor
     if with_domestic_expense:
         from apps.supply_chain import domestic_expenses
         line.shipment.refresh_from_db()
-        domestic_expenses.save(actor, line.shipment_id, {'expected_version': line.shipment.version, 'lines': [
+        domestic_expenses.save(actor, line.shipment_id, {'expected_version': line.shipment.version, 'legacy_action': 'additional', 'lines': [
             {'name': 'query-bound expense', 'amount': '1', 'currency': 'CNY', 'payee_type': 'supplier',
              'payee_id': world['supplier_b'].pk, 'include_in_cost': True, 'method': 'quantity'}]}, 'query-bound-expense')
     entries = list(CostEntry.objects.filter(cost_version__creation_key__startswith='page-cost-').select_related('cost_version__batch'))

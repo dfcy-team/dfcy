@@ -93,7 +93,7 @@ def test_no_snapshot_and_verified_empty_campaign_day_do_not_invent_campaign_zero
 def test_campaign_endpoint_requires_visible_store_and_reads_real_snapshot(monkeypatch):
     # Reuse the established local role/store permission fixture, bypassing only
     # pytest's fixture wrapper so this regression stays in the new owned file.
-    client, user, mapping, roles = shared_setup_report.__wrapped__()
+    client, user, mapping, roles = shared_setup_report.__wrapped__(monkeypatch)
     url = "/api/internal/analytics/advertising/tiktok-daily-spend/"
     monkeypatch.setattr("apps.reports.tiktok_ads_views.is_module_enabled", lambda _code: True)
     raw = SharedAdvertisingRawPayload.objects.create(tenant=user.tenant, store=mapping.store,

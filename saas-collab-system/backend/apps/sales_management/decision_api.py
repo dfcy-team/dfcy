@@ -312,9 +312,9 @@ class CountryDecisions(CountryDecisionAPI):
                         parent['platform_mapping_status'] = 'mixed'
                         parent['platform_mapping_label'] = '款式关联状态不一致，请查看明细'
                         parent['operations']['action'] = '查看款式明细'
-            if check_user_permission(request.user, operating.MANAGE, cache=permission_cache):
-                scopes = get_permission_data_scopes(request.user, operating.MANAGE, cache=permission_cache)
-                can_write = any(s['scope_type'] in ['all', 'own'] or (s['scope_type'] == 'custom' and country.pk in operating.country_ids(s)) for s in scopes)
+            # Scope resolution already requires an active grant for MANAGE.
+            scopes = get_permission_data_scopes(request.user, operating.MANAGE, cache=permission_cache)
+            can_write = any(s['scope_type'] in ['all', 'own'] or (s['scope_type'] == 'custom' and country.pk in operating.country_ids(s)) for s in scopes)
         abc_meta = {}
         if 'country_id' in values:
             from .abc_access import decorate_rows

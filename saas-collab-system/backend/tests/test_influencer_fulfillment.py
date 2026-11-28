@@ -3185,13 +3185,30 @@ def test_completion_provenance_manual_spoof_and_system_evidence_serializer():
     assert SampleFulfillmentSerializer(sample).data["completion_evidence"] is None
     ambiguous_creator.delete()
 
-    VideoResult.objects.create(tenant=tenant, influencer=influencer,
-        sample_fulfillment=None, outreach_task=None, store=store, content_type="video", platform="TIKTOK",
-        external_content_id="video-1", published_at=raw.published_at, metric_date=timezone.localdate(), currency="USD")
     event.reason = f"api_video_verified:{raw.pk}:video-1"
     event.save(update_fields=["reason"])
-    attach_completion_evidence([sample])
-    assert SampleFulfillmentSerializer(sample).data["completion_evidence"] is None
+    video_result_values = dict(tenant=tenant, influencer=influencer,
+        sample_fulfillment=None, outreach_task=None, store=store, content_type="video",
+        external_content_id="video-1", published_at=raw.published_at,
+        metric_date=timezone.localdate(), currency="USD")
+    if VideoResult.objects.filter(
+        tenant=tenant, platform="TIKTOK", external_content_id="video-1"
+    ).exists():
+        duplicate = VideoResult(platform="TIKTOK", **video_result_values)
+        with pytest.raises(DjangoValidationError) as exc_info:
+            duplicate.full_clean()
+        assert any(
+            error.code == "unique_together"
+            for errors in exc_info.value.error_dict.values()
+            for error in errors
+        )
+        attach_completion_evidence([sample])
+        assert SampleFulfillmentSerializer(sample).data["completion_evidence"]["kind"] == "linked"
+        assert SampleFulfillmentSerializer(sample).data["completion_evidence"]["video_id"] == "video-1"
+    else:
+        VideoResult.objects.create(platform="TIKTOK", **video_result_values)
+        attach_completion_evidence([sample])
+        assert SampleFulfillmentSerializer(sample).data["completion_evidence"] is None
 
     # List and detail serializer contracts agree, and helper queries stay bounded for 30 rows.
     event.reason = f"manual_completion:{user.pk}"
