@@ -162,6 +162,21 @@
     "status": "CAPTURED_AUTHORIZED_READ_NOT_FINAL_MERGE_APPROVAL",
     "strict_required_checks": true
   },
+  "dispatch_baseline": {
+    "database_sha256": "6c0d05a2c82f9604163fcc1fcff0b490a69cda676c06e986d4fcd2a7ad9e65cd",
+    "nodes": 558,
+    "parent_source_sha": "178d4ce1878c81e3e32dcd0ca84209347b0565ed",
+    "protected_business_rows": 3590091,
+    "protected_business_tables": 436,
+    "rbac_sha256": "af86c3e39da8ea90b029ef628ae0d3553de872995239c38f62c6a89e1c1373dc",
+    "runtime_sha256": "de3f86a37e42b2118765f861cbe560d0db8709a3b469e643c520a541dfe0b0f3",
+    "seal_sha256": "d9455b4f4e8d12b00fbc2bec425b2ee3abfe286e4af4085cef88503570e8c567",
+    "snapshot_sha256": "6707cf0b35f377a62a7bc5ed55aad0a4c577d75784b336a5869c86d33b4696f6",
+    "source_sha": "933f2ef30f20d94c40806bfcb7a0dabcc880a7bf",
+    "status": "READY",
+    "tables": 439
+  },
+  "dispatch_baseline_seal_sha256": "d9455b4f4e8d12b00fbc2bec425b2ee3abfe286e4af4085cef88503570e8c567",
   "files": {
     "saas-collab-system/backend/apps/commerce/country_decisions.py": "130053cfa065e7cdc1060174084d52c1e48943b82e348d9c15d2b5e3aa44eac3",
     "saas-collab-system/backend/apps/commerce/inventory_sales.py": "f486fb32063d4d28c543bba662a2993a23910c1ca651ba2a310ef7ddcafc04ea",
@@ -289,6 +304,32 @@
     "saas-collab-system/frontend/tests/tiktok-daily-spend.spec.js": "b889c962ee81fea59af3f5ab7eda346ebb1481ea329dfdc5cb1883e4a6c62150",
     "saas-collab-system/frontend/tests/ui-p9-influencer-integration.spec.js": "7b5304fdf9a3bd91b6a8ad4cee28ef71e4541aa90379a22ba2e4f26a5904eff1"
   },
+  "fx_delta_bridge": {
+    "allowed_rate_fields": [
+      "cny_exchange_rate",
+      "exchange_rate_date",
+      "exchange_rate_source",
+      "exchange_rate_updated_at"
+    ],
+    "auto_increment_delta": 2,
+    "country_other_fields_unchanged": true,
+    "country_rows": 56,
+    "daily_appended_rows": 2,
+    "daily_old_rows": 46,
+    "daily_old_rows_unchanged": true,
+    "migrations_fx_disjoint": true,
+    "new_snapshot_sha256": "6707cf0b35f377a62a7bc5ed55aad0a4c577d75784b336a5869c86d33b4696f6",
+    "old_snapshot_sha256": "faf1195ac6c72ebe4e6061af0042098d4677fcc6eb2db492bd35e4718f46d9c3",
+    "other_business_tables_unchanged": 434,
+    "parent_source_sha": "178d4ce1878c81e3e32dcd0ca84209347b0565ed",
+    "raw_receipt_sha256": "3170a889df6b85b075ae40018f5c049b1304249722b412befeb5cd44ddd28503",
+    "rbac_runtime_ledgers_unchanged": true,
+    "seal_sha256": "f6c487997bd8381b26f904f03ccbe2e5340efe9805d34465e23befae7e45abb8",
+    "source_sha": "933f2ef30f20d94c40806bfcb7a0dabcc880a7bf",
+    "status": "PASS"
+  },
+  "fx_delta_bridge_raw_receipt_sha256": "3170a889df6b85b075ae40018f5c049b1304249722b412befeb5cd44ddd28503",
+  "fx_delta_bridge_seal_sha256": "f6c487997bd8381b26f904f03ccbe2e5340efe9805d34465e23befae7e45abb8",
   "historical_migrations_byte_identical": true,
   "included_versions": [
     "2.44.562",

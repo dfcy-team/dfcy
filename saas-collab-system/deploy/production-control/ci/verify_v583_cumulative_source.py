@@ -13,6 +13,9 @@ APP = "933f2ef30f20d94c40806bfcb7a0dabcc880a7bf"
 PARENT = "178d4ce1878c81e3e32dcd0ca84209347b0565ed"
 CONTROL_BASE = "9ad3d34ef07eb33cce524aacdca0490eb9e232ff"
 EXPECTED_BASELINE_SHA = "faf1195ac6c72ebe4e6061af0042098d4677fcc6eb2db492bd35e4718f46d9c3"
+HISTORICAL_CHECKPOINT_SHA = EXPECTED_BASELINE_SHA
+EXPECTED_DISPATCH_BASELINE_SHA = "6707cf0b35f377a62a7bc5ed55aad0a4c577d75784b336a5869c86d33b4696f6"
+EXPECTED_FX_BRIDGE_RECEIPT_SHA = "3170a889df6b85b075ae40018f5c049b1304249722b412befeb5cd44ddd28503"
 SOURCE_PR = 668
 SOURCE_BRANCH = "release/v562-v583-vm-20261128"
 SOURCE_RUNS = {"phase2-ci.yml": 46166630465, "phase3-ci.yml": 46166639518}
@@ -191,6 +194,52 @@ def validate_actual_proofs(identity, receipts):
     return True
 
 
+def validate_dispatch_projections(identity):
+    """Validate separately sealed current baseline and the reviewed FX-only delta."""
+    baseline = identity.get("dispatch_baseline")
+    bridge = identity.get("fx_delta_bridge")
+    require(isinstance(baseline, dict) and isinstance(bridge, dict),
+            "fresh dispatch baseline or FX delta bridge is missing")
+    require(baseline.get("seal_sha256") == canonical_seal(baseline),
+            "fresh dispatch baseline seal invalid")
+    require(identity.get("dispatch_baseline_seal_sha256") == baseline.get("seal_sha256"),
+            "fresh dispatch baseline seal is not pinned by source identity")
+    require(baseline.get("status") == "READY" and baseline.get("source_sha") == APP
+            and baseline.get("parent_source_sha") == PARENT
+            and baseline.get("snapshot_sha256") == EXPECTED_DISPATCH_BASELINE_SHA
+            and all(len(baseline.get(k, "")) == 64 for k in ("database_sha256", "rbac_sha256", "runtime_sha256"))
+            and (baseline.get("tables"), baseline.get("nodes"), baseline.get("protected_business_tables"), baseline.get("protected_business_rows"))
+                == (439, 558, 436, 3590091),
+            "fresh dispatch baseline projection mismatch")
+    require(bridge.get("status") == "PASS" and bridge.get("seal_sha256") == canonical_seal(bridge),
+            "FX delta bridge is not separately sealed PASS")
+    require(identity.get("fx_delta_bridge_seal_sha256") == bridge.get("seal_sha256"),
+            "FX delta bridge seal is not pinned by source identity")
+    require(len(EXPECTED_FX_BRIDGE_RECEIPT_SHA) == 64
+            and bridge.get("raw_receipt_sha256") == EXPECTED_FX_BRIDGE_RECEIPT_SHA
+            and identity.get("fx_delta_bridge_raw_receipt_sha256") == EXPECTED_FX_BRIDGE_RECEIPT_SHA,
+            "FX bridge raw receipt SHA is not pinned after independent review")
+    require(bridge.get("old_snapshot_sha256") == HISTORICAL_CHECKPOINT_SHA
+            and bridge.get("new_snapshot_sha256") == EXPECTED_DISPATCH_BASELINE_SHA
+            and bridge.get("source_sha") == APP and bridge.get("parent_source_sha") == PARENT
+            and bridge.get("other_business_tables_unchanged") == 434
+            and bridge.get("country_rows") == 56 and bridge.get("country_other_fields_unchanged") is True
+            and bridge.get("daily_old_rows") == 46 and bridge.get("daily_old_rows_unchanged") is True
+            and bridge.get("daily_appended_rows") == 2
+            and bridge.get("allowed_rate_fields") == ["cny_exchange_rate", "exchange_rate_date", "exchange_rate_source", "exchange_rate_updated_at"]
+            and bridge.get("auto_increment_delta") == 2
+            and bridge.get("rbac_runtime_ledgers_unchanged") is True
+            and bridge.get("migrations_fx_disjoint") is True,
+            "FX delta bridge projection mismatch")
+    old = identity.get("proofs", {}).get("baseline", {})
+    require(old.get("snapshot_sha256") == HISTORICAL_CHECKPOINT_SHA
+            and baseline.get("database_sha256") != old.get("database_sha256")
+            and baseline.get("rbac_sha256") == old.get("rbac_sha256")
+            and baseline.get("runtime_sha256") == old.get("runtime_sha256"),
+            "new dispatch baseline is not cross-bound to immutable historical proof")
+    return baseline
+
+
 def validate_github_evidence(api, run_id, source_sha, control_sha, today, governance=None, dispatch_inputs=None):
     """api is an injected read-only GET function, allowing deterministic synthetic tests."""
     repo = "dfcy-team/dfcy"
@@ -201,7 +250,7 @@ def validate_github_evidence(api, run_id, source_sha, control_sha, today, govern
             and (run.get("status") == "in_progress" or run.get("conclusion") == "success"), "official control run identity invalid")
     require(dispatch_inputs is not None and dispatch_inputs.get("release_sha") == source_sha
             and dispatch_inputs.get("expected_control_sha") == control_sha
-            and dispatch_inputs.get("expected_baseline_sha") == EXPECTED_BASELINE_SHA
+            and dispatch_inputs.get("expected_baseline_sha") == EXPECTED_DISPATCH_BASELINE_SHA
             and dispatch_inputs.get("action") == "deploy" and dispatch_inputs.get("transport") == "ssh",
             "official deploy inputs do not bind current controller and R2")
     unique = api(f"repos/{repo}/actions/workflows/developer-a-production-release.yml/runs?head_sha={control_sha}&event=workflow_dispatch")
@@ -325,9 +374,10 @@ def validate_dispatch_contract(identity, pre, control_sha, run_id, attempt, expe
             and pre.get("dispatch_nonce") and sha(json.dumps(pre, sort_keys=True, separators=(",", ":")).encode()) == expected_preflight_sha
             and str(run_id).isdigit() and int(attempt) == 1,
             "fresh preflight does not bind today's source/controller and unique dispatch attempt")
-    require(pre.get("baseline_sha256") == EXPECTED_BASELINE_SHA
+    dispatch_baseline = validate_dispatch_projections(identity)
+    require(pre.get("baseline_sha256") == EXPECTED_DISPATCH_BASELINE_SHA
             and pre.get("backup_sha256") == "7e649785f9a956635e03efec92db8ddaf13d0441254ab4531715708578b92c5c"
-            and pre.get("checkpoint_sha256") == "faf1195ac6c72ebe4e6061af0042098d4677fcc6eb2db492bd35e4718f46d9c3"
+            and pre.get("checkpoint_sha256") == HISTORICAL_CHECKPOINT_SHA
             and pre.get("archive_sha256") == "ce73a19816a677b646b453472b08b9cef84a02163ca336830834005114df09b5"
             and pre.get("roles") == 14 and pre.get("space_preflight_passed") is True
             and len(pre.get("runtime_readback_sha256", "")) == 64,
@@ -338,21 +388,20 @@ def validate_dispatch_contract(identity, pre, control_sha, run_id, attempt, expe
     require(pre['redis_image'] == 'redis@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99'
             and pre.get('runtime_readback_sha256') == pre.get('runtime_sha256'),
             'Redis or runtime-readback alias differs from actual approved parent')
-    baseline = identity.get('proofs', {}).get('baseline', {})
     require(pre.get('read_only') is True and pre.get('database_writes') == 0 and pre.get('external_calls') == 0
-            and pre.get('database_sha256') == baseline.get('database_sha256')
-            and pre.get('runtime_sha256') == baseline.get('runtime_sha256')
-            and pre.get('rbac_sha256') == baseline.get('rbac_sha256')
+            and pre.get('database_sha256') == dispatch_baseline.get('database_sha256')
+            and pre.get('runtime_sha256') == dispatch_baseline.get('runtime_sha256')
+            and pre.get('rbac_sha256') == dispatch_baseline.get('rbac_sha256')
             and all(len(pre.get(k, '')) == 64 for k in ('database_sha256', 'runtime_sha256', 'rbac_sha256', 'fresh_snapshot_sha256'))
             and pre.get('tables') == 439 and pre.get('nodes') == 558
-            and pre.get('protected_business_tables') == 436 and pre.get('protected_business_rows') == 3590089,
+            and pre.get('protected_business_tables') == 436 and pre.get('protected_business_rows') == 3590091,
             'fresh preflight aggregate readback differs from the approved actual parent')
     require(pre.get('memory_available_bytes',0) >= 1664*1024*1024
             and pre.get('root_free_bytes',0) >= 30*2**30
             and len(pre.get('resource_receipt_sha256','')) == 64,
             'actual dispatch-boundary VM capacity evidence missing or insufficient')
     require(dispatch_inputs is not None and dispatch_inputs.get("redis_image") == pre.get("redis_image")
-            and dispatch_inputs.get("expected_baseline_sha") == EXPECTED_BASELINE_SHA,
+            and dispatch_inputs.get("expected_baseline_sha") == EXPECTED_DISPATCH_BASELINE_SHA,
             "dispatch Redis image differs from approved preflight")
     require(identity.get("status") == "READY", "actual production evidence is not READY")
     return True
@@ -363,7 +412,7 @@ def validate_current_invocation(run_id, control_sha, preflight_sha, inputs, env)
             and env.get("GITHUB_RUN_ATTEMPT") == "1", "current GitHub run/controller/attempt context mismatch")
     require(inputs.get("action") == "deploy" and inputs.get("transport") == "ssh"
             and inputs.get("release_sha") == APP and inputs.get("expected_control_sha") == control_sha
-            and inputs.get("expected_baseline_sha") == EXPECTED_BASELINE_SHA
+            and inputs.get("expected_baseline_sha") == EXPECTED_DISPATCH_BASELINE_SHA
             and inputs.get("v583_preflight_sha256") == preflight_sha,
             "current dispatch inputs do not bind the V583 release/preflight")
     return True
@@ -513,6 +562,9 @@ def main():
     require(identity.get("status") in ("SOURCE_ONLY_PENDING_REAL_PROOFS", "READY"), "production proof state is not recognized")
     for key in ("baseline", "backup", "rehearsal", "source_ci"):
         require(identity.get(key, {}).get("status") in ("PENDING", "READY"), f"actual {key} proof state invalid")
+    if identity.get("status")=="READY":
+        validate_actual_proofs(identity,identity["proofs"])
+        validate_dispatch_projections(identity)
     print("V583 exact source gate PASS")
 
 
