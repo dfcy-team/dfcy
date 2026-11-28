@@ -494,7 +494,7 @@ jobs:
             python .v583-cumulative-control/saas-collab-system/deploy/production-control/ci/verify_v583_cumulative_source.py
             [[ "$V583_PREFLIGHT_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo 'V583 detached preflight receipt digest is required.' >&2; exit 1; }
             [[ -n "$V583_PREFLIGHT_RECEIPT_JSON" ]] || { echo 'V583 detached preflight safe receipt is required.' >&2; exit 1; }
-            GH_API_TOKEN="$GH_API_TOKEN" python .v583-cumulative-control/saas-collab-system/deploy/production-control/ci/verify_v583_cumulative_source.py --verify-github --run-id "$GITHUB_RUN_ID" --control-sha "$GITHUB_SHA" --preflight-sha "$V583_PREFLIGHT_SHA256"
+            python .v583-cumulative-control/saas-collab-system/deploy/production-control/ci/verify_v583_cumulative_source.py --verify-github --run-id "$GITHUB_RUN_ID" --control-sha "$GITHUB_SHA" --preflight-sha "$V583_PREFLIGHT_SHA256"
           elif [[ "$action" = deploy && "$release_sha" = 71faab0aee2b5e1c32204c6859a0022661ac46da ]]; then
             python .v554-cumulative-control/saas-collab-system/deploy/production-control/ci/verify_v554_cumulative_source.py
           elif [[ "$action" = deploy && "$release_sha" = 3d977af50a0064d455f7c5e35baacc29f7c6278c ]]; then
