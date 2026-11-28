@@ -60,6 +60,15 @@ on:
       preflight_run_id:
         description: 'Successful V330 preflight run; required for V330 manifest reuse'
         required: false
+        type: string
+      v583_preflight_sha256:
+        description: 'Digest of detached same-day V583 preflight receipt'
+        required: false
+        type: string
+      v583_preflight_receipt_json:
+        description: 'Path-free safe projection of the detached V583 preflight receipt'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -92,6 +101,8 @@ jobs:
       precache_run_id: ${{ steps.inputs.outputs.precache_run_id }}
       build_run_id: ${{ steps.inputs.outputs.build_run_id }}
       preflight_run_id: ${{ steps.inputs.outputs.preflight_run_id }}
+      v583_preflight_sha256: ${{ steps.inputs.outputs.v583_preflight_sha256 }}
+      v583_preflight_receipt_json: ${{ steps.inputs.outputs.v583_preflight_receipt_json }}
     steps:
       - name: Check out the requested commit
         uses: actions/checkout@v4
@@ -269,6 +280,13 @@ jobs:
           ref: ${{ github.sha }}
           path: .v561-cumulative-control
           persist-credentials: false
+      - name: Check out protected V583 cumulative release control
+        if: inputs.action == 'deploy' && inputs.release_sha == '933f2ef30f20d94c40806bfcb7a0dabcc880a7bf'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .v583-cumulative-control
+          persist-credentials: false
       - name: Check out protected V554 cumulative release control
         if: inputs.action == 'deploy' && inputs.release_sha == '71faab0aee2b5e1c32204c6859a0022661ac46da'
         uses: actions/checkout@v4
@@ -385,6 +403,8 @@ jobs:
           REQUESTED_BUILD_RUN: ${{ inputs.build_run_id }}
           REQUESTED_PREFLIGHT_RUN: ${{ inputs.preflight_run_id }}
           GH_API_TOKEN: ${{ github.token }}
+          V583_PREFLIGHT_RECEIPT_JSON: ${{ inputs.v583_preflight_receipt_json }}
+          V583_PREFLIGHT_SHA256: ${{ inputs.v583_preflight_sha256 }}
         run: |
           set -euo pipefail
           action="${REQUESTED_ACTION:-dry_run}"
@@ -470,6 +490,11 @@ jobs:
             python .v557-cumulative-control/saas-collab-system/deploy/production-control/ci/verify_v557_cumulative_source.py
           elif [[ "$action" = deploy && "$release_sha" = 178d4ce1878c81e3e32dcd0ca84209347b0565ed ]]; then
             python .v561-cumulative-control/saas-collab-system/deploy/production-control/ci/verify_v561_cumulative_source.py
+          elif [[ "$action" = deploy && "$release_sha" = 933f2ef30f20d94c40806bfcb7a0dabcc880a7bf ]]; then
+            python .v583-cumulative-control/saas-collab-system/deploy/production-control/ci/verify_v583_cumulative_source.py
+            [[ "$V583_PREFLIGHT_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo 'V583 detached preflight receipt digest is required.' >&2; exit 1; }
+            [[ -n "$V583_PREFLIGHT_RECEIPT_JSON" ]] || { echo 'V583 detached preflight safe receipt is required.' >&2; exit 1; }
+            GH_API_TOKEN="$GH_API_TOKEN" python .v583-cumulative-control/saas-collab-system/deploy/production-control/ci/verify_v583_cumulative_source.py --verify-github --run-id "$GITHUB_RUN_ID" --control-sha "$GITHUB_SHA" --preflight-sha "$V583_PREFLIGHT_SHA256"
           elif [[ "$action" = deploy && "$release_sha" = 71faab0aee2b5e1c32204c6859a0022661ac46da ]]; then
             python .v554-cumulative-control/saas-collab-system/deploy/production-control/ci/verify_v554_cumulative_source.py
           elif [[ "$action" = deploy && "$release_sha" = 3d977af50a0064d455f7c5e35baacc29f7c6278c ]]; then
@@ -509,6 +534,14 @@ jobs:
           printf 'precache_run_id=%s\n' "${REQUESTED_PRECACHE_RUN:-}" >> "$GITHUB_OUTPUT"
           printf 'build_run_id=%s\n' "${REQUESTED_BUILD_RUN:-}" >> "$GITHUB_OUTPUT"
           printf 'preflight_run_id=%s\n' "${REQUESTED_PREFLIGHT_RUN:-}" >> "$GITHUB_OUTPUT"
+          if [[ "$action" = deploy && "$release_sha" = 933f2ef30f20d94c40806bfcb7a0dabcc880a7bf ]]; then
+            V583_PREFLIGHT_RECEIPT_JSON=$(python -c 'import json,os;print(json.dumps(json.loads(os.environ["V583_PREFLIGHT_RECEIPT_JSON"]),sort_keys=True,separators=(",",":")))')
+          else
+            V583_PREFLIGHT_RECEIPT_JSON=''
+            V583_PREFLIGHT_SHA256=''
+          fi
+          printf 'v583_preflight_sha256=%s\n' "${V583_PREFLIGHT_SHA256:-}" >> "$GITHUB_OUTPUT"
+          printf 'v583_preflight_receipt_json=%s\n' "${V583_PREFLIGHT_RECEIPT_JSON:-}" >> "$GITHUB_OUTPUT"
 
       - name: Static production baseline gate
         run: bash "$CONTROL_DIR/bin/production-baseline-check" --ci --repo-root "$GITHUB_WORKSPACE"
@@ -563,6 +596,9 @@ jobs:
     needs: [validate, quality]
     if: needs.validate.outputs.action == 'deploy' || needs.validate.outputs.action == 'dry_run'
     runs-on: ubuntu-latest
+    env:
+      V583_PREFLIGHT_RECEIPT_JSON: ${{ needs.validate.outputs.v583_preflight_receipt_json }}
+      V583_PREFLIGHT_SHA256: ${{ needs.validate.outputs.v583_preflight_sha256 }}
     outputs:
       backend_digest: ${{ steps.backend.outputs.digest }}
       frontend_digest: ${{ steps.frontend.outputs.digest }}
@@ -573,6 +609,12 @@ jobs:
         with:
           ref: ${{ needs.validate.outputs.release_sha }}
           fetch-depth: 1
+      - uses: actions/checkout@v4
+        if: needs.validate.outputs.action == 'deploy' && needs.validate.outputs.release_sha == '933f2ef30f20d94c40806bfcb7a0dabcc880a7bf'
+        with:
+          ref: ${{ github.sha }}
+          path: .v583-cumulative-control
+          persist-credentials: false
       - name: Enforce V557 frozen date before building images
         if: needs.validate.outputs.release_sha == 'ea40fc102015ece64157a7ff88e69fcf8be99818'
         shell: bash
@@ -596,6 +638,15 @@ jobs:
           today=datetime.datetime.now(timezone(timedelta(hours=8))).date().isoformat()
           if os.environ.get('GITHUB_RUN_ATTEMPT')!='1' or notes[0].get('version')!='2.44.561' or notes[0].get('date')!=today or today!='2026-11-28':
             raise RuntimeError('V561 frozen release date or attempt gate failed; prepare a fresh source/control')
+          PY
+      - name: Enforce V583 fresh preflight immediately before image build
+        if: needs.validate.outputs.action == 'deploy' && needs.validate.outputs.release_sha == '933f2ef30f20d94c40806bfcb7a0dabcc880a7bf'
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os,subprocess
+          gate='.v583-cumulative-control/saas-collab-system/deploy/production-control/ci/verify_v583_cumulative_source.py'
+          subprocess.run(['python',gate,'--freshness-only','--control-sha',os.environ['GITHUB_SHA'],'--run-id',os.environ['GITHUB_RUN_ID'],'--preflight-sha',os.environ['V583_PREFLIGHT_SHA256']],check=True)
           PY
       - name: Enforce V554 frozen date before building images
         if: needs.validate.outputs.release_sha == '71faab0aee2b5e1c32204c6859a0022661ac46da'
@@ -744,6 +795,12 @@ jobs:
     if: needs.validate.outputs.action == 'deploy' && needs.validate.outputs.transport == 'ssh'
     environment: Production
     runs-on: ${{ vars.PRODUCTION_RUNNER_LABEL || 'ubuntu-latest' }}
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      packages: read
+      pull-requests: read
     env:
       VM_HOST: ${{ vars.VM_HOST }}
       VM_PORT: ${{ vars.VM_PORT }}
@@ -758,6 +815,9 @@ jobs:
       REDIS_IMAGE: ${{ needs.validate.outputs.redis_image }}
       MIGRATION_SHA: ${{ needs.build.outputs.migration_sha }}
       MANIFEST_SHA: ${{ needs.build.outputs.manifest_sha }}
+      GH_API_TOKEN: ${{ github.token }}
+      V583_PREFLIGHT_RECEIPT_JSON: ${{ needs.validate.outputs.v583_preflight_receipt_json }}
+      V583_PREFLIGHT_SHA256: ${{ needs.validate.outputs.v583_preflight_sha256 }}
     steps:
       - uses: actions/checkout@v4
       - name: Initialize sanitized failure receipt
@@ -778,6 +838,21 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $today = [DateTimeOffset]::UtcNow.ToOffset([TimeSpan]::FromHours(8)).ToString('yyyy-MM-dd')
           if ($env:GITHUB_RUN_ATTEMPT -ne '1' -or $today -ne '2026-11-28') { throw 'V561 frozen release date or attempt gate failed; prepare a fresh source/control.' }
+      - name: Enforce V583 fresh preflight immediately before VM deployment
+        if: env.RELEASE_SHA == '933f2ef30f20d94c40806bfcb7a0dabcc880a7bf'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          & python 'saas-collab-system/deploy/production-control/ci/verify_v583_cumulative_source.py' --freshness-only --control-sha $env:GITHUB_SHA --run-id $env:GITHUB_RUN_ID --preflight-sha $env:V583_PREFLIGHT_SHA256
+          if($LASTEXITCODE -ne 0){throw 'V583 preflight expired or does not bind this forced VM call.'}
+      - name: Recheck V583 live GitHub evidence before forced VM call
+        if: env.RELEASE_SHA == '933f2ef30f20d94c40806bfcb7a0dabcc880a7bf'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $gate='saas-collab-system/deploy/production-control/ci/verify_v583_cumulative_source.py'
+          & python $gate --verify-github --run-id $env:GITHUB_RUN_ID --control-sha $env:GITHUB_SHA --preflight-sha $env:V583_PREFLIGHT_SHA256
+          if($LASTEXITCODE -ne 0){throw 'V583 live GitHub or fresh-preflight evidence changed before VM call.'}
       - name: Enforce V554 frozen date immediately before VM deployment
         if: env.RELEASE_SHA == '71faab0aee2b5e1c32204c6859a0022661ac46da'
         shell: pwsh
