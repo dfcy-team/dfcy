@@ -1,4 +1,43 @@
 {
+  "affiliate_delta_bridge": {
+    "actual_scheduled_writer_verified": true,
+    "business_rows_exported": false,
+    "changed_columns": {
+      "cursor": 1,
+      "updated_at": 1
+    },
+    "database_writes_by_verification": 0,
+    "new_snapshot_sha256": "e383b3acb0f5cc1585f87b13fdd65c5e1906daf8e4e3dd931b79dd2ba6707213",
+    "old_snapshot_sha256": "6707cf0b35f377a62a7bc5ed55aad0a4c577d75784b336a5869c86d33b4696f6",
+    "other_business_tables_unchanged": 435,
+    "other_fields_unchanged": true,
+    "parent_source_sha": "178d4ce1878c81e3e32dcd0ca84209347b0565ed",
+    "provenance_sha256": "d96932ac7c8eb08656b55ac35791b978530312467bf01226456c08d9e2b8f7fd",
+    "raw_receipt_sha256": "9b24e89809d49e76bd93258ec67d9a9130fa7b96a606b1084c3fbad66eb2ca6f",
+    "rows": 3,
+    "schema_rbac_runtime_ledgers_unchanged": true,
+    "seal_sha256": "3bc9620171974cb41309b085efc5bb010fd5762aaf57ae907cae5c57d9e90ca4",
+    "source_sha": "933f2ef30f20d94c40806bfcb7a0dabcc880a7bf",
+    "status": "PASS",
+    "table": "influencers_affiliateimportstate",
+    "writer_changed_row_count": 1,
+    "writer_file_sha256": {
+      "apps/influencers/attribution.py": "4ec324ee8d6215d72e836599d3cc18823952e95de941ee7816532f9be8571f92",
+      "apps/influencers/tasks.py": "31812507bb59c9d31cb0bc53d910a4e8f217dbcad4ad3fd5611a7aff1372e7be",
+      "config/settings/base.py": "70b4453e792c658ac2606d09da22c3bafbd1e259fbf7acf1468f20286ab05f2c"
+    },
+    "writer_source_predicate": "source=bd_settlement_v2_history",
+    "writer_task_ids": [
+      "e5c2de72-154c-4b75-ac01-22c7d773027c",
+      "9dfdd5a5-4dc1-48d8-97b5-58814310e983"
+    ],
+    "writer_task_terminal_states": [
+      "received",
+      "succeeded"
+    ]
+  },
+  "affiliate_delta_bridge_raw_receipt_sha256": "9b24e89809d49e76bd93258ec67d9a9130fa7b96a606b1084c3fbad66eb2ca6f",
+  "affiliate_delta_bridge_seal_sha256": "3bc9620171974cb41309b085efc5bb010fd5762aaf57ae907cae5c57d9e90ca4",
   "archive": {
     "all_archive_files_git_blob_verified": true,
     "archive": "candidate-source583-r3-fixtures-lf.tar.gz",
@@ -163,20 +202,20 @@
     "strict_required_checks": true
   },
   "dispatch_baseline": {
-    "database_sha256": "6c0d05a2c82f9604163fcc1fcff0b490a69cda676c06e986d4fcd2a7ad9e65cd",
+    "database_sha256": "19aa542b2aef4f08a8da318a0d915a901778d3f6918e5e4468538420dfd3a4d2",
     "nodes": 558,
     "parent_source_sha": "178d4ce1878c81e3e32dcd0ca84209347b0565ed",
     "protected_business_rows": 3590091,
     "protected_business_tables": 436,
     "rbac_sha256": "af86c3e39da8ea90b029ef628ae0d3553de872995239c38f62c6a89e1c1373dc",
     "runtime_sha256": "de3f86a37e42b2118765f861cbe560d0db8709a3b469e643c520a541dfe0b0f3",
-    "seal_sha256": "d9455b4f4e8d12b00fbc2bec425b2ee3abfe286e4af4085cef88503570e8c567",
-    "snapshot_sha256": "6707cf0b35f377a62a7bc5ed55aad0a4c577d75784b336a5869c86d33b4696f6",
+    "seal_sha256": "44e7fe12adb66f2c2d815228a377f9f8da6b2179cfea436ec2da525f0a8692e5",
+    "snapshot_sha256": "e383b3acb0f5cc1585f87b13fdd65c5e1906daf8e4e3dd931b79dd2ba6707213",
     "source_sha": "933f2ef30f20d94c40806bfcb7a0dabcc880a7bf",
     "status": "READY",
     "tables": 439
   },
-  "dispatch_baseline_seal_sha256": "d9455b4f4e8d12b00fbc2bec425b2ee3abfe286e4af4085cef88503570e8c567",
+  "dispatch_baseline_seal_sha256": "44e7fe12adb66f2c2d815228a377f9f8da6b2179cfea436ec2da525f0a8692e5",
   "files": {
     "saas-collab-system/backend/apps/commerce/country_decisions.py": "130053cfa065e7cdc1060174084d52c1e48943b82e348d9c15d2b5e3aa44eac3",
     "saas-collab-system/backend/apps/commerce/inventory_sales.py": "f486fb32063d4d28c543bba662a2993a23910c1ca651ba2a310ef7ddcafc04ea",

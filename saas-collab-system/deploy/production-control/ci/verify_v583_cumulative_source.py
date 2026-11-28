@@ -14,7 +14,9 @@ PARENT = "178d4ce1878c81e3e32dcd0ca84209347b0565ed"
 CONTROL_BASE = "9ad3d34ef07eb33cce524aacdca0490eb9e232ff"
 EXPECTED_BASELINE_SHA = "faf1195ac6c72ebe4e6061af0042098d4677fcc6eb2db492bd35e4718f46d9c3"
 HISTORICAL_CHECKPOINT_SHA = EXPECTED_BASELINE_SHA
-EXPECTED_DISPATCH_BASELINE_SHA = "6707cf0b35f377a62a7bc5ed55aad0a4c577d75784b336a5869c86d33b4696f6"
+EXPECTED_FX_CHECKPOINT_SHA = "6707cf0b35f377a62a7bc5ed55aad0a4c577d75784b336a5869c86d33b4696f6"
+EXPECTED_DISPATCH_BASELINE_SHA = "e383b3acb0f5cc1585f87b13fdd65c5e1906daf8e4e3dd931b79dd2ba6707213"
+EXPECTED_AFFILIATE_BRIDGE_RECEIPT_SHA = "9b24e89809d49e76bd93258ec67d9a9130fa7b96a606b1084c3fbad66eb2ca6f"
 EXPECTED_FX_BRIDGE_RECEIPT_SHA = "3170a889df6b85b075ae40018f5c049b1304249722b412befeb5cd44ddd28503"
 SOURCE_PR = 668
 SOURCE_BRANCH = "release/v562-v583-vm-20261128"
@@ -198,8 +200,9 @@ def validate_dispatch_projections(identity):
     """Validate separately sealed current baseline and the reviewed FX-only delta."""
     baseline = identity.get("dispatch_baseline")
     bridge = identity.get("fx_delta_bridge")
-    require(isinstance(baseline, dict) and isinstance(bridge, dict),
-            "fresh dispatch baseline or FX delta bridge is missing")
+    affiliate = identity.get("affiliate_delta_bridge")
+    require(isinstance(baseline, dict) and isinstance(bridge, dict) and isinstance(affiliate, dict),
+            "fresh dispatch baseline or chained FX/affiliate delta bridge is missing")
     require(baseline.get("seal_sha256") == canonical_seal(baseline),
             "fresh dispatch baseline seal invalid")
     require(identity.get("dispatch_baseline_seal_sha256") == baseline.get("seal_sha256"),
@@ -220,7 +223,7 @@ def validate_dispatch_projections(identity):
             and identity.get("fx_delta_bridge_raw_receipt_sha256") == EXPECTED_FX_BRIDGE_RECEIPT_SHA,
             "FX bridge raw receipt SHA is not pinned after independent review")
     require(bridge.get("old_snapshot_sha256") == HISTORICAL_CHECKPOINT_SHA
-            and bridge.get("new_snapshot_sha256") == EXPECTED_DISPATCH_BASELINE_SHA
+            and bridge.get("new_snapshot_sha256") == EXPECTED_FX_CHECKPOINT_SHA
             and bridge.get("source_sha") == APP and bridge.get("parent_source_sha") == PARENT
             and bridge.get("other_business_tables_unchanged") == 434
             and bridge.get("country_rows") == 56 and bridge.get("country_other_fields_unchanged") is True
@@ -231,6 +234,28 @@ def validate_dispatch_projections(identity):
             and bridge.get("rbac_runtime_ledgers_unchanged") is True
             and bridge.get("migrations_fx_disjoint") is True,
             "FX delta bridge projection mismatch")
+    require(affiliate.get("status") == "PASS" and affiliate.get("seal_sha256") == canonical_seal(affiliate)
+            and identity.get("affiliate_delta_bridge_seal_sha256") == affiliate.get("seal_sha256")
+            and affiliate.get("raw_receipt_sha256") == EXPECTED_AFFILIATE_BRIDGE_RECEIPT_SHA
+            and identity.get("affiliate_delta_bridge_raw_receipt_sha256") == EXPECTED_AFFILIATE_BRIDGE_RECEIPT_SHA
+            and affiliate.get("provenance_sha256") == "d96932ac7c8eb08656b55ac35791b978530312467bf01226456c08d9e2b8f7fd"
+            and type(affiliate.get("writer_changed_row_count")) is int and affiliate.get("writer_changed_row_count") == 1
+            and affiliate.get("writer_source_predicate") == "source=bd_settlement_v2_history"
+            and affiliate.get("writer_task_terminal_states") == ["received", "succeeded"]
+            and affiliate.get("writer_task_ids") == ["e5c2de72-154c-4b75-ac01-22c7d773027c", "9dfdd5a5-4dc1-48d8-97b5-58814310e983"]
+            and affiliate.get("writer_file_sha256") == {'apps/influencers/attribution.py': '4ec324ee8d6215d72e836599d3cc18823952e95de941ee7816532f9be8571f92', 'apps/influencers/tasks.py': '31812507bb59c9d31cb0bc53d910a4e8f217dbcad4ad3fd5611a7aff1372e7be', 'config/settings/base.py': '70b4453e792c658ac2606d09da22c3bafbd1e259fbf7acf1468f20286ab05f2c'}
+            and affiliate.get("old_snapshot_sha256") == EXPECTED_FX_CHECKPOINT_SHA
+            and affiliate.get("new_snapshot_sha256") == EXPECTED_DISPATCH_BASELINE_SHA
+            and affiliate.get("source_sha") == APP and affiliate.get("parent_source_sha") == PARENT
+            and affiliate.get("table") == "influencers_affiliateimportstate" and affiliate.get("rows") == 3
+            and affiliate.get("changed_columns") == {"cursor": 1, "updated_at": 1}
+            and affiliate.get("other_fields_unchanged") is True
+            and affiliate.get("other_business_tables_unchanged") == 435
+            and affiliate.get("schema_rbac_runtime_ledgers_unchanged") is True
+            and affiliate.get("actual_scheduled_writer_verified") is True
+            and affiliate.get("database_writes_by_verification") == 0
+            and affiliate.get("business_rows_exported") is False,
+            "affiliate cursor bridge projection mismatch")
     old = identity.get("proofs", {}).get("baseline", {})
     require(old.get("snapshot_sha256") == HISTORICAL_CHECKPOINT_SHA
             and baseline.get("database_sha256") != old.get("database_sha256")
