@@ -692,10 +692,10 @@
     },
     {
       "code": "menu.sales_management.warehouse_details.view",
-      "name": "仓库库存明细",
+      "name": "仓库库存明细查询",
       "module": "sales_management",
       "action": "warehouse_details.view",
-      "description": "显示仓库库存明细入口",
+      "description": "显示仓库库存明细查询入口",
       "permission_type": "menu",
       "metadata": {
         "path": "/inventory/warehouse-details",
@@ -1069,7 +1069,9 @@
           "sales_management.exchange.view"
         ],
         "source": "frontend/src/router/menu.js",
-        "status": "active"
+        "status": "inactive",
+        "registry_status": "inactive",
+        "registry_source": "frontend/src/router/menu.js"
       }
     },
     {

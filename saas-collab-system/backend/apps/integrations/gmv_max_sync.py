@@ -93,6 +93,58 @@ def shop_authorization(mapping, *, lock=False):
     return rows[0]
 
 
+def bounded_official_get(request, guard, endpoint, sleeper):
+    """Preserve three attempts and at most three seconds of cumulative sleep."""
+    from .oauth_errors import OAuthFlowError
+    waited = 0
+    for attempt in range(3):
+        # Cancellation, tenant/Shop scope and the lease are rechecked before
+        # every actual request, not only before the first attempt.
+        guard()
+        try:
+            return official_response(request(), endpoint)
+        except OAuthFlowError as exc:
+            status = getattr(exc, 'http_status', None)
+            if type(status) is not int:
+                status = None
+            delay = 2 ** attempt
+            if status == 429:
+                value = getattr(exc, 'retry_after', None)
+                delay = value if type(value) in (int, float) and 0 <= value <= 3 else 4
+            if status not in {429, 502, 503, 504} or attempt == 2 or delay > 3 - waited:
+                kind = 'rate_limited' if status == 429 else 'transient' if status in {502, 503, 504} else 'http_rejected'
+                safe_status = status if type(status) is int and 100 <= status <= 599 else 0
+                safe_endpoint = endpoint if endpoint in {'account', 'report', 'relationship'} else 'relationship'
+                raise ValidationError(f'GMV_MAX_OFFICIAL:{safe_endpoint}:{kind}:http={safe_status}:code=unknown', code='gmv_max_' + kind) from None
+            sleeper(delay)
+            waited += delay
+
+
+def official_response(response, endpoint):
+    """Reject malformed official evidence without retaining response text."""
+    endpoint = endpoint if endpoint in {'account', 'report', 'relationship'} else 'relationship'
+    status = response.status_code
+    try:
+        payload = response.json()
+    except (ValueError, TypeError):
+        payload = None
+    code = payload.get('code') if isinstance(payload, dict) else None
+    numeric_code = str(code) if (type(code) is int and -999999999999 <= code <= 999999999999
+        or isinstance(code, str) and code.isascii() and code.isdigit() and len(code) <= 12) else 'unknown'
+    if type(status) is not int or status != 200:
+        kind = 'rate_limited' if status == 429 else 'transient' if status in {502, 503, 504} else 'http_rejected'
+    elif not isinstance(payload, dict):
+        kind = 'invalid_json'
+    elif type(code) not in (int, str) or code not in (0, '0'):
+        kind = 'platform_rejected'
+    elif not isinstance(payload.get('data'), dict):
+        kind = 'invalid_data'
+    else:
+        return payload['data']
+    safe_status = status if type(status) is int and 100 <= status <= 599 else 0
+    raise ValidationError(f'GMV_MAX_OFFICIAL:{endpoint}:{kind}:http={safe_status}:code={numeric_code}', code='gmv_max_' + kind)
+
+
 def run_day(*, actor, mapping_id, day, commit=False, guard_job=None, commit_receipt=None,
             expected_shop_authorization_id=None):
     def load(lock=False):
@@ -137,14 +189,11 @@ def run_day(*, actor, mapping_id, day, commit=False, guard_job=None, commit_rece
                 raise ValidationError('Shop binding changed.')
             pilot._renew_lease(mapping.tenant_id, *lease)
         def get(path, params):
-            guard()
-            response = http.request('GET', pilot.HOST + path + '?' + urlencode(params),
+            import time
+            endpoint = 'account' if path == pilot.INFO_PATH else 'report' if path == REPORT_PATH else 'relationship'
+            return bounded_official_get(lambda: http.request('GET', pilot.HOST + path + '?' + urlencode(params),
                 headers={'Access-Token':token}, retry=False, connect_timeout=5,
-                read_timeout=15, diagnostic_platform='tiktok_ads')
-            p = response.json()
-            if response.status_code != 200 or p.get('code') not in (0, '0') or not isinstance(p.get('data'), dict):
-                raise ValidationError('GMV Max official read rejected; no data committed.')
-            return p['data']
+                read_timeout=15, diagnostic_platform='tiktok_ads'), guard, endpoint, time.sleep)
         accounts = get(pilot.INFO_PATH, {'advertiser_ids':json.dumps([mapping.advertiser_id])}).get('list', [])
         if (len(accounts) != 1 or str(accounts[0].get('advertiser_id')) != mapping.advertiser_id
                 or accounts[0].get('currency') != mapping.currency

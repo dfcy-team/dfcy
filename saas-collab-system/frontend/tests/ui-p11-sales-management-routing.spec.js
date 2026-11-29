@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import router from '../src/router';
-import { canAccessPath, filterMenuItems, filterSidebarMenuItems, flattenMenuItems, menuItems, routeCapabilities } from '../src/router/menu';
+import { canAccessPath, filterMenuItems, filterSidebarMenuItems, flattenMenuItems, menuItems, menuPermissionRegistry, routeCapabilities } from '../src/router/menu';
 
 const read = (path) => readFileSync(resolve(process.cwd(), path), 'utf8');
 
@@ -85,7 +85,14 @@ describe('sales management routing contract', () => {
     const sidebarSales = (filterSidebarMenuItems(viewer)
       .find((item) => item.label === '销售管理')?.children || [])
       .filter((item) => item.path.startsWith('/sales-management/'));
-    expect(authorizedPaths).toEqual(expect.arrayContaining(salesRoutes));
+    expect(authorizedPaths).toEqual(expect.arrayContaining(salesRoutes.filter(path => path !== '/sales/pre-shipment-adjustments')));
+    expect(authorizedPaths).not.toContain('/sales/pre-shipment-adjustments');
+    const exchange = menuPermissionRegistry.find(item => item.code === 'menu.sales_management.sales_pre_shipment_adjustments.view');
+    expect(exchange).toMatchObject({ metadata: { status: 'inactive', path: '/sales/pre-shipment-adjustments' } });
+    for (const actor of [viewer, { ...viewer, is_superuser: true }]) {
+      expect(canAccessPath(actor, exchange.metadata.path)).toBe(false);
+      expect(flattenMenuItems(filterSidebarMenuItems(actor)).some(item => item.path === exchange.metadata.path)).toBe(false);
+    }
     expect(sidebarSales.map((item) => item.label)).toEqual([
       '销售工作台', '实时数据大屏', '销售订单', '运营订货单', '订单售后', '销售明细导出'
     ]);

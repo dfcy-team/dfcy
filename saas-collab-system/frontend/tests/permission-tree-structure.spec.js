@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildPermissionTree, buildRegisteredMenuTree, detectMenuRegistryDrift, permissionModuleFromCode } from '../src/utils/permissionTree';
-import { canAccessPath, filterMenuItems, menuItems, menuPermissionRegistry } from '../src/router/menu';
+import { canAccessPath, filterMenuItems, filterSidebarMenuItems, flattenMenuItems, menuItems, menuPermissionRegistry } from '../src/router/menu';
 import { buildEditorPermissionGroups, permissionAssignmentAvailability } from '../src/utils/permissionEditor';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -36,7 +36,19 @@ describe('角色权限模块树', () => {
 
   it('菜单登记源为每个页面生成稳定菜单权限码，并把菜单与操作权限分开校验', () => {
     expect(menuPermissionRegistry.length).toBeGreaterThan(50);
-    expect(menuPermissionRegistry.every((item) => item.permission_type === 'menu' && item.code.startsWith('menu.') && item.metadata?.path && item.metadata?.status === 'active')).toBe(true);
+    const exchangeCode = 'menu.sales_management.sales_pre_shipment_adjustments.view';
+    expect(menuPermissionRegistry.every((item) => item.permission_type === 'menu' && item.code.startsWith('menu.') && item.metadata?.path
+      && item.metadata?.status === (item.code === exchangeCode ? 'inactive' : 'active'))).toBe(true);
+    const exchange = menuPermissionRegistry.find(item => item.code === exchangeCode);
+    expect(exchange).toMatchObject({ metadata: { status: 'inactive', path: '/sales/pre-shipment-adjustments' } });
+    const exchangeEntry = flattenMenuItems(menuItems).find(item => item.path === exchange.metadata.path);
+    for (const user of [
+      { user_type: 'internal', menu_permission_codes: [exchangeCode], action_permission_codes: ['sales_management.exchange.view'] },
+      { user_type: 'internal', is_superuser: true, permissions: ['sales_management.exchange.view'] },
+    ]) {
+      expect(canAccessPath(user, exchange.metadata.path)).toBe(false);
+      expect(flattenMenuItems(filterSidebarMenuItems(user)).some(item => item.path === exchangeEntry.path)).toBe(false);
+    }
     const productionPath = '/integrations/production-settings';
     const productionMenu = menuPermissionRegistry.find((item) => item.metadata.path === productionPath);
     expect(productionMenu).toBeTruthy();

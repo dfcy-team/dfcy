@@ -753,25 +753,29 @@ def run_sync_job(sync_job, adapter=None, idempotency_key=None, retry_wait=None, 
                         raise ValidationError("Sync job run lease was lost.") from exc
                     _yield_sync_slice(locked_job, run, video_data_wait=True)
                 return run, True
-            # MySQL lock waits can happen after a video day has already archived
-            # provider pages. Preserve that day cursor and resume the same run.
+            # Lock waits can happen after pages have been archived. Preserve the
+            # current sales/video cursor and resume this run rather than replay it.
             lock_error = _mysql_lock_error(exc)
-            if sync_job.resource_type == "video_metrics" and lock_error in {1205, 1213}:
+            if sync_job.resource_type in {"video_metrics", "sales_order"} and lock_error in {1205, 1213}:
+                resource = sync_job.resource_type
+                prefix = "video" if resource == "video_metrics" else "sales"
+                wait_key = f"{prefix}_lock_first_seen_at"
+                log_key = f"{prefix}_lock_wait"
                 existing_budget = (run.masked_log or {}).get("runtime_budget") or {}
                 wait_state = _creator_rate_wait(
-                    existing_budget.get("video_lock_first_seen_at"), timezone.now(), 120,
+                    existing_budget.get(wait_key), timezone.now(), 120,
                 )
                 with transaction.atomic():
                     locked_job = SyncJob.objects.select_for_update().get(pk=sync_job.pk, tenant_id=sync_job.tenant_id)
                     if not _owns_lease(locked_job, run):
                         raise ValidationError("Sync job run lease was lost.") from exc
                     if wait_state is None:
-                        run.error_code = "VIDEO_LOCK_WAIT_TIMEOUT"
+                        run.error_code = f"{prefix.upper()}_LOCK_WAIT_TIMEOUT"
                         run.masked_error_message = "MySQL lock contention persisted beyond 24 hours."
                         run.status = SyncRun.Status.FAILED
                         run.failed_count += 1
                         run.finished_at = timezone.now()
-                        run.masked_log = sanitize_payload({**(run.masked_log or {}), "video_lock_wait": {
+                        run.masked_log = sanitize_payload({**(run.masked_log or {}), log_key: {
                             "expired": True, "mysql_error": lock_error, "max_wait_seconds": 86400,
                         }})
                         locked_job.status = SyncJob.Status.FAILED
@@ -783,11 +787,12 @@ def run_sync_job(sync_job, adapter=None, idempotency_key=None, retry_wait=None, 
                         upsert_sync_failure_alert(locked_job, sync_run=run)
                         return run, True
                     retry_after, first_seen_at = wait_state
-                    run.masked_log = sanitize_payload({**(run.masked_log or {}), "video_lock_wait": {
+                    run.masked_log = sanitize_payload({**(run.masked_log or {}), log_key: {
                         "retry_after_seconds": retry_after, "mysql_error": lock_error, "max_wait_seconds": 86400,
                     }})
                     _yield_sync_slice(locked_job, run, retry_after=retry_after,
-                                      mysql_lock_first_seen_at=first_seen_at)
+                                      mysql_lock_first_seen_at=first_seen_at,
+                                      mysql_lock_resource=resource)
                 return run, True
             # A TikTok shared app/search cooldown is a durable pause, not a
             # failed page attempt. Keep the current cursor and receipts intact
@@ -927,7 +932,7 @@ def run_sync_job(sync_job, adapter=None, idempotency_key=None, retry_wait=None, 
                 _save_run(run)
                 upsert_sync_failure_alert(sync_job, sync_run=run)
             return run, True
-def _yield_sync_slice(sync_job, run, *, credential_wait=False, history_wait=None, ads_lease_wait=False, video_data_wait=False, retry_after=None, creator_rate_first_seen_at=None, mysql_lock_first_seen_at=None):
+def _yield_sync_slice(sync_job, run, *, credential_wait=False, history_wait=None, ads_lease_wait=False, video_data_wait=False, retry_after=None, creator_rate_first_seen_at=None, mysql_lock_first_seen_at=None, mysql_lock_resource="video_metrics"):
     """Called inside the page transaction; completion watermark stays unchanged."""
     if not _owns_lease(sync_job, run):
         raise ValidationError("Sync job run lease was lost.")
@@ -957,10 +962,11 @@ def _yield_sync_slice(sync_job, run, *, credential_wait=False, history_wait=None
         run.masked_error_message = "Video metrics are not available yet; waiting one hour before continuing the frozen scope."
     if retry_after is not None:
         if mysql_lock_first_seen_at is not None:
-            budget["wait_reason"] = "video_database_lock"
-            budget["video_lock_first_seen_at"] = mysql_lock_first_seen_at
-            run.error_code = "VIDEO_LOCK_WAIT"
-            run.masked_error_message = "Video metrics are waiting for a MySQL lock; the current cursor will resume after cooldown."
+            prefix = "video" if mysql_lock_resource == "video_metrics" else "sales"
+            budget["wait_reason"] = f"{prefix}_database_lock"
+            budget[f"{prefix}_lock_first_seen_at"] = mysql_lock_first_seen_at
+            run.error_code = f"{prefix.upper()}_LOCK_WAIT"
+            run.masked_error_message = ("Video metrics" if prefix == "video" else "Sales orders") + " are waiting for a MySQL lock; the current cursor will resume after cooldown."
         else:
             budget["wait_reason"] = "creator_shared_rate_limit"
             budget["creator_rate_limit_first_seen_at"] = creator_rate_first_seen_at

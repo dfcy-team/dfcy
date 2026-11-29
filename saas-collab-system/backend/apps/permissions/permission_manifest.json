@@ -4719,7 +4719,7 @@
       "permission_type": "menu",
       "description": "显示换货登记入口",
       "risk": "normal",
-      "lifecycle": "active",
+      "lifecycle": "inactive",
       "menu_path": "/sales/pre-shipment-adjustments",
       "menu_code": "menu.sales_management.sales_pre_shipment_adjustments.view",
       "resource_code": "sales_pre_shipment_adjustments",
@@ -4745,11 +4745,11 @@
     },
     {
       "code": "menu.sales_management.warehouse_details.view",
-      "name": "仓库库存明细",
+      "name": "仓库库存明细查询",
       "module": "sales_management",
       "action": "warehouse_details.view",
       "permission_type": "menu",
-      "description": "显示仓库库存明细入口",
+      "description": "显示仓库库存明细查询入口",
       "risk": "normal",
       "lifecycle": "active",
       "menu_path": "/inventory/warehouse-details",
@@ -60553,5 +60553,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "89eeb93496f52ca1a85bd00bb3c704e6343b70495ba0e86007eb18f08f3a9d82"
+  "catalog_hash": "ef0532454725aaaffa52f13126191d9c67b4b70529c747dfa257dddeb843d725"
 }

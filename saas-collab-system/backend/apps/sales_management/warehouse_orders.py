@@ -31,6 +31,17 @@ def warehouse_validation_code(exc):
         code = exc.get_codes()
     except Exception:
         return 'warehouse_response_invalid'
+    # DRF wraps a scalar ValidationError detail in a singleton list. Unwrap
+    # only a single unambiguous code; never persist field names/provider text.
+    for _ in range(4):
+        if isinstance(code, str):
+            break
+        if isinstance(code, (list, tuple)) and len(code) == 1:
+            code = code[0]
+        elif isinstance(code, dict) and len(code) == 1:
+            code = next(iter(code.values()))
+        else:
+            return 'warehouse_response_invalid'
     return code if isinstance(code, str) and code in WAREHOUSE_INTEGRITY_CODES else 'warehouse_response_invalid'
 
 
@@ -148,9 +159,12 @@ def request_lookup(order_id, actor=None, *, manual=False, scheduled=False):
 def utc_time(value):
     if value in (None, ''):
         return None
-    parsed = parse_datetime(str(value))
+    try:
+        parsed = parse_datetime(str(value))
+    except ValueError:
+        parsed = None
     if parsed is None:
-        raise ValidationError('仓库返回的时间格式无效。')
+        raise ValidationError('仓库返回的时间格式无效。', code='warehouse_time_invalid')
     # Jifeng documents shippedTime as UTC, even when the offset is omitted.
     if timezone.is_naive(parsed):
         parsed = parsed.replace(tzinfo=dt_timezone.utc)
@@ -162,7 +176,7 @@ def jifeng_package(data):
               'carrier': 'carrier', 'status': 'status'}
     package = {key: data[source] for key, source in fields.items() if source in data}
     if any(value is not None and not isinstance(value, (str, int)) for value in package.values()):
-        raise ValidationError('仓库单号或状态格式无效。')
+        raise ValidationError('仓库单号或状态格式无效。', code='warehouse_order_status_invalid')
     # Jifeng /api/order/get: status is the warehouse document state.
     package['status_label'] = {'1': '待移货', '2': '待生成', '3': '待拣货', '4': '待包装',
         '5': '包装中', '6': '待发货', '7': '已发货', '8': '异常', '9': '已取消',
@@ -172,7 +186,7 @@ def jifeng_package(data):
     items = data.get('skuList')
     if items is not None:
         if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
-            raise ValidationError('仓库商品明细格式无效。')
+            raise ValidationError('仓库商品明细格式无效。', code='warehouse_items_invalid')
         package['items'] = [{key: item[source] for key, source in (
             ('sku', 'sku'), ('warehouse_sku', 'skuNo'), ('quantity', 'num'), ('name', 'platformProductName'))
             if source in item and isinstance(item[source], (str, int, float))} for item in items]
@@ -184,20 +198,20 @@ def fetch_packages(actor, authorization, order, is_current):
         from .best_warehouse_orders import fetch_packages as fetch_best_packages
         return fetch_best_packages(actor, authorization, order, is_current)
     if authorization.provider != 'jifeng_wms':
-        raise ValidationError('该仓库平台的订单查询字段尚未完成适配。')
+        raise ValidationError('该仓库平台的订单查询字段尚未完成适配。', code='warehouse_provider_unsupported')
     # The live API rejects time ranges longer than half a year (10035).
     # Start around platform creation and include later warehouse processing.
     start = order.created_at_utc.astimezone(dt_timezone.utc).replace(microsecond=0) - timedelta(days=1)
     finish = timezone.now().astimezone(dt_timezone.utc).replace(microsecond=0)
     if start > finish:
-        raise ValidationError('订单创建时间晚于当前时间，无法确定仓库查询范围。')
+        raise ValidationError('订单创建时间晚于当前时间，无法确定仓库查询范围。', code='warehouse_order_time_future')
     packages, identities = [], set()
     while start <= finish:
         end = min(start + timedelta(days=180) - timedelta(seconds=1), finish)
         for package in _fetch_packages_window(actor, authorization, order, is_current, start, end):
             identity = package.get('erp_no') or package.get('warehouse_order_no')
             if identity in identities:
-                raise ValidationError('仓库包裹跨时间分段重复，请核查。')
+                raise ValidationError('仓库包裹跨时间分段重复，请核查。', code='warehouse_segment_package_duplicate')
             identities.add(identity)
             packages.append(package)
         start = end + timedelta(seconds=1)
@@ -208,7 +222,7 @@ def _fetch_packages_window(actor, authorization, order, is_current, start, end):
     packages, seen, total = [], set(), None
     for page in range(1, 101):
         if not is_current():
-            raise ValidationError('订单已变化，本次查询停止。')
+            raise ValidationError('订单已变化，本次查询停止。', code='warehouse_order_changed')
         actor.refresh_from_db()
         require_access(actor, order)
         authorization.refresh_from_db()
@@ -218,7 +232,7 @@ def _fetch_packages_window(actor, authorization, order, is_current, start, end):
             raise PermissionDenied('仓库令牌已过期或缺少有效期，请刷新仓库授权后重试。',
                                    code='warehouse_token_expired')
         if authorization.warehouse.country_code.upper() != order.store.country_code.upper():
-            raise ValidationError('仓库国家与订单店铺国家不一致。')
+            raise ValidationError('仓库国家与订单店铺国家不一致。', code='warehouse_country_mismatch')
         if not integration_values_allowed(actor, 'integrations.warehouse.view', platform=authorization.provider,
                 environment=authorization.integration_config.environment, regions=[authorization.external_warehouse_region],
                 config_id=authorization.integration_config_id, warehouse_id=authorization.warehouse_id):
@@ -229,34 +243,34 @@ def _fetch_packages_window(actor, authorization, order, is_current, start, end):
             'endTime': end.strftime('%Y-%m-%d %H:%M:%S')})
         data = result.get('data')
         if not isinstance(data, dict) or not isinstance(data.get('rows'), list):
-            raise ValidationError('仓库分页结果不完整。')
+            raise ValidationError('仓库分页结果不完整。', code='warehouse_page_shape_invalid')
         if (not isinstance(data.get('totalSize'), int) or data['totalSize'] < 0 or
                 not isinstance(data.get('totalPage'), int) or data['totalPage'] < 0 or
                 data.get('pageNo') != page):
-            raise ValidationError('仓库分页计数不完整。')
+            raise ValidationError('仓库分页计数不完整。', code='warehouse_page_counts_invalid')
         if total is None:
             total = data['totalSize']
         elif total != data['totalSize']:
-            raise ValidationError('查询期间仓库订单数量变化，请重试。')
+            raise ValidationError('查询期间仓库订单数量变化，请重试。', code='warehouse_total_changed')
         for item in data['rows']:
             if not isinstance(item, dict) or item.get('platformOrderNo') != order.external_order_id:
-                raise ValidationError('仓库响应订单号不一致。')
+                raise ValidationError('仓库响应订单号不一致。', code='warehouse_order_identity_mismatch')
             # A customer credential can see more than one warehouse. Never attach another warehouse's record.
             if not isinstance(item.get('warehouse'), str) or not item['warehouse']:
-                raise ValidationError('仓库响应缺少仓库编码。')
+                raise ValidationError('仓库响应缺少仓库编码。', code='warehouse_code_missing')
             key = item.get('erpNo') or item.get('orderNo')
             if not isinstance(key, str) or not key or key in seen:
-                raise ValidationError('仓库包裹标识缺失或分页重复。')
+                raise ValidationError('仓库包裹标识缺失或分页重复。', code='warehouse_package_identity_invalid')
             seen.add(key)
             if item['warehouse'] == authorization.external_warehouse_code:
                 packages.append(jifeng_package(item))
         if page >= data['totalPage']:
             if len(seen) != total:
-                raise ValidationError('仓库分页条数不一致。')
+                raise ValidationError('仓库分页条数不一致。', code='warehouse_row_count_mismatch')
             return packages
         if not data['rows']:
-            raise ValidationError('仓库分页提前结束。')
-    raise ValidationError('仓库返回页数超过单订单查询上限，需核查。')
+            raise ValidationError('仓库分页提前结束。', code='warehouse_page_ended_early')
+    raise ValidationError('仓库返回页数超过单订单查询上限，需核查。', code='warehouse_page_limit_exceeded')
 
 
 def synchronize(pk, revision, *, run_guard=None):

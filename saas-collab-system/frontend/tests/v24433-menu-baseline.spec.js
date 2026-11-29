@@ -10,6 +10,9 @@ describe('current deployment menu baseline', () => {
     const inventory = cloned.find(item => item.label === '库存管理');
     expect(inventory.permissions).toEqual(['sales_management.view', 'alerts.view', 'replenishment.view', 'products.cost.view']);
     inventory.permissions = inventory.permissions.filter(permission => permission !== 'products.cost.view');
+    inventory.children.find(item => item.path === '/inventory/warehouse-details').label = '仓库库存明细查询';
+    const exchange = flattenMenuItems(cloned).find(item => item.path === '/sales/pre-shipment-adjustments');
+    delete exchange.menuPermissionStatus;
     inventory.children = inventory.children.filter(item => item.path !== '/inventory/cost-ledger');
     const system = cloned.find(item => item.label === '系统管理');
     system.children = system.children.filter(item => item.path !== '/system/automation-tasks');
@@ -17,7 +20,9 @@ describe('current deployment menu baseline', () => {
       { path: '/system/issue-tracking', label: '事件跟踪配置', permissions: ['issue_tracking.configure'], menuPermissions: ['menu.system.issue_tracking.view'] }
     ]);
     system.children = system.children.filter(item => item.path !== '/system/issue-tracking');
-    expect(cloned).toEqual(menuV542);
+    const expected = JSON.parse(JSON.stringify(menuV542));
+    expected.find(item => item.label === '库存管理').children.find(item => item.path === '/inventory/warehouse-details').label = '仓库库存明细查询';
+    expect(cloned).toEqual(expected);
     expect(flattenMenuItems(menuItems).some(item => item.path === '/issue-tracking')).toBe(false);
   });
 
@@ -46,7 +51,7 @@ describe('current deployment menu baseline', () => {
 
     const inventory = menuItems.find((item) => item.label === '库存管理');
     expect(inventory).toMatchObject({ internal: true, permissions: ['sales_management.view', 'alerts.view', 'replenishment.view', 'products.cost.view'] });
-    expect(inventory.children.filter((item) => item.path !== '/inventory/cost-ledger').map((item) => item.label)).toEqual(['库存工作台', '仓库库存明细', '分类库存查询', '出入库明细', '库存预警', '补货建议']);
+    expect(inventory.children.filter((item) => item.path !== '/inventory/cost-ledger').map((item) => item.label)).toEqual(['库存工作台', '仓库库存明细查询', '分类库存查询', '出入库明细', '库存预警', '补货建议']);
 
     const development = menuItems.find((item) => item.label === '产品开发');
     expect(development.children.map((item) => item.label)).toEqual([

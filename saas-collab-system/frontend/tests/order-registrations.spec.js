@@ -10,7 +10,7 @@ import OrderRegistrations from '../src/views/sales-management/OrderRegistrations
 import RegistrationImportPanel from '../src/components/RegistrationImportPanel.vue';
 import RegistrationAuditTrail from '../src/components/RegistrationAuditTrail.vue';
 import AppPage from '../src/components/AppPage.vue';
-import { canAccessPath, menuItems } from '../src/router/menu';
+import { canAccessPath, filterSidebarMenuItems, flattenMenuItems, menuItems, menuPermissionRegistry } from '../src/router/menu';
 
 const stubs = {
   ElAlert: { props: ['title'], template: '<p>{{ title }}</p>' },
@@ -103,7 +103,21 @@ describe('local order registration pages', () => {
     ['gcash', '/finance/gcash-refunds', 'GCash退款登记', '财务中心'],
   ])('registers the %s page with exact internal permission', (kind, path, label, parent) => {
     expect(menuItems.find(item => item.children?.some(child => child.path === path))?.label).toBe(parent);
-    expect(canAccessPath({ user_type: 'internal', permissions: [`${prefix[kind]}.view`] }, path)).toBe(true);
+    if (kind === 'exchange') {
+      const code = 'menu.sales_management.sales_pre_shipment_adjustments.view';
+      const entry = flattenMenuItems(menuItems).find(item => item.path === path);
+      expect(menuPermissionRegistry.find(item => item.code === code)?.metadata.status).toBe('inactive');
+      expect(entry).toBeTruthy();
+      for (const user of [
+        { user_type: 'internal', permissions: [code, `${prefix[kind]}.view`] },
+        { user_type: 'internal', is_superuser: true, menu_permission_codes: [code], action_permission_codes: [`${prefix[kind]}.view`] },
+      ]) {
+        expect(canAccessPath(user, path)).toBe(false);
+        expect(flattenMenuItems(filterSidebarMenuItems(user)).some(item => item.path === path)).toBe(false);
+      }
+    } else {
+      expect(canAccessPath({ user_type: 'internal', permissions: [`${prefix[kind]}.view`] }, path)).toBe(true);
+    }
     expect(canAccessPath({ user_type: 'internal', permissions: ['sales_management.orders.view'] }, path)).toBe(false);
     expect(canAccessPath({ user_type: 'external', permissions: [`${prefix[kind]}.view`] }, path)).toBe(false);
   });

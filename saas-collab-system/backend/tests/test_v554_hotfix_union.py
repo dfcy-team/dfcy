@@ -135,7 +135,22 @@ from tests.test_order_warehouse_lookup import setup_order, binding, package, res
 from rest_framework.exceptions import ValidationError
 
 
-@pytest.mark.parametrize('failure,expected',[(ValidationError('SECRET-UPSTREAM',code='warehouse_response_invalid'),'warehouse_response_invalid'),(RuntimeError('SECRET-UPSTREAM'),'warehouse_query_exception')])
+@pytest.mark.parametrize('failure,expected', [
+    (ValidationError('SECRET-UPSTREAM', code=code), code) for code in (
+        'warehouse_time_invalid', 'warehouse_order_status_invalid', 'warehouse_items_invalid',
+        'warehouse_provider_unsupported', 'warehouse_order_time_future',
+        'warehouse_segment_package_duplicate', 'warehouse_order_changed',
+        'warehouse_country_mismatch', 'warehouse_page_shape_invalid',
+        'warehouse_page_counts_invalid', 'warehouse_total_changed',
+        'warehouse_order_identity_mismatch', 'warehouse_code_missing',
+        'warehouse_package_identity_invalid', 'warehouse_row_count_mismatch',
+        'warehouse_page_ended_early', 'warehouse_page_limit_exceeded',
+    )
+] + [
+    (ValidationError('SECRET-UPSTREAM', code='unrecognized_provider_code'), 'warehouse_response_invalid'),
+    (ValidationError('SECRET-UPSTREAM', code='warehouse_response_invalid'), 'warehouse_response_invalid'),
+    (RuntimeError('SECRET-UPSTREAM'), 'warehouse_query_exception'),
+])
 def test_warehouse_failure_code_persisted_without_replacing_good_snapshot(setup_order,failure,expected):
     order,actor,warehouse=setup_order
     binding(order,actor,warehouse)
