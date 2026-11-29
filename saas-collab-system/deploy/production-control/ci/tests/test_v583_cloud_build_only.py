@@ -119,6 +119,23 @@ class ProtocolTests(unittest.TestCase):
             self.assertIn(marker,raw)
         self.assertIn("prepublish-admission",(MODULE.parent/"v583_cloud_build_only.py").read_text(encoding='utf-8'))
 
+    def test_frontend_quality_explicitly_preserves_production_mode(self):
+        import yaml
+        root = MODULE.parents[4]
+        workflow = yaml.safe_load((root / ".github/workflows/v583-cloud-artifacts-build-only.yml").read_text(encoding="utf-8"))
+        quality = workflow["jobs"]["frontend-quality"]
+        steps = [step for step in quality["steps"] if "npm run build" in step.get("run", "")]
+        self.assertEqual(len(steps), 1)
+        env = steps[0].get("env", {})
+        self.assertEqual(env.get("VITE_USE_MOCK"), "false")
+        self.assertIsInstance(env["VITE_USE_MOCK"], str)
+        self.assertEqual(env.get("VITE_API_BASE_URL"), "")
+        self.assertIn("--ignore-scripts --engine-strict", steps[0]["run"])
+        self.assertIn("--audit-level=low", steps[0]["run"])
+        frontend = next(step for step in workflow["jobs"]["build"]["steps"] if step.get("id") == "frontend")
+        self.assertIn("VITE_USE_MOCK=false", frontend["with"]["build-args"])
+        self.assertIn("VITE_API_BASE_URL=", frontend["with"]["build-args"])
+
     def test_load_identity_pending_and_invalid_contracts_fail_closed(self):
         valid={"schema_version":1,"status":"approved","source_approval":"approved",
             "source_sha":"a"*40,"source_tree":"b"*40,"controller_base":"c"*40,
