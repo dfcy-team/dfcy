@@ -54447,7 +54447,7 @@
         "IsNonMiniAppChannel"
       ],
       "owner": "supply_chain",
-      "guard_source_sha256": "faaff10c68ee54eac3a9eb66a74152c2ddf81f11c4ab59ab48b6465193aa851e"
+      "guard_source_sha256": "086399574103bae8c5b84b49efd674965c1f5fcf266530060b9dbe4cd930b50d"
     },
     {
       "route": "api/internal/supply-chain/v2/replenishment-daily/<uuid:pk>/rows/",
@@ -54460,7 +54460,7 @@
         "IsNonMiniAppChannel"
       ],
       "owner": "supply_chain",
-      "guard_source_sha256": "faaff10c68ee54eac3a9eb66a74152c2ddf81f11c4ab59ab48b6465193aa851e"
+      "guard_source_sha256": "086399574103bae8c5b84b49efd674965c1f5fcf266530060b9dbe4cd930b50d"
     },
     {
       "route": "api/internal/supply-chain/v2/replenishment-daily/<uuid:pk>/rows/",
@@ -54574,7 +54574,7 @@
         "IsNonMiniAppChannel"
       ],
       "owner": "supply_chain",
-      "guard_source_sha256": "faaff10c68ee54eac3a9eb66a74152c2ddf81f11c4ab59ab48b6465193aa851e"
+      "guard_source_sha256": "086399574103bae8c5b84b49efd674965c1f5fcf266530060b9dbe4cd930b50d"
     },
     {
       "route": "api/internal/supply-chain/v2/replenishment-jobs/<uuid:pk>/rows/",
@@ -54587,7 +54587,7 @@
         "IsNonMiniAppChannel"
       ],
       "owner": "supply_chain",
-      "guard_source_sha256": "faaff10c68ee54eac3a9eb66a74152c2ddf81f11c4ab59ab48b6465193aa851e"
+      "guard_source_sha256": "086399574103bae8c5b84b49efd674965c1f5fcf266530060b9dbe4cd930b50d"
     },
     {
       "route": "api/internal/supply-chain/v2/replenishment-jobs/<uuid:pk>/rows/",
@@ -59421,6 +59421,39 @@
       "owner": "integrations"
     },
     {
+      "route": "api/platform/lazada/order-status/<int:config_id>/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "signed_webhook_guard",
+      "permission_classes": [],
+      "owner": "integrations",
+      "handler": "apps.integrations.marketplace_order_push.receive",
+      "guard_source_sha256": "9e7e0446b5045d2758cc744aef9234740e09653d4de7cac05425b29e128f6856"
+    },
+    {
+      "route": "api/platform/shopee/order-status/<int:config_id>/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "signed_webhook_guard",
+      "permission_classes": [],
+      "owner": "integrations",
+      "handler": "apps.integrations.shopee_order_push_views.receive",
+      "guard_source_sha256": "08b66b10d8421193472149d79e10e3dce9368c2168e5ea9b107884174e860a3b"
+    },
+    {
+      "route": "api/platform/tiktok/order-status/<int:config_id>/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "signed_webhook_guard",
+      "permission_classes": [],
+      "owner": "integrations",
+      "handler": "apps.integrations.marketplace_order_push.receive",
+      "guard_source_sha256": "9e7e0446b5045d2758cc744aef9234740e09653d4de7cac05425b29e128f6856"
+    },
+    {
       "route": "api/report/analysis-jobs/",
       "method": "OPTIONS",
       "action": "exempt",
@@ -60520,5 +60553,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "ffabbc521506b5c1cae841e5fa09af1dd3af218d9fafb53197dd5ec8bd3ea8e8"
+  "catalog_hash": "89eeb93496f52ca1a85bd00bb3c704e6343b70495ba0e86007eb18f08f3a9d82"
 }

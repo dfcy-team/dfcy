@@ -34,10 +34,16 @@
     "jsdom": "^26.1.0",
     "unplugin-auto-import": "^19.3.0",
     "unplugin-vue-components": "^28.8.0",
-    "vitest": "^3.2.6"
+    "vitest": "4.1.12"
   },
   "overrides": {
     "nanoid": "3.3.18",
-    "postcss": "8.5.26"
+    "postcss": "8.5.26",
+    "js-beautify@1.15.4": {
+      "glob": "14.0.6",
+      "editorconfig@1.0.7": {
+        "minimatch": "11.0.9"
+      }
+    }
   }
 }

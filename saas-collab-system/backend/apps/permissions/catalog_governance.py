@@ -24,6 +24,25 @@ def classify_endpoint(route, callback, catalog_by_code):
         if route.startswith("admin/"):
             return [_row(route, m, HTTP_ACTIONS[m], policy="django_admin_session_staff_csrf", owner="django_admin")
                     for m in ("GET", "HEAD", "POST")]
+        declaration = getattr(callback, "signed_webhook_guard", None)
+        if declaration is not None:
+            methods = declaration.get("methods") if isinstance(declaration, dict) else None
+            handler = inspect.unwrap(callback)
+            wrapped_methods = set(getattr(callback, "declared_http_methods", ()))
+            if (not isinstance(declaration, dict) or declaration.get("owner") != "integrations"
+                    or methods != ["POST"] or "POST" not in wrapped_methods
+                    or not wrapped_methods <= {"POST", "OPTIONS"}
+                    or handler.__name__ != "receive" or not handler.__module__.startswith("apps.integrations.")
+                    or declaration.get("handler") != f"{handler.__module__}.{handler.__name__}"):
+                    raise ValueError(f"Invalid signed_webhook_guard declaration on {callback!r}")
+            guards = declaration.get("guard_functions")
+            if not isinstance(guards, (list, tuple)) or not guards or any(not callable(fn) for fn in guards):
+                raise ValueError(f"Missing signed webhook guard functions on {callback!r}")
+            sources = [inspect.getsource(handler)] + [inspect.getsource(fn) for fn in guards]
+            fingerprint = hashlib.sha256("\n".join(sources).encode()).hexdigest()
+            return [_row(route, "POST", "create", policy="signed_webhook_guard", owner="integrations") | {
+                "handler": declaration["handler"], "guard_source_sha256": fingerprint,
+            }]
         methods = sorted(set(getattr(callback, "allowed_methods", ())) & set(HTTP_ACTIONS)) or ["GET"]
         return [_row(route, m, "read" if m == "GET" else "exempt", policy="function_callback_default_get" if m == "GET" else "framework_exemption") for m in methods]
     route_actions = getattr(callback, "actions", None)

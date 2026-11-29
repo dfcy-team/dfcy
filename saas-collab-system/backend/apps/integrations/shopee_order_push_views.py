@@ -68,3 +68,12 @@ def receive(request, config_id):
             })
     # Shopee requires a 2xx response with an empty body, after durable persistence.
     return HttpResponse(status=204)
+
+
+receive.signed_webhook_guard = {
+    "owner": "integrations",
+    "methods": ["POST"],
+    "handler": "apps.integrations.shopee_order_push_views.receive",
+    "guard_functions": [verify_signature, parse_status_event, _active_account],
+}
+receive.declared_http_methods = ("POST",)

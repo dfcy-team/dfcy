@@ -120,3 +120,12 @@ def receive(request, config_id, platform):
             archive_webhook_payload(event, {**data, 'event_at': data['event_at'].isoformat(),
                 'sent_at': data['sent_at'].isoformat(), 'store_id': matches[0].store_id})
     return HttpResponse(status=200)
+
+
+receive.signed_webhook_guard = {
+    "owner": "integrations",
+    "methods": ["POST"],
+    "handler": "apps.integrations.marketplace_order_push.receive",
+    "guard_functions": [verify_signature, parse_event, _text, _time],
+}
+receive.declared_http_methods = ("POST",)

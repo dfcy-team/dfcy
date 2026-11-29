@@ -101,6 +101,33 @@ def test_admin_callbacks_record_framework_session_and_csrf_guards():
     assert all(row["policy"] == "django_admin_session_staff_csrf" for row in rows)
 
 
+def test_signed_marketplace_callback_is_narrow_post_declaration():
+    from apps.integrations.marketplace_order_push import receive as marketplace_receive
+    from apps.integrations.shopee_order_push_views import receive as shopee_receive
+
+    for route, callback in (
+        ("api/platform/lazada/order-status/<int:config_id>/", marketplace_receive),
+        ("api/platform/tiktok/order-status/<int:config_id>/", marketplace_receive),
+        ("api/platform/shopee/order-status/<int:config_id>/", shopee_receive),
+    ):
+        rows = classify_endpoint(route, callback, {})
+        assert [(row["method"], row["action"], row["policy"], row["owner"]) for row in rows] == [
+            ("POST", "create", "signed_webhook_guard", "integrations")
+        ]
+        assert rows[0]["handler"].endswith(".receive")
+        assert len(rows[0]["guard_source_sha256"]) == 64
+
+
+def test_signed_webhook_declaration_fails_closed_when_wrong():
+    def receive(request):
+        pass
+    receive.allowed_methods = ("POST",)
+    receive.signed_webhook_guard = {"owner": "integrations", "methods": ["POST"],
+        "handler": "apps.integrations.bad.receive", "guard_functions": [receive]}
+    with pytest.raises(ValueError, match="Invalid signed_webhook_guard"):
+        classify_endpoint("callback/", receive, {})
+
+
 def test_specialized_action_permission_code_is_catalogued():
     class SpecializedPermission:
         permission_code = "finance.approve"

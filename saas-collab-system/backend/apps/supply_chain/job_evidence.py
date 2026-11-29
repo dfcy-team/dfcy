@@ -8,18 +8,33 @@ class JobEvidence:
     def __init__(self, storage, *, namespace, actor_tenant_id, job_tenant_id,
                  job_country_id, write_enabled=False, cache_bytes=MAX_BYTES):
         if (type(actor_tenant_id) is not int or actor_tenant_id <= 0
+                or type(job_tenant_id) is not int or job_tenant_id <= 0
                 or actor_tenant_id != job_tenant_id):
             raise ValueError('Job tenant access mismatch')
+        if type(job_country_id) is not int or job_country_id <= 0:
+            raise ValueError('country_id must be a positive integer')
         if type(cache_bytes) is not int or not 0 <= cache_bytes <= MAX_BYTES:
             raise ValueError('Invalid request cache bound')
         if type(write_enabled) is not bool:
             raise ValueError('Write flag must be boolean')
-        self.adapter = RawEvidenceAdapter(storage, namespace=namespace,
-                                          tenant_id=job_tenant_id, country_id=job_country_id)
+        self._storage = storage
+        self._namespace = namespace
+        self._tenant_id, self._country_id = job_tenant_id, job_country_id
+        self._adapter = None
         self.write_enabled = write_enabled
         self.cache = OrderedDict()
         self.cache_size = 0
         self.cache_limit = cache_bytes
+
+    @property
+    def adapter(self):
+        # Inline and legacy-compressed rows do not need an OSS alias or namespace.
+        # Resolve and validate them only when an external reference is accessed.
+        if self._adapter is None:
+            storage = self._storage() if callable(self._storage) else self._storage
+            self._adapter = RawEvidenceAdapter(storage, namespace=self._namespace,
+                tenant_id=self._tenant_id, country_id=self._country_id)
+        return self._adapter
 
     def put_if_absent(self, key, data):
         cached = self.cache.get(key)
@@ -56,10 +71,10 @@ class JobEvidence:
         return data
 
     def pack(self, payload):
-        tenant, country = self.adapter.scope
+        tenant, country = str(self._tenant_id), str(self._country_id)
         return pack_payload(payload, self if self.write_enabled else None,
                             tenant_id=tenant, country_id=country)
 
     def unpack(self, payload):
-        tenant, country = self.adapter.scope
+        tenant, country = str(self._tenant_id), str(self._country_id)
         return unpack_payload(payload, self, tenant_id=tenant, country_id=country)
