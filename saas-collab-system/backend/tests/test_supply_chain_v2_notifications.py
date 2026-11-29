@@ -153,11 +153,11 @@ def test_termination_invalidates_old_notice_and_blocks_retry(world, custody):
     order.refresh_from_db()
     outbox.refresh_from_db()
     assert order.lines.get(is_active=True).quantity == 2
-    assert notify.guard(outbox, live=False) == "source_changed"
+    assert notify.guard(outbox, live=False) == "order_remainder_terminated"
     adapter = FakeWorkTool(message_id="must-not-send-stale")
     assert notify.dispatch_one(outbox.pk, adapter=adapter) == "blocked"
     assert adapter.sent == []
-    with pytest.raises(Exception, match="采购单数量已变化"):
+    with pytest.raises(Exception, match="采购余量已终止"):
         notify.retry(actor, outbox.pk, part.pk, {"expected_version": part.version}, "retry-stale-notice")
 
 

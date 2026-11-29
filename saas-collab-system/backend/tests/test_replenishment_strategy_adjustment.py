@@ -1,5 +1,16 @@
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def isolated_raw_oss_storage(settings, tmp_path):
+    settings.STORAGES = {**settings.STORAGES, 'raw_oss': {
+        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+        'OPTIONS': {'location': str(tmp_path / 'raw-oss')},
+    }}
+    settings.REPLENISHMENT_EVIDENCE_OSS_WRITE_ENABLED = False
+    settings.REPLENISHMENT_EVIDENCE_STORAGE_ALIAS = 'raw_oss'
+    settings.RAW_PAYLOAD_STORAGE_NAMESPACE = 'test-replenishment'
+
 from apps.sales_management.operating_models import OperatingOrder
 from tests.test_replenishment_strategy_flow import configured, order_body, preview, client
 from tests.test_supply_chain_v2_foundation import world

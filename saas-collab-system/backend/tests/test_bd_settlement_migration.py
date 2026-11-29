@@ -1,17 +1,15 @@
 """Migration evidence using a disposable SQLite test database only."""
 
-import pytest
+from tests.migration_database583 import isolated_migration_connection  # noqa: F401
 from django.db import connection
-from django.db.migrations.executor import MigrationExecutor
+from tests.migration_database583 import LoggedMigrationExecutor as MigrationExecutor
 
 
-@pytest.mark.django_db(transaction=True)
-def test_additive_settlement_migration_preserves_legacy_blank_creator_refund_and_hash():
+def test_additive_settlement_migration_preserves_legacy_blank_creator_refund_and_hash(isolated_migration_connection):
     assert connection.vendor == "sqlite", "Settlement migration regression must never use a business DB."
     before = [("influencers", "0033_affiliate_estimated_commission_base")]
     after = [("influencers", "0034_affiliate_settlement_status")]
     executor = MigrationExecutor(connection)
-    leaves = executor.loader.graph.leaf_nodes()
     try:
         executor.migrate(before)
         state = executor.loader.project_state(before).apps
@@ -32,4 +30,6 @@ def test_additive_settlement_migration_preserves_legacy_blank_creator_refund_and
         field = new_model._meta.get_field("settlement_status")
         assert field.null and field.max_length == 32
     finally:
-        MigrationExecutor(connection).migrate(leaves)
+        # The isolated fixture disposes this database without replaying all
+        # unrelated application migrations as teardown.
+        pass

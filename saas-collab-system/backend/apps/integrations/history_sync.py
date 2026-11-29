@@ -17,6 +17,7 @@ from .models import HistorySyncBatch, HistorySyncSegment, HistorySyncTaskControl
 from .history_schedule import blocking_runs, history_task_gate, history_authorizer, pause_for_permission, validate_execution_policy
 from .security import sanitize_text
 from .sync_services import _run_id, validate_manual_sync_job
+from .history_tiktok_collection import TIKTOK_DAY_RESOURCES, video_history_day_expired
 
 
 def scoped_jobs(user, permission_codes):
@@ -40,6 +41,9 @@ def history_execution_allowed(segment):
 
 def history_validation_job(job, segment):
     candidate = copy(job)
+    if job.integration_config.platform == "tiktok" and job.resource_type in {"affiliate_order", "video_metrics"}:
+        from .history_tiktok_collection import apply_tiktok_day_scope
+        return apply_tiktok_day_scope(candidate, segment.scope)
     if job.resource_type == "advertising_report":
         query = segment.scope.get("history_query")
         if not isinstance(query, dict):
@@ -139,6 +143,7 @@ def _range_snapshot(batch, segments, now):
     reason = (
         "批次缺少可调整的分段，请先核对运行记录。" if not segments else
         "广告批次按已冻结的日期续跑；追加日期请在当前补采结束后另建补采。" if any(job.resource_type == "advertising_report" for job in jobs.values()) else
+        "联盟订单和视频批次按已冻结的店铺自然日续跑；追加日期请另建补采。" if any(job.integration_config.platform == "tiktok" and job.resource_type in TIKTOK_DAY_RESOURCES for job in jobs.values()) else
         "退款小批次使用已冻结的20条分页和1天分段；当前不支持调整范围，请在受支持的恢复流程中处理。" if custom_refund_policy or custom_tiktok_refund_policy else
         "运行中的批次请先暂停，再调整补采范围。" if batch.status == "running" else
         "只有暂停或已结束的批次可以调整补采范围。" if batch.status not in {"paused", "completed", "failed"} else
@@ -173,6 +178,9 @@ def adjust_history_range(batch, user, payload):
                     .filter(pk__in=job_ids).select_for_update().order_by("pk"))
         if batch.tenant_id != user.tenant_id or not job_ids or len(jobs) != len(job_ids):
             raise PermissionDenied("只能操作全部店铺均在授权范围内的批次。")
+        from .history_tiktok_collection import TIKTOK_DAY_RESOURCES
+        if any(job.integration_config.platform == "tiktok" and job.resource_type in TIKTOK_DAY_RESOURCES for job in jobs):
+            raise ValidationError("联盟订单和视频批次按已冻结的店铺自然日续跑；追加日期请另建补采。")
         batch = HistorySyncBatch.objects.select_for_update().get(pk=batch.pk, tenant_id=user.tenant_id)
         segments = list(batch.segments.select_for_update().select_related("sync_job").prefetch_related("runs").order_by("pk"))
         snapshot, protected = _range_snapshot(batch, segments, now)
@@ -211,6 +219,8 @@ def adjust_history_range(batch, user, payload):
                     planned.append(HistorySyncSegment(batch=batch, sync_job=job, sequence=sequence,
                         scope={"time_from": cursor, "time_to": stop, "time_basis": "created", "page_size": page_size}))
                     cursor, sequence = stop + 1, sequence + 1
+        if len(planned) > 3100:
+            raise ValidationError("单次历史补采最多生成3100个分段，请缩小日期范围或拆分店铺。")
         # PROTECT on SyncRun.history_segment is a final safety net; runs and
         # history/default cursors/checkpoints and ingested rows are never deleted.
         batch.segments.filter(pk__in=unused_ids).delete()
@@ -249,7 +259,9 @@ def create_history_batch(user, payload):
     now = timezone.now()
     start_day, end_day, start, end = _history_range(payload, now)
     normalized = {"job_ids": ids, "start_date": str(start_day), "end_date": str(end_day), "name": name}
-    policy = validate_execution_policy(payload.get("execution_policy", {}))
+    policy = validate_execution_policy(payload.get("execution_policy", {
+        "mode": "night", "timezone": "Asia/Shanghai", "start_time": "20:00", "end_time": "06:00",
+    }))
     if "execution_policy" in payload:
         normalized["execution_policy"] = policy
     if "advertising_datasets" in payload:
@@ -296,7 +308,7 @@ def create_history_batch(user, payload):
         for job in jobs:
             platform = job.integration_config.platform
             shopee_resource = platform == "shopee" and job.resource_type in {"sales_order", "refund_return", "settlement_bill", "advertising_report"}
-            tiktok_resource = platform == "tiktok" and job.resource_type in {"sales_order", "refund_return", "settlement_bill"}
+            tiktok_resource = platform == "tiktok" and job.resource_type in {"sales_order", "refund_return", "settlement_bill", "affiliate_order", "video_metrics"}
             tiktok_ads = platform == "tiktok" and job.resource_type == "advertising_report" and bool(job.ads_mapping_id)
             authorized_shop_job = bool(job.store_authorization_id) and not job.ads_mapping_id
             if not (shopee_resource and authorized_shop_job or tiktok_resource and authorized_shop_job or tiktok_ads and not job.store_authorization_id):
@@ -313,6 +325,13 @@ def create_history_batch(user, payload):
                     from .history_advertising import advertising_history_scopes
                     scopes = advertising_history_scopes(job, payload, now)
                 for sequence, scope in enumerate(scopes, 1):
+                    segment = HistorySyncSegment(batch=batch, sync_job=job, sequence=sequence, scope=scope)
+                    validate_manual_sync_job(history_validation_job(job, segment), live_only=True)
+                    segments.append(segment)
+                continue
+            if platform == "tiktok" and job.resource_type in {"affiliate_order", "video_metrics"}:
+                from .history_tiktok_collection import tiktok_day_scopes
+                for sequence, scope in enumerate(tiktok_day_scopes(job, start_day, end_day, now), 1):
                     segment = HistorySyncSegment(batch=batch, sync_job=job, sequence=sequence, scope=scope)
                     validate_manual_sync_job(history_validation_job(job, segment), live_only=True)
                     segments.append(segment)
@@ -334,6 +353,8 @@ def create_history_batch(user, payload):
                     validate_manual_sync_job(history_validation_job(job, segment), live_only=True)
                 segments.append(segment)
                 cursor, sequence = stop + 1, sequence + 1
+        if len(segments) > 3100:
+            raise ValidationError("单次历史补采最多生成3100个分段，请缩小日期范围或拆分店铺。")
         HistorySyncSegment.objects.bulk_create(segments)
         HistorySyncTaskControl.objects.bulk_create([
             HistorySyncTaskControl(batch=batch, sync_job=job, execution_policy=policy,
@@ -352,6 +373,27 @@ def update_batch_status(batch_id):
         batch.status = "failed" if batch.segments.filter(status="failed").exists() else "completed"
         batch.finished_at = timezone.now()
         batch.save(update_fields=["status", "finished_at"])
+
+
+def _expire_unstarted_video_segment(job, segment, now):
+    """Record an expired video day as failed before any provider dispatch."""
+    if segment.status != "pending" or not video_history_day_expired(job, segment.scope, now):
+        return False
+    if segment.runs.filter(status__in=["queued", "running"]).exists() or not history_execution_allowed(segment):
+        return False
+    _, created = SyncRun.objects.get_or_create(
+        tenant_id=job.tenant_id, sync_job=job, idempotency_key=f"history:{segment.pk}:{segment.attempt}",
+        defaults={"history_segment": segment, "run_id": _run_id(), "status": "failed", "finished_at": now,
+                  "error_code": "VIDEO_HISTORY_DAY_EXPIRED",
+                  "masked_error_message": "目标日期已超出店铺当地最近30个完整自然日。",
+                  "masked_log": {"trigger_type": "history", "history_segment_id": segment.pk}},
+    )
+    if not created:
+        return False
+    segment.status = "failed"
+    segment.save(update_fields=["status"])
+    update_batch_status(segment.batch_id)
+    return True
 
 
 def batch_action(batch, user, action, payload=None):
@@ -381,10 +423,13 @@ def batch_action(batch, user, action, payload=None):
             if not failed:
                 raise ValidationError("没有失败分段需要重试。")
             job_map = {job.pk: job for job in jobs}
+            from .history_recovery import permanent_expiry_block_reason
             retryable = []
             for segment in failed:
                 job = job_map[segment.sync_job_id]
                 if not job.is_enabled or job.status == "disabled":
+                    continue
+                if permanent_expiry_block_reason(segment):
                     continue
                 try:
                     validate_manual_sync_job(history_validation_job(job, segment), live_only=True)
@@ -488,6 +533,10 @@ def dispatch_history_segments(enqueue, now=None, limit=20, delivery_snapshot=Non
             from .scheduler import paused_until
             pause = paused_until(job)
             if pause and pause > now:
+                continue
+            # This comes after every pause and active-lease gate: paused work
+            # must never be rewritten as expired.
+            if _expire_unstarted_video_segment(job, segment, now):
                 continue
             if blocking_runs(job.runs.filter(status__in=["queued", "running"]).exclude(history_segment=segment)
                 .exclude(history_segment__batch__status="paused"), now).exists():

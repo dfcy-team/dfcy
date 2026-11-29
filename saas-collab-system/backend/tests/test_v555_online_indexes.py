@@ -1,9 +1,21 @@
 """Fail-closed online index guard tests; synthetic cursor, never a live database."""
 import importlib
+import importlib.util
+from pathlib import Path
+import tempfile
+import zipfile
 from types import SimpleNamespace
 import pytest
 
-migration=importlib.import_module('apps.commerce.migrations.0014_v555_sales_query_indexes_vm')
+_fixture = Path(__file__).parent / 'fixtures' / 'v583_frozen_migrations.zip'
+with tempfile.TemporaryDirectory(prefix='v555-index-fixture-') as _tmp:
+    with zipfile.ZipFile(_fixture) as _archive:
+        _member = 'backend/apps/commerce/migrations/0014_v555_sales_query_indexes_vm.py'
+        _path = Path(_tmp) / 'migration.py'
+        _path.write_bytes(_archive.read(_member))
+    _spec = importlib.util.spec_from_file_location('frozen_v555_online_indexes', _path)
+    migration = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(migration)
 TABLES={'SalesOrder':'sales_order','SalesOrderItem':'sales_order_item'}
 COLUMNS={'store':'store_id','sales_order':'sales_order_id','tenant':'tenant_id'}
 

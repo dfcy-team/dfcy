@@ -27,6 +27,8 @@ def _freeze_adapter_scope(adapter_scope):
         "report_timezone", "advertising_datasets", "affiliate_plan", "ads_mapping_id",
         "advertiser_id", "advertiser_timezone", "report_scope", "collection_plan",
         "warehouse_order_limit", "warehouse_country_code",
+        "sku_codes", "gmv_max_plan",
+        "tiktok_day_history",
     )
     return {
         key: adapter_scope[key]
@@ -232,7 +234,7 @@ def enqueue_sync_run(sync_job, idempotency_key=None):
         ), now).exists():
             raise ValidationError("任务正在排队或运行，请勿重复提交。")
         ads_log = {}
-        if locked_job.ads_mapping_id:
+        if locked_job.ads_mapping_id and locked_job.resource_type == "advertising_report":
             from .ads_sync import resolve_scope
             ads_log = {"runtime_budget": {"resolved_scope": resolve_scope(locked_job.ads_mapping, locked_job.sync_scope)}}
         run = SyncRun.objects.create(
@@ -282,8 +284,14 @@ def run_sync_job(sync_job, adapter=None, idempotency_key=None, retry_wait=None, 
     if history_segment:
         from .history_sync import history_validation_job
         adapter.validate_configuration(history_validation_job(sync_job, history_segment))
+        # Keep the adapter's already-resolved plan (for example a daily
+        # creator/GMV plan) and overlay only the immutable segment bounds.
+        # Replacing scope wholesale loses non-time query controls and can
+        # make a resumed segment address a different provider query.
         if not sync_job.ads_mapping_id:
-            adapter.scope = dict(history_segment.scope)
+            scope = dict(getattr(adapter, "scope", {}) or {})
+            scope.update(history_segment.scope)
+            adapter.scope = scope
     else:
         if sync_job.resource_type == "video_metrics":
             sync_job._video_scheduled_at = dispatch.scheduled_at if dispatch else None
@@ -338,7 +346,8 @@ def run_sync_job(sync_job, adapter=None, idempotency_key=None, retry_wait=None, 
                 raise ValidationError("派发已终止或已创建执行，不能重复执行。")
 
         creator_job = locked_job.resource_type == "creator_profile"
-        if creator_job and not idempotency_key:
+        gmv_job = locked_job.resource_type == "gmv_max_report"
+        if (gmv_job or creator_job) and not idempotency_key:
             idempotency_key = uuid.uuid4().hex
         creator_existing = None
         if creator_job:
@@ -354,6 +363,7 @@ def run_sync_job(sync_job, adapter=None, idempotency_key=None, retry_wait=None, 
             if int(creator_continuation.get("sequence", 0)) != resume_sequence:
                 return creator_existing, False
         creator_cursor_key = "creator:" + hashlib.sha256(idempotency_key.encode()).hexdigest() if creator_job else None
+        gmv_cursor_key = "gmv:" + hashlib.sha256(idempotency_key.encode()).hexdigest() if gmv_job else None
         # Preserve legacy queued slices before creating any new cursor. Stale
         # deliveries must not leave an empty versioned cursor behind.
         if (creator_job and not history_segment and resume_sequence and creator_existing
@@ -361,13 +371,13 @@ def run_sync_job(sync_job, adapter=None, idempotency_key=None, retry_wait=None, 
                     cursor_key=creator_cursor_key).exists()
                 and SyncCursor.objects.filter(tenant=locked_job.tenant, sync_job=locked_job, cursor_key="default").exists()):
             creator_cursor_key = "default"
-        checkpoint = None if history_segment or creator_job else SyncCheckpoint.objects.filter(tenant=locked_job.tenant, sync_job=locked_job).first()
+        checkpoint = None if history_segment or creator_job or gmv_job else SyncCheckpoint.objects.filter(tenant=locked_job.tenant, sync_job=locked_job).first()
         checkpoint_cursor = (checkpoint.cursor_json or {}).get("default", "") if checkpoint else ""
         cursor, _created = SyncCursor.objects.get_or_create(
             tenant=locked_job.tenant,
             sync_job=locked_job,
             cursor_key=(f"history:{history_segment.pk}" if history_segment else
-                        creator_cursor_key if creator_job else "default"),
+                        creator_cursor_key if creator_job else gmv_cursor_key if gmv_job else "default"),
             defaults={"cursor_value": str(checkpoint_cursor or "")},
         )
         idempotency_key = idempotency_key or f"{locked_job.id}:{cursor.cursor_value or 'initial'}"
@@ -455,7 +465,7 @@ def run_sync_job(sync_job, adapter=None, idempotency_key=None, retry_wait=None, 
     rejected_auth_token = None
     if sync_job.resource_type == "inventory_snapshot" and sync_job.warehouse_authorization_id:
         authorization = getattr(adapter, "warehouse_authorization", None) or sync_job.warehouse_authorization
-        rejected_auth_token = authorization.token_id
+        rejected_auth_token = getattr(authorization, 'token_id', None) or sync_job.warehouse_authorization.token_id
 
     schedule = (sync_job.sync_scope or {}).get("schedule", {})
     budget_seconds = 240 if history_segment else int(schedule.get("execution_budget_seconds") or 0)
@@ -473,11 +483,11 @@ def run_sync_job(sync_job, adapter=None, idempotency_key=None, retry_wait=None, 
     runtime_budget = dict((run.masked_log or {}).get("runtime_budget") or {})
     # A resumed provider cursor must address the identical query window, even
     # when the continuation starts after midnight or the policy was refreshed.
-    if resume_sequence or (sync_job.ads_mapping_id and runtime_budget.get("resolved_scope")):
+    if resume_sequence or (sync_job.resource_type == "advertising_report" and sync_job.ads_mapping_id and runtime_budget.get("resolved_scope")):
         frozen_scope = runtime_budget.get("resolved_scope")
         if hasattr(adapter, "scope"):
             adapter.scope = dict(frozen_scope)
-    if sync_job.ads_mapping_id and dispatch and dispatch.schedule_snapshot.get("ads_scope"):
+    if sync_job.resource_type == "advertising_report" and sync_job.ads_mapping_id and dispatch and dispatch.schedule_snapshot.get("ads_scope"):
         adapter.scope = dict(dispatch.schedule_snapshot["ads_scope"])
     adapter_scope = getattr(adapter, "scope", {})
     # Live clients expose only these provider-neutral query controls. Never
@@ -671,7 +681,7 @@ def run_sync_job(sync_job, adapter=None, idempotency_key=None, retry_wait=None, 
                     if outside:
                         run.masked_error_message = "有效记录已提交；部分隔离日期早于批准起点，已保留，须重新批准后重采。"
                         run.masked_log = {**(run.masked_log or {}), "affiliate_pending_outside_approved_range_count": outside}
-                if not history_segment and not partial_identity and not warehouse_incomplete:
+                if not history_segment and not partial_identity and not warehouse_incomplete and not gmv_job:
                     checkpoint, _checkpoint_created = SyncCheckpoint.objects.select_for_update().get_or_create(
                         tenant=sync_job.tenant, sync_job=sync_job, defaults={"version": 0},
                     )
@@ -692,7 +702,7 @@ def run_sync_job(sync_job, adapter=None, idempotency_key=None, retry_wait=None, 
                         "last_page_record_keys": sorted(records[0]) if records and isinstance(records[0], dict) else [],
                         "retry_count": run.retry_count,
                         "last_retry_error": last_retry_error,
-                        "checkpoint": {"version": checkpoint.version if checkpoint else None, "advanced": not bool(history_segment) and not partial_identity and not warehouse_incomplete},
+                        "checkpoint": {"version": checkpoint.version if checkpoint else None, "advanced": not bool(history_segment) and not partial_identity and not warehouse_incomplete and not gmv_job},
                         "raw_evidence": raw_evidence,
                         **({"decision_source": {
                             **decision_source,

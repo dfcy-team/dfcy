@@ -59,7 +59,8 @@ def preserve_history(template, fresh, start):
     recharge = assignment(template, 'HTML2_RECHARGE_DATA')
     months = {str(r.get('date') or r.get('month') or '')[:7] for r in old['facts']}
     result['recharge']['history'] = {month: recharge.get('history', {}).get(month,
-        {'transactions': recharge['transactions'], 'actualSpend': recharge.get('actualSpend')})
+        {'transactions': recharge['transactions'], 'actualSpend': recharge.get('actualSpend'),
+         'actualSpendByShop': recharge.get('actualSpendByShop', {})})
         for month in months if month and month < start[:7]}
     result['recharge']['transactions'] = rows(recharge['transactions'], fresh['recharge']['transactions'])
     previous, current = recharge.get('actualSpend'), fresh['recharge'].get('actualSpend')
@@ -67,6 +68,10 @@ def preserve_history(template, fresh, start):
         current = current or {**previous, 'monthly': [], 'days': []}
         result['recharge']['actualSpend'] = {**current,
             'monthly': rows(previous['monthly'], current['monthly']), 'days': rows(previous['days'], current['days'])}
+    merged_by_shop = merge_actual_spend_by_shop(recharge.get('actualSpendByShop', {}),
+        fresh['recharge'].get('actualSpendByShop', {}), rows)
+    if merged_by_shop:
+        result['recharge']['actualSpendByShop'] = merged_by_shop
     cycles = assignment(template, 'HTML2_LAZADA_CYCLES')
     result['cycles']['history'] = {month: cycles.get('history', {}).get(month, cycles['shops'])
         for month in months
@@ -84,3 +89,17 @@ def preserve_history(template, fresh, start):
     result['source_counts'] = {**fresh['source_counts'], 'platform_finance': len(result['raw']),
                               'facts': len(result['facts']), 'order_items': sum(map(len,result['sku_sales']['orders'].values()))}
     return result
+
+
+def merge_actual_spend_by_shop(previous_by_shop, current_by_shop, merge_rows):
+    """Retain historical ad days per shop while replacing current-period evidence."""
+    merged = {}
+    for shop in previous_by_shop.keys() | current_by_shop.keys():
+        before, after = previous_by_shop.get(shop), current_by_shop.get(shop)
+        if before:
+            after = after or {**before, 'monthly': [], 'days': []}
+            after = {**after, 'monthly': merge_rows(before['monthly'], after['monthly']),
+                     'days': merge_rows(before['days'], after['days'])}
+        if after:
+            merged[shop] = after
+    return merged

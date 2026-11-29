@@ -19,6 +19,17 @@ pytestmark = pytest.mark.django_db
 BASE = '/api/internal/supply-chain/v2/replenishment-jobs/'
 
 
+@pytest.fixture(autouse=True)
+def isolated_raw_oss_storage(settings, tmp_path):
+    settings.STORAGES = {**settings.STORAGES, 'raw_oss': {
+        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+        'OPTIONS': {'location': str(tmp_path / 'raw-oss')},
+    }}
+    settings.REPLENISHMENT_EVIDENCE_OSS_WRITE_ENABLED = False
+    settings.REPLENISHMENT_EVIDENCE_STORAGE_ALIAS = 'raw_oss'
+    settings.RAW_PAYLOAD_STORAGE_NAMESPACE = 'test-replenishment'
+
+
 def test_later_chunk_serializes_typed_evidence(world, configured, django_capture_on_commit_callbacks):
     from datetime import date, datetime, timezone as dt_timezone
     from decimal import Decimal

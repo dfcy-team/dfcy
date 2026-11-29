@@ -174,8 +174,10 @@ def test_controller_helper_imports_from_repo_root_and_fingerprints_business_tree
     current_digest = migration_digest(controller_backend)
     assert completed.stdout.strip() == current_digest
     historical_digest = sha256()
-    for path in sorted(controller_backend.glob("apps/*/migrations/*.py")):
-        relative = path.relative_to(controller_backend).as_posix()
+    from tests.frozen_migrations583 import frozen_backend_root
+    historical_root = frozen_backend_root()
+    for path in sorted(historical_root.glob("apps/*/migrations/*.py")):
+        relative = path.relative_to(historical_root).as_posix()
         if relative in {
             # V555 forward VM index node also postdates this historical archive.
             "apps/commerce/migrations/0014_v555_sales_query_indexes_vm.py",

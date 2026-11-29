@@ -2796,9 +2796,10 @@ def _validate_advertising_policy(job, values):
 def _set_job_scope(job, values):
     if "warehouse_order_limit" in values and job.resource_type != SyncJob.ResourceType.WAREHOUSE_ORDER_LOOKUP:
         raise ValidationError({"warehouse_order_limit": "仅仓库查询任务支持订单处理上限。"})
-    if 'include_logistics' in values and (job.integration_config.platform != 'shopee'
-            or job.resource_type not in {'sales_order', 'refund_return'}):
-        raise ValidationError({'include_logistics': '仅 Shopee 订单／售后任务支持独立物流采集。'})
+    if 'include_logistics' in values and not (job.integration_config.platform == 'shopee'
+            and job.resource_type in {'sales_order', 'refund_return'}
+            or job.integration_config.platform in {'lazada', 'tiktok'} and job.resource_type == 'sales_order'):
+        raise ValidationError({'include_logistics': '独立物流采集支持 Shopee 订单／售后及 Lazada、TikTok 订单。'})
     scope = dict(job.sync_scope or {})
     if "warehouse_order_limit" in values:
         scope["warehouse_order_limit"] = values["warehouse_order_limit"]
@@ -2851,6 +2852,17 @@ def _set_job_scope(job, values):
     scope["schedule"] = schedule
     scope["query"] = query
     job.sync_scope = scope
+    if job.resource_type == SyncJob.ResourceType.GMV_MAX_REPORT:
+        unsupported = {"product_full_sync", "product_order_backfill", "collection_time_basis", "overlap_minutes",
+                       "query_page_size", "max_pages", "max_records", "query_statuses", "query_mode",
+                       "lookback_days", "incremental_anchor", "range_start_at", "range_end_at"}.intersection(values)
+        if unsupported:
+            raise ValidationError("GMV Max only supports its independently bound daily plan.")
+        if scope.get("execution_mode", "live_readonly") != "live_readonly":
+            raise ValidationError("GMV Max only supports live_readonly execution.")
+        from .sync_policy import resolve_job_scope
+        resolve_job_scope(job)
+        return
     if job.ads_mapping_id:
         from .ads_sync import resolve_scope
         from .ads_sync import validate_atomic_policy
@@ -3016,7 +3028,9 @@ def preview_sync_schedule(request, pk):
     if "schedule_type" in values:
         job.schedule_type = values["schedule_type"]
     _set_job_scope(job, values)
-    if job.ads_mapping_id:
+    if job.resource_type == SyncJob.ResourceType.GMV_MAX_REPORT:
+        resolved = resolve_job_scope(job)
+    elif job.ads_mapping_id:
         from .ads_sync import resolve_scope
         resolved = resolve_scope(job.ads_mapping, job.sync_scope)
     else:
@@ -3032,6 +3046,7 @@ def preview_sync_schedule(request, pk):
                                      "advertiser_timezone": resolved["advertiser_timezone"]} if job.ads_mapping_id else {})} if uses_time_range else None,
                              "timezone": (job.sync_scope.get("schedule") or {}).get("timezone", "Asia/Shanghai"),
                              "sync_policy": resolved.get("_sync_policy"),
+                             "gmv_max_plan": resolved.get("gmv_max_plan"),
                              "notice": "仅预览，未保存、启用或执行。超出计划时点 180 秒按漏跑策略处理。"})
 
 
@@ -3082,7 +3097,9 @@ def sync_job_detail(request, pk):
             )
             for key in ("interval_minutes", "interval_offset_seconds", "local_time", "local_times", "weekdays", "timezone")
         )
-        if job.ads_mapping_id:
+        if job.resource_type == SyncJob.ResourceType.GMV_MAX_REPORT:
+            resolve_job_scope(job)
+        elif job.ads_mapping_id:
             from .ads_sync import resolve_scope
             resolve_scope(job.ads_mapping, job.sync_scope)
         else:

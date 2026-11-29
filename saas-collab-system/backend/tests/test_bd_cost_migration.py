@@ -2,18 +2,16 @@
 
 from decimal import Decimal
 
-import pytest
+from tests.migration_database583 import isolated_migration_connection  # noqa: F401
 from django.db import connection, migrations
-from django.db.migrations.executor import MigrationExecutor
+from tests.migration_database583 import LoggedMigrationExecutor as MigrationExecutor
 
 
-@pytest.mark.django_db(transaction=True)
-def test_ads_migration_keeps_existing_commission_nulls_values_hashes_and_keys():
+def test_ads_migration_keeps_existing_commission_nulls_values_hashes_and_keys(isolated_migration_connection):
     assert connection.vendor == "sqlite", "Migration regression must never use a business DB."
     before = [("influencers", "0035_seed_bd_exchange_rates")]
     after = [("influencers", "0036_affiliate_actual_ads_commission")]
     executor = MigrationExecutor(connection)
-    leaves = executor.loader.graph.leaf_nodes()
     try:
         migration = executor.loader.get_migration(*after[0])
         assert len(migration.operations) == 1 and isinstance(migration.operations[0], migrations.AddField)
@@ -42,4 +40,6 @@ def test_ads_migration_keeps_existing_commission_nulls_values_hashes_and_keys():
         assert field.null and field.blank and not field.has_default()
         assert field.max_digits == 20 and field.decimal_places == 4
     finally:
-        MigrationExecutor(connection).migrate(leaves)
+        # This database belongs to the isolated fixture, not pytest's shared
+        # database; restoring every unrelated leaf is not cleanup here.
+        pass

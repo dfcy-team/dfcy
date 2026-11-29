@@ -410,7 +410,7 @@ class InfluencerCollectionView(ScopedInfluencerView):
             raise ValidationError({"ordering": "Unsupported ordering field."})
         queryset = queryset.order_by(ordering, "-id")
         queryset = filter_queryset(request.user, queryset, self.read_permission_code)
-        page, page_size = _pagination(request)
+        page, page_size = _pagination(request, max_page_size=200)
         return success_response(paginated_data(
             request,
             queryset,

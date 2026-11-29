@@ -7,30 +7,34 @@ from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.loader import MigrationLoader
 from django.db.migrations.recorder import MigrationRecorder
 from django.db.migrations.state import ModelState, ProjectState
-from django.test import SimpleTestCase, TransactionTestCase
+from django.test import SimpleTestCase, TransactionTestCase, override_settings
 
 
 APP = "integrations"
 OLD = (APP, "0046_syncjob_ads_mapping")
 REPLACEMENT = (APP, "0046_syncjob_ads_mapping_compatible")
-LEAF = (APP, "0074_v551_webhook_order_identity_vm")
+LEAF = (APP, "0072_finance_handoff")
 
 
 def migration(name):
     return import_module(f"apps.integrations.migrations.{name}").Migration(name, APP)
 
 
+@override_settings(MIGRATION_MODULES={})
 class ReplacementGraphTests(SimpleTestCase):
     def test_fresh_graph_has_one_leaf_and_uses_replacement(self):
         loader = MigrationLoader(None)
         self.assertEqual(loader.graph.leaf_nodes(APP), [LEAF])
-        self.assertIn((APP, "0073_automatic_refresh_commit_recovery"), loader.graph.forwards_plan(LEAF))
+        self.assertIn((APP, "0068_automatic_refresh_commit_recovery"), loader.graph.forwards_plan(LEAF))
+        self.assertIn((APP, "0069_alter_syncjob_resource_type"), loader.graph.forwards_plan(LEAF))
+        self.assertIn((APP, "0068_merge_warehouse_order_jobs"), loader.graph.forwards_plan(LEAF))
         self.assertIn((APP, "0055_product_mapping_history"), loader.graph.forwards_plan(LEAF))
         self.assertIn((APP, "0056_developer_apps"), loader.graph.forwards_plan(LEAF))
         self.assertIn((APP, "0060_gmv_max_audit_lookup_index"), loader.graph.forwards_plan(LEAF))
-        self.assertIn((APP, "0066_warehouse_order_lookup_jobs_vm"), loader.graph.forwards_plan(LEAF))
+        self.assertIn((APP, "0067_warehouse_order_lookup_jobs"), loader.graph.forwards_plan(LEAF))
         self.assertIn((APP, "0054_daily_ads_shared_raw"), loader.graph.forwards_plan(LEAF))
         self.assertNotIn(OLD, loader.graph.nodes)
+        self.assertNotIn((APP, "0066_warehouse_order_lookup_jobs_vm"), loader.graph.nodes)
         self.assertIn(REPLACEMENT, loader.graph.forwards_plan(LEAF))
 
     def test_legacy_receipt_marks_replacement_applied(self):

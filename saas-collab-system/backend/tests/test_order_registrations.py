@@ -277,14 +277,19 @@ def test_api_cross_tenant_and_sensitive_evidence(context):
     assert client_for(user).get(f"/api/internal/commerce/registrations/gcash/{row.pk}/").status_code == 404
 
 
-def test_api_approval_rejects_stale_registration_version(context):
+def test_exchange_api_is_read_only_and_service_rejects_stale_version(context):
     creator, reviewer, _, _, _ = context
     row = registration_action(creator, "exchange", exchange(context).pk, "submit")
     api = client_for(reviewer)
     response = api.post(f"/api/internal/commerce/registrations/exchange/{row.id}/approve/", {"version": row.version - 1}, format="json")
-    assert response.status_code == 409
+    assert response.status_code == 400
     row.refresh_from_db()
     assert row.status == "pending"
+    assert row.version == 2
+    with pytest.raises(StateConflict):
+        registration_action(reviewer, "exchange", row.id, "approve", expected_version=row.version - 1)
+    row.refresh_from_db()
+    assert row.status == "pending" and row.version == 2
 
 
 def test_generic_old_approval_cannot_approve_resubmitted_content(context):

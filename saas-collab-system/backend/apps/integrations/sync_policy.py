@@ -78,6 +78,11 @@ def _successful_proof(job):
 
 
 def resolve_job_scope(job):
+    if getattr(job, "resource_type", None) == "gmv_max_report":
+        from .gmv_max_job import TikTokGmvMaxAdapter
+        adapter = TikTokGmvMaxAdapter(job.integration_config)
+        adapter.validate_configuration(job)
+        return adapter.scope
     if getattr(job, 'resource_type', None) == 'warehouse_order_lookup':
         limit = (job.sync_scope or {}).get('warehouse_order_limit', 50)
         if type(limit) is not int or not 1 <= limit <= 100:
@@ -85,7 +90,7 @@ def resolve_job_scope(job):
         return {'warehouse_order_limit': limit,
                 'warehouse_country_code': job.warehouse_authorization.warehouse.country_code.upper()
                 if job.warehouse_authorization_id else ''}
-    if getattr(job, "ads_mapping_id", None):
+    if getattr(job, "ads_mapping_id", None) and job.resource_type == "advertising_report":
         from .ads_sync import resolve_scope
         return resolve_scope(job.ads_mapping, job.sync_scope)
     from .readonly_clients import default_sync_scope
@@ -119,6 +124,8 @@ def resolve_job_scope(job):
     if bootstrap:
         scope["product_full_sync"] = True
     resolved = default_sync_scope(job.integration_config, scope, job.resource_type, job.store_authorization)
+    if platform == "best_ecapi" and job.resource_type in {"inventory_snapshot", "warehouse_catalogue"}:
+        resolved["sku_codes"] = query.get("sku_codes")
     notice = "保持现有回看范围。"
     effective_anchor = "lookback"
     if bootstrap:

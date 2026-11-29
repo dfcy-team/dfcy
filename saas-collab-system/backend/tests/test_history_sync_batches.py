@@ -48,7 +48,10 @@ def ctx():
 
 
 def payload(jobs, key="history-create"):
-    return {"name": "History", "job_ids": [job.pk for job in jobs], "start_date": "2025-10-01", "end_date": "2026-01-31", "idempotency_key": key}
+    # Most worker/outbox tests intentionally exercise immediate dispatch; opt in
+    # explicitly so they do not depend on the production night-window default.
+    return {"name": "History", "job_ids": [job.pk for job in jobs], "start_date": "2025-10-01", "end_date": "2026-01-31", "idempotency_key": key,
+            "execution_policy": {"mode": "anytime", "timezone": "Asia/Shanghai", "start_time": "00:30", "end_time": "06:00"}}
 
 
 def create(user, jobs, key="history-create"):
@@ -123,7 +126,10 @@ def test_refund_small_batch_freezes_daily_scopes_audits_and_preserves_legacy_def
     assert audit.masked_detail["refund_page_size"] == 20 and audit.masked_detail["refund_segment_days"] == 1
     assert create_history_batch(user, data).pk == batch.pk
 
-    legacy = create(user, [job], "legacy-default-fingerprint")
+    legacy_payload = payload([job], "legacy-default-fingerprint")
+    legacy_payload.pop('execution_policy')
+    with patch("apps.integrations.history_sync.validate_manual_sync_job"):
+        legacy = create_history_batch(user, legacy_payload)
     assert all(segment.scope["page_size"] == 100 for segment in legacy.segments.all())
     assert all("_refund_history_policy" not in segment.scope for segment in legacy.segments.all())
     old_format = {"job_ids": [job.pk], "start_date": "2025-10-01", "end_date": "2026-01-31", "name": "History"}

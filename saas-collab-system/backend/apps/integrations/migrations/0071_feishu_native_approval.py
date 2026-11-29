@@ -8,8 +8,8 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('integrations', '0066_warehouse_order_lookup_jobs_vm'),
-        ('tenants', '0003_payment_approval'),
+        ('integrations', '0070_merge_refresh_commit_recovery'),
+        ('tenants', '0004_alter_tenant_payment_approval_required_and_more'),
         ('workflows', '0006_paymentapprovalflow_department_keys_and_more'),
     ]
 

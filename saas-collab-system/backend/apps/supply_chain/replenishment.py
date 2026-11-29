@@ -55,9 +55,9 @@ def confirmed_reference_deductions(pipe, submitted, reserved):
             'confirmed_draft_reserved': reserved}
 
 
-def restore_snapshot_suggestion(row):
+def restore_snapshot_suggestion(row, *, evidence=None):
     from .snapshot_payload import unpack_payload
-    row = unpack_payload(row)
+    row = unpack_payload(row, evidence=evidence)
     reference = row.get('recognized_reference') or {}
     if not reference.get('has_observed_basis') or 'confirmed_deductions' in reference:
         return row

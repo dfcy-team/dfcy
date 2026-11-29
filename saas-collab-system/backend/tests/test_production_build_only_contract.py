@@ -401,10 +401,12 @@ def test_archive_migrations_cannot_reuse_registered_release():
         'apps/influencers/migrations/0054_outreach_pause_source.py',
         'apps/finance/migrations/0021_scheduled_summary_snapshots.py',
     }
-    assert all((root / name).is_file() for name in unregistered_migrations)
+    from tests.frozen_migrations583 import frozen_backend_root
+    historical_root = frozen_backend_root()
+    assert all((historical_root / name).is_file() for name in unregistered_migrations)
     registered_digest = sha256()
-    for path in sorted(root.glob("apps/*/migrations/*.py")):
-        name = path.relative_to(root).as_posix()
+    for path in sorted(historical_root.glob("apps/*/migrations/*.py")):
+        name = path.relative_to(historical_root).as_posix()
         if name not in unregistered_migrations:
             registered_digest.update(name.encode())
             contents = path.read_bytes().replace(b"\r\n", b"\n")

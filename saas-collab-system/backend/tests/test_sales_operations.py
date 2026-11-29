@@ -441,3 +441,42 @@ def test_store_multiselect_restricts_rows_and_summary():
     assert {row["store_id"] for row in data["rows"]} == {s.id for s in selected}
     assert data["currency_groups"][0]["sales_amount"] == "20"
     assert client.get(URL, {**query, "view": "products"}).status_code == 400
+
+
+@pytest.mark.django_db
+def test_store_roi_excludes_country_conflict_but_preserves_sales_and_null_missing_ad():
+    from apps.integrations.models import ShopeeAdvertisingRecord
+
+    user, tenant, platform, clean, run, client = _fixture('ops-country-conflict-roi')
+    _grant(user, 'analytics.view')
+    clean.currency = 'CNY'
+    clean.save(update_fields=['currency'])
+    conflicted = StoreMaster.objects.create(
+        tenant=tenant, platform=platform, code='conflicted', name='Conflicted',
+        country_code='US', currency='CNY', timezone='Asia/Manila',
+    )
+    missing = StoreMaster.objects.create(
+        tenant=tenant, platform=platform, code='missing-ad', name='Missing ad',
+        country_code='PH', currency='CNY', timezone='Asia/Manila',
+    )
+    _order(tenant, platform, clean, run, 'roi-clean', currency='CNY', amount='100')
+    _order(tenant, platform, conflicted, run, 'roi-conflict', currency='CNY', amount='900')
+    _order(tenant, platform, missing, run, 'roi-no-ad', currency='CNY', amount='50')
+    for shop, expense in ((clean, '10'), (conflicted, '90')):
+        ShopeeAdvertisingRecord.objects.create(
+            tenant=tenant, store=shop, kind='shop_daily', record_key=f'roi-{shop.code}',
+            report_date=DAY, currency='CNY', report_timezone='Asia/Manila',
+            dimensions={}, data={'expense': expense}, source_run=run,
+        )
+
+    response = client.get(URL, {'date_from': DAY, 'date_to': DAY})
+    assert response.status_code == 200
+    data = response.json()['data']
+    assert data['currency_groups'][0]['sales_amount'] == '1050'
+    assert data['currency_groups'][0]['ad_sales_amount'] == '100'
+    rows = {row['store_id']: row for row in data['rows']}
+    assert rows[clean.id]['roi'] == '10'
+    assert rows[conflicted.id]['sales_amount'] == '900'
+    assert rows[conflicted.id]['roi'] is None
+    assert rows[missing.id]['roi'] is None
+    assert rows[missing.id]['ad_sales_amount'] is None

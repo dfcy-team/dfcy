@@ -61,7 +61,7 @@ def calculation_key(dataset, kind, payload):
     files = [code / name for name in (
         'summary_native.py', 'summary_native.cjs', 'summary_flow_view.cjs', 'summary_engine.cjs', 'summary_participation.js', 'summary_accounting_rules.json', 'summary_runtime.js', 'summary_composition.js',
         'summary_periods.cjs', 'summary_allocation.cjs', 'summary_order_ledger.cjs',
-        'summary_cost_detail.cjs', 'summary_database.py', 'summary_database_document.py', 'summary_read_query.py', 'summary_source_worker.py', 'summary_cost_classification.py',
+        'summary_cost_detail.cjs', 'summary_database.py', 'summary_escrow.py', 'summary_database_document.py', 'summary_read_query.py', 'summary_source_worker.py', 'summary_cost_classification.py',
         'summary_composition.py', 'summary_shipped_items.py', 'summary_raw_flows.py', 'summary_return_costs.py', 'summary_recent.py', 'summary_rebuild.py', 'summary_service.py', 'summary_worker.cjs', 'summary_schedule.py')] + [code.parent / 'masterdata' / 'monthly_exchange_rates.py']
     stamps = []
     for file in files:

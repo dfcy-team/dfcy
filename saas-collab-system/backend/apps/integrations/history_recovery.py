@@ -31,6 +31,8 @@ def failure_kind(run):
         return "missing_run", "运行记录缺失，先核对原任务与分段关联。"
     code, message = run.error_code or "", run.masked_error_message or ""
     lower = message.lower()
+    if code == "VIDEO_HISTORY_DAY_EXPIRED":
+        return "permanent_expiry", "TikTok 视频数据目标日已超出平台可查询窗口；该分段不可重试，请重新选择仍在窗口内的日期。"
     if code == "RUN_TIMEOUT":
         return "execution_timeout", "执行超时。按已保存的页内断点续采；重复超时请核对单次请求耗时和工作进程。"
     if any(word in lower for word in ("timed out", "timeout", "超时")) and "1205" not in message:
@@ -48,11 +50,20 @@ def failure_kind(run):
     return "data_or_runtime", "查看对应运行详情，修复数据合同或运行异常后再重试；已成功数据保留。"
 
 
+def permanent_expiry_block_reason(segment):
+    if segment.runs.filter(error_code="VIDEO_HISTORY_DAY_EXPIRED").exists():
+        return "该视频数据日期已永久超出平台可查询窗口，不允许重试。"
+    return ""
+
+
 def retry_block_reason(job, segment):
     from .history_sync import history_validation_job
     from .sync_services import validate_manual_sync_job
     if segment.status != "failed":
         return "仅可重试失败分段。"
+    expiry_reason = permanent_expiry_block_reason(segment)
+    if expiry_reason:
+        return expiry_reason
     if not job.is_enabled or job.status == "disabled":
         return "请先启用当前同步任务，再重试补采。"
     if not is_module_enabled("api_integrations"):

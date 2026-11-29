@@ -174,8 +174,15 @@ def test_customized_administrator_cannot_regrant_or_copy_revoked_permissions():
     UserRole.objects.create(tenant=tenant, user=actor, role=administrator)
     revoked_permission = Permission.objects.get(code="reports.view")
     administrator.permissions.remove(revoked_permission)
+    # Revoke the effective view grant too: retained menus explicitly imply
+    # read actions under the same runtime and delegation contract.
+    from apps.permissions.services import _menu_action_codes, get_user_delegable_permission_codes
+    for menu in administrator.permissions.filter(permission_type=Permission.PermissionType.MENU):
+        if revoked_permission.code in _menu_action_codes({'code': menu.code, 'metadata': menu.metadata}):
+            administrator.permissions.remove(menu)
     administrator.permissions_customized = True
     administrator.save(update_fields=["permissions_customized"])
+    assert revoked_permission.code not in get_user_delegable_permission_codes(actor)
 
     target = Role.objects.create(tenant=tenant, name="Target", code="custom-target")
     direct_grant = client(actor).put(

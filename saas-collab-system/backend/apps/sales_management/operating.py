@@ -256,6 +256,8 @@ def _daily_snapshot_calculation(actor, payload, current=None):
     if not 1 <= len(ids) <= 100 or len(ids) != len(set(ids)):
         raise ValidationError('每单请选择1–100个不重复的SKU。')
     selected = DailyRows().row_queryset(SimpleNamespace(user=actor), job).filter(sku_id__in=ids)
+    from apps.supply_chain.django_evidence import for_job
+    evidence = for_job(actor, job)
     lines = []
     fields = ('sku_code', 'sku', 'legacy_sku_code', 'product_name', 'product_details',
         'available_stock', 'valid_incoming', 'submitted_demand', 'draft_reserved_demand',
@@ -263,7 +265,7 @@ def _daily_snapshot_calculation(actor, payload, current=None):
         'formula_evidence', 'calculation_evidence', 'business_decision', 'recognized_reference',
         'source_snapshot_ids', 'source_run_ids')
     for row in selected.iterator(chunk_size=20):
-        original = restore_snapshot_suggestion(row.payload)
+        original = restore_snapshot_suggestion(row.payload, evidence=evidence)
         quantity = row.suggested_quantity
         blocked = _legacy_snapshot_row_blocked(original, job.strategy)
         if blocked:

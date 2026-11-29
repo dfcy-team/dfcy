@@ -252,3 +252,11 @@ def test_expanded_history_blocks_same_store_before_capacity_is_full(context, set
     assert admission.claim(context[3], "history")
     assert not admission.claim(another_job(context, SyncJob.ResourceType.REFUND_RETURN), "history")
     assert admission.occupied["history"] == 1
+
+
+def test_cloud_video_capacity_is_shared_between_history_and_daily(context):
+    first = another_job(context, SyncJob.ResourceType.VIDEO_METRICS, store_authorization=False)
+    second = another_job(context, SyncJob.ResourceType.VIDEO_METRICS, store_authorization=False)
+    admission = DispatchAdmission(DeliverySnapshot(complete=True), timezone.now(), limit=20)
+    assert admission.claim(first, "history")
+    assert not admission.claim(second, "daily")

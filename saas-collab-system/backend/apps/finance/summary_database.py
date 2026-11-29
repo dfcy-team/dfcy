@@ -26,7 +26,7 @@ INCOME_FIELDS = set((
     'sspl_fee sales_tax_on_lvg shipping_fee_sst return_handling_fee overseas_return_service_fee '
     'shipping_seller_protection_fee_amount lff_seller_protection_fee_amount reverse_shipping_fee_sst '
     'return_to_seller_shipping_fee_sst final_product_vat_tax final_shipping_vat_tax '
-    'total_adjustment_amount escrow_amount_after_adjustment').split())
+    'total_adjustment_amount escrow_amount_after_adjustment rsf_seller_protection_fee_claim_amount').split())
 
 
 def text(value):
@@ -48,7 +48,14 @@ def posted_income(rows, envelope_id):
             'platform_finance_fields': evidence, 'basis': 'posted_provider_fields'} if income else None
 
 
-def shopee_settlement(income, net):
+def require_single_net_row(rows, store_code, order):
+    net_rows = [row for row in rows if row.raw_fee_name == 'escrow_amount']
+    if len(net_rows) != 1:
+        raise ValidationError('店铺 '+store_code+' 订单 '+order+' 的结算净额缺失或重复，未生成部分汇总。')
+    return net_rows[0]
+
+
+def shopee_settlement(income, net, *, other_components=()):
     """Select an evidenced provider field schema; never infer absent amounts as zero."""
     refund = Decimal(income['seller_return_refund']) if income.get('seller_return_refund') is not None else None
     complete_fields = [('voucher_from_seller', -1), ('seller_coin_cash_back', -1),
@@ -60,17 +67,23 @@ def shopee_settlement(income, net):
         'sales_tax_on_lvg', 'shipping_fee_sst', 'return_handling_fee', 'overseas_return_service_fee',
         'shipping_seller_protection_fee_amount', 'lff_seller_protection_fee_amount', 'reverse_shipping_fee_sst',
         'return_to_seller_shipping_fee_sst', 'final_product_vat_tax', 'final_shipping_vat_tax')]
+    claim = 'rsf_seller_protection_fee_claim_amount'
+    if claim in income:
+        complete_fields.append((claim, 1))
     legacy_fields = [(k, -1) for k in ('voucher_from_seller', 'commission_fee', 'seller_transaction_fee',
         'order_ams_commission_fee', 'seller_order_processing_fee', 'ads_escrow_top_up_fee_or_technical_support_fee',
         'actual_shipping_fee', 'reverse_shipping_fee')]+[('buyer_paid_shipping_fee', 1), ('shopee_shipping_rebate', 1)]
+    if claim in income:
+        legacy_fields.append((claim, 1))
     schemas = [('provider_original_discount', ['original_price', 'seller_discount'], complete_fields),
                ('provider_selling_price', ['order_selling_price'], legacy_fields)]
     matches, failures = [], []
     for schema, prices, fields in schemas:
         missing = [key for key in [*prices, 'seller_return_refund', *(key for key, _ in fields)] if income.get(key) is None]
-        components = [{'field': key, 'label': key,
+        components = [{'field': key, 'label': '运费理赔返还' if key == claim else key,
+                       **({'group': 'shipping'} if key == claim else {}),
                        'amount': text(Decimal(income[key])*sign) if income.get(key) is not None else None}
-                      for key, sign in fields]
+                      for key, sign in fields] + list(other_components)
         if missing:
             failures.append((missing, components))
             continue
@@ -273,6 +286,12 @@ def product_quotes(envelopes):
 
 
 def collect(user, scope, *, allow_legacy_zero=True, native=False):
+    from .summary_escrow import EscrowIndex
+    with EscrowIndex() as escrow:
+        return _collect(user, scope, allow_legacy_zero=allow_legacy_zero, native=native, escrow=escrow)
+
+
+def _collect(user, scope, *, allow_legacy_zero, native, escrow):
     from apps.masterdata.models import StoreMaster
     from apps.finance.models import PlatformFinanceTransaction
     from apps.finance.warehouse_fee_models import WarehouseFee, WarehouseBillUpload
@@ -415,19 +434,7 @@ def collect(user, scope, *, allow_legacy_zero=True, native=False):
             pk__in=ids[offset:offset+20]).order_by('pk') for offset in range(0, len(ids), 20))
     else:
         envelope_rows = envelopes.iterator(chunk_size=20)
-    escrow = {}
-    for envelope in envelope_rows:
-        for index, trace in enumerate(envelope.payload.get('responses') or []):
-            body = (trace.get('payload') or {}).get('response') or {}
-            if not body.get('order_sn') or not body.get('order_income'):
-                continue
-            income = body['order_income']
-            key = (envelope.store_id, str(body['order_sn']), envelope.pk)
-            cleaned = {k: str(v) if isinstance(v, (int, float, str)) else v for k, v in income.items()
-                       if k in INCOME_FIELDS and not isinstance(v, (list, dict))}
-            if key in escrow and escrow[key]['income'] != cleaned:
-                raise ValidationError('同一来源订单结算响应冲突，未汇总。')
-            escrow[key] = {'income': cleaned, 'envelope_id': envelope.pk, 'response_index': index}
+    escrow.load(envelope_rows, INCOME_FIELDS, tenant_id=user.tenant_id, store_ids=stores)
     shopee_income = []
     component_pool, text_pool = {}, {}
     settled = {}
@@ -458,25 +465,38 @@ def collect(user, scope, *, allow_legacy_zero=True, native=False):
                         description='SaaS财务流水按原始费用名称分类，收入、支出及返还保留符号。')
                     facts[-1]['rows'] = [{'id': r.pk, 'name': r.raw_fee_name, 'raw': text(r.raw_amount), 'amount': text(r.signed_amount), 'currency': r.currency} for r in members]
                 continue
-            net_rows = [r for r in rows if r.raw_fee_name == 'escrow_amount']
-            if len(net_rows) != 1:
-                continue
-            net_row = net_rows[0]
+            net_row = require_single_net_row(rows, store.code, order)
             if order and net_row.match_status != 'conflict':
                 settled[(store_id, order)] = min(settled.get((store_id, order), day), day)
             source = escrow.get((store_id, order, net_row.raw_envelope_id)) or posted_income(rows, net_row.raw_envelope_id)
+            if net_row.match_status == 'conflict':
+                source = None
             income = source['income'] if source else {}
+            other_components = [{'field': r.raw_fee_name, 'label': '其他费用 · '+r.raw_fee_name,
+                'amount': text(r.signed_amount), 'group': 'other', 'row_id': r.pk}
+                for r in rows if r.raw_fee_name not in INCOME_FIELDS
+                and r.fee_category in {'platform_fee', 'logistics_fee', 'discount', 'tax'}
+                and r.match_status != 'conflict' and r.raw_envelope_id == net_row.raw_envelope_id]
+            sales, refund, fees, components, settlement_reason, settlement_schema = shopee_settlement(
+                income, net_row.raw_amount, other_components=other_components)
+            if net_row.match_status == 'conflict':
+                settlement_reason = '结算净额来源存在冲突，保留待核对'
+            recognized_other = {c['field'] for c in other_components}
+            unmapped = {key: value for key, value in (source.get('unmapped_income', {}) if source else {}).items()
+                        if key not in recognized_other}
+            if unmapped:
+                settlement_reason = (settlement_reason+'；' if settlement_reason else '')+'存在未适配金额字段（未自动计费）：'+'、'.join(sorted(unmapped))
             if native and source:
                 income = {key: text_pool.setdefault(value, value) for key, value in income.items()}
                 source = {**source, 'income': income}
-            sales, refund, fees, components, settlement_reason, settlement_schema = shopee_settlement(income, net_row.raw_amount)
             if native:
                 components = [component_pool.setdefault((c['field'], c['amount']), c)
-                              if c['amount'] in (None, '0.000000', '-0.000000') else c for c in components]
+                              if c.get('row_id') is None and c['amount'] in (None, '0.000000', '-0.000000') else c for c in components]
             prefix = 'html2:sp6th:settlement:'+order if store.code == 'SP6TH' else 'preview:'+'|'.join(['shopee', str(store_id), order, day, currency])
             for kind, amount in [('sales', sales), ('refund', refund), ('order_fee', fees)]:
-                add(store, kind, amount, day, order, prefix+':'+kind, source_proof=source and {k: source[k] for k in ['envelope_id', 'response_index', 'platform_finance_fields', 'basis'] if k in source},
+                add(store, kind, amount, day, order, prefix+':'+kind, source_proof=source and {k: source[k] for k in ['envelope_id', 'response_index', 'platform_finance_fields', 'basis', 'payload_hash'] if k in source},
                     sp6th_components=components if kind == 'order_fee' else None, settlement_schema=settlement_schema,
+                    unmapped_income=unmapped if kind == 'order_fee' else {},
                     description=settlement_reason if kind != 'refund' and settlement_reason else 'SaaS保存的官方订单结算响应；构成必须与净结算额对平。')
             if source:shopee_income.append({'store_id': store_id, 'order': order, 'date': day, 'currency': currency, **source})
 
@@ -905,7 +925,7 @@ def _advertising(user, stores, start, end, facts, add, seen):
 def _cashflows(user, stores, facts, add, start, end):
     from apps.integrations.models import SyncRawEnvelope
     from apps.integrations.lazada_api_models import LazadaApiSnapshot
-    recharge = {'shops': [], 'transactions': [], 'actualSpend': None}
+    recharge = {'shops': [], 'transactions': [], 'actualSpend': None, 'actualSpendByShop': {}}
     cycles = {'shops': {}}
     for store in stores.values():
         shop = {'id': store.pk, 'code': store.code, 'country': store.country_code, 'currency': store.currency}
@@ -951,7 +971,9 @@ def _cashflows(user, stores, facts, add, start, end):
             chosen = [d for d in days if d['date'].startswith(period)]
             count = calendar.monthrange(int(period[:4]), int(period[5:]))[1]
             months.append({'month': period, 'days': len(chosen), 'expense': text(sum((Decimal(d['amount']) for d in chosen), ZERO)), 'complete': len({d['date'] for d in chosen}) == count})
-        recharge['actualSpend'] = {'shop': shop['code'], 'monthly': months, 'days': days}
+        recharge['actualSpendByShop'][shop['code']] = {'shop': shop['code'], 'monthly': months, 'days': days}
+    if len(recharge['actualSpendByShop']) == 1:
+        recharge['actualSpend'] = next(iter(recharge['actualSpendByShop'].values()))
     unique = {}
     snaps = LazadaApiSnapshot.objects.filter(tenant=user.tenant, authorization__store_id__in=stores,
         operation='account_transactions', status='succeeded').select_related('authorization').order_by()

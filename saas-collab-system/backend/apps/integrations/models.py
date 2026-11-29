@@ -1376,6 +1376,7 @@ class WarehouseAuthorization(models.Model):
 class SyncJob(models.Model):
     class ResourceType(models.TextChoices):
         ADVERTISING_REPORT = "advertising_report", "Advertising report"
+        GMV_MAX_REPORT = "gmv_max_report", "TikTok GMV Max"
         PLATFORM_PRODUCT = "platform_product", "Platform product"
         SALES_ORDER = "sales_order", "Sales order"
         AFFILIATE_ORDER = "affiliate_order", "Affiliate order"
@@ -1384,6 +1385,7 @@ class SyncJob(models.Model):
         REFUND_RETURN = "refund_return", "Refund or return"
         INVENTORY_SNAPSHOT = "inventory_snapshot", "Inventory snapshot"
         WAREHOUSE_ORDER_LOOKUP = "warehouse_order_lookup", "Order warehouse lookup"
+        WAREHOUSE_CATALOGUE = "warehouse_catalogue", "Warehouse catalogue"
         INBOUND = "inbound", "Inbound"
         SHIPMENT = "shipment", "Shipment"
         SETTLEMENT_BILL = "settlement_bill", "Settlement bill"
@@ -1448,8 +1450,8 @@ class SyncJob(models.Model):
         ordering = ["tenant_id", "resource_type", "id"]
         constraints = [
             models.CheckConstraint(
-                condition=models.Q(ads_mapping__isnull=True)
-                | (models.Q(ads_mapping__isnull=False, resource_type="advertising_report",
+                condition=(models.Q(ads_mapping__isnull=True) & ~models.Q(resource_type="gmv_max_report"))
+                | (models.Q(ads_mapping__isnull=False, resource_type__in=["advertising_report", "gmv_max_report"],
                             store_authorization__isnull=True, warehouse_authorization__isnull=True)),
                 name="chk_sync_job_ads_subject",
             ),
@@ -1491,10 +1493,11 @@ class SyncJob(models.Model):
         if self.ads_mapping_id:
             mapping = self.ads_mapping
             if (mapping.tenant_id != self.tenant_id or mapping.integration_config_id != self.integration_config_id
-                    or self.resource_type != "advertising_report" or self.store_authorization_id
+                    or self.resource_type not in {"advertising_report", "gmv_max_report"} or self.store_authorization_id
                     or self.warehouse_authorization_id):
                 errors["ads_mapping"] = "Ads jobs require an exclusive matching tenant/config mapping."
-        elif self.resource_type == "advertising_report" and self.integration_config.platform == "tiktok":
+        elif self.resource_type == "gmv_max_report" or (
+                self.resource_type == "advertising_report" and self.integration_config.platform == "tiktok"):
             errors["ads_mapping"] = "Advertising reports require an Ads mapping."
         if self.integration_config_id and self.integration_config.tenant_id != self.tenant_id:
             errors["integration_config"] = "Sync job and integration config tenant must match."

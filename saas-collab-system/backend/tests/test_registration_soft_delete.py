@@ -1,7 +1,8 @@
 import pytest
 
 from apps.sales_management.registration_models import OrderRegistration
-from apps.sales_management.registration_services import create_registration
+from apps.sales_management.registration_services import create_registration, set_registration_deleted
+from apps.common.exceptions import StateConflict
 from apps.workflows.models import WorkflowAuditEvent
 from apps.permissions.models import DataScope
 from tests.test_order_registrations import context, exchange, screenshot
@@ -24,20 +25,36 @@ def test_delete_hides_record_keeps_evidence_and_audit_and_can_restore(context, k
     row = create_row(context, kind)
     client = client_for(context[0])
     base = f"/api/internal/commerce/registrations/{kind}/"
-    assert client.post(f"{base}{row.pk}/evidence/", {"file": screenshot()}, format="multipart").status_code == 200
+    if kind == "exchange":
+        before = (row.version, row.deleted_at, row.evidence.count(), WorkflowAuditEvent.objects.count())
+        assert client.post(f"{base}{row.pk}/evidence/", {"file": screenshot()}, format="multipart").status_code == 400
+        assert client.post(f"{base}{row.pk}/delete/", {"version": row.version, "note": "重复草稿"}, format="json").status_code == 400
+        assert client.post(f"{base}{row.pk}/restore/", {"version": row.version}, format="json").status_code == 400
+        row.refresh_from_db()
+        assert (row.version, row.deleted_at, row.evidence.count(), WorkflowAuditEvent.objects.count()) == before
+        # Exercise preserved historical delete/restore service semantics without reopening the API.
+        deleted = set_registration_deleted(context[0], kind, row.pk, row.version, "重复草稿")
+        restored = set_registration_deleted(context[0], kind, row.pk, deleted.version, "继续核对", restore=True)
+        assert deleted.deleted_at is not None and restored.deleted_at is None
+    else:
+        assert client.post(f"{base}{row.pk}/evidence/", {"file": screenshot()}, format="multipart").status_code == 200
     row.refresh_from_db()
-    deleted = client.post(f"{base}{row.pk}/delete/", {"version": row.version, "note": "重复草稿"}, format="json")
-    assert deleted.status_code == 200
-    data = deleted.data["data"]
-    assert data["deleted_at"] and data["deleted_by_name"] == context[0].username and data["delete_reason"] == "重复草稿"
-    assert client.get(base).data["data"]["count"] == 0
-    assert client.get(base, {"deleted": "true"}).data["data"]["count"] == 1
-    assert client.get(base + "export/").content.decode("utf-8-sig").count("\n") == 1
-    assert OrderRegistration.objects.get(pk=row.pk).evidence.count() == 1
-    assert client.patch(f"{base}{row.pk}/", {"payload": {}, "version": data["version"]}, format="json").status_code == 403
-    assert client.delete(f"{base}{row.pk}/").status_code == 405
-    restored = client.post(f"{base}{row.pk}/restore/", {"version": data["version"], "note": "继续核对"}, format="json")
-    assert restored.status_code == 200 and restored.data["data"]["deleted_at"] is None
+    if kind != "exchange":
+        deleted = client.post(f"{base}{row.pk}/delete/", {"version": row.version, "note": "重复草稿"}, format="json")
+        assert deleted.status_code == 200
+        data = deleted.data["data"]
+        assert data["deleted_at"] and data["deleted_by_name"] == context[0].username and data["delete_reason"] == "重复草稿"
+    else:
+        data = {"version": row.version}
+    assert client.get(base).data["data"]["count"] == (1 if kind == "exchange" else 0)
+    assert client.get(base, {"deleted": "true"}).data["data"]["count"] == (0 if kind == "exchange" else 1)
+    assert client.get(base + "export/").content.decode("utf-8-sig").count("\n") == (2 if kind == "exchange" else 1)
+    assert OrderRegistration.objects.get(pk=row.pk).evidence.count() == (0 if kind == "exchange" else 1)
+    assert client.patch(f"{base}{row.pk}/", {"payload": {}, "version": data["version"]}, format="json").status_code == (400 if kind == "exchange" else 403)
+    assert client.delete(f"{base}{row.pk}/").status_code == (400 if kind == "exchange" else 405)
+    if kind != "exchange":
+        restored = client.post(f"{base}{row.pk}/restore/", {"version": data["version"], "note": "继续核对"}, format="json")
+        assert restored.status_code == 200 and restored.data["data"]["deleted_at"] is None
     assert client.get(base).data["data"]["count"] == 1
     assert client.get(base, {"deleted": "true"}).data["data"]["count"] == 0
     assert set(WorkflowAuditEvent.objects.filter(resource_type="order_registration", resource_id=str(row.pk)).values_list("action", flat=True)) >= {"delete", "restore"}
@@ -75,13 +92,11 @@ def test_delete_checks_reason_version_and_edit_permission(context):
 
 def test_restore_exchange_cannot_steal_another_active_registration(context):
     row = create_row(context, "exchange")
-    client = client_for(context[0])
-    base = f"/api/internal/commerce/registrations/exchange/{row.pk}/"
-    result = client.post(base + "delete/", {"version": row.version, "note": "先删除"}, format="json").data["data"]
+    result = set_registration_deleted(context[0], "exchange", row.pk, row.version, "先删除")
     assert OrderRegistration.objects.get(pk=row.pk).active_exchange_order_id is None
     active = exchange(context, "new-active")
-    response = client.post(base + "restore/", {"version": result["version"]}, format="json")
-    assert response.status_code == 409
+    with pytest.raises(StateConflict, match="另一张处理中换货登记"):
+        set_registration_deleted(context[0], "exchange", row.pk, result.version, "", restore=True)
     row.refresh_from_db(); active.refresh_from_db()
     assert row.deleted_at is not None and active.active_exchange_order_id == context[3].pk
 
@@ -109,10 +124,10 @@ def test_deleted_idempotent_request_cannot_silently_recreate_a_draft(context):
 
 def test_restore_fails_for_order_that_is_no_longer_pending(context):
     row = create_row(context, "exchange")
-    client = client_for(context[0]); base = f"/api/internal/commerce/registrations/exchange/{row.pk}/"
-    deleted = client.post(base + "delete/", {"version": row.version, "note": "暂缓"}, format="json").data["data"]
+    deleted = set_registration_deleted(context[0], "exchange", row.pk, row.version, "暂缓")
     order = context[3]; order.normalized_status = "cancelled"; order.save()
-    assert client.post(base + "restore/", {"version": deleted["version"]}, format="json").status_code == 409
+    with pytest.raises(StateConflict):
+        set_registration_deleted(context[0], "exchange", row.pk, deleted.version, "", restore=True)
     row.refresh_from_db()
     assert row.deleted_at is not None and row.active_exchange_order_id is None
 

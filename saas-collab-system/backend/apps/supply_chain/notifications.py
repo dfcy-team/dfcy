@@ -12,7 +12,7 @@ from rest_framework.exceptions import NotFound, PermissionDenied
 from . import services, notification_config as cfg
 from .documents import purchase_workbook, sku_labels
 from .models import (NotificationOutbox, NotificationPart, NotificationAttempt, NotificationEvidence,
-    NotificationReceipt, NotificationDownload, SupplierGroupBinding, NotificationChannel, PurchaseOrder, domain_write)
+    BusinessEvent, NotificationReceipt, NotificationDownload, SupplierGroupBinding, NotificationChannel, PurchaseOrder, domain_write)
 from .permissions import internal_orders, VIEW, MANAGE
 from .worktool import WorkTool, TransportError, RateLimited
 
@@ -22,6 +22,7 @@ MESSAGES = {'channel_not_verified': '尚未绑定或验证通知通道。', 'mis
     'binding_not_verified': '请核实并启用供应商群绑定。', 'channel_disabled': '发送通道未启用。',
     'channel_not_qualified': '真实外部群验收尚未登记或配置已变化。',
     'live_delivery_disabled': '系统对外投递开关尚未开启。', 'permission_revoked': '通道启用人的授权已失效。',
+    'order_remainder_terminated': '采购余量已终止，原数量通知已失效。',
     'source_unavailable': '原采购订单或操作账号已停用。', 'sender_offline': '发送端离线，恢复在线后可继续。',
     'connectivity_unknown': '尚不能确认发送端在线，请检查凭据或通道。',
     'rate_limited': '通道请求频率受控，等待下一次处理。', 'prepare_failed': '附件准备失败，请检查后重新准备。'}
@@ -71,11 +72,20 @@ def blocked(obj, reason, *, status='blocked'):
         obj.save()
 
 
+def remainder_terminations():
+    return BusinessEvent.objects.filter(aggregate_type='purchaseorder', action='purchase_remainder_terminated')
+
+
 def guard(obj, *, live=True):
-    if obj.order.status != 'confirmed' or not obj.created_by.is_active:
-        return 'source_unavailable'
+    if remainder_terminations().filter(
+        tenant_id=obj.tenant_id, aggregate_id=obj.order_id,
+        aggregate_version__gt=obj.order_version,
+    ).exists():
+        return 'order_remainder_terminated'
     if obj.order_version != obj.order.version:
         return 'source_changed'
+    if obj.order.status != 'confirmed' or not obj.created_by.is_active:
+        return 'source_unavailable'
     if not obj.binding_id or not obj.target_snapshot:
         return 'missing_binding'
     binding = SupplierGroupBinding.objects.filter(pk=obj.binding_id, tenant=obj.tenant).select_related('channel').first()
@@ -551,7 +561,11 @@ def dispatch_due(*, limit=20, dry_run=False, adapter=None):
     pending = NotificationPart.objects.filter(outbox_id=OuterRef('pk'), status='pending')
     watch = unresolved_attempts(include_sending=True).filter(part__outbox_id=OuterRef('pk')).filter(
         Q(outcome='sending') | Q(provider_message_id__isnull=False))
-    rows = NotificationOutbox.objects.exclude(status='delivered').annotate(has_pending=Exists(pending), has_watch=Exists(watch)).filter(
+    superseded = remainder_terminations().filter(
+        tenant_id=OuterRef('tenant_id'), aggregate_id=OuterRef('order_id'),
+        aggregate_version__gt=OuterRef('order_version'),
+    )
+    rows = NotificationOutbox.objects.exclude(status='delivered').filter(~Exists(superseded)).annotate(has_pending=Exists(pending), has_watch=Exists(watch)).filter(
         Q(prepared_at__isnull=True) | Q(has_pending=True) & ~Q(status='unknown') | Q(has_watch=True)).filter(
         Q(next_attempt_at__isnull=True) | Q(next_attempt_at__lte=now)).order_by(F('next_attempt_at').asc(nulls_first=True), 'id')
     result = {'prepared_or_processed': 0, 'dry_run': dry_run, 'live_delivery_enabled': bool(getattr(settings, 'SUPPLY_NOTIFICATION_DELIVERY_ENABLED', False)), 'outcomes': []}

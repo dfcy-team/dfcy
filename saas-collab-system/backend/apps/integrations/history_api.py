@@ -94,7 +94,8 @@ def collection(request):
                                       "execution": history_task_gate(batch, ids[0])}
         records.append(record)
     return success_response({"batches": records, "jobs": options,
-                             "features": ["advertising_backfill", "tiktok_backfill", "task_controls", "night_windows", "segment_recovery"]})
+                             "features": ["advertising_backfill", "tiktok_backfill", "tiktok_affiliate_backfill",
+                                          "tiktok_video_metrics_backfill", "task_controls", "night_windows", "segment_recovery"]})
 
 
 @api_view(["POST"])

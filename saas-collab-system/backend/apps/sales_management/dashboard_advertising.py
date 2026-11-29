@@ -27,6 +27,21 @@ from apps.sales_management.tiktok_source import preferred_tiktok_days
 from apps.masterdata.exchange_rates import tenant_cny_rates
 
 
+def _dashboard_tiktok_days(user, mappings, start, end):
+    """Split overflowing account batches without changing the date window."""
+    if not mappings:
+        return []
+    try:
+        with transaction.atomic():
+            return preferred_tiktok_days(user, mappings, start, end)
+    except GMVMaxSnapshotOverflow:
+        if len(mappings) == 1:
+            return []
+        middle = len(mappings) // 2
+        return (_dashboard_tiktok_days(user, mappings[:middle], start, end)
+                + _dashboard_tiktok_days(user, mappings[middle:], start, end))
+
+
 def _timezone_days_match(left, right, start, end):
     """Treat timezone aliases as equal when their local day boundaries agree."""
     try:
@@ -193,10 +208,10 @@ def dashboard_advertising(request, stores, start, end, *, comparison=False):
                             m.timezone, store.get("timezone"), start, end) for m in mapped):
                         continue
                     expected[(store["id"], day)] = mapped
-            expected_mappings = [mapping for mappings in expected.values() for mapping in mappings]
+            expected_mappings = {mapping.pk: mapping for mappings in expected.values() for mapping in mappings}
             # The shared selector applies the verified GMV Max preference per mapping for
             # the entire window, then falls back to stored auction days where appropriate.
-            selected_rows = preferred_tiktok_days(user, expected_mappings, start, end)
+            selected_rows = _dashboard_tiktok_days(user, list(expected_mappings.values()), start, end)
             selected_by_mapping_day = defaultdict(list)
             for row in selected_rows:
                 selected_by_mapping_day[(row["mapping_id"], date.fromisoformat(row["date"]))].append(row)

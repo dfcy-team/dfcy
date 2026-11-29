@@ -65,10 +65,11 @@ def render(template, source, *, encode=packed):
             code = code.replace('function calculateBase(shop,month,baseRows){',
                 "function calculateBase(shop,month,baseRows){const history=data.history?.[month];"
                 "if(!history)return calculateBaseCurrent(shop,month,baseRows);"
-                "const transactions=data.transactions,actualSpend=data.actualSpend;"
+                "const transactions=data.transactions,actualSpend=data.actualSpend,actualSpendByShop=data.actualSpendByShop;"
                 "try{data.transactions=history.transactions;data.actualSpend=history.actualSpend;"
+                "data.actualSpendByShop=history.actualSpendByShop||{};"
                 "return calculateBaseCurrent(shop,month,baseRows);}"
-                "finally{data.transactions=transactions;data.actualSpend=actualSpend;}}\n"
+                "finally{data.transactions=transactions;data.actualSpend=actualSpend;data.actualSpendByShop=actualSpendByShop;}}\n"
                 "function calculateBaseCurrent(shop,month,baseRows){")
         elif identity == 'html2-sp6th-fees' and '// SAAS_COST_CLASSIFICATION' not in code:
             code = code.replace('const c=f.cost_calculation,e=c.business_evidence;',

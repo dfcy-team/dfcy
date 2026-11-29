@@ -436,6 +436,7 @@ def active_influencer_restriction_subquery(tenant):
 
 class OutreachTask(StateMachineTenantModel):
     protected_state_fields = (
+        "paused_from_pending",
         "status",
         "version",
         "started_at",
@@ -448,6 +449,7 @@ class OutreachTask(StateMachineTenantModel):
         "source_dispatcher_name_snapshot",
     )
     initial_state_values = {
+        "paused_from_pending": False,
         "status": "pending",
         "version": 1,
         "started_at": None,

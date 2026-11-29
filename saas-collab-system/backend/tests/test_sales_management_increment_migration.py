@@ -1,12 +1,11 @@
 """Regression evidence for the additive sales-management production migration."""
 
-import pytest
+from tests.migration_database583 import isolated_migration_connection  # noqa: F401
 from django.db import connection
-from django.db.migrations.executor import MigrationExecutor
+from tests.migration_database583 import LoggedMigrationExecutor as MigrationExecutor
 
 
-@pytest.mark.django_db(transaction=True)
-def test_main_sales_history_migrates_forward_without_recreating_operating_tables():
+def test_main_sales_history_migrates_forward_without_recreating_operating_tables(isolated_migration_connection):
     assert connection.vendor == "sqlite", "Migration regression must never use a business database."
     before = [("sales_management", "0005_salesninesnapshot")]
     after = [("sales_management", "0007_registration_and_aftersales_permissions")]
@@ -56,4 +55,6 @@ def test_main_sales_history_migrates_forward_without_recreating_operating_tables
         assert "sales_management_orderregistration" in tables
         assert "sales_management_aftersalescase" in tables
     finally:
-        MigrationExecutor(connection).migrate(leaves)
+        # All original pre/post data assertions stay above. This disposable
+        # database must not be restored to every unrelated current leaf.
+        pass

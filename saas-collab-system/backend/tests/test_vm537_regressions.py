@@ -13,7 +13,7 @@ from apps.integrations.best_glink import BestGlinkClient
 from apps.sales_management import warehouse_unified
 from apps.flash_sales.provider import _manual_credential_recovery_required
 
-index_migration = importlib.import_module("apps.sales_management.migrations.0013_warehouse_lookup_requested_index")
+index_migration = importlib.import_module("apps.sales_management.migrations.0016_warehouse_lookup_requested_index_cloud")
 
 
 def _client(rows):

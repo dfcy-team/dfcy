@@ -9,7 +9,7 @@ class Migration(migrations.Migration):
 
     dependencies = [
         ('integrations', '0071_feishu_native_approval'),
-        ('tenants', '0003_payment_approval'),
+        ('tenants', '0004_alter_tenant_payment_approval_required_and_more'),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 

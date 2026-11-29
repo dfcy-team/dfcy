@@ -178,10 +178,7 @@ def _payload(request):
     base = _orders(request, p)
     orders, period, previous = _aggregated_orders(request, base, p)
     current_valid = ~Q(normalized_status="cancelled")
-    if p["view"] == "stores":
-        ad_expenses, ad_permission_reason = shop_roi_fields(request, orders, p)
-    else:
-        ad_expenses, ad_permission_reason = {}, None
+    ad_expenses, ad_permission_reason = {}, None
     product_items = None
     if p["view"] == "products":
         product_items = SalesOrderItem.objects.filter(sales_order__in=orders).exclude(
@@ -200,6 +197,8 @@ def _payload(request):
             prev_sales=Sum("order_total_amount", filter=previous & current_valid),
             order_count=Count("pk", filter=period & current_valid),
             previous_orders=Count("pk", filter=previous & current_valid),
+            current_conflicts=Count("pk", filter=period & current_valid & ~Q(region="") & ~Q(region__iexact=F("store__country_code"))),
+            previous_conflicts=Count("pk", filter=previous & current_valid & ~Q(region="") & ~Q(region__iexact=F("store__country_code"))),
         ).filter(Q(sales__isnull=False) | Q(prev_sales__isnull=False))
     else:
         grouped = product_items.values(
@@ -215,10 +214,56 @@ def _payload(request):
             image_variant_id=Max("platform_variant_id"), variant_count=Count("platform_variant_id", distinct=True),
         ).filter(Q(sales__isnull=False) | Q(prev_sales__isnull=False))
 
+    grouped = grouped.annotate(sales_delta=F("sales") - F("prev_sales"), loss_amount=F("prev_sales") - F("sales"))
+    if p["view"] == "products":
+        if p["status"] == "declines":
+            grouped = grouped.filter(sales__isnull=False, prev_sales__gt=0, sales__lt=F("prev_sales") * Decimal("0.7"))
+        elif p["status"] == "unobserved":
+            grouped = grouped.filter(sales__isnull=True, prev_sales__isnull=False)
+
+    rates = tenant_cny_rates(request.user.tenant)
+    currency_field = "currency" if p["view"] == "stores" else "sales_order__currency"
+    ordering = []
+    sort = p["sort"]
+    if sort in {"sales_desc", "loss_desc"}:
+        metric = "sales" if sort == "sales_desc" else "loss_amount"
+        if not p["currency"]:
+            cny_value = Case(*[
+                When(**{currency_field: code}, then=F(metric) * (Decimal(1) / info["rate"]))
+                for code, info in rates.items() if info["rate"] and info["rate"] > 0
+            ], default=None, output_field=DecimalField(max_digits=38, decimal_places=12))
+            grouped = grouped.annotate(cny_sort_value=cny_value)
+            ordering.extend([F("cny_sort_value").desc(nulls_last=True), currency_field])
+        ordering.append(F(metric).desc(nulls_last=True))
+    elif sort == "change_asc":
+        grouped = grouped.annotate(change_ratio=Case(
+            When(prev_sales__gt=0, sales__isnull=False,
+                 then=F("sales_delta") * Decimal("100.0") / F("prev_sales")),
+            default=None, output_field=DecimalField(max_digits=38, decimal_places=12),
+        ))
+        ordering.append(F("change_ratio").asc(nulls_last=True))
+    elif sort == "orders_desc":
+        ordering.append(F("order_count").desc(nulls_last=True))
+    elif sort == "units_desc":
+        ordering.append(F("units_sold").desc(nulls_last=True))
+    ordering.extend(["store_id" if p["view"] == "stores" else "sales_order__store_id"])
+    if p["view"] == "products":
+        ordering.extend(["platform_product_id", currency_field])
+    else:
+        ordering.append("currency")
+    grouped = grouped.order_by(*ordering)
+
+    # Share the unpaginated store aggregates with advertising and currency totals.
+    # Keep V583's summary scope before decline/attention filters and pagination.
+    store_groups = list(grouped) if p["view"] == "stores" else None
+    if store_groups is not None:
+        ad_expenses, ad_permission_reason = shop_roi_fields(
+            request, orders, p, store_ids={row["store_id"] for row in store_groups},
+        )
     currency_groups = []
     if product_items is None:
         totals = {}
-        for store in grouped:
+        for store in store_groups:
             total = totals.setdefault(store["currency"], {
                 "currency": store["currency"], "sales": None, "prev_sales": None,
                 "order_count": 0, "roi_gmv": None, "previous_roi_gmv": None,
@@ -265,48 +310,9 @@ def _payload(request):
             "roi_delta": roi_delta, "ad_reason": ad_reason,
         })
 
-    grouped = grouped.annotate(sales_delta=F("sales") - F("prev_sales"), loss_amount=F("prev_sales") - F("sales"))
-    if p["view"] == "products":
-        if p["status"] == "declines":
-            grouped = grouped.filter(sales__isnull=False, prev_sales__gt=0, sales__lt=F("prev_sales") * Decimal("0.7"))
-        elif p["status"] == "unobserved":
-            grouped = grouped.filter(sales__isnull=True, prev_sales__isnull=False)
-
-    rates = tenant_cny_rates(request.user.tenant)
-    currency_field = "currency" if p["view"] == "stores" else "sales_order__currency"
-    ordering = []
-    sort = p["sort"]
-    if sort in {"sales_desc", "loss_desc"}:
-        metric = "sales" if sort == "sales_desc" else "loss_amount"
-        if not p["currency"]:
-            # A decimal reciprocal also avoids integer division on SQLite.
-            cny_value = Case(*[
-                When(**{currency_field: code}, then=F(metric) * (Decimal(1) / info["rate"]))
-                for code, info in rates.items() if info["rate"] and info["rate"] > 0
-            ], default=None, output_field=DecimalField(max_digits=38, decimal_places=12))
-            grouped = grouped.annotate(cny_sort_value=cny_value)
-            ordering.extend([F("cny_sort_value").desc(nulls_last=True), currency_field])
-        ordering.append(F(metric).desc(nulls_last=True))
-    elif sort == "change_asc":
-        grouped = grouped.annotate(change_ratio=Case(
-            When(prev_sales__gt=0, sales__isnull=False,
-                 then=F("sales_delta") * Decimal("100.0") / F("prev_sales")),
-            default=None, output_field=DecimalField(max_digits=38, decimal_places=12),
-        ))
-        ordering.append(F("change_ratio").asc(nulls_last=True))
-    elif sort == "orders_desc":
-        ordering.append(F("order_count").desc(nulls_last=True))
-    elif sort == "units_desc":
-        ordering.append(F("units_sold").desc(nulls_last=True))
-    ordering.extend(["store_id" if p["view"] == "stores" else "sales_order__store_id"])
-    if p["view"] == "products":
-        ordering.extend(["platform_product_id", currency_field])
-    else:
-        ordering.append("currency")
-    grouped = grouped.order_by(*ordering)
-
     start = (p["page"] - 1) * p["page_size"]
-    page_rows = list(grouped[start:start + p["page_size"] + 1])
+    page_rows = (store_groups[start:start + p["page_size"] + 1] if store_groups is not None
+                 else list(grouped[start:start + p["page_size"] + 1]))
     has_next = len(page_rows) > p["page_size"]
     page_rows = page_rows[:p["page_size"]]
     from apps.listings.models import PlatformProductDetail
@@ -382,7 +388,7 @@ def _payload(request):
     from .observed_advertising import attach_operations_advertising
     attach_operations_advertising(
         request, p, orders, period, previous, currency_groups, rows,
-        ad_expenses, ad_permission_reason,
+        ad_expenses, ad_permission_reason, store_groups=store_groups,
     )
     from .tiktok_spend import attach_tiktok_basis
     attach_tiktok_basis(request, rows, currency_groups)
@@ -400,10 +406,6 @@ def _payload(request):
     if not p["currency"]:
         notices.append("金额按人民币折算后排序，无法折算的金额排在末尾。")
     summary_groups = currency_groups
-    if p["view"] == "stores":
-        # ROI numerator is scoped to stores with an observed expense.
-        for group in summary_groups:
-            group["ad_sales_amount"] = _decimal_string(totals[group["currency"]].get("roi_gmv"))
     return {
         "filters": {"date_from": p["date_from"].isoformat(), "date_to": p["date_to"].isoformat(),
                     "previous_from": p["previous_from"].isoformat(), "previous_to": p["previous_to"].isoformat(),

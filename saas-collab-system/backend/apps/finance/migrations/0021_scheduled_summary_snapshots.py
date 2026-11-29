@@ -9,8 +9,7 @@ class Migration(migrations.Migration):
 
     dependencies = [
         ('finance', '0020_summary_checkpoint_covering'),
-        # The VM cumulative baseline exposes Tenant through 0003; snapshots only reference its PK.
-        ('tenants', '0003_payment_approval'),
+        ('tenants', '0004_alter_tenant_payment_approval_required_and_more'),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 

@@ -223,7 +223,7 @@ def materialize_source(user, dataset, spec, path, token):
         if not isinstance(fact.get('sp6th_components'), list):continue
         refs = []
         for part in fact['sp6th_components']:
-            key = (part['field'], part['label'], part['amount'])
+            key = (part['field'], part['label'], part['amount'], part.get('group'), part.get('row_id'))
             if key not in indexes:
                 indexes[key] = len(pool)
                 pool.append(part)

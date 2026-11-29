@@ -298,11 +298,11 @@ def test_platform_detail_scope_uses_platform_site_store_and_never_leaks_tenants(
     user = CustomUser.objects.get(username="detail-user")
     role = Role.objects.create(tenant=tenant, code="detail-custom", name="Detail custom")
     role.permissions.add(Permission.objects.get(code="listings.product_detail.view"))
-    menu = Permission.objects.create(
-        code="menu.listings.products_platform_details.view", name="平台商品明细数据",
-        module="listings", action="products_platform_details.view",
-        permission_type=Permission.PermissionType.MENU,
-        metadata={"action_codes": ["listings.product_detail.view", "integrations.product_mapping.view"]},
+    menu, _ = Permission.objects.update_or_create(
+        code="menu.listings.products_platform_details.view", defaults={"name": "平台商品明细数据",
+        "module": "listings", "action": "products_platform_details.view",
+        "permission_type": Permission.PermissionType.MENU,
+        "metadata": {"action_codes": ["listings.product_detail.view", "integrations.product_mapping.view"]}},
     )
     role.permissions.add(menu)
     UserRole.objects.create(tenant=tenant, user=user, role=role)

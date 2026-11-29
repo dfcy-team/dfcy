@@ -40,6 +40,7 @@ SHOPEE_FINANCE_FIELDS = (
     "overseas_return_service_fee", "shipping_seller_protection_fee_amount", "lff_seller_protection_fee_amount",
     "reverse_shipping_fee_sst", "return_to_seller_shipping_fee_sst", "final_product_vat_tax",
     "final_shipping_vat_tax", "total_adjustment_amount", "escrow_amount_after_adjustment",
+    "order_selling_price", "rsf_seller_protection_fee_claim_amount",
 )
 
 

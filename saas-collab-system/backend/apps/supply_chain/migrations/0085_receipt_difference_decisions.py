@@ -9,7 +9,7 @@ class Migration(migrations.Migration):
 
     dependencies = [
         ('supply_chain', '0084_payment_fx_snapshots'),
-        ('tenants', '0003_payment_approval'),
+        ('tenants', '0004_alter_tenant_payment_approval_required_and_more'),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 

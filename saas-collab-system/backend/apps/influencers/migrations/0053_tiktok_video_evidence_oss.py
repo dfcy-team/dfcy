@@ -2,7 +2,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-    dependencies = [("influencers", "0052_tiktok_product_performance_vm")]
+    dependencies = [("influencers", "0052_outreach_pause_source")]
 
     operations = [
         migrations.AlterField(model_name="tiktokvideosyncevidence", name="payload", field=models.JSONField(blank=True)),

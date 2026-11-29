@@ -25,6 +25,17 @@ CODES = ('supply.v2.view', 'supply.v2.manage', 'sales_management.operating_order
 pytestmark = pytest.mark.django_db
 
 
+@pytest.fixture(autouse=True)
+def isolated_raw_oss_storage(settings, tmp_path):
+    settings.STORAGES = {**settings.STORAGES, 'raw_oss': {
+        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+        'OPTIONS': {'location': str(tmp_path / 'raw-oss')},
+    }}
+    settings.REPLENISHMENT_EVIDENCE_OSS_WRITE_ENABLED = False
+    settings.REPLENISHMENT_EVIDENCE_STORAGE_ALIAS = 'raw_oss'
+    settings.RAW_PAYLOAD_STORAGE_NAMESPACE = 'test-replenishment'
+
+
 @pytest.fixture
 def configured(world):
     actor = internal_user(world, 'strategy-flow', codes=CODES)

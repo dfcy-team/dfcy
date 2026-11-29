@@ -393,7 +393,7 @@ def prepare_target_financials(kind, rows):
         for item in line_data:
             if item['shipment_id'] in valid_shipments:
                 due[item['shipment_id']] = None if item['missing'] else (item['total'] or ZERO) + taxes.get(
-                    item['shipment_id'], ZERO) - discounts.get(item['shipment_id'], ZERO)
+                    item['shipment_id'], confirmed_taxes.get(item['shipment_id'], ZERO)) - discounts.get(item['shipment_id'], ZERO)
     elif kind == 'batch':
         active_batches = {row.pk for row in rows if row.status == 'active'}
         for item in FeeRecord.objects.filter(tenant_id=rows[0].tenant_id, batch_id__in=ids).select_related('current_revision'):
@@ -1084,7 +1084,7 @@ def shipment_receipt_adjustment(obj):
         # Cap cumulative confirmed expectation at the source quantity before
         # subtracting actual receipts. Per-receipt overages can offset later
         # expected receipts, so capping the net difference is incorrect.
-        shortage = max(min(expected, line.quantity) - received, 0)
+        shortage = max(min(line.quantity, expected) - received, 0)
         if shortage and line.unit_price is not None:
             details.append({'shipment_line_id': line.pk, 'sku': line.sku_code_snapshot,
                 'expected_quantity': expected, 'received_quantity': received,
@@ -1111,7 +1111,7 @@ def settlement_amount(kind, obj):
             return None
         with localcontext() as ctx:
             ctx.prec = 60
-            gross = sum((money(line.unit_price * line.quantity) for line in lines), ZERO) + contract_payable_tax(obj)
+            gross = sum((money(line.unit_price * line.quantity) for line in lines), ZERO) + shipment_added_tax(obj)
             due = gross - shipment_discount_total(obj)
             if due < ZERO:
                 raise ValidationError('发货单优惠合计超过原应付金额。')
@@ -1368,7 +1368,7 @@ def payment_summary(actor, kind, pk):
         for decision in ReceiptDifferenceDecision.objects.filter(tenant_id=obj.tenant_id, shipment=obj):
             source_id = source_map.get(decision.source_snapshot.get('shipment_line_id'), obj.order_id)
             source_caps[source_id] = source_caps.get(source_id, ZERO) + decision.payable_delta
-        source_caps = _allocate_source_tax(source_caps, contract_payable_tax(obj))
+        source_caps = _allocate_source_tax(source_caps, shipment_added_tax(obj))
         cross_allocations = dict(BusinessEvent.objects.filter(tenant_id=actor.tenant_id,
             aggregate_type='paymentapplication', action='prepayment_applied',
             aggregate_id__in=[row.pk for row in effective_applications],
@@ -1898,7 +1898,7 @@ def context(actor, kind, pk):
         target.update(settlement_mode=freight_mode, payable_party_type=payable_kind,
             payable_party_name=getattr(payable_obj, 'name', '') if payable_obj else '')
     from .related_fee_summary import related_fees
-    return {'target': target, 'fee': fee, 'related_fees': related_fees(actor, kind, obj),
+    return {'target': target, 'fee': fee, 'related_fees': related_fees(actor, owner_kind, obj),
         'fee_history': fee_history, 'fee_item_options': fee_item_options, 'freight_quote_reference': quote_reference,
         'measurements': current_measurements, 'latest_cost': latest, 'cost_history': history,
         'input_fingerprint': fingerprint, 'settlement': settlement,
