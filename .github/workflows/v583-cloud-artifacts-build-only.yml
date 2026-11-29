@@ -1,0 +1,164 @@
+name: V583 Cloud Artifacts Build Only
+# Dedicated cloud artifact publisher: no server transport or production mutation.
+on:
+  workflow_dispatch:
+    inputs:
+      release_sha: {description: Exact frozen application source SHA, required: true, type: string}
+      approved_control_sha: {description: Exact approved protected-main control SHA, required: true, type: string}
+      redis_image: {description: Existing immutable Redis reference, required: true, type: string}
+permissions: {contents: read, actions: read, checks: read, pull-requests: read}
+concurrency: {group: saas-collab-production-artifacts-build-only, cancel-in-progress: false}
+env:
+  IMAGE_PREFIX: ghcr.io/${{ github.repository }}
+  REQUESTED_SHA: ${{ inputs.release_sha }}
+  REQUESTED_REDIS: ${{ inputs.redis_image }}
+  APPROVED_CONTROL_SHA: ${{ inputs.approved_control_sha }}
+  OWNER_APPROVED_CONTROL_SHA: ${{ vars.V583_APPROVED_BUILD_CONTROLLER_SHA }}
+  GH_TOKEN: ${{ github.token }}
+jobs:
+  validate:
+    if: github.repository == 'dfcy-team/dfcy' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      source: ${{ steps.identity.outputs.source }}
+      migration: ${{ steps.identity.outputs.migration }}
+      notes: ${{ steps.identity.outputs.notes }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: '${{ github.sha }}', path: control, fetch-depth: 0, persist-credentials: false}
+      - uses: actions/checkout@v4
+        with: {ref: '${{ inputs.release_sha }}', path: business, fetch-depth: 0, persist-credentials: false}
+      - id: identity
+        name: Exact frozen source and ten successful strict CI checks
+        run: |
+          set -euo pipefail
+          python control/saas-collab-system/deploy/production-control/ci/v518_docker_input_check.py --source-root business/saas-collab-system
+          python control/saas-collab-system/deploy/production-control/ci/v583_cloud_build_only.py validate --source-root business --control-root control
+          python - <<'PY'
+          import json,os
+          from pathlib import Path
+          v=json.loads(Path('control/saas-collab-system/deploy/production-control/ci/v583-cloud-build-only-identity.json').read_text())
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              for k,key in [('source','source_sha'),('migration','migration_sha256'),('notes','release_notes_sha256')]:
+                  f.write(k+'='+v[key]+'\n')
+          PY
+  frontend-quality:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: '${{ needs.validate.outputs.source }}', path: business, persist-credentials: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - name: Clean install, zero advisory audit and production build
+        working-directory: business/saas-collab-system/frontend
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --engine-strict
+          npm audit --package-lock-only --audit-level=low
+          npm run build
+  build:
+    needs: [validate, frontend-quality]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions: {contents: read, actions: read, checks: read, pull-requests: read, packages: write}
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: '${{ github.sha }}', path: control, fetch-depth: 0, persist-credentials: false}
+      - uses: actions/checkout@v4
+        with: {ref: '${{ needs.validate.outputs.source }}', path: business, fetch-depth: 0, persist-credentials: false}
+      - uses: docker/setup-buildx-action@v3
+      - name: Exact actual-run approval before any registry write
+        run: |
+          mkdir build-evidence
+          python control/saas-collab-system/deploy/production-control/ci/v583_cloud_build_only.py prepublish --source-root business --control-root control --directory build-evidence --approval-wait-seconds 600
+      - uses: docker/login-action@v3
+        with: {registry: ghcr.io, username: '${{ github.actor }}', password: '${{ github.token }}'}
+      - id: backend
+        uses: docker/build-push-action@v6
+        with:
+          context: business/saas-collab-system/backend
+          push: true
+          tags: ${{ env.IMAGE_PREFIX }}/saas-collab-backend:cloud-v583-${{ needs.validate.outputs.source }}-${{ github.run_id }}-${{ github.run_attempt }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.validate.outputs.source }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          provenance: mode=max
+          sbom: true
+      - id: frontend
+        uses: docker/build-push-action@v6
+        with:
+          context: business/saas-collab-system
+          file: business/saas-collab-system/deploy/pilot/application/Dockerfile.frontend
+          push: true
+          tags: ${{ env.IMAGE_PREFIX }}/saas-collab-frontend:cloud-v583-${{ needs.validate.outputs.source }}-${{ github.run_id }}-${{ github.run_attempt }}
+          build-args: |
+            VITE_API_BASE_URL=
+            VITE_USE_MOCK=false
+          labels: |
+            org.opencontainers.image.revision=${{ needs.validate.outputs.source }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          provenance: mode=max
+          sbom: true
+      - name: Immutable image content readback
+        env:
+          RELEASE_SHA: ${{ needs.validate.outputs.source }}
+          RELEASE_MIGRATION_SHA: ${{ needs.validate.outputs.migration }}
+          RELEASE_NOTES_SHA: ${{ needs.validate.outputs.notes }}
+          BACKEND_IMAGE: ${{ env.IMAGE_PREFIX }}/saas-collab-backend@${{ steps.backend.outputs.digest }}
+          FRONTEND_IMAGE: ${{ env.IMAGE_PREFIX }}/saas-collab-frontend@${{ steps.frontend.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker pull "$BACKEND_IMAGE"
+          docker pull "$FRONTEND_IMAGE"
+          docker pull "$REQUESTED_REDIS"
+          [[ "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$BACKEND_IMAGE")" == "$RELEASE_SHA" ]]
+          [[ "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$FRONTEND_IMAGE")" == "$RELEASE_SHA" ]]
+          notes_path=/usr/share/nginx/html/release-notes.json
+          [[ "$(docker run --rm --network none --entrypoint sha256sum "$FRONTEND_IMAGE" "$notes_path")" == "$RELEASE_NOTES_SHA  $notes_path" ]]
+          docker run --rm --network none --entrypoint redis-server "$REQUESTED_REDIS" --version > build-evidence/redis-version.txt
+          grep -Eq '^Redis server v=[0-9]+\.[0-9]+\.[0-9]+' build-evidence/redis-version.txt
+          docker run --rm --network none --entrypoint python -e RELEASE_MIGRATION_SHA="$RELEASE_MIGRATION_SHA" "$BACKEND_IMAGE" -c 'from pathlib import Path; from hashlib import sha256; import os; root=Path.cwd(); paths=sorted(root.glob("apps/*/migrations/*.py")); h=sha256(); [(h.update(p.relative_to(root).as_posix().encode()),h.update(p.read_bytes().replace(b"\r\n",b"\n"))) for p in paths]; assert len(paths)==587 and h.hexdigest()==os.environ["RELEASE_MIGRATION_SHA"]'
+          docker run --rm --network none --entrypoint python "$BACKEND_IMAGE" -c 'import django,redis; assert django.get_version()=="5.2.17"; assert redis.__version__'
+          python - <<'PY'
+          import json,os
+          from pathlib import Path
+          v={k:os.environ[k] for k in ['RELEASE_SHA','RELEASE_MIGRATION_SHA','RELEASE_NOTES_SHA','BACKEND_IMAGE','FRONTEND_IMAGE','REQUESTED_REDIS']}
+          v.update(status='PASS_IMMUTABLE_IMAGE_CONTENT_READBACK',network='none',production_used=False)
+          Path('build-evidence/image-readback.json').write_text(json.dumps(v,indent=2)+'\n')
+          PY
+      - name: Recheck approval identity and write immutable manifest bundle
+        env:
+          BACKEND_DIGEST: ${{ steps.backend.outputs.digest }}
+          FRONTEND_DIGEST: ${{ steps.frontend.outputs.digest }}
+        run: python control/saas-collab-system/deploy/production-control/ci/v583_cloud_build_only.py manifest --source-root business --control-root control --directory build-evidence
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: production-cloud-v583-build-only-${{ needs.validate.outputs.source }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build-evidence/
+          if-no-files-found: error
+          retention-days: 90
+      - name: Preserve failure disposition without claiming verified success
+        if: ${{ always() && (failure() || cancelled()) }}
+        env:
+          OBSERVED_BACKEND: ${{ steps.backend.outputs.digest }}
+          OBSERVED_FRONTEND: ${{ steps.frontend.outputs.digest }}
+        run: |
+          mkdir -p build-hold
+          python - <<'PY'
+          import json,os
+          from pathlib import Path
+          v={k:os.environ.get(k) for k in ['GITHUB_SHA','GITHUB_RUN_ID','GITHUB_RUN_ATTEMPT','REQUESTED_SHA','OBSERVED_BACKEND','OBSERVED_FRONTEND']}
+          v.update(status='HOLD_NOT_ADMITTED',cloud_mutated=False)
+          Path('build-hold/HOLD.json').write_text(json.dumps(v,indent=2)+'\n')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && (failure() || cancelled()) }}
+        with:
+          name: cloud-v583-build-HOLD-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build-hold/
+          if-no-files-found: error
+          retention-days: 90

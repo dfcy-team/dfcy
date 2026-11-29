@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "status": "approved",
+  "source_approval": "approved",
+  "source_sha": "140bfeac68dbafe61d88aef224d41dc735791407",
+  "source_tree": "f2f2436726cd9309cdda16c9d7bc984941cf44ad",
+  "source_parent_chain": [
+    [
+      "140bfeac68dbafe61d88aef224d41dc735791407",
+      "3d8c37250a7bd84123ab3b2239fdc4e4b83dfee8"
+    ],
+    [
+      "3d8c37250a7bd84123ab3b2239fdc4e4b83dfee8",
+      "62183fdca77a31e2ad792bfdcc87f5ed7e3d646e"
+    ],
+    [
+      "62183fdca77a31e2ad792bfdcc87f5ed7e3d646e",
+      "920d06312bd52da121b69d71e3df6a92e5003074"
+    ],
+    [
+      "920d06312bd52da121b69d71e3df6a92e5003074",
+      "33d77914a34daf58d02951d7a84ddb9b583552ea"
+    ],
+    [
+      "33d77914a34daf58d02951d7a84ddb9b583552ea",
+      "7433e5b43743edaa19327b3a5e804e43ba79acf4"
+    ],
+    [
+      "7433e5b43743edaa19327b3a5e804e43ba79acf4",
+      "b3e8deeb259d426c9d94a6cffab524c6e1a488e3"
+    ],
+    [
+      "b3e8deeb259d426c9d94a6cffab524c6e1a488e3",
+      "933f2ef30f20d94c40806bfcb7a0dabcc880a7bf"
+    ]
+  ],
+  "source_material_sha256": "c6b0167d5feb01e31de79e4f992807f13b2f327f00bc864f28d99773f096c946",
+  "migration_files": 587,
+  "migration_sha256": "54b7b086d10d80fe9a09e083640170aac0d0e0feaf39aa09c3c7a6477656f80f",
+  "release_notes_sha256": "2abbc97bce2b4df83afb021915878a94fc9603e316e5642f3fd15e7261f26c1e",
+  "cloud_history_sha256": "8a37040d5d85a66c00344ec07557ec67a487ac11eb5f1af65423354013c9ec6f",
+  "cloud_history_count": 80,
+  "release_version": "2.44.583",
+  "release_date": "2026-11-29",
+  "controller_base": "efec068c45734029646fda5e433422615e0c79d3",
+  "integration_base_933": "933f2ef30f20d94c40806bfcb7a0dabcc880a7bf",
+  "source_ref": "release/v583-cloud-integrated-20261129",
+  "source_pr": 670,
+  "source_pr_do_not_merge": true,
+  "exchange_menu_inactive": true,
+  "source_pr_files_count": 1440,
+  "source_pr_files_sha256": "382b5c11a7443ef3b239230cf463dfbd9a8b3a6973f7c9feef6f3001edcc16e1",
+  "strict_ci_runs": {"phase2-ci.yml": 46237327608, "phase3-ci.yml": 46237331092},
+  "strict_ci_checks": {
+    "phase2-ci.yml": [
+      "Repository safety and file guard",
+      "Django and pytest",
+      "Frontend build observation gate",
+      "Docker Compose configuration",
+      "RPA samples and required documents"
+    ],
+    "phase3-ci.yml": [
+      "Repository safety and forbidden file guard",
+      "Phase 3 Django, data quality, and pytest",
+      "Frontend build without dependency lifecycle scripts",
+      "Docker Compose placeholder configuration",
+      "RPA samples and Phase 3 documents"
+    ]
+  },
+  "redis_image": "redis@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99",
+  "cloud_baseline_receipt_sha256": "2a4c379dd1edd96ee86fb6ad0ebc2d903435948f7093443d2c8ed6bcdd6b95dc",
+  "cloud_baseline_receipt_file": "v583-cloud-baseline-receipt.json",
+  "cloud_baseline_receipt_captured_utc": "2026-11-29T02:52:28.916680Z",
+  "cloud_baseline_cutover_freshness_verified": false,
+  "release_notes_sha256_algorithm": "immutable Git blob LF bytes",
+  "production_cutover_authorized": false,
+  "source_admission_note": "Exact140bfeac source/ref/tree/material, full1440 PR-file fingerprint and both attempt1 CI46237327608/46237331092 ten named jobs independently read back successful. PR670 remains draft/unmerged. This approves source identity only: control PR final review/protection and direct merge+single-build confirmation still required; no production cutover authorization."
+}
