@@ -6,6 +6,10 @@ from django.core.exceptions import ImproperlyConfigured
 from .base import *  # noqa: F401,F403
 
 
+# Production defaults to qualified complete warehouse batches. Shared
+# development/local profiles remain opt-in; explicit Env overrides still work.
+INVENTORY_COMPLETE_BATCH_READS_ENABLED = env_bool("INVENTORY_COMPLETE_BATCH_READS_ENABLED", True)
+
 DEBUG = False
 
 SECURE_SSL_REDIRECT = True
