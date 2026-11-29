@@ -53,6 +53,9 @@ jobs:
       - uses: actions/setup-node@v4
         with: {node-version: '22'}
       - name: Clean install, zero advisory audit and production build
+        env:
+          VITE_USE_MOCK: 'false'
+          VITE_API_BASE_URL: ''
         working-directory: business/saas-collab-system/frontend
         run: |
           set -euo pipefail
