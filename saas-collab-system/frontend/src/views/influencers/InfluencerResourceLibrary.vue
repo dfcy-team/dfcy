@@ -30,9 +30,20 @@
       </div>
 
       <el-alert v-if="listError" type="error" :title="listError" show-icon :closable="false" class="list-error" />
-      <el-alert v-if="incompleteIdentityCount" type="warning" :title="`当前页有 ${incompleteIdentityCount} 条档案缺少昵称 ID 和平台数字 ID。启用不代表身份已补全，请核实后使用；历史名称仅供辨认。`" show-icon :closable="false" class="list-error" />
+      <el-alert v-if="incompleteIdentityCount" type="warning" :title="`当前页有 ${incompleteIdentityCount} 条档案缺少昵称 ID 和平台数字 ID。待核验的达人昵称 ID 来自历史名称，不代表平台身份已确认。`" show-icon :closable="false" class="list-error" />
       <el-table v-loading="loading" :data="rows" :empty-text="listError ? '达人档案加载失败，请重试' : '暂无达人档案'" @row-click="openDetail">
-        <el-table-column label="昵称 ID / 账号昵称" min-width="200" fixed="left"><template #default="{ row }"><b>{{ influencerDisplayName(row) }}</b><small>账号昵称：{{ accountNickname(row) }}</small><small v-if="!hasPlatformIdentity(row) && row.name">历史名称：{{ row.name }}</small><small v-if="!hasPlatformIdentity(row)">档案编码：{{ displayValue(row.code) }}</small><small v-if="sameNicknameFields(row)" class="muted">与昵称 ID 相同，待核实</small><small>{{ profileValue(row, 'external_influencer_id') }}</small><div class="platform-tags"><el-tag v-for="platform in registeredPlatforms(row)" :key="platform" size="small" effect="plain">{{ platformLabel(platform) }}</el-tag></div></template></el-table-column>
+        <el-table-column label="昵称 ID / 账号昵称" min-width="200" fixed="left">
+          <template #default="{ row }">
+            <b v-if="historicalNicknameCandidate(row)">达人昵称 ID（待核验）：{{ historicalNicknameCandidate(row) }}</b>
+            <b v-else-if="!hasPlatformIdentity(row)">达人昵称 ID：未填写</b>
+            <b v-else>{{ influencerDisplayName(row) }}</b>
+            <small>账号昵称：{{ accountNickname(row) }}</small>
+            <small v-if="!hasPlatformIdentity(row)">档案编码：{{ displayValue(row.code) }}</small>
+            <small v-if="sameNicknameFields(row)" class="muted">与昵称 ID 相同，待核实</small>
+            <small>{{ profileValue(row, 'external_influencer_id') }}</small>
+            <div class="platform-tags"><el-tag v-for="platform in registeredPlatforms(row)" :key="platform" size="small" effect="plain">{{ platformLabel(platform) }}</el-tag></div>
+          </template>
+        </el-table-column>
         <el-table-column label="等级 / 粉丝" min-width="120"><template #default="{ row }"><b>{{ profileValue(row, 'level') }}</b><small>{{ formatCount(row.follower_count) }} 粉丝 · {{ profileValue(row, 'tier') }}</small></template></el-table-column>
         <el-table-column label="平均播放" min-width="105"><template #default="{ row }">{{ formatCount(row.profile?.average_video_views) }}</template></el-table-column>
         <el-table-column label="市场 / 赛道" min-width="145"><template #default="{ row }"><b>{{ profileValue(row, 'market') }}</b><small>{{ displayValue(row.category) }}</small></template></el-table-column>
@@ -104,7 +115,7 @@
       <el-alert v-else-if="detailError" type="error" :title="detailError" show-icon :closable="false" />
       <template v-else-if="detail">
         <el-alert v-if="!hasPlatformIdentity(detail)" title="身份待补全：尚无昵称 ID 或平台数字 ID。历史名称不等于平台账号，启用状态也不代表身份已经核实。" type="warning" show-icon :closable="false" />
-        <p v-if="!hasPlatformIdentity(detail) && detail.name">历史名称：{{ detail.name }}</p>
+        <p v-if="historicalNicknameCandidate(detail)">达人昵称 ID（待核验）：{{ historicalNicknameCandidate(detail) }}</p>
         <div v-if="!detail.is_deleted" class="drawer-actions"><el-button v-if="canManage" type="primary" plain @click="openEdit(detail)">编辑档案</el-button><el-button v-if="canManage" :type="detail.is_blacklisted ? 'success' : 'danger'" plain @click="toggleBlacklist(detail)">{{ detail.is_blacklisted ? '解除黑名单' : '加入黑名单' }}</el-button></div>
         <h3>关联档案</h3>
         <p v-if="detailSections.related.loading" class="muted">正在加载关联档案...</p>
@@ -212,6 +223,7 @@ const incompleteIdentityCount = computed(() => rows.value.filter((row) => !hasPl
 const activeCount = computed(() => rows.value.filter((row) => row.status === 'active').length); const cooperatingCount = computed(() => rows.value.filter((row) => row.cooperation_status === 'cooperating').length); const blacklistedCount = computed(() => rows.value.filter((row) => row.is_blacklisted).length);
 const displayValue = (value) => value === undefined || value === null || value === '' ? '—' : String(value);
 const influencerDisplayName = (row) => typeof row?.nickname_id === 'string' && row.nickname_id.trim() ? row.nickname_id : '未确认';
+const historicalNicknameCandidate = (row) => !hasPlatformIdentity(row) && typeof row?.name === 'string' ? row.name.trim() : '';
 const accountNickname = (row) => row?.account_nickname?.trim() ? row.account_nickname : '未填写';
 const sameNicknameFields = (row) => {
   const normalized = (value) => String(value || '').trim().replace(/^@/, '').toLowerCase();
