@@ -72,6 +72,11 @@ class RequirementFeedbackPermission(BasePermission):
         )
 
 
+class RequirementProgressPermission(RequirementFeedbackPermission):
+    permission_codes = ("influencers.requirements.review",)
+    message = "只有需求审核人员可以接收或更新进度。"
+
+
 class InfluencerRequirementView(APIView):
     permission_classes = [IsAuthenticated, RequirementFeedbackPermission]
 
@@ -119,12 +124,10 @@ class RequirementProgressInput(serializers.Serializer):
 
 
 class InfluencerRequirementProgressView(APIView):
-    permission_classes = [IsAuthenticated, RequirementFeedbackPermission]
+    permission_classes = [IsAuthenticated, RequirementProgressPermission]
 
     @transaction.atomic
     def patch(self, request, pk):
-        if not check_user_permission(request.user, "influencers.requirements.review"):
-            raise PermissionDenied("只有需求审核人员可以接收或更新进度。")
         form = RequirementProgressInput(data=request.data)
         form.is_valid(raise_exception=True)
         target = form.validated_data["status"]
