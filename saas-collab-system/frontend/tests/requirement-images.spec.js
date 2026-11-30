@@ -6,6 +6,31 @@ import Page from '../src/views/influencers/InfluencerRequirements.vue';
 
 afterEach(() => vi.restoreAllMocks());
 describe('requirement images', () => {
+  it('renders progress and records the acceptance through the reviewer action', async () => {
+    const row = { id: 5, title: 'Example', description: 'Details', created_at: '2026-01-01T00:00:00Z',
+      author__full_name: '发布者甲', status: 'pending', available_statuses: ['accepted'] };
+    api.requestApi.mockImplementation(async config => {
+      if (config.method === 'patch') {
+        Object.assign(row, { status: 'accepted', accepted_by__full_name: '接收者乙',
+          accepted_at: '2026-01-01T01:00:00Z', available_statuses: ['in_progress', 'completed'] });
+        return { success: true };
+      }
+      return { success: true, data: { results: [{ ...row }], page: 1, count: 1, can_review: true } };
+    });
+    const wrapper = mount(Page);
+    await flushPromises();
+    expect(wrapper.get('article').text()).toContain('发布者甲');
+    expect(wrapper.get('article').text()).toContain('未接收');
+    await wrapper.get('.progress-actions button').trigger('click');
+    await flushPromises();
+    expect(api.requestApi).toHaveBeenCalledWith({ method: 'patch',
+      url: '/api/internal/influencers/requirements/5/progress/', data: { status: 'accepted' } });
+    expect(wrapper.get('.progress-badge').text()).toBe('已接收');
+    expect(wrapper.get('article').text()).toContain('接收者乙');
+    expect(wrapper.get('.progress-actions').text()).toContain('标记完成');
+    wrapper.unmount();
+  });
+
   it('previews, submits multipart images, and loads saved images through authenticated API', async () => {
     Object.defineProperty(URL, 'createObjectURL', { configurable: true, writable: true, value: vi.fn(() => 'blob:fixture') });
     Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, writable: true, value: vi.fn() });
