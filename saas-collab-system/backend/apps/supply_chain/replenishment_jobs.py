@@ -418,7 +418,7 @@ class ReplenishmentJobRows(ReplenishmentJobDetail):
 
         categories = list(ProductCategory.objects.filter(tenant_id=job.tenant_id)
                           .values('id', 'parent_id', 'name'))
-        products = ProductSKU.objects.filter(tenant_id=job.tenant_id)
+        products = ProductSKU.objects.filter(tenant_id=job.tenant_id, spu__tenant_id=job.tenant_id)
         if term:
             qs = qs.filter(Q(sku_code__icontains=term) | Q(legacy_sku_code__icontains=term) |
                 Q(product_name__icontains=term) | Q(sku_id__in=products.filter(
