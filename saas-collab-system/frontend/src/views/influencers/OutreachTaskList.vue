@@ -365,6 +365,22 @@
               <div><span>建联时间</span><b>{{ formatTaskTime(detailTask.outreach_at) }}</b></div>
               <div><span>任务完成时间</span><b>{{ formatTaskTime(detailTask.finalized_at) }}</b></div>
             </div>
+            <section v-if="detailTask.outreach_cycle" class="detail-section" aria-label="建联核心数据">
+              <div class="section-heading"><h3>建联核心数据</h3></div>
+              <div class="detail-facts">
+                <div><span>已发送建联人数</span><b>{{ detailTask.outreach_cycle.invited ?? '待核验' }}</b></div>
+                <div><span>样品申请人数</span><b>{{ detailTask.outreach_cycle.applications ?? '待采集' }}</b></div>
+                <div><span>通过人数</span><b>{{ detailTask.outreach_cycle.approved ?? '待核验' }}</b></div>
+                <div><span>达人回应率</span><b>{{ detailTask.outreach_cycle.creator_response_rate ?? '—' }}</b></div>
+                <div><span>样品通过率</span><b>{{ detailTask.outreach_cycle.sample_approval_rate ?? '—' }}</b></div>
+                <div><span>综合建联转化率</span><b>{{ detailTask.outreach_cycle.outreach_conversion_rate ?? '—' }}</b></div>
+              </div>
+              <p v-if="!detailTask.outreach_cycle.baseline_complete" class="detail-note">缺少任务开始基线，不能用当前平台累计申请反推历史周期。</p>
+              <p v-else-if="detailTask.outreach_cycle.missing_capture_dates?.length" class="detail-note">缺少周期快照：{{ detailTask.outreach_cycle.missing_capture_dates.join('、') }}</p>
+              <p v-if="detailTask.outreach_cycle.invited == null" class="detail-note">缺少覆盖本周期的成功发送记录，回应率和综合转化率暂不计算。</p>
+              <p v-else class="detail-note">已发送人数来源：{{ displaySentChannels(detailTask.outreach_cycle.sent_source_channels) }}</p>
+              <p class="detail-note">按任务店铺与商品统计，按达人去重；申请包含达人自行提交的样品申请，与下方送样进度分开。</p>
+            </section>
             <div class="detail-validation">
               <b>送样记录进度</b>
               <span>{{ sampledInfluencerCount(detailTask) }} / {{ detailTask.target_count || 0 }}</span>
@@ -539,6 +555,8 @@ const duplicateSampleWarning = computed(() => sampleDuplicateWarning(selectedSam
 
 const hasValue = (value) => value !== undefined && value !== null && value !== '';
 const displayValue = (value) => hasValue(value) ? String(value) : '—';
+const sentChannelLabels = { target_invitation: '定向邀约', affiliate_im: '联盟私信', offline: '线下建联' };
+const displaySentChannels = (channels) => (channels || []).map(channel => sentChannelLabels[channel]).filter(Boolean).join('、') || '—';
 const formatTaskTime = (value) => formatTaskDateTime(value);
 const newRequestKey = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
 const sampleInfluencerName = (row) => creatorHandleFirst(row);
