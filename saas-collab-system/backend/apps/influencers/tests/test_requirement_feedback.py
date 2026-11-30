@@ -1,10 +1,16 @@
 import pytest
 from io import BytesIO
+from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import connection
+from django.db.migrations.loader import MigrationLoader
+from django.test import override_settings
 from PIL import Image
 from rest_framework.test import APIRequestFactory, force_authenticate
 
-from apps.influencers.requirement_feedback import InfluencerRequirementView, InfluencerRequirementImageView
+from apps.influencers.requirement_feedback import (
+    InfluencerRequirementView, InfluencerRequirementImageView, InfluencerRequirementProgressView,
+)
 from apps.influencers.models import InfluencerRequirement, InfluencerRequirementImage
 from apps.influencers.tests.test_import_compatibility import sample_records
 from apps.permissions.models import Permission, Role, UserRole
@@ -42,6 +48,75 @@ def test_requirement_permissions_and_tenant_isolation(sample_records):
     assert call(submitter).data["data"]["count"] == 1
     assert call(reviewer).data["data"]["count"] == 2
     assert call(other).data["data"]["count"] == 0
+
+
+def test_requirement_progress_tracks_reviewer_and_keeps_tenant_scope(sample_records):
+    author, reviewer, other = (sample_records[key] for key in ("executor", "user", "other_user"))
+    grant(author, "submit")
+    grant(reviewer, "review")
+    grant(other, "review")
+    coworker = get_user_model().objects.create_user(
+        tenant=author.tenant, username="second-feedback-reviewer", user_type="internal",
+    )
+    review_role = UserRole.objects.get(user=reviewer, role__code="review").role
+    UserRole.objects.create(tenant=author.tenant, user=coworker, role=review_role)
+    created = call(author, "post", {"title": "Example", "description": "Example", "status": "completed"})
+    pk = created.data["data"]["id"]
+
+    def progress(user, status):
+        request = APIRequestFactory().patch(f"/requirements/{pk}/progress/", {
+            "status": status, "accepted_by": other.pk,
+        }, format="json")
+        force_authenticate(request, user)
+        return InfluencerRequirementProgressView.as_view()(request, pk=pk)
+
+    assert call(author).data["data"]["results"][0]["status"] == "pending"
+    assert call(reviewer).data["data"]["results"][0]["available_statuses"] == ("accepted",)
+    assert progress(author, "accepted").status_code == 403
+    assert progress(other, "accepted").status_code == 404
+    assert progress(reviewer, "completed").status_code == 400
+    assert progress(reviewer, "accepted").status_code == 200
+    assert progress(coworker, "accepted").status_code == 403
+    assert progress(coworker, "completed").status_code == 403
+    assert progress(reviewer, "accepted").status_code == 400
+    assert progress(reviewer, "in_progress").status_code == 200
+    assert progress(reviewer, "completed").status_code == 200
+    row = InfluencerRequirement.objects.get(pk=pk)
+    assert row.accepted_by_id == reviewer.pk
+    assert row.accepted_at
+    visible = call(author).data["data"]["results"][0]
+    assert visible["author__username"] == author.username
+    assert visible["accepted_by__username"] == reviewer.username
+    assert visible["status"] == "completed"
+    assert visible["available_statuses"] == ()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_requirement_progress_migration_preserves_existing_feedback(sample_records):
+    previous = ("influencers", "0053_tiktok_video_evidence_oss")
+    target = ("influencers", "0054_requirement_progress")
+    with override_settings(MIGRATION_MODULES={}):
+        loader = MigrationLoader(connection)
+    state = loader.project_state([previous])
+    migration = loader.get_migration(*target)
+    author = sample_records["executor"]
+    with connection.schema_editor() as editor:
+        migration.unapply(state.clone(), editor)
+    try:
+        OldRequirement = state.apps.get_model("influencers", "InfluencerRequirement")
+        pk = OldRequirement.objects.create(
+            tenant_id=author.tenant_id, author_id=author.pk, title="Before migration", description="Existing text",
+        ).pk
+    finally:
+        with connection.schema_editor() as editor:
+            migration.apply(state.clone(), editor)
+    row = InfluencerRequirement.objects.get(pk=pk)
+    assert row.title == "Before migration"
+    assert row.description == "Existing text"
+    assert row.author_id == author.pk
+    assert row.status == "pending"
+    assert row.accepted_by_id is None
+    assert row.accepted_at is None
 
 
 def upload(user, files):

@@ -2494,11 +2494,22 @@ class TikTokVideoSyncEvidence(TenantValidatedModel):
 
 
 class InfluencerRequirement(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "pending", "待接收"
+        ACCEPTED = "accepted", "已接收"
+        IN_PROGRESS = "in_progress", "处理中"
+        COMPLETED = "completed", "已完成"
+
     tenant = models.ForeignKey("tenants.Tenant", on_delete=models.CASCADE)
     author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    accepted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="+",
+    )
     title = models.CharField(max_length=120)
     description = models.TextField()
     created_at = models.DateTimeField(auto_now_add=True)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
+    accepted_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["-id"]

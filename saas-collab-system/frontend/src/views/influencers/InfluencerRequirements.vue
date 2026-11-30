@@ -18,7 +18,7 @@
           <button type="button" :disabled="saving" @click="removeImage(index)">移除</button>
         </figure>
       </div>
-      <button type="submit" :disabled="saving || !title.trim() || !description.trim()">{{ saving ? '提交中…' : '提交需求' }}</button>
+      <button type="submit" :disabled="saving || updatingId !== null || !title.trim() || !description.trim()">{{ saving ? '提交中…' : '提交需求' }}</button>
     </form>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="notice" role="status">{{ notice }}</p>
@@ -26,18 +26,33 @@
       <h2>{{ canReview ? '需求汇总' : '我的需求' }}</h2>
       <p v-if="!rows.length && !loading">暂无需求。</p>
       <article v-for="row in rows" :key="row.id">
-        <h3>{{ row.title }}</h3>
-        <small>#{{ row.id }} · {{ row.author__username }} · {{ time(row.created_at) }}</small>
+        <div class="requirement-heading">
+          <h3>{{ row.title }}</h3>
+          <span class="progress-badge" :data-status="row.status">{{ progressLabels[row.status] || '待接收' }}</span>
+        </div>
+        <dl class="requirement-meta">
+          <div><dt>编号</dt><dd>#{{ row.id }}</dd></div>
+          <div><dt>发布人</dt><dd>{{ row.author__full_name || row.author__username || '未知' }}</dd></div>
+          <div><dt>发布时间</dt><dd>{{ time(row.created_at) }}</dd></div>
+          <div><dt>接收人</dt><dd>{{ row.accepted_by__full_name || row.accepted_by__username || '未接收' }}</dd></div>
+          <div v-if="row.accepted_at"><dt>接收时间</dt><dd>{{ time(row.accepted_at) }}</dd></div>
+        </dl>
         <p>{{ row.description }}</p>
+        <div v-if="canReview && row.available_statuses?.length" class="progress-actions">
+          <button v-for="status in row.available_statuses" :key="status" type="button"
+            :disabled="loading || saving || updatingId !== null" @click="updateProgress(row, status)">
+            {{ actionLabels[status] }}
+          </button>
+        </div>
         <button v-if="row.image_ids?.length" type="button" :disabled="imageLoading === row.id" @click="showImages(row)">查看图片（{{ row.image_ids.length }}）</button>
         <div class="images">
           <a v-for="image in displayedImages[row.id] || []" :key="image" :href="image" target="_blank" rel="noopener"><img :src="image" alt="需求反馈附件，点击查看大图" /></a>
         </div>
       </article>
       <nav v-if="count > 20" aria-label="需求分页">
-        <button :disabled="loading || page <= 1" @click="load(page - 1)">上一页</button>
+        <button :disabled="loading || updatingId !== null || page <= 1" @click="load(page - 1)">上一页</button>
         <span>第 {{ page }} 页 · 共 {{ count }} 条</span>
-        <button :disabled="loading || page * 20 >= count" @click="load(page + 1)">下一页</button>
+        <button :disabled="loading || updatingId !== null || page * 20 >= count" @click="load(page + 1)">下一页</button>
       </nav>
     </section>
   </main>
@@ -59,6 +74,9 @@ const error = ref('');
 const notice = ref('');
 const loading = ref(false);
 const saving = ref(false);
+const updatingId = ref(null);
+const progressLabels = { pending: '待接收', accepted: '已接收', in_progress: '处理中', completed: '已完成' };
+const actionLabels = { accepted: '我来接收', in_progress: '开始处理', completed: '标记完成' };
 const selectedImages = ref([]);
 const displayedImages = ref({});
 const imageLoading = ref(null);
@@ -147,7 +165,7 @@ async function load(next = 1) {
 
 async function submit(event) {
   event.preventDefault();
-  if (saving.value || !title.value.trim() || !description.value.trim()) return;
+  if (saving.value || updatingId.value !== null || !title.value.trim() || !description.value.trim()) return;
   saving.value = true;
   error.value = '';
   notice.value = '';
@@ -172,6 +190,26 @@ async function submit(event) {
     saving.value = false;
   }
 }
+
+async function updateProgress(row, status) {
+  if (!canReview.value || loading.value || saving.value || updatingId.value !== null || !row.available_statuses?.includes(status)) return;
+  updatingId.value = row.id;
+  error.value = '';
+  notice.value = '';
+  try {
+    const result = await requestApi({ method: 'patch', url: `${url}${row.id}/progress/`, data: { status } });
+    await load(page.value);
+    if (!result.success) {
+      error.value ||= '进度未更新，请核对当前接收人和状态。';
+      return;
+    }
+    notice.value = '需求进度已更新。';
+  } catch {
+    error.value = '未能确认更新结果，请刷新列表核对。';
+  } finally {
+    updatingId.value = null;
+  }
+}
 onMounted(() => load());
 </script>
 
@@ -186,6 +224,17 @@ button { width: fit-content; padding: 6px 12px; color: white; background: #2459c
 button:disabled { opacity: .55; cursor: default; }
 article { border-top: 1px solid #dce5ef; padding: 12px 0; overflow-wrap: anywhere; }
 article p { white-space: pre-wrap; }
+.requirement-heading, .requirement-meta, .progress-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
+.requirement-heading h3 { margin: 0; }
+.requirement-meta { margin: 10px 0; font-size: 12px; color: #334155; }
+.requirement-meta div { display: flex; gap: 5px; }
+.requirement-meta dt { color: #64748b; }
+.requirement-meta dd { margin: 0; }
+.progress-badge { border-radius: 4px; padding: 2px 7px; color: #475569; background: #f1f5f9; font-size: 12px; }
+.progress-badge[data-status="accepted"] { color: #1e40af; background: #dbeafe; }
+.progress-badge[data-status="in_progress"] { color: #92400e; background: #fef3c7; }
+.progress-badge[data-status="completed"] { color: #166534; background: #dcfce7; }
+.progress-actions { margin: 0 0 10px; }
 nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .images { display: flex; flex-wrap: wrap; gap: 10px; }
 .paste-images { padding: 8px 12px; border: 1px dashed #94a3b8; border-radius: 6px; color: #334155; background: #f8fafc; }
