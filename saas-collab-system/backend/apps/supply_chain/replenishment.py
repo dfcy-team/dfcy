@@ -247,12 +247,8 @@ def evaluate_replenishment_row(row, strategy, *, sales_end, activity_start=None,
         purchase_multiple=policy.get('purchase_multiple', 1), carton_quantity=policy.get('carton_quantity', 1),
         minimum_order=policy.get('minimum_order', 0), activity_start=event_start,
         activity_end=event_end, activity_factor=factor)
-    source_blocked = not supply_known or bool(blocking.intersection({
-        'no_authorized_sales_store', 'unmapped_sales_lines', 'bundle_composition_unverified',
-        'invalid_store_timezone', 'unfinished_store_day', 'unmapped_inventory', 'ambiguous_inventory_aliases',
-    }))
-    if source_blocked:
-        decision.update(category='unavailable', suggested_quantity=None, can_order=False)
+    # Calculate with authorized available inputs; diagnostic gaps do not block purchase.
+    source_blocked = not bool(pipe.get('authorized'))
     decision['source_blocked'] = source_blocked
     decision['window_issue_version'] = 1
     decision['estimated'] = not (sales_complete and stock_complete and supply_known)

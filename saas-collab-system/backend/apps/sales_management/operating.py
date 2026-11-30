@@ -173,15 +173,12 @@ _SOURCE_ORDER_BLOCKS = _HARD_SUPPLY_BLOCKS | {'no_authorized_sales_store', 'unma
 
 
 def _source_supply_blocked(row):
-    evidence = row.get('formula_evidence') or row.get('calculation_evidence') or {}
-    # Legacy 90-day snapshots lack hard-source evidence outside the main 30-day
-    # projection. They must be regenerated before being used for a new order.
-    if evidence.get('sales_model') == 'low_frequency' and (row.get('business_decision') or {}).get('window_issue_version') != 1:
-        return True
     pipe = row.get('pipeline') or {}
-    issues = set(pipe.get('issues') or ()) | set(row.get('blocking_issues') or ()) | set(row.get('issues') or ())
-    return bool(row.get('source_blocked') or pipe.get('authorized') is False or pipe.get('received_awaiting_wms')
-        or _SOURCE_ORDER_BLOCKS.intersection(issues))
+    # Coverage and supply diagnostics are advisory: the snapshot's positive
+    # result remains selectable from the facts that were available. Actual
+    # authorization is enforced here and again against the live permission
+    # signature and active SKU scope during save/revalidation.
+    return pipe.get('authorized') is False
 
 
 
