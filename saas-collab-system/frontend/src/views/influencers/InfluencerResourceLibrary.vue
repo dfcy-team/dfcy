@@ -143,6 +143,17 @@
             <el-descriptions-item label="粉丝数">{{ formatCount(snapshot.follower_count) }}</el-descriptions-item><el-descriptions-item label="地区">{{ displayValue(snapshot.selection_region) }}</el-descriptions-item>
             <el-descriptions-item label="查询时间" :span="2">{{ formatTime(snapshot.fetched_at) }}</el-descriptions-item>
           </el-descriptions>
+          <h3>达人 API 候选资料</h3>
+          <p class="muted">身份待核验，仅展示平台返回的候选信息，不覆盖本档案。</p>
+          <p v-if="!detailSections.creator.loading && !creatorCandidates.length" class="muted">暂无可查看的候选资料。</p>
+          <el-descriptions v-for="candidate in creatorCandidates" :key="candidate.id" :column="2" border class="creator-snapshot">
+            <el-descriptions-item label="头像"><img v-if="candidate.avatar_url" :src="candidate.avatar_url" alt="候选达人头像" width="48" height="48" loading="lazy" referrerpolicy="no-referrer" /><span v-else>未返回</span></el-descriptions-item>
+            <el-descriptions-item label="候选账号／市场">@{{ candidate.username }} / {{ candidate.selection_region || '未返回' }}</el-descriptions-item>
+            <el-descriptions-item label="类目 ID">{{ candidate.category_ids?.join('、') || '未返回' }}</el-descriptions-item>
+            <el-descriptions-item label="平均电商视频播放量">{{ candidate.avg_ec_video_view_count ?? '未返回' }}</el-descriptions-item>
+            <el-descriptions-item label="平均电商直播独立观众数">{{ candidate.avg_ec_live_uv ?? '未返回' }}</el-descriptions-item>
+            <el-descriptions-item label="GMV 金额／币种">{{ candidate.gmv ? candidate.gmv.amount + ' ' + candidate.gmv.currency : '未返回' }}</el-descriptions-item>
+          </el-descriptions>
         </template>
         <h3>内容能力</h3>
         <el-descriptions :column="2" border><el-descriptions-item label="内容赛道">{{ displayValue(detail.category) }}</el-descriptions-item><el-descriptions-item label="内容类型">{{ listValue(detail.profile?.content_types) }}</el-descriptions-item><el-descriptions-item label="粉丝数">{{ formatCount(detail.follower_count) }}</el-descriptions-item><el-descriptions-item label="平均视频播放">{{ formatCount(detail.profile?.average_video_views) }}</el-descriptions-item><el-descriptions-item label="平均直播观看">{{ formatCount(detail.profile?.average_live_views) }}</el-descriptions-item><el-descriptions-item label="主页信息">{{ displayValue(detail.profile?.profile_url) }}</el-descriptions-item></el-descriptions>
@@ -206,7 +217,7 @@ const detailSections = ref({ contacts: {}, history: {}, related: {}, creator: {}
 let editRequestId = 0;
 let listRequestId = 0;
 let detailRequestId = 0; let formSnapshot = '';
-const creatorSnapshots = ref([]); const creatorStores = ref([]); const creatorStoreId = ref(null); const creatorError = ref(''); const creatorLoading = ref(false);
+const creatorSnapshots = ref([]); const creatorCandidates = ref([]); const creatorStores = ref([]); const creatorStoreId = ref(null); const creatorError = ref(''); const creatorLoading = ref(false);
 const blankProfile = () => ({ display_name: '', external_influencer_id: '', level: '', tier: '', average_video_views: 0, average_live_views: 0, is_active: true, market: '', platforms: '', content_types: '', profile_url: '', duplicate_reason: '', product_cooperation_count: 0, first_cooperation_at: null, cooperation_count: 0, completed_cooperation_count: 0, fulfilled_cooperation_count: 0, fulfillment_rate: null, content_completion_rate: null, historical_gmv: '0.0000', historical_orders: 0, historical_performance: {}, profile_notes: '' });
 const filters = reactive({ search: '', profile_notes: '', status: '', platform: '', cooperation_status: '', level: '', market: '', tier: '', is_blacklisted: '', ordering: '-updated_at' });
 const blankContact = () => ({ key: `contact-${Date.now()}-${Math.random()}`, channel: 'email', value: '', label: '', is_primary: false });
@@ -389,7 +400,7 @@ async function save() {
 async function openDetail(row) {
   const requestId = ++detailRequestId;
   detailVisible.value = true; detailLoading.value = true; detailError.value = ''; detail.value = { ...row, contacts: row.contacts || [], blacklist_history: row.blacklist_history || [] };
-  creatorSnapshots.value = []; creatorStores.value = []; creatorStoreId.value = null; creatorError.value = '';
+  creatorSnapshots.value = []; creatorCandidates.value = []; creatorStores.value = []; creatorStoreId.value = null; creatorError.value = '';
   detailRelated.value = []; relatedError.value = '';
   const current = () => requestId === detailRequestId && detailVisible.value;
   detailSections.value = Object.fromEntries(['contacts', 'history', 'related', 'creator'].map(key => [key, { loading: true, error: '' }]));
@@ -431,6 +442,7 @@ async function openDetail(row) {
     }, '关联档案加载失败，请重试'),
     section('creator', () => String(row.platform).toLowerCase() === 'tiktok' ? fetchTikTokCreatorSnapshots(row.id) : Promise.resolve({ success: true, data: {} }), data => {
       creatorSnapshots.value = data.snapshots || []; creatorStores.value = data.stores || [];
+      creatorCandidates.value = data.creator_candidates || [];
     }, '达人查询记录加载失败，请重试')
   ]);
 }

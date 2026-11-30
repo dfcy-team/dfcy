@@ -664,11 +664,22 @@ class TikTokCreatorLookupView(ScopedInfluencerView):
     def get(self, request, pk):
         require_all_scope(request.user, self.read_permission_code)
         self.scoped_object(request, Influencer, pk=pk, tenant=request.user.tenant)
+        from apps.integrations.models import SyncRun
+        from apps.integrations.ads_subject import filter_sync_runs
+        from apps.permissions.services import check_user_permission
+        from .creator_candidate_fields import read_creator_candidates
+
+        runs = filter_sync_runs(
+            request.user, SyncRun.objects.filter(tenant_id=request.user.tenant_id,
+                sync_job__resource_type="creator_profile"), "integrations.view",
+        )
         return success_response({
             "snapshots": creator_snapshots_for_influencer(
                 tenant_id=request.user.tenant_id, influencer_id=pk,
             ),
             "stores": available_tiktok_lookup_stores(request.user),
+            "creator_candidates": read_creator_candidates(runs, influencer_id=pk)
+            if check_user_permission(request.user, "integrations.view") else [],
         })
 
     def post(self, request, pk):

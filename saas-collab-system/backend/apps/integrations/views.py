@@ -3248,7 +3248,12 @@ def sync_run_detail(request, pk):
         "integrations.view",
     )
     sync_run = get_scoped_object_or_404(queryset, pk=pk)
-    return success_response(SyncRunSerializer(sync_run).data)
+    data = SyncRunSerializer(sync_run).data
+    if sync_run.sync_job.resource_type == "creator_profile":
+        from apps.influencers.creator_candidate_fields import read_creator_candidates
+        data["creator_candidates"] = read_creator_candidates(SyncRun.objects.filter(pk=sync_run.pk,
+            tenant_id=sync_run.tenant_id))
+    return success_response(data)
 
 
 def _incident_queryset(request, permission_code):
