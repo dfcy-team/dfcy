@@ -65,6 +65,24 @@
         <el-descriptions-item label="错误码">{{ detail.error_code || '—' }}</el-descriptions-item>
         <el-descriptions-item label="原因和建议">{{ syncError(detail.masked_error_message, detail.error_code) }}</el-descriptions-item>
       </el-descriptions>
+      <section v-if="detail?.resource_type === 'creator_profile' && !recordSource" class="creator-candidates">
+        <h3>达人 API 候选资料</h3>
+        <p>身份待核验。这里只显示平台返回的候选资料，不会更新达人档案。</p>
+        <p v-if="candidateLoading">正在读取候选资料…</p>
+        <p v-else-if="candidateError">{{ candidateError }}</p>
+        <p v-else-if="!creatorCandidates.length">本次运行没有已保存的候选资料。</p>
+        <el-descriptions v-for="candidate in creatorCandidates" :key="candidate.id" :column="1" border>
+          <el-descriptions-item label="达人账号／市场">@{{ candidate.username }} / {{ candidate.selection_region || '未返回' }}</el-descriptions-item>
+          <el-descriptions-item label="头像">
+            <img v-if="candidate.avatar_url" :src="candidate.avatar_url" alt="达人头像" width="48" height="48" loading="lazy" referrerpolicy="no-referrer" />
+            <span v-else>未返回</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="类目 ID">{{ candidate.category_ids?.join('、') || '未返回' }}</el-descriptions-item>
+          <el-descriptions-item label="平均电商视频播放量">{{ candidate.avg_ec_video_view_count ?? '未返回' }}</el-descriptions-item>
+          <el-descriptions-item label="平均电商直播独立观众数">{{ candidate.avg_ec_live_uv ?? '未返回' }}</el-descriptions-item>
+          <el-descriptions-item label="GMV 金额／币种">{{ candidate.gmv ? candidate.gmv.amount + ' ' + candidate.gmv.currency : '未返回' }}</el-descriptions-item>
+        </el-descriptions>
+      </section>
       <div v-if="detail" class="detail-actions">
         <el-button @click="task(detail)">返回所属任务</el-button>
         <el-button @click="router.push({ path: '/integrations/incidents', query: { sync_job_id: String(detail.sync_job_id) } })">同步异常</el-button>
@@ -80,7 +98,7 @@ import IntegrationPlatformPicker from '../../components/IntegrationPlatformPicke
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { fetchIntegrationWorkspace, retrySyncRun, previewSyncRunDateCleanup, deleteSyncRunsByDate } from '../../api/integrations';
+import { fetchIntegrationWorkspace, fetchSyncRunDetail, retrySyncRun, previewSyncRunDateCleanup, deleteSyncRunsByDate } from '../../api/integrations';
 import { useAuthStore } from '../../stores/auth';
 import { resources, runStates, syncTime, syncCount, syncError, syncWorkspaceError, syncHistoricalPlanSummary, syncActualRange, syncRuntimePresentation } from '../../utils/syncPresentation';
 const route = useRoute(), router = useRouter(), auth = useAuthStore();
@@ -107,7 +125,25 @@ const queueSeconds = row => row.enqueued_at && row.started_at ? `${Math.max(0, M
 const written = row => row.created_count == null || row.updated_count == null ? null : row.created_count + row.updated_count;
 const retryReason = computed(() => !auth.hasPermission('integrations.run') ? '没有模拟运行权限。' : !detail.value?.job_enabled ? '所属任务已停用或状态未确认，请返回任务页核对。' : detail.value?.execution_mode !== 'simulation' || detail.value?.environment !== 'mock' || detail.value?.resource_type !== 'mock_record' ? '仅独立 Mock 任务可在此重试；真实运行请返回任务页重新确认。' : detail.value.retry_count >= detail.value.max_retry_count ? '已达到最大重试次数。' : '');
 function task(row) { router.push({ path: '/integrations/sync-jobs', query: { sync_job_id: String(row.sync_job_id) } }); }
-function open(row) { detail.value = row; detailError.value = ''; drawer.value = true; }
+const creatorCandidates = ref([]), candidateLoading = ref(false), candidateError = ref('');
+let candidateRequest = 0;
+async function open(row) {
+  const request = ++candidateRequest;
+  detail.value = row; detailError.value = ''; drawer.value = true;
+  creatorCandidates.value = []; candidateError.value = ''; candidateLoading.value = false;
+  if (row.resource_type !== 'creator_profile' || recordSource.value) return;
+  candidateLoading.value = true;
+  try {
+    const response = await fetchSyncRunDetail(row.id);
+    if (request !== candidateRequest) return;
+    if (!response.success) throw new Error('读取失败');
+    creatorCandidates.value = response.data?.creator_candidates || [];
+  } catch {
+    if (request === candidateRequest) candidateError.value = '暂时无法读取达人候选资料。';
+  } finally {
+    if (request === candidateRequest) candidateLoading.value = false;
+  }
+}
 function clearSubjectContext() { const query = { ...route.query }; delete query.subject_key; router.replace({ path: route.path, query }); }
 function search() { page.value = 1; load(); }
 async function load() {
