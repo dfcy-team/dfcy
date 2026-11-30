@@ -39,21 +39,32 @@ def collect_product_capture(scope, business_date, fetch_page, *, max_pages=20):
     not_passed = {"PENDING", "REJECT_CANCELLED", "WITHDRAW_CANCELLED"}
     for _ in range(max_pages):
         data = fetch_page(scope.product_id, token)
+        if not isinstance(data, dict):
+            raise ValueError("Invalid sample application response")
         total = data.get("total_count")
         if type(total) is int and total >= 0:
             totals.add(total)
         items = data.get("sample_applications")
-        token = data.get("next_page_token") or ""
+        token = data.get("next_page_token")
+        if token is None:
+            token = ""
+        if not isinstance(token, str):
+            raise ValueError("Invalid sample application cursor")
         if not isinstance(items, list):
             break
         for row in items:
-            product = (row.get("product") or {}).get("id")
-            creator = (row.get("creator") or {}).get("creator_open_id")
+            if (not isinstance(row, dict) or not isinstance(row.get("product"), dict)
+                    or not isinstance(row.get("creator"), dict)):
+                raise ValueError("Invalid sample application row")
+            product = row["product"].get("id")
+            creator = row["creator"].get("creator_open_id")
             key = row.get("id")
             if (product != scope.product_id or not isinstance(key, str) or not key
                     or not isinstance(creator, str) or not creator or key in rows):
                 raise ValueError("Unexpected product or unresolved application identity")
             status = row.get("status")
+            if status is not None and not isinstance(status, str):
+                raise ValueError("Invalid sample application status")
             approved = True if row.get("order_id") or status in passed else False if status in not_passed else None
             rows[key] = ApplicationEvidence(key, creator, approved)
         if not token:
