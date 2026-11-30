@@ -4,6 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.utils import timezone
 
 from apps.influencers.management.commands import capture_outreach_cycle_samples as capture_command
@@ -65,6 +66,13 @@ def test_outreach_cycle_workflow_from_baseline_to_final_card(monkeypatch):
 
     def returns(rows):
         client._request.return_value = {"data": {"total_count": len(rows), "sample_applications": rows}}
+
+    client._request.return_value = {"data": None}
+    with pytest.raises(CommandError, match="without storing a snapshot"):
+        call_command("capture_outreach_cycle_samples", tenant_id=tenant.pk, task_id=task.pk, actor_id=user.pk,
+                     commit=True, stdout=StringIO())
+    assert not OutreachCycleSnapshot.objects.filter(task=task).exists()
+    client._request.reset_mock()
 
     returns([item(999, "SHIPPED")])
     call_command("capture_outreach_cycle_samples", tenant_id=tenant.pk, task_id=task.pk, actor_id=user.pk,

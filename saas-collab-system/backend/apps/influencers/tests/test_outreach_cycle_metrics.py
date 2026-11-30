@@ -76,3 +76,17 @@ def test_product_capture_follows_cursor_and_preserves_unclear_approval():
 def test_empty_listing_without_explicit_total_is_incomplete():
     result = collect_product_capture(SCOPE, START, lambda *_: {"sample_applications": []})
     assert not result.complete
+
+
+@pytest.mark.parametrize("payload", [
+    None,
+    {"total_count": 0, "sample_applications": [], "next_page_token": {}},
+    {"total_count": 1, "sample_applications": [None]},
+    {"total_count": 1, "sample_applications": [{"product": [], "creator": {}}]},
+    {"total_count": 1, "sample_applications": [{
+        "id": "a", "product": {"id": "product"}, "creator": {"creator_open_id": "c"}, "status": [],
+    }]},
+])
+def test_malformed_sample_payload_is_rejected_cleanly(payload):
+    with pytest.raises(ValueError, match="Invalid sample application"):
+        collect_product_capture(SCOPE, START, lambda *_: payload)

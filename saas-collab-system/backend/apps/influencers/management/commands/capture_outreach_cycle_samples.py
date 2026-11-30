@@ -76,19 +76,19 @@ class Command(BaseCommand):
             platform_code = str(payload.get("code", "")) if isinstance(payload, dict) else None
             return response
 
-        client = TikTokReadonlyClient(auth.integration_config, auth,
-                                      http_client=PlatformHttpClient(max_retries=0, transport=transport))
-
         def fetch_page(product, cursor):
             query = {"shop_cipher": auth.shop_cipher, "page_size": 50}
             if cursor:
                 query["page_token"] = cursor
-            return client._request(
+            payload = client._request(
                 "/affiliate_seller/202508/sample_applications/search", query=query,
                 body={"product_id": product}, method="POST",
-            )["data"]
+            )
+            return payload.get("data") if isinstance(payload, dict) else None
 
         try:
+            client = TikTokReadonlyClient(auth.integration_config, auth,
+                                          http_client=PlatformHttpClient(max_retries=0, transport=transport))
             capture = collect_product_capture(scope, day, fetch_page)
             if _local_date(timezone.now()) != day:
                 raise ValueError("Capture crossed a business-day boundary")
