@@ -208,3 +208,108 @@ def test_settlement_total_after_row_40_is_resolved_and_previewed(tmp_path):
     config = {'schema_version':3,'sheets':[spec]}
     assert resolve_config(config, resolution_samples(p, config))['sheets'][0]['total_source'] == 'B55'
     assert inspect_file(p,spec)['range']['total_source'] == 'B55'
+
+
+@pytest.mark.django_db
+def test_one_reader_is_shared_by_rule_resolution_and_full_parse(context, tmp_path):
+    from unittest.mock import patch
+    from apps.finance.warehouse_bill_parser import BillReader
+    from apps.finance.warehouse_bill_formats import parse_new_bill
+    from tests.test_warehouse_bill_uploads import workbook
+    from tests.test_warehouse_file_registration import config
+    _, user, _, wh = context
+    path = tmp_path / 'bill.xlsx'
+    path.write_bytes(workbook({'订单明细':[['订单号','金额'],['ORDER001',4],['ORDER002',4]],
+        '结算单':[['项目','金额'],['处理费',8],['仓租',6],['其他应收',2],['总额',16]]}))
+    cfg = config()
+    for sheet in cfg['sheets']:
+        sheet['header_mode'] = 'fields'
+    with patch('apps.finance.warehouse_bill_formats.BillReader', wraps=BillReader) as reader:
+        facts, summary = parse_new_bill(user, path, path.name, {'format_config':cfg,
+            'warehouse_id':wh.pk,'order_warehouse':True,'country':'PH','bill_month':'2026-09'})
+    assert reader.call_count == 1
+    assert len(facts) == 3
+    assert summary['settlement']['total'] == '16.000000'
+
+
+@pytest.mark.parametrize('blank', [[], [None,None,99]])
+def test_explicit_order_flow_stops_at_first_blank_number(tmp_path, blank):
+    from types import SimpleNamespace
+    from tests.test_warehouse_bill_uploads import workbook
+    from apps.finance.warehouse_bill_formats import parse_mapped, inspect_file
+    p = tmp_path/'flow.xlsx'
+    p.write_bytes(workbook({'单':[['定位','订单号','金额'],['x','ONE',4],blank,['x','MUST-NOT-READ',99]],
+        '汇总':[['项目','金额'],['处理费',4],['合计',4]]}))
+    config = {'schema_version':3,'sheets':[
+        {'name':'单','kind':'order','header':1,'header_mode':'fields','header_fields':['定位'],
+         'stop_at_blank_number':True,'columns':{'number':'B','amount':'C'},'expected':{'A':'定位','B':'订单号','C':'金额'}},
+        {'name':'汇总','kind':'settlement','header':1,'columns':{'item':'A','amount':'B'},
+         'expected':{'A':'项目','B':'金额'},'end':2,'total_source':'B3','reason':'总额单独核对','items':{'处理费':{'role':'order'}}}]}
+    facts,summary = parse_mapped(p,p.name,config,SimpleNamespace(country_code='PH',code='WH'),'2026-10')
+    assert [f['external_order_id'] for f in facts] == ['ONE']
+    preview = inspect_file(p,config['sheets'][0])
+    assert preview['count'] == 1 and preview['stop_row'] == 3
+    legacy = deepcopy(config);del legacy['sheets'][0]['stop_at_blank_number']
+    legacy_facts,_ = parse_mapped(p,p.name,legacy,SimpleNamespace(country_code='PH',code='WH'),'2026-10')
+    assert 'MUST-NOT-READ' in [f['external_order_id'] for f in legacy_facts]
+
+
+def test_explicit_order_flow_does_not_skip_empty_first_detail(tmp_path):
+    from tests.test_warehouse_bill_uploads import workbook
+    from apps.finance.warehouse_bill_formats import inspect_file
+    p=tmp_path/'empty.xlsx';p.write_bytes(workbook({'单':[['定位','订单号','金额'],[],['x','LATE',5]]}))
+    spec={'name':'单','kind':'order','header':1,'header_mode':'fields','header_fields':['定位'],
+        'columns':{'number':'B','amount':'C'},'expected':{'A':'定位','B':'订单号','C':'金额'}}
+    with pytest.raises(BillError, match='未读取到明细'):inspect_file(p,spec)
+
+
+def test_independent_header_fields_are_unique_even_when_data_fields_repeat():
+    config,samples=layout()
+    spec=config['sheets'][0];spec['header_fields']=['人工定位字段']
+    samples[0]['sample'][0]['cells']['Z']='人工定位字段'
+    samples[0]['sample'].append({'row':5,'cells':{'A':'平台订单号','H':'实际应收'}})
+    assert resolve_config(config,samples)['sheets'][0]['header']==3
+    samples[0]['sample'][-1]['cells']['Z']='人工定位字段'
+    with pytest.raises(BillError):resolve_config(config,samples)
+
+
+@pytest.mark.parametrize('mode', ['total_row','cell'])
+def test_explicit_summary_flow_excludes_total_and_trailing_notes(tmp_path,mode):
+    from tests.test_warehouse_bill_uploads import workbook
+    from apps.finance.warehouse_bill_formats import inspect_file
+    p=tmp_path/'summary.xlsx';p.write_bytes(workbook({'汇总':[['定位','项目','金额'],['','处理费',10],['','仓租',2],['','合计',12],['','不应读取',99]]}))
+    spec={'name':'汇总','kind':'settlement','header':1,'header_mode':'fields','header_fields':['定位','金额'],
+        'columns':{'item':'B','amount':'C'},'expected':{'A':'定位','B':'项目','C':'金额'},'total_source':'C4'}
+    if mode=='total_row':spec['settlement_auto']='total_row'
+    result=inspect_file(p,spec)
+    assert [r['item'] for r in result['items']]==['处理费','仓租']
+    assert result['range']['start']==2 and result['range']['end']==3 and result['total']=='12.000000'
+
+
+def test_total_word_in_header_is_a_field_not_the_bill_total(tmp_path):
+    from tests.test_warehouse_bill_uploads import workbook
+    from apps.finance.warehouse_bill_formats import inspect_file
+    p=tmp_path/'total-header.xlsx';p.write_bytes(workbook({'汇总':[['项目','合计'],['处理费',10],['仓租',2],['合计',12]]}))
+    spec={'name':'汇总','kind':'settlement','header':1,'header_mode':'fields','header_fields':['项目','合计'],
+        'columns':{'item':'A','amount':'B'},'expected':{'A':'项目','B':'合计'},'settlement_auto':'total_row'}
+    result=inspect_file(p,spec)
+    assert result['range']['header']==1 and result['range']['total_source']=='B4'
+    assert result['total']=='12.000000'
+    assert [r['amount'] for r in result['items']]==['10.000000','2.000000']
+
+
+def test_order_preview_applies_filters_and_zero_policy_before_showing_rows(tmp_path):
+    from tests.test_warehouse_bill_uploads import workbook
+    from apps.finance.warehouse_bill_formats import inspect_file
+    p=tmp_path/'filtered.xlsx';p.write_bytes(workbook({'单':[
+        ['单号','金额','状态'],['OK',2,'已计费'],['CANCEL',None,'计费异常'],
+        ['ZERO',0,'已计费'],['MISSING',None,'已计费']]}))
+    spec={'name':'单','kind':'order','header':1,'header_mode':'fields','header_fields':['单号','金额'],
+        'columns':{'number':'A','amount':'B'},'expected':{'A':'单号','B':'金额','C':'状态'},
+        'filters':[{'column':'C','values':['已计费']}],'skip_zero':True}
+    result=inspect_file(p,spec)
+    assert result['scanned']==4 and result['count']==2
+    assert result['skipped_filters']==1 and result['skipped_zero']==1
+    assert [r['number'] for r in result['rows']]==['OK','MISSING']
+    assert result['rows'][1]['amount'] is None
+    assert result['amount_total'] is None

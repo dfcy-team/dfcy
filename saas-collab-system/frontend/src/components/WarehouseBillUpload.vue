@@ -34,14 +34,22 @@
       <div class="preview-main">
       <div class="workbench-toolbar"><strong>{{ job.file_name }}</strong><el-button :disabled="busy || active || pendingEdit" @click="changeFile">更换文件</el-button></div>
       <div v-if="job.summary?.awaiting_parse" aria-label="账单解析信息">
-      <el-form v-if="previewContextVisible" inline label-position="top">
-        <el-form-item label="国家" required><el-select v-model="settings.country" aria-label="账单国家"><el-option v-for="c in options.countries" :key="c.code" :value="c.code" :label="c.name" /></el-select></el-form-item>
-        <el-form-item label="账单月份" required><el-date-picker v-model="settings.bill_month" type="month" value-format="YYYY-MM" aria-label="账单月份" /></el-form-item>
+      <el-form v-if="previewContextVisible" class="bill-context-form" label-position="top">
+        <el-form-item :label="settings.country && settings.country === job.overrides?.country ? '国家（上次填写）' : '国家'" required><el-select v-model="settings.country" aria-label="账单国家"><el-option v-for="c in options.countries" :key="c.code" :value="c.code" :label="c.name" /></el-select></el-form-item>
+        <el-form-item :label="settings.bill_month && settings.bill_month === job.overrides?.bill_month ? '账单月份（上次填写）' : '账单月份'" required><el-date-picker v-model="settings.bill_month" type="month" value-format="YYYY-MM" aria-label="账单月份" /></el-form-item>
       </el-form>
         <el-button type="primary" :loading="busy" @click="beginPreview">{{ previewContextVisible ? '确认并解析' : '解析预览' }}</el-button>
         <el-button :disabled="busy" @click="formatVisible = true">新增取数逻辑 / 修改已保存逻辑</el-button>
         <p class="muted">文件已上传，点击解析预览时填写国家和账单月份。不会自动登记费用。</p>
       </div>
+      <section v-if="previewContextVisible && !job.summary?.awaiting_parse && !active" aria-label="重新解析前确认账单归属">
+        <el-form class="bill-context-form" label-position="top">
+          <el-form-item :label="settings.country && settings.country === job.overrides?.country ? '国家（上次填写）' : '国家'" required><el-select v-model="settings.country" aria-label="重新解析国家"><el-option v-for="c in options.countries" :key="c.code" :value="c.code" :label="c.name" /></el-select></el-form-item>
+          <el-form-item :label="settings.bill_month && settings.bill_month === job.overrides?.bill_month ? '账单月份（上次填写）' : '账单月份'" required><el-date-picker v-model="settings.bill_month" type="month" value-format="YYYY-MM" aria-label="重新解析月份" /></el-form-item>
+        </el-form>
+        <p class="muted">请核对本次国家和月份；上次填写的值不会在未确认时直接用于解析。</p>
+        <el-button type="primary" :loading="busy" :disabled="pendingEdit" @click="reparse">确认并解析</el-button>
+      </section>
       <p v-if="!cnyOriginal" class="muted">此批次为历史上传，继续沿用原登记规则；重新上传同一文件不会改变历史金额或币种。</p>
       <p v-else-if="!filePolicy" class="muted">本批金额统一为 CNY。确认登记明细时自动生成结算差额费用；更正或作废已登记明细时同步重算。仅上传或编辑预览不会登记费用。</p>
       <el-alert v-if="job.summary?.mixed_warehouses" type="warning" :closable="false" show-icon :title="job.summary?.difference_state === 'confirmation_required' && !job.summary?.difference_allocation ? '混仓账单：明细按各自仓库登记；整单正差额保留待分配，不自动挂到任一仓库。' : '混仓账单：订单按 SaaS 已确认仓库归属，其他费用须逐项核对仓库；整单总额只核对一次。'" />
@@ -57,9 +65,15 @@
           </template>
         </template>
       </section>
-      <div v-if="!job.summary?.awaiting_parse" class="job-state" role="status"><span>{{ job.summary?.country || '国家识别中' }} · {{ job.summary?.bill_month || '月份识别中' }} · {{ states[job.status] || job.status }}</span><span v-if="active">{{ progressText }}</span><el-button link type="primary" :loading="busy" :disabled="pendingEdit" @click="refresh">刷新状态</el-button>
+      <div v-if="!job.summary?.awaiting_parse" class="job-state" role="status"><span>{{ job.summary?.country || job.overrides?.country || '国家未填写' }} · {{ job.summary?.bill_month || job.overrides?.bill_month || '月份未填写' }} · {{ states[job.status] || job.status }}</span><el-button link type="primary" :loading="busy" :disabled="pendingEdit" @click="refresh">刷新状态</el-button>
       <el-button v-if="!active && !hasImported && ['ready', 'failed'].includes(job.status)" link type="primary" :disabled="busy || pendingEdit" aria-label="重新匹配本地订单" @click="reparse">重新解析并匹配本地订单</el-button>
       <el-button v-if="filePolicy && !hasImported" link type="primary" :disabled="busy || active || pendingEdit" @click="formatVisible = true">新增取数逻辑 / 修改已保存逻辑</el-button></div>
+      <section v-if="active" class="parse-progress" aria-label="账单解析进度">
+        <p>{{ progressText }}</p>
+        <el-progress :percentage="parsePercentage" :indeterminate="!parseDeterminate" :show-text="parseDeterminate" :duration="2" :stroke-width="12" />
+        <p v-if="!parseDeterminate" class="muted">{{ job.status === 'queued' ? '正在等待后台任务接收。' : '当前阶段无法确定总行数；进度条表示任务正在进行，不代表完成百分比。' }}</p>
+        <p v-else class="muted">这是匹配订单及生成预览阶段的进度；完成后仍需核对，不会自动登记费用。</p>
+      </section>
       <el-alert v-if="job.error" :title="job.error" type="warning" :closable="false" show-icon />
       <el-alert v-if="job.summary?.settlement_summary_only" title="已读取业务结算清单，订单明细尚未重新解析；未分配金额已保留为待核对差额，不代表明细已全部核对。" type="info" :closable="false" show-icon />
       <p v-if="job.status === 'queued'" class="muted">等待后台解析，不占用页面。可关闭窗口，稍后从“最近上传”继续查看。</p>
@@ -80,7 +94,7 @@
       </template>
       <section v-if="filePolicy" aria-label="原文件结算核对" class="file-contract">
         <p>采用规则：{{ job.summary?.applied_rule?.name || '待解析' }} · {{ job.summary?.bill_month || '月份待确认' }} · 金额按原数字 CNY 登记</p>
-        <div class="file-formula" aria-label="处理费差额核对"><template v-for="(label, key, index) in { file_total: '结算总额', effective_order_total: '订单明细合计', effective_other_total: '其他费用（不含差额）', processing_difference: '处理费差额' }" :key="key"><span v-if="index">{{ index === 3 ? '=' : '−' }}</span><div><small>{{ label }}</small><strong :title="`原精度：${job.summary?.[key] ?? '缺失'}`">{{ money(job.summary?.[key]) }}</strong></div></template></div>
+        <div class="file-formula" aria-label="处理费差额核对"><template v-for="(label, key, index) in { file_total: '结算总额', effective_order_total: '订单明细合计', effective_other_total: '其他费用（不含差额）', processing_difference: '处理费差额' }" :key="key"><span v-if="index">{{ index === 3 ? '=' : '−' }}</span><div><small>{{ key === 'effective_order_total' && incompleteAmounts ? '订单明细合计（未完整）' : label }}</small><strong :title="`原精度：${job.summary?.[key] ?? '缺失'}`">{{ key === 'processing_difference' && (incompleteAmounts || job.summary?.[key] == null) ? '待核对' : money(job.summary?.[key]) }}</strong></div></template></div>
         <p class="muted">原表处理费小计 {{ money(job.summary?.file_order_total) }} CNY，仅作核对参考。单仓正处理费差额在确认登记时自动计入其他处理费；混仓差额须单独分配登记，名称为“处理费差额”；仅预览不登记。不按所选行或已登记金额计算，负差额保留待核对。</p>
         <el-alert v-for="item in (job.summary?.validation?.items || []).filter(i => i.level !== 'row')" :key="item.code" :title="item.message" :type="item.level === 'batch' ? 'error' : 'warning'" :closable="false" show-icon />
         <el-alert v-if="job.summary?.corrected_totals" title="预览金额已更正，处理费差额已按全部明细重算；原文件总额保留。" type="warning" :closable="false" />
@@ -255,6 +269,8 @@ const progressText = computed(() => {
   if (job.value?.status === 'queued') return '等待后台工作队列接收';
   return `已处理 ${job.value?.processed || 0} 行`;
 });
+const parseDeterminate = computed(() => job.value?.status === 'parsing' && job.value?.summary?.progress?.stage === 'matching' && Number(job.value.summary.progress.total) > 0);
+const parsePercentage = computed(() => parseDeterminate.value ? Math.min(100, Math.max(0, Math.floor((Number(job.value.processed) || 0) / Number(job.value.summary.progress.total) * 100))) : 100);
 const rowStates = { valid: '可导入', error: '待核对，不导入', created: '已新增草稿', existing: '已存在，跳过' };
 const matches = { matched: '已匹配销售订单', unmatched: '未匹配本地订单', ambiguous: '订单匹配有歧义', not_applicable: '国家级费用，无需关联订单' };
 Object.assign(matches, { booking_matched: '预约号已通过本地归档匹配订单', booking_order_missing: '预约对应关系已找到，本地销售订单待补齐', reservation_matched: '预约单已通过运单匹配本地订单', missing_order: '本地未找到订单',
@@ -266,6 +282,7 @@ const sensitiveFields = ['store_id', 'warehouse_id', 'external_order_id', 'amoun
 const job = ref(null), busy = ref(false), error = ref(''), history = ref([]), historyId = ref(''), page = ref(1), rowStatus = ref(''), rowKind = ref(''), validOnly = ref(false), uploadPercent = ref(null);
 const feedback = ref(''), billInput = ref(null), previewTable = ref(null), editRow = ref(null), editForm = reactive({}), editReason = ref('');
 const selectedRows = ref([]), batchField = ref('warehouse_id'), batchValue = ref(''), batchReason = ref(''), auditRows = reactive({});
+const incompleteAmounts = computed(() => (job.value?.summary?.validation?.items || []).some(item => item.code === 'incomplete_amounts'));
 const filePolicy = computed(() => job.value?.overrides?.registration_mode === 'file_settlement_v2');
 const cnyOriginal = computed(() => filePolicy.value || job.value?.overrides?.registration_mode === 'cny_original_v1');
 const previewContextVisible = ref(false);
@@ -433,7 +450,7 @@ async function selectHistory(id) {
   if (pendingEdit.value) return;
 
   await run(async () => {
-    coverageConfirmed.value = false; differenceConfirmed.value = false; formatVisible.value = false; focusedRow.value = null;
+    coverageConfirmed.value = false; differenceConfirmed.value = false; formatVisible.value = false; previewContextVisible.value = false; focusedRow.value = null;
     ++requestId; job.value = { id }; page.value = 1; validOnly.value = false; rowStatus.value = ''; rowKind.value = '';
     clearSelection(); for (const key of Object.keys(auditRows)) delete auditRows[key];
     feedback.value = ''; await readCurrent(); setSettings(job.value.overrides);
@@ -445,6 +462,7 @@ async function beginPreview() {
 }
 async function reparse() {
   if (!job.value || active.value || hasImported.value || pendingEdit.value) return;
+  if (filePolicy.value && !previewContextVisible.value) { previewContextVisible.value = true; return; }
   if (settings.order_warehouse && (!settings.country || !settings.bill_month)) { error.value = '请先填写国家和账单月份。'; return; }
   await run(async () => {
     job.value = await api({ method: 'post', url: BASE + job.value.id + '/', data: { operation: 'parse', version: job.value.version, options: supplied() } });
@@ -507,6 +525,10 @@ onUnmounted(() => { disposed = true; ++requestId; clearTimeout(timer); window.re
 
 <style scoped>
 .warehouse-bill-workspace { container-type:inline-size; }
+.parse-progress { margin:12px 0; }
+.parse-progress p { margin:8px 0; }
+.bill-context-form { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 220px), 1fr)); max-width:456px; gap:0 16px; }
+.bill-context-form :deep(.el-select), .bill-context-form :deep(.el-date-editor.el-input) { width:100%; }
 .c-workbench { display:grid; grid-template-columns:140px minmax(0,1fr) 280px; gap:16px; }
 .bill-file-input { display:none; }
 .file-chooser { max-width:900px; margin:32px auto; padding:32px; border:1px solid #d8e1ec; border-radius:8px; }

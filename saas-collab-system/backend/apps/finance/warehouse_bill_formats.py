@@ -74,9 +74,16 @@ def clean_config(config):
         raise BillError('请配置1至100张工作表。')
     names = set()
     for spec in specs:
-        if not isinstance(spec, dict) or set(spec) - {'name','kind','header','end','columns','expected','items','reason','start','total_source','filters','group_by','skip_zero','warehouse_column','warehouse_header','warehouse_values','month_name','settlement_auto','header_mode','optional_sheet','sheet_aliases','field_aliases'}:
+        if not isinstance(spec, dict) or set(spec) - {'name','kind','header','end','columns','expected','items','reason','start','total_source','filters','group_by','skip_zero','warehouse_column','warehouse_header','warehouse_values','month_name','settlement_auto','header_mode','optional_sheet','sheet_aliases','field_aliases','header_fields','stop_at_blank_number'}:
             raise BillError('工作表配置包含不支持的字段。')
         name, kind = spec.get('name'), spec.get('kind')
+        if 'header_fields' in spec and (kind == 'ignore' or spec.get('header_mode') != 'fields'
+                or not isinstance(spec['header_fields'], list) or not 1 <= len(spec['header_fields']) <= 20
+                or any(not isinstance(v,str) or not v.strip() or len(v)>191 for v in spec['header_fields'])
+                or len(set(spec['header_fields'])) != len(spec['header_fields'])):
+            raise BillError('请指定1至20个不重复的表头定位字段。')
+        if 'stop_at_blank_number' in spec and (kind != 'order' or type(spec['stop_at_blank_number']) is not bool):
+            raise BillError('空订单号停止仅适用于订单明细。')
         if 'field_aliases' in spec and (not isinstance(spec['field_aliases'],dict) or len(spec['field_aliases'])>20 or any(not isinstance(k,str) or not re.fullmatch('[A-Z]{1,3}',k) or not isinstance(v,list) or len(v)>10 or any(not isinstance(label,str) or not label.strip() or len(label)>191 for label in v) for k,v in spec['field_aliases'].items())):
             raise BillError('字段备用名称配置无效。')
         if 'sheet_aliases' in spec and (not isinstance(spec['sheet_aliases'],list) or len(spec['sheet_aliases']) > 30 or any(not isinstance(n,str) or not n.strip() or len(n)>100 for n in spec['sheet_aliases'])):
@@ -115,6 +122,8 @@ def clean_config(config):
         total_source = spec.get('total_source', '')
         if not isinstance(total_source, str) or (total_source and (kind != 'settlement' or not re.fullmatch(r'(sum|[A-Z]{1,3}[1-9][0-9]{0,6})', total_source))):
             raise BillError('结算总额来源须为单元格地址或项目合计。')
+        if kind == 'settlement' and spec.get('header_fields') and (total_source == 'sum' or not total_source and spec.get('settlement_auto') not in {'sequence_total','total_row'}):
+            raise BillError('请指定独立的账单总额行，费用项目仅取表头与总额之间。')
         group_by = spec.get('group_by', '')
         if not isinstance(group_by, str) or (group_by and (kind != 'order' or not re.fullmatch('[A-Z]{1,3}', group_by))):
             raise BillError('合并列必须是订单明细的有效列。')
@@ -146,6 +155,8 @@ def clean_config(config):
             for label, rule in items.items():
                 if not isinstance(label, str) or not label or len(label) > 191 or not isinstance(rule, dict) or set(rule) - {'role','reason'}:
                     raise BillError('结算项目配置无效。')
+                if spec.get('header_fields') and rule.get('role') == 'total':
+                    raise BillError('账单总额应单独定位，不能重复作为费用项目。')
                 if rule.get('role') not in {'order','other','total','empty','ignore'}:
                     raise BillError('每个结算项目都须明确用途。')
                 if rule['role'] == 'ignore' and not text(rule.get('reason')):
@@ -155,11 +166,62 @@ def clean_config(config):
     return deepcopy(config)
 
 
-def inspect_file(path, spec=None, *, progress=None):
-    reader = BillReader(path, progress=progress)
+def inspect_file(path, spec=None, *, progress=None, reader=None):
+    owned = reader is None
+    reader = reader or BillReader(path, progress=progress)
     try:
         if spec is not None:
             spec = deepcopy(spec)
+            if spec.get('header_fields'):
+                fields = {'number','amount'} if spec.get('kind') == 'order' else {'item','amount'}
+                cols = spec.get('columns', {})
+                if (not isinstance(cols,dict) or set(cols) != fields or len(set(cols.values())) != 2
+                        or any(not isinstance(c,str) or not re.fullmatch('[A-Z]{1,3}',c) for c in cols.values())
+                        or not isinstance(spec.get('expected'),dict)):
+                    raise BillError('请先定位表头并选择不同的编号/项目列和金额列。')
+                from .warehouse_bill_rule_resolution import resolve_fields
+                rows = dict(reader.rows(spec['name'])) if spec.get('kind') == 'settlement' else dict(islice(reader.rows(spec['name']),40))
+                resolve_fields(spec, rows)
+                if spec.get('kind') == 'order':
+                    result, count, stop = [], 0, None
+                    scanned = skipped_filters = skipped_zero = skipped_summary = 0
+                    total, complete = Decimal(0), True
+                    previous = spec['header']
+                    for n,cells in reader.rows(spec['name']):
+                        if n <= spec['header']: continue
+                        if n > previous + 1 or not text(cells.get(spec['columns']['number'])):
+                            stop = previous + 1
+                            break
+                        previous = n
+                        scanned += 1
+                        if any(text(cells.get(c['column'])) not in c['values'] for c in spec.get('filters', [])):
+                            skipped_filters += 1
+                            continue
+                        if any(text(v) in {'合计','总计','小计','总费用','总金额'} for v in cells.values()):
+                            skipped_summary += 1
+                            continue
+                        value = decimal(cells.get(spec['columns']['amount']))
+                        if spec.get('skip_zero') and value == 0:
+                            skipped_zero += 1
+                            continue
+                        count += 1
+                        if value is None: complete = False
+                        else: total += value
+                        if len(result) < 20:
+                            result.append(dict(row=n,number=text(cells.get(spec['columns']['number'])),amount=amount(value)))
+                    if not scanned: raise BillError('未读取到明细：表头下一行订单号为空。')
+                    return {'rows':result,'count':count,'stop_row':stop,'header':spec['header'],
+                        'scanned':scanned,'skipped_filters':skipped_filters,'skipped_zero':skipped_zero,
+                        'skipped_summary':skipped_summary,'amount_total':amount(total) if complete else None}
+                if spec.get('total_source') and spec['total_source'] != 'sum' and not spec.get('settlement_auto'):
+                    address = re.fullmatch(r'([A-Z]{1,3})([1-9][0-9]{0,6})',spec['total_source'])
+                    if not address: raise BillError('请填写有效的总额单元格地址。')
+                    total_row = int(address.group(2))
+                    if decimal(rows.get(total_row,{}).get(address.group(1))) is None:
+                        raise BillError('指定单元格的账单总额缺失或无效。')
+                    if total_row <= spec['header'] + 1: raise BillError('总额行之前未读取到费用项目。')
+                    spec.update(start=spec['header']+1,end=total_row-1)
+                    return {'total':amount(rows.get(total_row,{}).get(re.match('[A-Z]+',spec['total_source']).group())), 'items':settlement_items(reader,spec),'range':{k:spec[k] for k in ('header','start','end','total_source','columns','expected')}}
             if spec.get('settlement_auto') in {'sequence_total','total_row'}:
                 from .warehouse_bill_rule_resolution import resolve_fields, resolve_sequence_total
                 rows = dict(reader.rows(spec['name']))
@@ -175,17 +237,19 @@ def inspect_file(path, spec=None, *, progress=None):
                     if not totals: raise BillError('未找到有效的合计标签及金额，请核对总额定位方式。')
                     if len(totals) > 1: raise BillError('找到多个合计金额行，请明确总额位置。')
                     spec.update(start=spec['header']+1,end=totals[0]-1,total_source=f'{money}{totals[0]}')
-                return {'items':settlement_items(reader,spec), 'range':{k:spec[k] for k in ('header','start','end','total_source','columns','expected')}}
+                total_col, total_number = re.fullmatch(r'([A-Z]+)([0-9]+)',spec['total_source']).groups()
+                return {'total':amount(rows.get(int(total_number),{}).get(total_col)), 'items':settlement_items(reader,spec), 'range':{k:spec[k] for k in ('header','start','end','total_source','columns','expected')}}
             return {'items': settlement_items(reader, spec)}
         return {'sheets': [{'name': name, 'sample': [{'row': n, 'cells': cells}
             for n, cells in islice(reader.rows(name), 40)]} for name in reader.sheets]}
     finally:
-        reader.close()
+        if owned: reader.close()
 
 
-def resolution_samples(path, config, *, progress=None):
+def resolution_samples(path, config, *, progress=None, reader=None):
     from .warehouse_bill_rule_resolution import month_name
-    reader = BillReader(path, progress=progress)
+    owned = reader is None
+    reader = reader or BillReader(path, progress=progress)
     try:
         settlements = [s for s in config['sheets'] if s['kind'] == 'settlement']
         return [{'name':name,'sample':[{'row':n,'cells':cells} for n,cells in
@@ -193,7 +257,7 @@ def resolution_samples(path, config, *, progress=None):
                 for alias in [s['name'],*s.get('sheet_aliases',[])]) for s in settlements)
              else islice(reader.rows(name),40))]} for name in reader.sheets]
     finally:
-        reader.close()
+        if owned: reader.close()
 
 
 def settlement_items(reader, spec):
@@ -221,6 +285,22 @@ def settlement_items(reader, spec):
     return result
 
 
+def order_rows_until_blank(rows, spec):
+    previous, found = spec['header'], False
+    for row in rows:
+        n, cells = row[:2]
+        if n <= spec['header']:
+            yield row
+            continue
+        if n > previous + 1 or not text(cells.get(spec['columns']['number'])):
+            if not found: raise BillError('未读取到明细：表头下一行订单号为空。')
+            return
+        found = True
+        previous = n
+        yield row
+    if not found: raise BillError('未读取到明细：表头下一行订单号为空。')
+
+
 def check_warehouse(spec, row, cells):
     if spec.get('warehouse_column') and row > spec['warehouse_header']:
         value = text(cells.get(spec['warehouse_column']))
@@ -228,18 +308,19 @@ def check_warehouse(spec, row, cells):
             raise BillError(f'工作表“{spec["name"]}”包含规则范围外的仓库，请核对混仓账单，不能整单归入同一仓库。')
 
 
-def parse_mapped(path, file_name, config, warehouse, month, *, progress=None, manual_context=False):
+def parse_mapped(path, file_name, config, warehouse, month, *, progress=None, manual_context=False, reader=None):
     config = clean_config(config)
     if not re.fullmatch(r'20\d{2}-(0[1-9]|1[0-2])', month or ''):
         raise BillError('请确认当前文件来源月份，规则不保存旧月份。')
     match = re.search(r'(20\d{2})[年.-](\d{1,2})(?:月|[.-])', file_name)
     if not manual_context and match and month != f'{match[1]}-{int(match[2]):02}':
         raise BillError('来源月份与当前原文件名称不一致。')
-    if any(s.get('month_name') or s.get('settlement_auto') or s.get('header_mode') == 'fields' or s.get('optional_sheet') or s.get('sheet_aliases') for s in config['sheets']):
-        from .warehouse_bill_rule_resolution import resolve_config
-        config = resolve_config(config, resolution_samples(path, config, progress=progress))
-    reader = BillReader(path, progress=progress)
+    owned = reader is None
+    reader = reader or BillReader(path, progress=progress)
     try:
+        if any(s.get('month_name') or s.get('settlement_auto') or s.get('header_mode') == 'fields' or s.get('optional_sheet') or s.get('sheet_aliases') for s in config['sheets']):
+            from .warehouse_bill_rule_resolution import resolve_config
+            config = resolve_config(config, resolution_samples(path, config, progress=progress, reader=reader))
         if {s['name'] for s in config['sheets']} != set(reader.sheets):
             raise BillError('工作表集合已变化，请重新配置，不能遗漏工作表。')
         facts, coverage, lines, totals, controls = [], [], [], [], []
@@ -280,7 +361,10 @@ def parse_mapped(path, file_name, config, warehouse, month, *, progress=None, ma
                     totals.append(decimal(cells.get(col)))
             count = skipped = outside = 0
             grouped = {}
-            for n, cells, cell_types, formulas in reader.rows(name, with_types=True, with_formulas=True):
+            data_rows = reader.rows(name, with_types=True, with_formulas=True)
+            if kind == 'order' and spec.get('stop_at_blank_number'):
+                data_rows = order_rows_until_blank(data_rows, spec)
+            for n, cells, cell_types, formulas in data_rows:
                 check_warehouse(spec,n,cells)
                 if n <= spec['header'] or not any(text(v) for v in cells.values()): continue
                 if n < spec.get('start', spec['header'] + 1):
@@ -333,7 +417,7 @@ def parse_mapped(path, file_name, config, warehouse, month, *, progress=None, ma
                     if key: grouped[key] = fact
                 count += 1
                 if len(facts) > 300000: raise BillError('费用超过30万行，请拆分文件。')
-            if outside and not text(spec.get('reason')):
+            if outside and not spec.get('header_fields') and not text(spec.get('reason')):
                 raise BillError(f'工作表“{name}”范围外仍有{outside}行，须说明未纳入原因。')
             coverage.append(dict(sheet=name,kind=kind,count=count,skipped=skipped,outside=outside,reason=spec.get('reason','')))
         if len(totals) != 1:
@@ -350,7 +434,7 @@ def parse_mapped(path, file_name, config, warehouse, month, *, progress=None, ma
                 line_difference=amount(total-line_total) if total is not None and line_total is not None else None))
         return audit_file(facts, summary)
     finally:
-        reader.close()
+        if owned: reader.close()
 
 
 def save_rule(user, supplied):
@@ -392,6 +476,14 @@ def save_rule(user, supplied):
 
 
 def parse_new_bill(user, path, file_name, options, *, progress=None):
+    reader = BillReader(path, progress=progress)
+    try:
+        return _parse_new_bill(user, path, file_name, options, progress=progress, reader=reader)
+    finally:
+        reader.close()
+
+
+def _parse_new_bill(user, path, file_name, options, *, progress=None, reader):
     from .warehouse_bill_parser import CNY_ORIGINAL, parse_bill
     from .warehouse_bill_contract import settlement_facts
     manual_context = options.get('order_warehouse', False)
@@ -414,7 +506,7 @@ def parse_new_bill(user, path, file_name, options, *, progress=None):
         if options.get('format_rule_version') is not None and chosen.version != options['format_rule_version']:
             raise BillError('格式规则已更新，请重新选择规则后解析。')
     else:
-        sample = inspect_file(path, progress=progress)
+        sample = inspect_file(path, progress=progress, reader=reader)
         actual = {s['name']: {r['row']:r['cells'] for r in s['sample']} for s in sample['sheets']}
         relevant, matches = [], []
         for rule in available:
@@ -425,7 +517,7 @@ def parse_new_bill(user, path, file_name, options, *, progress=None):
             if rule.config.get('schema_version') != SCHEMA: continue
             from .warehouse_bill_rule_resolution import resolve_config
             try:
-                resolve_config(rule.config, resolution_samples(path, rule.config, progress=progress))
+                resolve_config(rule.config, resolution_samples(path, rule.config, progress=progress, reader=reader))
             except BillError:
                 continue
             matches.append(rule)
@@ -449,7 +541,7 @@ def parse_new_bill(user, path, file_name, options, *, progress=None):
             raise BillError('通用格式需要人工选择国家和月份。')
         if country and country != warehouse.country_code:
             raise BillError('文件国家与所选仓库不一致，请核对归属。')
-        facts, summary = parse_mapped(path, file_name, config, warehouse, month, progress=progress, manual_context=manual_context)
+        facts, summary = parse_mapped(path, file_name, config, warehouse, month, progress=progress, manual_context=manual_context, reader=reader)
         summary['applied_rule'] = {'id':chosen.pk if chosen else None,'name':chosen.name if chosen else '本批配置',
             'record_version':chosen.version if chosen else None,'config':deepcopy(config),'warehouse_id':warehouse.pk}
         return facts, summary
@@ -458,24 +550,20 @@ def parse_new_bill(user, path, file_name, options, *, progress=None):
     facts, summary = parse_bill(path, file_name, {**options, 'registration_mode':CNY_ORIGINAL}, progress=progress)
     facts = settlement_facts(facts, summary)
     facts, summary = audit_file(facts, summary)
-    reader = BillReader(path, progress=progress)
-    try:
-        sources = {f['sheet'] for f in facts}
-        settlement_sheets = {l['sheet'] for l in summary['settlement']['lines']}
-        supports = {'费用账单', '入库费用', '出库费用', '账单汇总', '收货订单', '出库订单',
-            '库内操作费', '快递运输单', 'TMS运输单', '每日仓库费', '增值服务', '其他应收费用',
-            '卸货费', 'lalamove', '极风订单', '聚灵订单', '订单', '一件代发出库费用', '其他费用', '数据汇总', '极风数据汇总'}
-        coverage = []
-        for name in reader.sheets:
-            total = sum(1 for _, cells in reader.rows(name) if any(text(v) for v in cells.values()))
-            extracted = sum(len(f.get('source_rows', [f['row']])) for f in facts if f['sheet'] == name)
-            kind = 'settlement' if name in settlement_sheets else 'order' if name in sources else 'ignore'
-            if kind == 'ignore' and name not in supports and not any(token in name for token in ['业务结算单', '仓库费用汇总', '仓库清单', '其他收费明细']):
-                raise BillError(f'工作表“{name}”尚未明确用途，请配置格式，不能静默忽略。')
-            coverage.append(dict(sheet=name,kind=kind,count=extracted,skipped=max(0,total-extracted),outside=0,
-                reason='内置格式结算依据' if kind=='settlement' else '内置格式订单明细' if kind=='order' else '内置格式支持明细，不重复生成费用'))
-        summary['coverage'] = coverage
-    finally:
-        reader.close()
+    sources = {f['sheet'] for f in facts}
+    settlement_sheets = {l['sheet'] for l in summary['settlement']['lines']}
+    supports = {'费用账单', '入库费用', '出库费用', '账单汇总', '收货订单', '出库订单',
+        '库内操作费', '快递运输单', 'TMS运输单', '每日仓库费', '增值服务', '其他应收费用',
+        '卸货费', 'lalamove', '极风订单', '聚灵订单', '订单', '一件代发出库费用', '其他费用', '数据汇总', '极风数据汇总'}
+    coverage = []
+    for name in reader.sheets:
+        total = sum(1 for _, cells in reader.rows(name) if any(text(v) for v in cells.values()))
+        extracted = sum(len(f.get('source_rows', [f['row']])) for f in facts if f['sheet'] == name)
+        kind = 'settlement' if name in settlement_sheets else 'order' if name in sources else 'ignore'
+        if kind == 'ignore' and name not in supports and not any(token in name for token in ['业务结算单', '仓库费用汇总', '仓库清单', '其他收费明细']):
+            raise BillError(f'工作表“{name}”尚未明确用途，请配置格式，不能静默忽略。')
+        coverage.append(dict(sheet=name,kind=kind,count=extracted,skipped=max(0,total-extracted),outside=0,
+            reason='内置格式结算依据' if kind=='settlement' else '内置格式订单明细' if kind=='order' else '内置格式支持明细，不重复生成费用'))
+    summary['coverage'] = coverage
     summary['applied_rule'] = {'id':None,'name':'内置格式：'+summary['format'],'config':None}
     return facts, summary
