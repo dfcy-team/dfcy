@@ -37,6 +37,7 @@ class TikTokAdvertisingDaySnapshot(models.Model):
     observed_at = models.DateTimeField()
     payload_hash = models.CharField(max_length=64)
     metrics = models.JSONField()
+    report_totals = models.JSONField(default=dict)
 
     class Meta:
         constraints = [
