@@ -5,6 +5,8 @@ from unittest.mock import patch
 import pytest
 from openpyxl import load_workbook
 from rest_framework.exceptions import NotFound, ValidationError
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from apps.influencers.models import TikTokProductPerformanceSnapshot
@@ -125,7 +127,11 @@ def test_weekly_export_includes_scoped_creative_and_live_detail_and_survives_cap
     )
     with patch.object(report, 'authorized_stores', return_value=[store]), \
          patch.object(report, 'completed_sunday', return_value=END):
-        book = load_workbook(BytesIO(report.build_weekly_export(actor, END)), data_only=True)
+        with CaptureQueriesContext(connection) as queries:
+            book = load_workbook(BytesIO(report.build_weekly_export(actor, END)), data_only=True)
+        detail_reads = [q['sql'].upper() for q in queries.captured_queries
+                        if TikTokAdvertisingDaySnapshot._meta.db_table in q['sql'] and 'metrics' in q['sql']]
+        assert detail_reads and all('ORDER BY' not in sql and ' IN (' in sql for sql in detail_reads)
         assert book['广告创意明细']['F2'].value == PRODUCT
         assert book['广告创意明细']['G2'].value == '-1'
         assert book['广告创意明细']['H2'].value == 2.5
