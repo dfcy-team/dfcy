@@ -635,6 +635,9 @@ class WarehouseAuthorizationSerializer(serializers.ModelSerializer):
     warehouse_id = serializers.IntegerField(read_only=True)
     warehouse_code = serializers.CharField(source="warehouse.code", read_only=True)
     warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
+    platform_name = serializers.CharField(source="warehouse.service_platform.name", read_only=True, default="")
+    platform_code = serializers.CharField(source="warehouse.service_platform.code", read_only=True, default="")
+    config_name = serializers.CharField(source="integration_config.account_alias", read_only=True)
     country_code = serializers.CharField(source="warehouse.country_code", read_only=True)
     created_by_id = serializers.IntegerField(read_only=True)
     updated_by_id = serializers.IntegerField(read_only=True)
@@ -657,6 +660,7 @@ class WarehouseAuthorizationSerializer(serializers.ModelSerializer):
             "warehouse_id",
             "warehouse_code",
             "warehouse_name",
+            "platform_name", "platform_code", "config_name",
             "country_code",
             "provider",
             "email", "token_configured", "validation_status", "bootstrap_consumed_at",
@@ -1028,7 +1032,7 @@ class SyncJobSerializer(serializers.ModelSerializer):
 
     def to_internal_value(self, data):
         if (isinstance(data, dict) and (data.get("ads_mapping_id") is not None
-                or data.get("resource_type") == "advertising_report" or getattr(self.instance, "ads_mapping_id", None))):
+                or data.get("resource_type") in {"advertising_report", "gmv_max_report"} or getattr(self.instance, "ads_mapping_id", None))):
             allowed = {name for name, field in self.fields.items() if not field.read_only}
             if set(data) - allowed or type(data.get("ads_mapping_id", 1)) not in {int, type(None)}:
                 raise serializers.ValidationError("Ads job input contains unsupported subject or policy fields.")
@@ -1055,7 +1059,10 @@ class SyncJobSerializer(serializers.ModelSerializer):
                 'warehouse_order_limit': policy.get('warehouse_order_limit', 50),
                 'schedule': {'interval_minutes': 1, 'execution_budget_seconds': 240, 'timezone': 'Asia/Shanghai', 'catch_up': 'skip'}}
             validated_data.setdefault('max_retry_count', 0)
-        if validated_data.get("ads_mapping_id"):
+        if validated_data.get("ads_mapping_id") and validated_data.get("resource_type") == "gmv_max_report":
+            validated_data["sync_scope"] = {"execution_mode": "live_readonly",
+                                            "gmv_max": {"actor_id": self.context["request"].user.pk}}
+        elif validated_data.get("ads_mapping_id"):
             validated_data["sync_scope"] = {"execution_mode": "live_readonly", "query": {
                 "mode": policy.get("query_mode", "incremental"), "lookback_days": policy.get("lookback_days", 7),
                 **({"start_at": policy["range_start_at"]} if "range_start_at" in policy else {}),
@@ -1182,7 +1189,7 @@ class SyncJobSerializer(serializers.ModelSerializer):
                     "ads_mapping_id", "integration_config_id", "resource_type", "store_authorization_id", "warehouse_authorization_id")):
             raise serializers.ValidationError("Ads job subjects cannot be changed.")
         ads_mapping_id = attrs.get("ads_mapping_id", getattr(self.instance, "ads_mapping_id", None))
-        if ads_mapping_id is not None or (resource_type == "advertising_report" and config.platform == "tiktok"):
+        if ads_mapping_id is not None or resource_type == "gmv_max_report" or (resource_type == "advertising_report" and config.platform == "tiktok"):
             from .models import TikTokAdsAdvertiserMapping
             from .ads_subject import mapping_allowed
             from .ads_sync import resolve_scope
@@ -1190,7 +1197,7 @@ class SyncJobSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError("Ads reports require an atomic window; execution budget must be zero.")
             mapping = TikTokAdsAdvertiserMapping.objects.select_related("store", "integration_config").filter(
                 pk=ads_mapping_id, tenant=request.user.tenant, integration_config_id=config_id).first()
-            if (mapping is None or resource_type != "advertising_report"
+            if (mapping is None or resource_type not in {"advertising_report", "gmv_max_report"}
                     or attrs.get("store_authorization_id", getattr(self.instance, "store_authorization_id", None))
                     or attrs.get("warehouse_authorization_id", getattr(self.instance, "warehouse_authorization_id", None))
                     or not mapping_allowed(request.user, mapping, "integrations.manage")):
@@ -1207,6 +1214,19 @@ class SyncJobSerializer(serializers.ModelSerializer):
                     raise serializers.ValidationError("This advertiser already has an advertising report job.")
             if attrs.get("execution_mode", "live_readonly") != "live_readonly":
                 raise serializers.ValidationError("Ads jobs only support live_readonly mode.")
+            if resource_type == "gmv_max_report":
+                from apps.permissions.services import user_has_integration_permission
+                from .gmv_max_sync import shop_authorization
+                if config.environment != "production" or not user_has_integration_permission(
+                        request.user, "integrations.store.authorize") or not mapping_allowed(
+                        request.user, mapping, "integrations.store.authorize"):
+                    raise serializers.ValidationError("GMV Max requires a production Ads mapping and authorized Shop scope.")
+                if any(key in attrs for key in ("query_mode", "lookback_days", "range_start_at", "range_end_at")):
+                    raise serializers.ValidationError("GMV Max uses its completed-day plan, not basic Ads query bounds.")
+                shop_authorization(mapping)
+                if self.instance and not (self.instance.sync_scope.get("gmv_max") or {}).get("actor_id"):
+                    raise serializers.ValidationError("GMV_MAX_ACTOR_REQUIRED")
+                return attrs
             resolve_scope(mapping, {"query": {"mode": attrs.get("query_mode", "incremental"),
                 "lookback_days": attrs.get("lookback_days", 7),
                 "start_at": attrs.get("range_start_at"), "end_at": attrs.get("range_end_at")}})

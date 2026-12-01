@@ -881,6 +881,12 @@ def run_sync_job(sync_job, adapter=None, idempotency_key=None, retry_wait=None, 
                     run.masked_log = {**(run.masked_log or {}), "renewal_wait": wait_metadata()}
                     _yield_sync_slice(sync_job, run, credential_wait=True)
                 return run, True
+            gmv_failure = None
+            if sync_job.resource_type == 'gmv_max_report':
+                from .gmv_max_errors import failure_metadata
+                gmv_failure = failure_metadata(exc)
+                if gmv_failure:
+                    run.masked_log = {**(run.masked_log or {}), 'gmv_max_failure': gmv_failure}
             configuration_error = isinstance(exc, ReadonlyConfigurationError)
             lock_error = _mysql_lock_error(exc)
             last_retry_error = ("数据库死锁，正在按原分页断点有限重试。" if lock_error == 1213 else
@@ -931,6 +937,8 @@ def run_sync_job(sync_job, adapter=None, idempotency_key=None, retry_wait=None, 
                 continue
             with transaction.atomic():
                 run.error_code = "ADS_LEASE_WAIT_TIMEOUT" if ads_contention else "ADS_SYNC_STOPPED" if ads_stopped else "RUN_TIMEOUT" if timed_out else "SYNC_CONFIGURATION_MISSING" if configuration_error else "MYSQL_LOCK_RETRY_EXHAUSTED" if lock_error else "MAX_RETRY_EXCEEDED"
+                if gmv_failure:
+                    run.error_code = 'gmv_max_' + gmv_failure['category']
                 run.masked_error_message = last_retry_error
                 run.status = SyncRun.Status.FAILED
                 run.failed_count += 1
