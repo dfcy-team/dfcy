@@ -1,11 +1,13 @@
 """Writer-owned completion marker; legacy free-text reasons are never authority."""
 import json
 import re
+from datetime import date
 from django.conf import settings
 from django.utils.crypto import constant_time_compare, salted_hmac
 
 PREFIX = 'api_video_verified_v2:'
 SALT = 'influencers.sample_completion_provenance.v2'
+REPORT_PREFIX = 'api_video_report_v1:'
 
 def _payload(tenant_id, sample_id, actor_id, raw_id, external_id):
     ids = (tenant_id, sample_id, actor_id, raw_id)
@@ -23,6 +25,31 @@ def completion_reason(*, tenant_id, sample_id, actor_id, raw_id, external_id):
     reason = f'{PREFIX}{raw_id}:{external_id}:{_signature(payload, settings.SECRET_KEY)}'
     assert len(reason) <= 240
     return reason
+
+
+def report_completion_reason(*, tenant_id, sample_id, actor_id, raw_id, report_date):
+    day = report_date.isoformat()
+    payload = _payload(tenant_id, sample_id, actor_id, raw_id, REPORT_PREFIX + day)
+    return f'{REPORT_PREFIX}{raw_id}:{day}:{_signature(payload, settings.SECRET_KEY)}'
+
+
+def parse_report_completion_reason(reason, *, tenant_id, sample_id, actor_id):
+    if not isinstance(reason, str) or not reason.startswith(REPORT_PREFIX):
+        return None
+    match = re.fullmatch(r'([1-9][0-9]{0,18}):([0-9]{4}-[0-9]{2}-[0-9]{2}):([0-9a-f]{32})',
+                         reason[len(REPORT_PREFIX):])
+    if not match:
+        return None
+    raw, day, signature = match.groups()
+    try:
+        report_date = date.fromisoformat(day)
+        payload = _payload(tenant_id, sample_id, actor_id, int(raw), REPORT_PREFIX + day)
+    except ValueError:
+        return None
+    if any(constant_time_compare(signature, _signature(payload, secret))
+           for secret in [settings.SECRET_KEY, *getattr(settings, 'SECRET_KEY_FALLBACKS', [])]):
+        return int(raw), report_date
+    return None
 
 def parse_completion_reason(reason, *, tenant_id, sample_id, actor_id):
     """Return raw identity and writer verification; malformed markers fail closed."""

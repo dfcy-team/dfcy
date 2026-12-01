@@ -8,7 +8,7 @@ from django.utils import timezone
 from apps.accounts.models import CustomUser
 from apps.influencers.models import (
     Influencer, InfluencerRestriction, SampleFulfillment, SampleItem,
-    TikTokShopVideo, TikTokVideoProduct, VideoResult,
+    TikTokShopVideo, TikTokVideoDailyMetric, TikTokVideoProduct, TikTokVideoSyncBatch, VideoResult,
 )
 from apps.influencers.sample_video_completion import complete_sample_from_video, enqueue_video_completion
 from apps.masterdata.models import PlatformMaster, StoreMaster
@@ -44,6 +44,61 @@ def data():
 
 def run(data):
     return complete_sample_from_video(actor=data.actor, video_id=data.video.pk)
+
+
+def add_report(data, offset, status="completed"):
+    day = (data.sent + timedelta(days=offset)).date()
+    batch = TikTokVideoSyncBatch.objects.create(
+        tenant=data.tenant, store=data.store, window_start=day, window_end=day + timedelta(days=1),
+        api_version="test", idempotency_key=f"report-{offset}", status=status,
+    )
+    TikTokVideoDailyMetric.objects.create(
+        tenant=data.tenant, store=data.store, video=data.video, batch=batch,
+        metric_date=day, currency="PHP", quality_status="passed", row_hash="0" * 64,
+    )
+    return day
+
+
+def test_first_complete_report_can_complete_overdue_without_inventing_publication(data):
+    from apps.influencers.sample_completion_evidence import attach_completion_evidence
+    from apps.influencers.tasks import reconcile_sample_videos_task
+
+    data.video.published_at = None
+    data.video.save()
+    QuerySet.update(SampleFulfillment.objects.filter(pk=data.sample.pk), status="overdue")
+    add_report(data, 0, status="failed")
+    add_report(data, 2)
+    first = add_report(data, 1)
+    assert reconcile_sample_videos_task(data.tenant.pk, data.store.pk, [data.video.pk]) == {
+        "publication_unknown": 0, "completed": 1,
+    }
+    result = VideoResult.objects.get()
+    assert result.published_at is None and result.metric_date == first
+    assert result.source == "api_sample_report_match"
+    data.sample.refresh_from_db()
+    assert data.sample.status == "completed"
+    attach_completion_evidence([data.sample])
+    assert data.sample._completion_evidence["kind"] == "report_date"
+    assert data.sample._completion_evidence["first_report_date"] == first.isoformat()
+    assert run(data) == "already_completed"
+
+
+@pytest.mark.parametrize(("offset", "outcome"), [(-1, "no_eligible_sample"), (0, "report_same_day_as_sample")])
+def test_report_day_cannot_override_prior_or_same_day_observation(data, offset, outcome):
+    data.video.published_at = None
+    data.video.save()
+    add_report(data, offset)
+    add_report(data, 2)
+    assert run(data) == outcome
+    assert not VideoResult.objects.exists()
+
+
+def test_real_publication_time_overrides_later_report(data):
+    data.video.published_at = data.sent - timedelta(days=1)
+    data.video.save()
+    add_report(data, 2)
+    assert run(data) == "no_eligible_sample"
+    assert not VideoResult.objects.exists()
 
 
 @pytest.mark.parametrize("status", ["shipped", "delivered", "overdue", "published"])
