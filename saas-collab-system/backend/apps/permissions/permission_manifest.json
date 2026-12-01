@@ -24294,6 +24294,78 @@
       "owner": "reports"
     },
     {
+      "route": "api/internal/analytics/advertising/tiktok-weekly-export/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "analytics.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAdvertisingViewer",
+        "IsStoredMarketplaceBusinessViewer"
+      ],
+      "owner": "reports",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "e62b1f86df9004240b80d0de4d403ec9e6616dab6bd01141218a4ddda665daac",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/analytics/advertising/tiktok-weekly-export/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "integrations.store.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAdvertisingViewer",
+        "IsStoredMarketplaceBusinessViewer"
+      ],
+      "owner": "reports",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "e62b1f86df9004240b80d0de4d403ec9e6616dab6bd01141218a4ddda665daac",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/analytics/advertising/tiktok-weekly-export/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "analytics.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAdvertisingViewer",
+        "IsStoredMarketplaceBusinessViewer"
+      ],
+      "owner": "reports",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "e62b1f86df9004240b80d0de4d403ec9e6616dab6bd01141218a4ddda665daac",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/analytics/advertising/tiktok-weekly-export/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "integrations.store.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAdvertisingViewer",
+        "IsStoredMarketplaceBusinessViewer"
+      ],
+      "owner": "reports",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "e62b1f86df9004240b80d0de4d403ec9e6616dab6bd01141218a4ddda665daac",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/analytics/advertising/tiktok-weekly-export/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAdvertisingViewer",
+        "IsStoredMarketplaceBusinessViewer"
+      ],
+      "owner": "reports"
+    },
+    {
       "route": "api/internal/analytics/aggregate-mock/",
       "method": "OPTIONS",
       "action": "exempt",
@@ -25737,7 +25809,7 @@
         "ReportMenuPermission"
       ],
       "owner": "sales_management",
-      "guard_source_sha256": "ad1b3145be37ce182707be78c7c60e62d9564c54a64afdf5734ed0a7302d24e6"
+      "guard_source_sha256": "0827ef6e84793314a7b0fb0e26f7aae13bd235f5993c739d1002faa8894e3f28"
     },
     {
       "route": "api/internal/commerce/inventory/age-turnover/",
@@ -25749,7 +25821,7 @@
         "ReportMenuPermission"
       ],
       "owner": "sales_management",
-      "guard_source_sha256": "ad1b3145be37ce182707be78c7c60e62d9564c54a64afdf5734ed0a7302d24e6"
+      "guard_source_sha256": "0827ef6e84793314a7b0fb0e26f7aae13bd235f5993c739d1002faa8894e3f28"
     },
     {
       "route": "api/internal/commerce/inventory/age-turnover/",
@@ -46074,7 +46146,7 @@
         "ReportMenuPermission"
       ],
       "owner": "sales_management",
-      "guard_source_sha256": "ad1b3145be37ce182707be78c7c60e62d9564c54a64afdf5734ed0a7302d24e6"
+      "guard_source_sha256": "0827ef6e84793314a7b0fb0e26f7aae13bd235f5993c739d1002faa8894e3f28"
     },
     {
       "route": "api/internal/sales-management/inventory/age-turnover/",
@@ -46086,7 +46158,7 @@
         "ReportMenuPermission"
       ],
       "owner": "sales_management",
-      "guard_source_sha256": "ad1b3145be37ce182707be78c7c60e62d9564c54a64afdf5734ed0a7302d24e6"
+      "guard_source_sha256": "0827ef6e84793314a7b0fb0e26f7aae13bd235f5993c739d1002faa8894e3f28"
     },
     {
       "route": "api/internal/sales-management/inventory/age-turnover/",
@@ -61173,5 +61245,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "3bf8e3d35249092e0f4ead3bd5c0cb9c4d0e5805d0bc4ec4fe774aa2be712ff7"
+  "catalog_hash": "2d4be72e58de3f32f8607360c1df41c13d3ae30d7c2a04769c7c99fac43e0517"
 }
