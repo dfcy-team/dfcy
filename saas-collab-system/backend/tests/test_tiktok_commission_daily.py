@@ -34,6 +34,15 @@ def test_daily_snapshot_is_idempotent_and_never_clobbered_by_partial_data():
         collect.return_value = capture(store.pk)
         assert daily.run_day(**common)['status'] == 'dry_run'
         assert not TikTokCommissionDaySnapshot.objects.exists()
+
+        def mismatch(payload, complete, currency):
+            assert payload['products']['123']['product_commission'] == '12.34'
+            assert complete and currency == 'PHP'
+            raise DatasetError('historical_reference_mismatch')
+
+        with pytest.raises(DatasetError, match='historical_reference_mismatch'):
+            daily.run_day(**common, apply=True, verify_reference=mismatch)
+        assert not TikTokCommissionDaySnapshot.objects.exists()
         assert daily.run_day(**common, apply=True)['status'] == 'saved'
         assert daily.run_day(**common, apply=True)['status'] == 'unchanged'
         collect.return_value = capture(store.pk, amount=None, missing=1)

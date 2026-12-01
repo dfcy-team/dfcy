@@ -32,6 +32,15 @@ def test_advertiser_day_is_idempotent_and_does_not_move_a_historical_binding(cam
     with patch.object(daily, 'collect_advertiser_day', side_effect=collect):
         assert daily.run_day(**args)['storage_status'] == 'dry_run'
         assert not TikTokAdvertisingDaySnapshot.objects.exists()
+
+        def mismatch(capture):
+            assert capture['creative'][0]['cost'] == '7.28'
+            raise ValidationError('Historical advertising amount mismatch.')
+
+        with pytest.raises(ValidationError, match='Historical advertising amount mismatch'):
+            daily.run_day(**args, apply=True, verify_reference=mismatch)
+        assert not TikTokAdvertisingDaySnapshot.objects.exists()
+        guard.assert_not_called()
         assert daily.run_day(**args, apply=True)['storage_status'] == 'saved'
         assert daily.run_day(**args, apply=True)['storage_status'] == 'unchanged'
         evidence['external_shop_id'] = '555'
