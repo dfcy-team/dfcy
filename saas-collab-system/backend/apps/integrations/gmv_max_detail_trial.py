@@ -127,7 +127,8 @@ def verified_reader(*, actor, mapping_id, day, max_requests):
     def get(path, params):
         nonlocal requests_left
         if requests_left < 1:
-            raise ValidationError('GMV Max request budget exceeded; no complete day produced.')
+            raise ValidationError('GMV Max request budget exceeded; no complete day produced.',
+                                  code='gmv_max_request_limit')
         requests_left -= 1
         sleep(2)
         guard()
@@ -147,7 +148,7 @@ def verified_reader(*, actor, mapping_id, day, max_requests):
     return mapping, auth, guard, get
 
 
-def report_pages(mapping, auth, day, get, *, dimensions, metrics, filtering=None):
+def report_pages(mapping, auth, day, get, *, dimensions, metrics, filtering=None, max_pages=MAX_PAGES):
     params = {'advertiser_id': mapping.advertiser_id, 'store_ids': json.dumps([auth.platform_store_id]),
               'dimensions': json.dumps(dimensions), 'metrics': json.dumps(metrics), 'page_size': PAGE_SIZE,
               'start_date': day.isoformat(), 'end_date': day.isoformat()}
@@ -155,8 +156,10 @@ def report_pages(mapping, auth, day, get, *, dimensions, metrics, filtering=None
         params['filtering'] = json.dumps(filtering)
     pages = [get(g.REPORT_PATH, dict(params, page=1))]
     count = (pages[0].get('page_info') or {}).get('total_page')
-    if type(count) is not int or not 0 <= count <= MAX_PAGES:
-        raise ValidationError('GMV Max detail page budget exceeded.')
+    if type(count) is not int or count < 0:
+        raise ValidationError('GMV Max detail pagination is invalid.')
+    if count > max_pages:
+        raise ValidationError('GMV Max detail page budget exceeded.', code='gmv_max_report_page_limit')
     for page in range(2, count + 1):
         pages.append(get(g.REPORT_PATH, dict(params, page=page)))
     return pages
