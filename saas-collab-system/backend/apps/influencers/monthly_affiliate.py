@@ -1,4 +1,4 @@
-"""Previous-month affiliate replay and ordered BD reconciliation."""
+"""Affiliate replay with a one-month settlement lag and ordered BD reconciliation."""
 
 from datetime import timedelta
 import logging
@@ -22,10 +22,12 @@ logger = logging.getLogger(__name__)
 MODES = ("strict", "fallback")
 ORDER_PERMISSIONS = ("integrations.history.manage", "integrations.run_live_readonly")
 PERMISSIONS = (*ORDER_PERMISSIONS, "influencers.outreach.view", "influencers.fulfillment.view")
+MONTH_CLOSE_POLICY = {"mode": "night", "start_time": "22:00", "end_time": "00:00"}
 
 
-def previous_month(now):
-    end = now.astimezone(BEIJING).date().replace(day=1) - timedelta(days=1)
+def settlement_month(now):
+    previous_month_end = now.astimezone(BEIJING).date().replace(day=1) - timedelta(days=1)
+    end = previous_month_end.replace(day=1) - timedelta(days=1)
     return end.replace(day=1), end
 
 
@@ -114,7 +116,7 @@ def _advance_bd(tenant_id, batch):
 
 def run_monthly_refresh(tenant_id, actor_id, *, now=None):
     now = now or timezone.now()
-    start, end = previous_month(now)
+    start, end = settlement_month(now)
     actor = get_user_model().objects.filter(
         pk=actor_id, tenant_id=tenant_id, is_active=True, user_type="internal",
     ).first()
@@ -124,7 +126,7 @@ def run_monthly_refresh(tenant_id, actor_id, *, now=None):
     batch = HistorySyncBatch.objects.filter(tenant_id=tenant_id, idempotency_key=key).first()
     if batch is None:
         local = now.astimezone(BEIJING)
-        if not (local.day <= 7 and 6 <= local.hour < 8):
+        if not (local.day <= 7 and local.hour >= 22):
             return "waiting_creation_window"
         ids = list(_jobs(tenant_id).order_by("pk").values_list("pk", flat=True))
         if not ids:
@@ -133,7 +135,7 @@ def run_monthly_refresh(tenant_id, actor_id, *, now=None):
             create_history_batch(actor, {
                 "name": f"TikTok affiliate month close {start:%Y-%m}", "job_ids": ids, "idempotency_key": key,
                 "start_date": start.isoformat(), "end_date": end.isoformat(),
-                "execution_policy": {"mode": "night", "start_time": "06:00", "end_time": "08:00"},
+                "execution_policy": MONTH_CLOSE_POLICY,
             }, affiliate_month=True)
         except APIException as exc:
             logger.warning("Monthly affiliate batch deferred: tenant=%s reason=%s", tenant_id, exc.__class__.__name__)

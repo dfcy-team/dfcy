@@ -13,16 +13,16 @@ from tests.test_affiliate_daily_ingestion import context, fetch, trial, write  #
 from tests.test_sync_runtime_budget import empty_delivery_broker  # noqa: F401
 
 
-NOW = datetime(2026, 8, 31, 22, 15, tzinfo=UTC)
+NOW = datetime(2026, 10, 1, 14, 15, tzinfo=UTC)
 
 
 @pytest.mark.parametrize("now,start,end", [
-    (datetime(2026, 12, 1, tzinfo=UTC), date(2026, 11, 1), date(2026, 11, 30)),
-    (datetime(2026, 12, 31, 16, tzinfo=UTC), date(2026, 12, 1), date(2026, 12, 31)),
-    (datetime(2028, 3, 1, tzinfo=UTC), date(2028, 2, 1), date(2028, 2, 29)),
+    (datetime(2026, 12, 1, tzinfo=UTC), date(2026, 10, 1), date(2026, 10, 31)),
+    (datetime(2026, 12, 31, 16, tzinfo=UTC), date(2026, 11, 1), date(2026, 11, 30)),
+    (datetime(2028, 4, 1, tzinfo=UTC), date(2028, 2, 1), date(2028, 2, 29)),
 ])
-def test_previous_month_uses_beijing_calendar(now, start, end):
-    assert monthly.previous_month(now) == (start, end)
+def test_settlement_month_skips_one_calendar_month(now, start, end):
+    assert monthly.settlement_month(now) == (start, end)
 
 
 def test_configuration_is_explicit_and_rejects_duplicate_tenants():
@@ -56,9 +56,13 @@ def test_month_close_orders_then_attribution_then_report(trial, monkeypatch, emp
     monkeypatch.setattr(monthly, "refresh_order_attributions", attribution)
     monkeypatch.setattr(monthly, "build_bd_performance", report)
 
+    assert monthly.run_monthly_refresh(job.tenant_id, actor.pk, now=NOW.replace(hour=13, minute=59)) == "waiting_creation_window"
+    assert not HistorySyncBatch.objects.exists()
     assert monthly.run_monthly_refresh(job.tenant_id, actor.pk) == "orders_queued"
     batch = HistorySyncBatch.objects.get()
     assert batch.segments.count() == 31
+    assert batch.task_controls.get().execution_policy["start_time"] == "22:00"
+    assert batch.task_controls.get().execution_policy["end_time"] == "00:00"
     assert validate.call_count == 2
     first, last = batch.segments.order_by("sequence").first(), batch.segments.order_by("sequence").last()
     assert history_validation_job(job, first).sync_scope["affiliate"]["trial_days"] == ["2026-08-01"]

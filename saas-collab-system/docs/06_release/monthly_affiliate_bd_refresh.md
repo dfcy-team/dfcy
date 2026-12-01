@@ -6,11 +6,11 @@ default. The actor must be an active internal API administrator with access to
 the tenant's enabled TikTok affiliate sync jobs and the outreach and fulfillment
 views. Do not enable disabled shops as part of rollout.
 
-Every month, the scheduler plans the last complete business month in Beijing
-time. For example, December 1 plans November 1 through November 30. Creation is
-eligible at 06:00-08:00 during the first seven days; this allows busy shops to
+The scheduler leaves one complete month for settlement in Beijing time.
+For example, December 1 plans October 1 through October 31. Creation is
+eligible at 22:00-00:00 during the first seven days; this allows busy shops to
 clear their existing history work before an idempotent monthly batch is
-created. Historical processing runs in daily 06:00-08:00 windows until done.
+created. Historical processing runs in daily 22:00-00:00 windows until done.
 Each shop uses one segment per local calendar day and existing history queue
 limits. The regular daily schedule and its cursors are not modified.
 
