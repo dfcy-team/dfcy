@@ -42,7 +42,17 @@ def test_verified_advertiser_day_reconciles_creative_and_live_separately():
     assert result['live'][0]['room_id'] == '4'
 
 
-@pytest.mark.parametrize('creative,live', [('3.49', '4.25'), ('3.50', '4.24')])
+def test_verified_tiny_gap_is_preserved_without_distributing_cost():
+    result = collect_details(day=DAY, currency='USD', fetch_report=fixture('3.48', '4.25'),
+                             fetch_campaign_type={'1': 'PRODUCT', '2': 'LIVE'}.__getitem__)
+    assert result['status'] == 'spend_reconciled_with_gap'
+    assert result['cost'] == '7.75' and result['detail_cost'] == '7.73'
+    assert result['creative'][0]['cost'] == '3.48'
+    assert result['cost_gaps'] == [{'scope': 'creative', 'campaign_id': '1', 'product_id': '3',
+                                    'parent_cost': '3.50', 'detail_cost': '3.48', 'delta': '0.02'}]
+
+
+@pytest.mark.parametrize('creative,live', [('3.40', '4.25'), ('3.50', '4.15')])
 def test_advertiser_day_rejects_partial_detail_even_when_pagination_is_complete(creative, live):
     with pytest.raises(ValidationError, match='does not reconcile'):
         collect_details(day=DAY, currency='USD', fetch_report=fixture(creative, live),

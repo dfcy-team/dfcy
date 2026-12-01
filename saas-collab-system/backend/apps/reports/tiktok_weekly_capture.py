@@ -1,0 +1,144 @@
+"""Opt-in low-concurrency capture: report data only, no changes to existing jobs."""
+import json
+from datetime import timedelta
+from time import sleep
+from zoneinfo import ZoneInfo
+
+from celery import shared_task
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.db import transaction
+from django.utils import timezone
+
+from apps.influencers.tiktok_product_sync import run_window
+from apps.integrations.models import TikTokAdsAdvertiserMapping
+from apps.masterdata.models import StoreMaster
+from apps.tenants.models import Tenant
+
+from .models import TikTokWeeklyCaptureRun
+from .tiktok_advertising_daily import run_day as advertising_day
+from .tiktok_commission_daily import run_day as commission_day
+
+DAY_QUEUE = 'tiktok-weekly-capture'
+PLAN_KEYS = ('store_ids', 'mapping_ids')
+RUN_LIMIT = 2 * 60 * 60
+
+
+def parse_plan(raw):
+    if not isinstance(raw, str) or len(raw) > 16384:
+        raise ValueError('Invalid TikTok weekly capture plan size.')
+    plan = json.loads(raw)
+    if not isinstance(plan, dict) or set(plan) != {'tenant_id', 'actor_id', *PLAN_KEYS}:
+        raise ValueError('Invalid TikTok weekly capture plan fields.')
+    for key in ('tenant_id', 'actor_id'):
+        if type(plan[key]) is not int or plan[key] < 1:
+            raise ValueError('Invalid TikTok weekly capture actor or tenant.')
+    for key in PLAN_KEYS:
+        ids = plan[key]
+        if (not isinstance(ids, list) or not 1 <= len(ids) <= 80
+                or any(type(pk) is not int or pk < 1 for pk in ids) or len(set(ids)) != len(ids)):
+            raise ValueError('Invalid TikTok weekly capture store or mapping selection.')
+    return plan
+
+
+def _subjects(plan):
+    tenant = plan['tenant_id']
+    stores = list(StoreMaster.objects.filter(tenant_id=tenant, platform__platform_type='tiktok',
+                                            status='active', pk__in=plan['store_ids']).order_by('pk'))
+    mappings = list(TikTokAdsAdvertiserMapping.objects.filter(
+        tenant_id=tenant, store_id__in=plan['store_ids'], enabled=True, pk__in=plan['mapping_ids'],
+    ).order_by('pk'))
+    if len(stores) != len(plan['store_ids']) or len(mappings) != len(plan['mapping_ids']):
+        raise ValueError('TikTok weekly scope no longer matches active authorized sources.')
+    return stores, mappings
+
+
+def _safe_failure(exc):
+    # Provider exceptions can carry credentials or request bodies. Store only known diagnostic classes.
+    text = str(exc).lower()
+    if type(exc).__name__ == 'SoftTimeLimitExceeded':
+        return 'time_budget_exceeded'
+    for needle, reason in (
+        ('rate_limited', 'rate_limited'), ('http=429', 'rate_limited'), ('36009002', 'rate_limited'),
+        ('lease', 'other_collection_active'),
+        ('collection is active', 'other_collection_active'), ('budget', 'request_budget_exceeded'),
+        ('reconcile', 'advertising_totals_mismatch'), ('pagination', 'pagination_incomplete'),
+        ('authorized', 'authorization_failure'), ('permission', 'authorization_failure'),
+        ('not_available', 'source_day_not_ready'), ('binding', 'source_binding_changed'),
+    ):
+        if needle in text:
+            return reason
+    return 'collection_failed'
+
+
+def execute_capture(plan, *, now=None):
+    if not settings.TIKTOK_WEEKLY_CAPTURE_ENABLED:
+        return {'status': 'disabled'}
+    now = now or timezone.now()
+    schedule_date = now.astimezone(ZoneInfo('Asia/Shanghai')).date()
+    stores, mappings = _subjects(plan)
+    actor = get_user_model().objects.get(tenant_id=plan['tenant_id'], pk=plan['actor_id'], is_active=True)
+    with transaction.atomic():
+        Tenant.objects.select_for_update().get(pk=plan['tenant_id'])
+        existing = TikTokWeeklyCaptureRun.objects.filter(tenant_id=plan['tenant_id'])
+        if existing.filter(schedule_date=schedule_date).exists():
+            return {'status': 'already_attempted', 'schedule_date': str(schedule_date)}
+        if existing.filter(status='running', started_at__gt=now - timedelta(seconds=RUN_LIMIT + 300)).exists():
+            return {'status': 'previous_capture_active'}
+        run = TikTokWeeklyCaptureRun.objects.create(tenant_id=plan['tenant_id'], schedule_date=schedule_date,
+                                                   started_at=now)
+    units = []
+    actions = [('products', s.pk, s.timezone) for s in stores]
+    actions += [('commission', s.pk, s.timezone) for s in stores]
+    actions += [('advertising', m.pk, m.timezone) for m in mappings]
+    terminal = 'success'
+    try:
+        for offset in (1, 2):
+            for kind, pk, zone in actions:
+                if not settings.TIKTOK_WEEKLY_CAPTURE_ENABLED:
+                    terminal = 'stopped'
+                    break
+                day = now.astimezone(ZoneInfo(zone)).date() - timedelta(days=offset)
+                receipt = {'kind': kind, 'subject_id': pk, 'date': str(day)}
+                units.append({**receipt, 'status': 'running'})
+                TikTokWeeklyCaptureRun.objects.filter(pk=run.pk).update(units=units)
+                try:
+                    if kind == 'products':
+                        value = run_window(actor, pk, day, day + timedelta(days=1), apply=True,
+                                           request_interval=2, page_budget=10, preserve_previous=True)
+                    elif kind == 'commission':
+                        value = commission_day(actor=actor, store_id=pk, day=day, apply=True, max_pages=20)
+                    else:
+                        value = advertising_day(actor=actor, mapping_id=pk, day=day, apply=True, max_requests=80)
+                    state = value.get('storage_status', value.get('status'))
+                    partial = value.get('amount_complete') is False or value.get('status') == 'spend_reconciled_with_gap'
+                    units[-1] = {**receipt, 'status': 'partial' if partial else state}
+                    if partial:
+                        terminal = 'partial'
+                except Exception as exc:
+                    reason = _safe_failure(exc)
+                    units[-1] = {**receipt, 'status': 'failed', 'reason': reason}
+                    terminal = 'partial'
+                    if reason in ('rate_limited', 'time_budget_exceeded'):
+                        terminal = 'stopped'
+                        break
+                TikTokWeeklyCaptureRun.objects.filter(pk=run.pk).update(units=units)
+                sleep(2)
+            if terminal == 'stopped':
+                break
+    except BaseException:
+        terminal = 'failed'
+        raise
+    finally:
+        TikTokWeeklyCaptureRun.objects.filter(pk=run.pk).update(
+            units=units, status=terminal, finished_at=timezone.now(),
+        )
+    return {'status': terminal, 'run_id': run.pk, 'unit_count': len(units)}
+
+
+@shared_task(name='apps.reports.tiktok_weekly_capture.run_capture',
+             queue=DAY_QUEUE, soft_time_limit=RUN_LIMIT - 60, time_limit=RUN_LIMIT, ignore_result=True)
+def run_capture():
+    if not settings.TIKTOK_WEEKLY_CAPTURE_ENABLED:
+        return {'status': 'disabled'}
+    return execute_capture(parse_plan(settings.TIKTOK_WEEKLY_CAPTURE_PLAN))

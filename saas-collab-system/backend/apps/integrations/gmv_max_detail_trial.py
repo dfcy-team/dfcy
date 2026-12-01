@@ -87,9 +87,12 @@ def project_detail(pages, *, kind, day, filters, currency):
 
 
 def verified_reader(*, actor, mapping_id, day, max_requests):
-    def load():
+    def load(*, lock=False):
         actor.refresh_from_db()
-        mapping = g.TikTokAdsAdvertiserMapping.objects.select_related(
+        mappings = g.TikTokAdsAdvertiserMapping.objects
+        if lock:
+            mappings = mappings.select_for_update()
+        mapping = mappings.select_related(
             'store__platform', 'integration_config', 'tenant').get(pk=mapping_id, tenant_id=actor.tenant_id)
         if (not actor.is_active or not g.user_has_integration_permission(actor, 'integrations.store.authorize')
                 or not g.mapping_allowed(actor, mapping, 'integrations.store.authorize')):
@@ -106,10 +109,12 @@ def verified_reader(*, actor, mapping_id, day, max_requests):
     token = g.pilot.get_custody_backend().retrieve_access_token(mapping.token_id)
     http = g.pilot.PlatformHttpClient()
 
-    def guard():
-        current = load()
-        identity = g.shop_authorization(current)
-        if (g._mapping_snapshot(current) != frozen
+    def guard(*, lock=False):
+        if lock:
+            g.lock_runtime_approval()
+        current = load(lock=lock)
+        identity = g.shop_authorization(current, lock=lock)
+        if (g._mapping_snapshot(current, lock=lock) != frozen
                 or (identity.pk, identity.platform_store_id, identity.updated_at) != shop_identity):
             raise ValidationError('GMV Max detail approval or binding changed.')
         if g.TikTokAdsSyncLease.objects.filter(
