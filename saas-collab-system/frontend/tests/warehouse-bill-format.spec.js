@@ -335,6 +335,7 @@ it('uses manual country and month with a cross-country format and no default ord
  expect(wrapper.vm.country).toBe('MY');expect(wrapper.vm.month).toBe('2026-08');
  expect(wrapper.vm.ruleId).toBe(31);expect(wrapper.vm.warehouseId).toBeNull();
  expect(wrapper.vm.configurationReady).toBe(true);
+ wrapper.vm.preview(); await flushPromises(); expect(wrapper.emitted('preview')).toBeUndefined(); expect(wrapper.text()).toContain('上次填写');
  wrapper.vm.preview();expect(wrapper.emitted('preview')[0][0]).toMatchObject({country:'MY',bill_month:'2026-08',order_warehouse:true,format_rule_id:31});
  expect(wrapper.emitted('preview')[0][0]).not.toHaveProperty('warehouse_id');
  await wrapper.vm.saveRule();expect(request).toHaveBeenCalledWith(expect.objectContaining({method:'post',data:expect.objectContaining({warehouse_id:null})}));
@@ -381,4 +382,66 @@ it('rebuilds header evidence when reading items after changing the header', asyn
   wrapper.vm.spec.columns = { item:'A', amount:'B' };
   await wrapper.vm.loadItems();
   expect(request).toHaveBeenCalledWith(expect.objectContaining({ method:'post', data:{ spec:expect.objectContaining({expected:{A:'项目',B:'金额'}}) } }));
+});
+
+it('configures independent header anchors and first empty order number termination', async () => {
+  await setup(); wrapper.vm.spec.kind = 'order'; wrapper.vm.changePurpose();
+  expect(wrapper.vm.spec.header_fields).toEqual([]);
+  wrapper.vm.spec.header_fields = ['项目']; wrapper.vm.locateHeader();
+  expect(wrapper.vm.spec.header).toBe(7);
+  wrapper.vm.spec.columns = {number:'A',amount:'B'};
+  const config = wrapper.vm.configuration(false);
+  expect(config.sheets[0]).toMatchObject({header_fields:['项目'],header_mode:'fields',stop_at_blank_number:true,start:8,end:null});
+  expect(wrapper.text()).not.toContain('读到哪一行结束');
+  request.mockImplementation(async () => ({success:true,data:{rows:[{row:8,number:'ORDER1',amount:'4'}],count:1,stop_row:9}}));
+  await wrapper.vm.loadOrderRows();
+  expect(wrapper.vm.orderPreview.stop_row).toBe(9);
+  expect(request).toHaveBeenCalledWith(expect.objectContaining({method:'post',data:{spec:expect.objectContaining({header_fields:['项目'],stop_at_blank_number:true})}}));
+});
+
+it('reads summary items between the anchored header and a separate total', async () => {
+  await setup(); wrapper.vm.spec.kind = 'settlement'; wrapper.vm.changePurpose();
+  wrapper.vm.spec.header_fields = ['项目','金额']; wrapper.vm.locateHeader();
+  wrapper.vm.spec.columns = {item:'A',amount:'B'};
+  wrapper.vm.setTotalMode('cell'); wrapper.vm.spec.total_source = 'B10';
+  request.mockImplementation(async () => ({success:true,data:{total:'10',range:{header:7,start:8,end:9,total_source:'B10'},items:[{row:8,item:'出库',amount:'4'},{row:9,item:'仓租',amount:'6'}]}}));
+  await wrapper.vm.loadItems();
+  wrapper.vm.spec.items.出库.role = 'order'; wrapper.vm.spec.items.仓租.role = 'other';
+  expect(wrapper.vm.configuration(false).sheets[0]).toMatchObject({header_fields:['项目','金额'],start:8,end:9,total_source:'B10'});
+  expect(wrapper.vm.totalPreview).toBe('10');
+  expect(wrapper.vm.flowRoles).not.toHaveProperty('total');
+});
+
+it('offers anchor fields only from the selected sample row and resets them on row change', async () => {
+  await setup(); wrapper.vm.spec.kind = 'order'; wrapper.vm.changePurpose();
+  expect(wrapper.vm.anchorOptions).toEqual(['标题']);
+  wrapper.vm.spec.header = 7; wrapper.vm.selectHeaderRow();
+  expect(wrapper.vm.anchorOptions).toEqual(['项目','金额']);
+  wrapper.vm.spec.header_fields = ['项目']; wrapper.vm.spec.columns = {number:'A',amount:'B'};
+  wrapper.vm.spec.header = 1; wrapper.vm.selectHeaderRow();
+  expect(wrapper.vm.spec.header_fields).toEqual([]);
+  expect(wrapper.vm.spec.columns).toEqual({});
+  expect(wrapper.vm.anchorOptions).toEqual(['标题']);
+});
+
+it('keeps amounts and source rows after the item-role watcher updates', async () => {
+  await setup(); wrapper.vm.spec.kind = 'settlement'; wrapper.vm.spec.header = 7;
+  wrapper.vm.spec.columns = {item:'A',amount:'B'};
+  await wrapper.vm.loadItems(); await flushPromises();
+  expect(wrapper.vm.items[0]).toMatchObject({row:8,item:'出库',amount:'4'});
+  expect(wrapper.get('[aria-label="结算项目用途"]').text()).toContain('4.00');
+  expect(wrapper.get('[aria-label="结算项目用途"]').text()).not.toContain('待读取');
+});
+
+it('labels AND filters, suggests values from the selected field, and blocks incomplete filters', async () => {
+  await setup(); wrapper.vm.spec.kind = 'order'; wrapper.vm.spec.header = 7;
+  wrapper.vm.spec.columns = {number:'A',amount:'B'};
+  wrapper.vm.samples[0].sample.push({row:8,cells:{A:'VALID',B:'2'}},{row:9,cells:{A:'CANCELLED',B:'3'}});
+  expect(wrapper.vm.filterValues('A')).toEqual(['','VALID','CANCELLED']);
+  wrapper.vm.spec.filters = [{column:'A',values:[]}]; await flushPromises();
+  expect(wrapper.vm.sheetState(wrapper.vm.spec)).toBe('待完善筛选');
+  expect(wrapper.get('[aria-label="明细筛选条件"]').text()).toContain('多条条件必须同时满足');
+  expect(wrapper.get('[aria-label="金额与合并设置"]').text()).toContain('金额为空或无效时仍需核对');
+  wrapper.vm.spec.filters[0].values = ['VALID'];
+  expect(wrapper.vm.configuration(false).sheets[0].filters).toEqual([{column:'A',values:['VALID']}]);
 });

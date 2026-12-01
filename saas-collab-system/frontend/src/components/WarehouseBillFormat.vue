@@ -27,18 +27,34 @@
             <el-button @click="removeSourceSheet(spec.name)">不使用此原规则工作表</el-button>
           </el-form-item>
           <h4 class="logic-step">一、确定这张表的用途</h4>
-          <el-form-item label="这张工作表用于" required><el-select v-model="spec.kind" @change="resetColumns"><el-option label="逐单处理费明细" value="order" /><el-option label="账单汇总及其他费用" value="settlement" /><el-option label="辅助资料，不计入费用" value="ignore" /></el-select></el-form-item>
+          <el-form-item label="这张工作表用于" required><el-select v-model="spec.kind" @change="changePurpose"><el-option label="逐单处理费明细" value="order" /><el-option label="账单汇总及其他费用" value="settlement" /><el-option label="辅助资料，不计入费用" value="ignore" /></el-select></el-form-item>
           <p v-if="!spec.kind" class="format-guidance">订单计费明细选“订单明细”；总额、费用小计及其他收费项目选“结算表”；不重复计费的辅助表选“忽略”并填写原因。混仓账单的订单仓库取 SaaS 匹配结果，格式不限定整单仓库。</p>
           <template v-if="spec.kind && spec.kind !== 'ignore'">
             <h4 class="logic-step">二、找到字段名称所在的行</h4>
-            <el-form-item label="以后上传同类账单时，如何找到这一行">
-              <el-radio-group :model-value="spec.header_mode || 'exact'" aria-label="以后上传同类账单时，如何找到这一行" @change="value => { if (value === 'fields') spec.header_mode = value; else delete spec.header_mode; }">
-                <el-radio value="fields">按字段名称自动查找</el-radio><el-radio value="exact">使用固定行，并核对整行名称</el-radio>
-              </el-radio-group>
-              <p v-if="spec.header_mode === 'fields'" class="muted">例如，含有“平台订单号、实际应收”的一行就是字段名称行。下方行号用于读取当前样本；以后按所选字段名称查找，不要求行号、列位置固定。</p>
-            </el-form-item>
+            <template v-if="spec.header_fields">
+              <el-form-item label="先选择当前文件的表头行" required>
+                <el-select v-model="spec.header" aria-label="当前文件表头行" @change="selectHeaderRow">
+                  <el-option v-for="row in headerRows" :key="row.row" :value="row.row" :label="`第${row.row}行：${Object.values(row.cells).join(' / ')}`" />
+                </el-select>
+              </el-form-item>
+              <el-form-item label="再从这一行选择定位字段（同一行必须全部包含）" required>
+                <el-select v-model="spec.header_fields" multiple filterable aria-label="表头定位字段" @change="clearExtraction">
+                  <el-option v-for="label in anchorOptions" :key="label" :value="label" :label="label" />
+                </el-select>
+              </el-form-item>
+              <el-button @click="locateHeader">验证定位字段</el-button>
+              <p class="muted">当前选择的行用于展示字段；以后上传同类文件，按所选字段名称在前30行定位表头，不固定行号。不匹配或匹配多行时提示核对。</p>
+              <p v-if="spec.header_fields.length">当前表头：第 {{ spec.header }} 行。请核对下方原表内容。</p>
+            </template>
+            <template v-else>
+              <p class="muted">此规则保留原读取方式；切换新流程后，请重新定位表头、选择列并核对范围。</p>
+              <el-button @click="enableFlow">改用新的配置流程</el-button>
+              <el-form-item label="以后上传同类账单时，如何找到这一行">
+                <el-radio-group :model-value="spec.header_mode || 'exact'" aria-label="以后上传同类账单时，如何找到这一行" @change="value => { if (value === 'fields') spec.header_mode = value; else delete spec.header_mode; }"><el-radio value="fields">按字段名称自动查找</el-radio><el-radio value="exact">使用固定行，并核对整行名称</el-radio></el-radio-group>
+              </el-form-item>
+            </template>
             <div class="ownership mapping-fields">
-              <el-form-item :label="spec.header_mode === 'fields' ? '当前文件的字段名称在第几行（1—30）' : '固定使用第几行作为字段名称行（1—30）'" required><el-input-number v-model="spec.header" :min="1" :max="30" :precision="0" @change="resetColumns" /></el-form-item>
+              <el-form-item v-if="!spec.header_fields" :label="spec.header_mode === 'fields' ? '当前文件的字段名称在第几行（1—30）' : '固定使用第几行作为字段名称行（1—30）'" required><el-input-number v-model="spec.header" :min="1" :max="30" :precision="0" @change="resetColumns" /></el-form-item>
               <template v-if="spec.warehouse_column && !manualContext">
             <p>原文件仓库核对：发现其他仓库时停止解析，防止混仓账单整单归属错误。</p>
             <div class="ownership">
@@ -51,44 +67,72 @@
             <h4 class="logic-step">三、选择要读取的字段</h4>
             <p class="muted">从上一步所在行中选择字段。系统读取该字段下方的内容；括号中的列号只表示当前文件位置。</p>
             <div class="ownership mapping-fields">
-          <el-form-item :label="spec.kind === 'order' ? '哪一列是订单号' : '哪一列是费用名称'" required><el-select v-model="spec.columns[spec.kind === 'order' ? 'number' : 'item']" @change="spec.items = {}; items = []"><el-option v-for="c in columns" :key="c.column" :value="c.column" :label="c.label" /></el-select></el-form-item>
-              <el-form-item label="哪一列是最终计费金额（按 CNY 登记）" required><el-select v-model="spec.columns.amount" @change="spec.items = {}; items = []"><el-option v-for="c in columns" :key="c.column" :value="c.column" :label="c.label" /></el-select></el-form-item>
+          <el-form-item :label="spec.kind === 'order' ? '哪一列是订单号' : '哪一列是费用名称'" required><el-select v-model="spec.columns[spec.kind === 'order' ? 'number' : 'item']" @change="clearReadPreview"><el-option v-for="c in columns" :key="c.column" :value="c.column" :label="c.label" /></el-select></el-form-item>
+              <el-form-item label="哪一列是最终计费金额（按 CNY 登记）" required><el-select v-model="spec.columns.amount" @change="clearReadPreview"><el-option v-for="c in columns" :key="c.column" :value="c.column" :label="c.label" /></el-select></el-form-item>
             </div>
-            <h4 class="logic-step">四、确定读取哪些明细</h4>
-            <p v-if="spec.kind === 'settlement' && ['sequence_total','total_row'].includes(spec.settlement_auto)" class="muted">当前逻辑会自动识别费用项目所在范围，不必逐月填写开始行、结束行。识别方式在下一步设置。</p>
+            <h4 class="logic-step">{{ spec.header_fields && spec.kind === 'settlement' ? '四、定位账单总额并读取费用项目' : '四、确定读取哪些明细' }}</h4>
+            <p v-if="spec.header_fields" class="muted">{{ spec.kind === 'order' ? '从表头下一行读取，订单号首次为空即停止（含不存在的空行），后续不读取。' : '只读取表头下一行至账单总额上一行；总额单独核对，不作为费用项目。' }}</p>
+            <p v-else-if="spec.kind === 'settlement' && ['sequence_total','total_row'].includes(spec.settlement_auto)" class="muted">当前逻辑会自动识别费用项目所在范围，不必逐月填写开始行、结束行。识别方式在下一步设置。</p>
             <div v-else class="ownership mapping-fields">
               <el-form-item label="从哪一行开始读取（不填：字段名称行的下一行）"><el-input-number v-model="spec.start" :min="spec.header + 1" :precision="0" /></el-form-item>
-              <el-form-item label="读到哪一行结束（不填：工作表末行）"><el-input-number v-model="spec.end" :min="spec.header + 1" :precision="0" @change="spec.items = {}; items = []" /></el-form-item>
+              <el-form-item label="读到哪一行结束（不填：工作表末行）"><el-input-number v-model="spec.end" :min="spec.header + 1" :precision="0" @change="clearReadPreview" /></el-form-item>
             </div>
             <template v-if="spec.kind === 'order'">
-              <el-form-item label="同一笔业务有多行费用时，按哪个字段合并（可不选）"><el-select v-model="spec.group_by" clearable><el-option v-for="c in columns" :key="c.column" :value="c.column" :label="c.label" /></el-select></el-form-item>
-              <el-checkbox v-model="spec.skip_zero">跳过零金额行</el-checkbox>
-              <div v-for="(condition, index) in spec.filters || []" :key="index" class="ownership">
-                <el-select v-model="condition.column" placeholder="筛选列"><el-option v-for="c in columns" :key="c.column" :value="c.column" :label="c.label" /></el-select>
-                <el-select v-model="condition.values" multiple filterable allow-create default-first-option placeholder="允许值（可输入）"><el-option label="空值" value="" /></el-select>
-                <el-checkbox v-if="spec.header_mode === 'fields'" v-model="condition.optional">明确允许旧版缺少此筛选字段</el-checkbox><el-button @click="spec.filters.splice(index, 1)">删除筛选</el-button>
-              </div>
-              <el-button @click="(spec.filters ||= []).push({column:'',values:[]})">只读取符合条件的行</el-button>
+              <section class="detail-filters" aria-label="明细筛选条件">
+                <h5>明细筛选</h5>
+                <p class="muted">多条条件必须同时满足；同一字段选择多个值时，满足其中一个即可。候选值来自当前样本，也可输入其他值。</p>
+                <p v-if="!spec.filters?.length" class="muted">未添加条件：读取范围内的所有记录。</p>
+                <div v-for="(condition, index) in spec.filters || []" :key="index" class="filter-condition">
+                  <strong>条件 {{ index + 1 }}</strong>
+                  <div class="filter-fields">
+                    <el-form-item label="筛选字段" required>
+                      <el-select v-model="condition.column" :aria-label="`条件${index + 1}筛选字段`" placeholder="先选择字段" @change="condition.values = []; orderPreview = null"><el-option v-for="c in columns" :key="c.column" :value="c.column" :label="c.label" /></el-select>
+                    </el-form-item>
+                    <el-form-item label="仅保留以下值" required>
+                      <el-select v-model="condition.values" :aria-label="`条件${index + 1}允许值`" multiple filterable allow-create default-first-option :disabled="!condition.column" placeholder="选择或输入，可多选" @change="orderPreview = null"><el-option v-for="value in filterValues(condition.column)" :key="value" :label="value === '' ? '空值' : value" :value="value" /></el-select>
+                    </el-form-item>
+                    <el-button link type="danger" class="remove-filter" :aria-label="`删除条件${index + 1}`" @click="spec.filters.splice(index, 1); orderPreview = null">删除条件</el-button>
+                  </div>
+                  <details v-if="spec.header_mode === 'fields'" class="filter-compat"><summary>兼容旧格式（通常无需设置）</summary><el-checkbox v-model="condition.optional" @change="orderPreview = null">旧文件缺少此字段时允许不应用本条件</el-checkbox></details>
+                </div>
+                <el-button :disabled="!columns.length || (spec.filters?.length || 0) >= 10" @click="(spec.filters ||= []).push({column:'',values:[]}); orderPreview = null">添加筛选条件</el-button>
+              </section>
+              <section class="detail-filters" aria-label="金额与合并设置">
+                <h5>金额与合并</h5>
+                <el-checkbox v-model="spec.skip_zero" @change="orderPreview = null">跳过金额为 0 的记录</el-checkbox>
+                <p class="muted">仅跳过明确为 0 的金额；金额为空或无效时仍需核对。</p>
+                <el-form-item label="多行费用按哪个字段合并（可选）"><el-select v-model="spec.group_by" clearable placeholder="不合并，保留每一行" @change="orderPreview = null"><el-option v-for="c in columns" :key="c.column" :value="c.column" :label="c.label" /></el-select></el-form-item>
+                <p class="muted">仅在确认多行属于同一笔业务、需要合计费用时设置。</p>
+              </section>
+              <template v-if="spec.header_fields">
+                <el-button :disabled="!spec.header_fields.length || !spec.columns.number || !spec.columns.amount" @click="loadOrderRows">读取当前文件的订单明细</el-button>
+                <p v-if="orderPreview">筛选后保留 {{ orderPreview.count }} 条；停止位置：{{ orderPreview.stop_row ? `第${orderPreview.stop_row}行订单号为空` : '工作表末尾' }}。下方预览前20条。</p>
+                <p v-if="orderPreview" class="muted">范围内读取 {{ orderPreview.scanned ?? orderPreview.count }} 行；筛选跳过 {{ orderPreview.skipped_filters || 0 }} 行，零金额跳过 {{ orderPreview.skipped_zero || 0 }} 行，汇总行跳过 {{ orderPreview.skipped_summary || 0 }} 行。<template v-if="spec.group_by">此处显示合并前明细。</template></p>
+                <p v-if="orderPreview">筛选后金额合计：{{ orderPreview.amount_total == null ? '待核对（保留行有无效金额）' : money(orderPreview.amount_total) + ' CNY' }}</p>
+                <el-table :data="orderPreview?.rows || []" aria-label="订单取数预览"><el-table-column prop="row" label="原行" /><el-table-column prop="number" label="订单编号" /><el-table-column label="最终计费金额"><template #default="{ row }">{{ row.amount == null ? '金额缺失，待核对' : money(row.amount) }}</template></el-table-column></el-table>
+              </template>
             </template>
             <template v-if="spec.kind === 'settlement'">
-              <h4 class="logic-step">五、核对账单总额和费用分类</h4>
+              <h4 v-if="!spec.header_fields" class="logic-step">五、核对账单总额和费用分类</h4>
               <el-form-item label="账单总额从哪里读取">
                 <el-select :model-value="totalMode" aria-label="账单总额从哪里读取" @change="setTotalMode">
                   <el-option label="读取有序号的项目，并找到其后的合计金额" value="sequence_total" />
                   <el-option label="读取标有“合计／总计／费用合计”的那一行" value="total_row" />
                   <el-option label="读取指定单元格中的总额" value="cell" />
-                  <el-option label="原表没有单独总额，将费用项目相加" value="sum" />
-                  <el-option label="在下面的项目列表中指定哪一项是总额" value="project" />
+                  <el-option v-if="!spec.header_fields" label="原表没有单独总额，将费用项目相加" value="sum" />
+                  <el-option v-if="!spec.header_fields" label="在下面的项目列表中指定哪一项是总额" value="project" />
                   <el-option v-if="spec.settlement_auto === 'items_in_range'" label="保留已有固定范围及按月项目配置" value="items_in_range" />
                 </el-select>
               </el-form-item>
-              <el-form-item v-if="totalMode === 'cell'" label="总额所在单元格（如 G14）"><el-input v-model="spec.total_source" placeholder="例如 G14" /></el-form-item>
+              <el-form-item v-if="totalMode === 'cell'" label="总额所在单元格（如 G14）"><el-input v-model="spec.total_source" placeholder="例如 G14" @input="clearReadPreview" /></el-form-item>
               <p v-if="['sequence_total','total_row'].includes(totalMode)" class="muted">总额与项目分别读取；金额不一致会保留待核提示，不自动覆盖原表总额。点击下方按钮识别当前文件并核对费用用途。</p>
-              <el-button :loading="busy" @click="loadItems">读取当前文件的费用项目</el-button>
+              <p v-if="spec.header_fields && totalPreview !== null">账单总额：{{ spec.total_source }} · {{ totalPreview }} CNY（总额行不计入费用项目）</p>
+              <el-button :loading="busy" :disabled="Boolean(spec.header_fields && (!spec.header_fields.length || !spec.columns.item || !spec.columns.amount || !['sequence_total','total_row'].includes(spec.settlement_auto) && !spec.total_source))" @click="loadItems">读取当前文件的费用项目</el-button>
+              <h4 v-if="spec.header_fields" class="logic-step">五、逐项确认费用用途</h4>
               <el-table :data="items" max-height="320" aria-label="结算项目用途">
                 <el-table-column prop="row" label="原行" width="70" /><el-table-column prop="item" label="项目" min-width="150" />
                 <el-table-column label="原金额" min-width="110"><template #default="{ row }"><span :title="row.raw">{{ row.amount == null ? '待读取' : money(row.amount) }}</span></template></el-table-column>
-                <el-table-column label="这项金额如何使用" min-width="190"><template #default="{ row }"><el-select v-model="spec.items[row.item].role"><el-option v-for="(label, value) in roles" :key="value" :label="label" :value="value" /></el-select></template></el-table-column>
+                <el-table-column label="这项金额如何使用" min-width="190"><template #default="{ row }"><el-select v-model="spec.items[row.item].role"><el-option v-for="(label, value) in (spec.header_fields ? flowRoles : roles)" :key="value" :label="label" :value="value" /></el-select></template></el-table-column>
                 <el-table-column label="忽略原因" min-width="170"><template #default="{ row }"><el-input v-if="spec.items[row.item].role === 'ignore'" v-model="spec.items[row.item].reason" maxlength="500" /></template></el-table-column>
               </el-table>
             </template>
@@ -105,23 +149,23 @@
       </div>
       <p v-if="manualContext">订单费用按匹配到的 SaaS 订单仓库归属；未匹配或仓库未确认的订单需先核对。其他费用可逐项指定仓库。</p>
       <div v-if="job.id && (!manualContext || previewContextVisible)" class="ownership">
-        <el-form-item label="国家" required><el-select v-model="country" @change="warehouseId = null"><el-option v-for="c in options.countries" :key="c.code" :value="c.code" :label="c.name" /></el-select></el-form-item>
+        <el-form-item :label="props.job.overrides?.country && country === props.job.overrides.country ? '国家（上次填写）' : '国家'" required><el-select v-model="country" @change="warehouseId = null"><el-option v-for="c in options.countries" :key="c.code" :value="c.code" :label="c.name" /></el-select></el-form-item>
         <el-form-item :label="manualContext ? '其他费用默认仓库（可留空，逐项核对）' : '仓库'" :required="!manualContext"><el-select v-model="warehouseId" filterable clearable><el-option v-for="w in warehouses" :key="w.id" :value="w.id" :label="`${w.code} · ${w.name}`" /></el-select></el-form-item>
-        <el-form-item label="当前文件来源月份" required><el-date-picker v-model="month" type="month" value-format="YYYY-MM" /></el-form-item>
+        <el-form-item :label="props.job.overrides?.bill_month && month === props.job.overrides.bill_month ? '当前文件来源月份（上次填写）' : '当前文件来源月份'" required><el-date-picker v-model="month" type="month" value-format="YYYY-MM" /></el-form-item>
       </div>
       <div class="format-actions">
         <p class="format-action-status">{{ !loaded ? '请先读取工作表。' : !configurationReady ? `还需完成 ${specs.length - configuredCount} 个工作表，并确认仓库和来源月份。` : '配置已就绪。预览只解析核对，不登记费用。' }}</p>
         <el-input v-model="ruleName" maxlength="100" placeholder="取数逻辑名称（最多100字）" aria-label="取数逻辑名称" />
         <el-button :loading="busy" :disabled="!saveReady || !ruleName.trim() || (ruleMode !== 'new' && (!ruleId || requiresSaveAs))" @click="saveRule()">{{ ruleMode === 'edit' ? '保存修改' : '保存为新逻辑' }}</el-button>
         <el-button v-if="ruleMode === 'edit'" :loading="busy" :disabled="!saveReady || !ruleId" @click="saveAs">另存为</el-button>
-        <el-button type="primary" :loading="busy" :disabled="!layoutReady" @click="preview">解析预览（不登记）</el-button>
+        <el-button type="primary" :loading="busy" :disabled="!layoutReady" @click="preview">{{ manualContext && previewContextVisible ? '确认并解析（不登记）' : '解析预览（不登记）' }}</el-button>
       </div>
     </el-form>
   </section>
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { ElMessageBox } from 'element-plus';
 import { requestApi } from '../api/request';
 import { warehouseMoney as money } from '../utils/warehouseMoney';
@@ -159,6 +203,9 @@ async function canLeave() {
 }
 defineExpose({ canLeave, dirty });
 watch([ruleMode, ruleId, country, month, warehouseId], () => emit('selection', {mode:ruleMode.value, id:ruleId.value, ...(manualContext.value ? {country:country.value, bill_month:month.value, warehouse_id:warehouseId.value} : {})}));
+const orderPreview = ref(null), totalPreview = ref(null);
+watch(current, () => { orderPreview.value = null; totalPreview.value = null; });
+const flowRoles = { order:'订单处理费小计，仅用于核对', other:'登记为其他处理费', empty:'仅允许空白或零金额', ignore:'不计入费用，填写原因' };
 const roles = { order: '订单处理费小计，仅用于核对', other: '登记为其他处理费', total: '作为账单总额，只能选一项', empty: '仅允许空白或零金额', ignore: '不计入费用，填写原因' };
 const warehouses = computed(() => props.options.warehouses.filter(w => w.country === country.value));
 const availableRules = computed(() => rules.value.filter(r => !fileCountry.value || r.country === fileCountry.value));
@@ -175,9 +222,10 @@ function setTotalMode(mode) {
   const s = spec.value;
   if (!s) return;
   totalChoices.value[s.name] = mode;
+  if (s.header_fields) { s.items = {}; items.value = []; totalPreview.value = null; delete s.end; delete s.total_source; }
   if (['sequence_total', 'total_row', 'items_in_range'].includes(mode)) {
     s.settlement_auto = mode;
-    if (!s.total_source || s.total_source === 'sum') s.total_source = `${s.columns.amount || 'G'}${(s.header || 1) + 2}`;
+    if (!s.header_fields && (!s.total_source || s.total_source === 'sum')) s.total_source = `${s.columns.amount || 'G'}${(s.header || 1) + 2}`;
   } else {
     delete s.settlement_auto;
     if (mode === 'sum') s.total_source = 'sum';
@@ -187,6 +235,8 @@ function setTotalMode(mode) {
 }
 const sample = computed(() => samples.value.find(s => s.name === current.value));
 const sampleColumns = computed(() => [...new Set((sample.value?.sample || []).flatMap(r => Object.keys(r.cells)))]);
+const headerRows = computed(() => (sample.value?.sample || []).filter(r => r.row <= 30 && Object.values(r.cells).some(v => String(v).trim())));
+const anchorOptions = computed(() => [...new Set(Object.values(header.value).map(v => String(v).trim()).filter(Boolean))]);
 const header = computed(() => sample.value?.sample.find(r => r.row === spec.value?.header)?.cells || {});
 const columns = computed(() => Object.entries(header.value).map(([column, label]) => ({ column, label: `${label}（当前${column}列）` })));
 const configuredCount = computed(() => specs.value.filter(s => ['已配置', '已忽略'].includes(sheetState(s))).length);
@@ -196,12 +246,21 @@ const saveReady = computed(() => manualContext.value ? layoutReady.value : confi
 watch(() => [current.value, spec.value?.items], () => {
   items.value = Object.keys(spec.value?.items || {}).map(item => ({item, amount:null, raw:'请读取结算项目核对当前文件金额'}));
 });
+function filterValues(column) {
+  return [...new Set(['', ...(sample.value?.sample || []).filter(row => row.row > spec.value.header).map(row => String(row.cells[column] ?? '').trim())])];
+}
 function sheetState(s) {
   if (s.name && !samples.value.some(x => x.name === s.name)) return s.kind === 'ignore' && s.optional_sheet && s.reason?.trim() ? '已忽略' : '待对应';
   if (!s.kind) return '待配置';
   if (s.kind === 'ignore') return s.reason?.trim() ? '已忽略' : '待说明';
+  if (s.header_fields) {
+    const matches = (samples.value.find(x => x.name === s.name)?.sample || []).filter(r => r.row <= 30 && s.header_fields.length && s.header_fields.every(v => Object.values(r.cells).map(String).map(x => x.trim()).includes(v.trim())));
+    if (matches.length !== 1 || matches[0].row !== s.header) return '待定位表头';
+  }
   if (!s.columns?.amount || !s.columns[s.kind === 'order' ? 'number' : 'item']) return '待选列';
+  if (s.kind === 'order' && (s.filters || []).some(c => !c.column || !Array.isArray(c.values) || !c.values.length)) return '待完善筛选';
   if (s.kind === 'settlement') {
+    if (s.header_fields && (!s.total_source || s.total_source === 'sum' || Object.values(s.items || {}).some(i => i.role === 'total'))) return '待核对';
     if (totalChoices.value[s.name] === 'cell' && !s.total_source) return '待核对';
     const entries = Object.values(s.items || {});
     if (!entries.length || entries.some(item => !item.role || (item.role === 'ignore' && !item.reason?.trim()))
@@ -211,7 +270,33 @@ function sheetState(s) {
 }
 async function api(config) { const result = await requestApi({ timeout: 120000, noMockFallback: true, ...config }); if (!result.success) throw new Error(result.message); return result.data; }
 async function run(fn) { if (busy.value || props.disabled) return; busy.value = true; error.value = ''; feedback.value = ''; try { await fn(); } catch (e) { error.value = e.message; } finally { busy.value = false; } }
-function resetColumns() { spec.value.columns = {}; spec.value.items = {}; items.value = []; for (const key of ['start','total_source','filters','group_by','skip_zero','settlement_auto','expected','field_aliases']) delete spec.value[key]; }
+function resetColumns() { spec.value.columns = {}; spec.value.items = {}; items.value = []; orderPreview.value = null; totalPreview.value = null; for (const key of ['start','end','total_source','filters','group_by','skip_zero','settlement_auto','expected','field_aliases']) delete spec.value[key]; }
+function changePurpose() {
+  resetColumns();
+  delete spec.value.header_fields; delete spec.value.stop_at_blank_number;
+  if (spec.value.kind && spec.value.kind !== 'ignore') enableFlow();
+}
+
+function clearReadPreview() { spec.value.items = {}; items.value = []; orderPreview.value = null; totalPreview.value = null; }
+function clearExtraction() { spec.value.columns = {}; clearReadPreview(); for (const key of ['expected','field_aliases','start','end','total_source','settlement_auto']) delete spec.value[key]; delete totalChoices.value[spec.value.name]; }
+function enableFlow() {
+  const s = spec.value;
+  s.header_fields = []; s.header_mode = 'fields';
+  for (const key of ['start','end','total_source','settlement_auto','stop_at_blank_number']) delete s[key];
+  if (s.kind === 'order') s.stop_at_blank_number = true;
+  clearExtraction();
+}
+function selectHeaderRow() { spec.value.header_fields = []; clearExtraction(); error.value = ''; }
+function locateHeader() {
+  const s = spec.value;
+  const labels = (s.header_fields || []).map(v => v.trim()).filter(Boolean);
+  const matches = (sample.value?.sample || []).filter(r => r.row <= 30 && labels.every(v => Object.values(r.cells).map(String).map(x => x.trim()).includes(v)));
+  if (!labels.length || matches.length !== 1) { error.value = '表头未唯一匹配，请调整人工指定的定位字段。'; return; }
+  clearExtraction(); s.header = matches[0].row; error.value = '';
+}
+async function loadOrderRows() { await run(async () => {
+  orderPreview.value = await api({method:'post',url:BASE + `original-bills/${props.job.id}/format-preview/`,data:{spec:{...spec.value,expected:Object.fromEntries(Object.entries(header.value).map(([k,v]) => [k,String(v)]))}}});
+}); }
 function ruleMismatch(rule) {
   if (rule.config?.schema_version !== 3) return '旧规则需重新配置。';
   if (fileCountry.value && rule.country !== fileCountry.value) return '规则国家与当前账单不同，请选择对应国家的规则。';
@@ -289,6 +374,11 @@ function configuration(requireContext = true) {
     const cells = samples.value.find(x => x.name === s.name)?.sample.find(r => r.row === s.header)?.cells;
     const clean = { ...s, start: s.start || s.header + 1, end: s.end || null, expected: Object.fromEntries(Object.entries(cells || {}).filter(([,v]) => String(v).trim()).map(([k,v]) => [k,String(v)])) };
     for (const condition of s.filters || []) if (condition.optional && !clean.expected[condition.column] && s.expected?.[condition.column]) clean.expected[condition.column] = s.expected[condition.column];
+    if (s.header_fields) {
+      clean.start = s.header + 1;
+      clean.end = s.kind === 'order' ? null : clean.end;
+      if (s.kind === 'order') clean.stop_at_blank_number = true;
+    }
     if (s.kind === 'order') delete clean.items;
     for (const key of ['total_source','group_by']) if (!clean[key]) delete clean[key];
     return clean;
@@ -297,7 +387,10 @@ function configuration(requireContext = true) {
 async function loadItems() { await run(async () => {
   const result = await api({ method:'post', url:BASE + `original-bills/${props.job.id}/format-preview/`, data:{ spec:{...spec.value, expected:Object.fromEntries(Object.entries(header.value).map(([k,v]) => [k,String(v)]))} } });
   if (result.range) Object.assign(spec.value, result.range);
-  const previous = spec.value.items || {}; spec.value.items = {...(spec.value.settlement_auto ? previous : {}), ...Object.fromEntries(result.items.map(r => [r.item, previous[r.item] || { role:'', reason:'' }]))}; items.value = result.items;
+  totalPreview.value = result.total ?? null;
+  const previous = spec.value.items || {}; spec.value.items = {...(spec.value.settlement_auto ? previous : {}), ...Object.fromEntries(result.items.map(r => [r.item, previous[r.item] || { role:'', reason:'' }]))};
+  await nextTick();
+  items.value = result.items;
 }); }
 async function saveAs() {
   if (busy.value || props.disabled || !saveReady.value || !ruleId.value) return;
@@ -325,6 +418,11 @@ async function saveRule(asNew = false, newName = '') { await run(async () => {
 }); }
 function preview() {
   if (busy.value || props.disabled) return;
+  if (manualContext.value && !previewContextVisible.value) {
+    previewContextVisible.value = true;
+    error.value = '';
+    return;
+  }
   if (manualContext.value && (!country.value || !month.value)) {
     previewContextVisible.value = true;
     error.value = '请在本页填写国家和账单月份，再点击解析预览。';
@@ -406,6 +504,15 @@ watch(() => props.disabled, disabled => { if (!disabled && !loaded.value) loadFo
 .sheet-choice span { font-size:12px; }
 .format-guidance { color:#465971; line-height:1.7; margin:0 0 16px; }
 .format-action-status { width:100%; margin:0; color:#465971; line-height:1.6; }
+.detail-filters { margin-top:20px; padding-top:16px; border-top:1px solid #e5eaf3; }
+.detail-filters h5 { margin:0 0 8px; font-size:14px; }
+.filter-condition { margin:12px 0; padding:14px; border:1px solid #d8e1ec; border-radius:6px; }
+.filter-fields { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) auto; gap:12px; align-items:start; margin-top:12px; }
+.filter-fields :deep(.el-form-item) { margin-bottom:8px; }
+.remove-filter { margin-top:32px; }
+.filter-compat { color:#465971; font-size:13px; }
+.filter-compat summary { cursor:pointer; }
+@media(max-width:700px) { .filter-fields { grid-template-columns:minmax(0,1fr); } .remove-filter { margin-top:0; justify-self:start; } .filter-compat :deep(.el-checkbox__label) { white-space:normal; } }
 .ownership { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
 .mapping-fields { grid-template-columns:repeat(2,minmax(0,1fr)); }
 .sheet-layout { display:grid; grid-template-columns:170px minmax(0,1fr); gap:24px; margin:16px 0; align-items:start; }
