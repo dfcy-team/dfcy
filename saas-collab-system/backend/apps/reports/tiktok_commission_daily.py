@@ -1,7 +1,8 @@
 """Single-day commission input for the TikTok weekly report, never an order write."""
 from copy import deepcopy
+from time import sleep
 
-from django.db import transaction
+from django.db import OperationalError, transaction
 from django.utils import timezone
 
 from apps.influencers.management.commands.export_tiktok_shop_dataset import resolve_export_scope
@@ -17,6 +18,7 @@ from .models import TikTokCommissionDaySnapshot
 from .tiktok_historical_reference import COMMISSION_METRICS
 
 COUNT_KEYS = ('expected_count', 'observed_count', 'sku_row_count', 'unique_sku_count')
+RETRYABLE_WRITE_ERRORS = {1205, 1213}
 
 
 def _project(result, auth, day):
@@ -103,7 +105,7 @@ def run_day(*, actor, store_id, day, apply=False, max_pages=10, verify_reference
         return dict(result, status='dry_run')
 
     digest = digest_bytes(canonical_bytes(payload))
-    with transaction.atomic():
+    def persist():
         lock_sources(auth)
         guard()
         existing = TikTokCommissionDaySnapshot.objects.filter(store_id=store_id, business_date=day).first()
@@ -123,4 +125,15 @@ def run_day(*, actor, store_id, day, apply=False, max_pages=10, verify_reference
             'timezone': auth.store.timezone, 'currency': auth.store.currency, 'observed_at': observed,
             'amount_complete': complete, 'metrics': payload, 'payload_hash': digest,
         })
-    return dict(result, status='saved')
+        return dict(result, status='saved')
+
+    attempts = 1 if transaction.get_connection().in_atomic_block else 2
+    for attempt in range(attempts):
+        try:
+            with transaction.atomic():
+                return persist()
+        except OperationalError as exc:
+            if attempt + 1 == attempts or not exc.args or exc.args[0] not in RETRYABLE_WRITE_ERRORS:
+                raise
+            # Retry only the rolled-back write; reuse the verified provider response.
+            sleep(2)

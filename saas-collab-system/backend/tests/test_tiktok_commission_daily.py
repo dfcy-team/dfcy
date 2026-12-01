@@ -1,8 +1,9 @@
 from datetime import date
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
+from django.db import OperationalError
 
 from apps.influencers.tiktok_shop_dataset import AFFILIATE_CONTRACT_VERSION, AFFILIATE_COUNT_UNIT, DatasetError
 from apps.reports import tiktok_commission_daily as daily
@@ -74,3 +75,22 @@ def test_historical_verified_metric_cannot_be_lost_to_other_partial_capture():
         })['status'] == 'saved'
     saved = TikTokCommissionDaySnapshot.objects.get()
     assert saved.amount_complete and set(saved.metrics['reference_confirmed_metrics']) == {'product_commission', 'est_fixed_fee'}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_commission_lock_timeout_retries_only_the_verified_write():
+    actor, _, _, store, *_ = _fixture('commission-lock-timeout')
+    auth = SimpleNamespace(store=store, store_id=store.pk)
+    lock_sources = Mock(side_effect=[OperationalError(1205, 'fixture lock wait'), None])
+    verify = Mock(return_value={'product_commission'})
+    with patch.multiple(daily, resolve_export_scope=lambda *args: ([auth], []), fingerprint=lambda _: 'binding',
+                        check_user_permission=lambda *args: True, _scope_matches_store=lambda *args: True,
+                        lock_sources=lock_sources), \
+         patch.object(daily, 'fetch_fixed_commission', return_value=capture(store.pk)) as collect, \
+         patch.object(daily, 'sleep') as pause:
+        result = daily.run_day(actor=actor, store_id=store.pk, day=DAY, apply=True, verify_reference=verify)
+    assert result['status'] == 'saved' and result['reference_confirmed_metrics'] == ['product_commission']
+    assert collect.call_count == verify.call_count == 1
+    assert lock_sources.call_count == 2
+    pause.assert_called_once_with(2)
+    assert TikTokCommissionDaySnapshot.objects.filter(store=store, business_date=DAY).count() == 1
