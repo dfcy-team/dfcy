@@ -82,7 +82,12 @@ def _project(row):
     return str(row['id']),values
 
 
-def run_window(actor,store_id,start,end,*,apply=False,client_factory=TikTokDatasetClient,verify_projection=None):
+def run_window(actor,store_id,start,end,*,apply=False,client_factory=TikTokDatasetClient,verify_projection=None,
+               request_interval=0,page_budget=100,preserve_previous=False):
+    from time import sleep
+
+    require(type(request_interval) is int and 0<=request_interval<=10,'product_invalid_request_interval')
+    require(type(page_budget) is int and 1<=page_budget<=100,'product_invalid_page_budget')
     start=date.fromisoformat(str(start));end=date.fromisoformat(str(end))
     require(start < end and (end-start).days <= 31,'product_window_must_be_1_to_31_days')
     current_actor=actor.__class__._default_manager.get(pk=actor.pk)
@@ -100,7 +105,9 @@ def run_window(actor,store_id,start,end,*,apply=False,client_factory=TikTokDatas
     client._require_scope('data.shop_analytics.public.read')
     client.verify_shop()
     products={}; cursors=set(); cursor=''; total=None
-    for _ in range(100):
+    for _ in range(page_budget):
+        if request_interval:
+            sleep(request_interval)
         guard()
         query={'shop_cipher':auth.shop_cipher,'start_date_ge':start.isoformat(),'end_date_lt':end.isoformat(),
                'page_size':100,'currency':'LOCAL','product_status_filter':'ALL'}
@@ -127,6 +134,9 @@ def run_window(actor,store_id,start,end,*,apply=False,client_factory=TikTokDatas
         cursors.add(next_cursor);cursor=next_cursor
     else: raise DatasetError('product_page_limit_exceeded')
     require(total==len(products),'product_total_mismatch')
+    if preserve_previous:
+        require(all(metrics.get('gmv') is not None and metrics.get('items_sold') is not None
+                    for metrics in products.values()), 'product_day_sales_incomplete')
     result={'store_id':store_id,'window_start':str(start),'window_end':str(end),'rows':len(products),'pages':len(cursors)+1,'status':'dry_run'}
     if verify_projection is not None:
         verify_projection(products, auth.store.currency)
@@ -137,15 +147,25 @@ def run_window(actor,store_id,start,end,*,apply=False,client_factory=TikTokDatas
         Tenant.objects.select_for_update().get(pk=actor.tenant_id)
         lock_sources(current)
         guard()
-        TikTokProductPerformanceSnapshot.objects.filter(tenant_id=actor.tenant_id,store_id=store_id,window_start=start,window_end=end).delete()
+        previous = TikTokProductPerformanceSnapshot.objects.filter(
+            tenant_id=actor.tenant_id,store_id=store_id,window_start=start,window_end=end)
+        if preserve_previous:
+            require(set(previous.values_list('product_id',flat=True))<=products.keys(),
+                    'product_day_coverage_regressed')
+        else:
+            previous.delete()
         observed_at=timezone.now()
         # The tenant-validated manager deliberately prohibits bulk_create.
         # Respect its relation validation; this is a bounded offline import,
         # never work performed by the sales list or modal request.
         for pid,metrics in products.items():
-            TikTokProductPerformanceSnapshot.objects.create(
-                tenant_id=actor.tenant_id,store_id=store_id,product_id=pid,
-                window_start=start,window_end=end,metrics=metrics,source_updated_at=observed_at)
+            identity = dict(tenant_id=actor.tenant_id,store_id=store_id,product_id=pid,
+                            window_start=start,window_end=end)
+            values = dict(metrics=metrics,source_updated_at=observed_at)
+            if preserve_previous:
+                TikTokProductPerformanceSnapshot.objects.update_or_create(**identity,defaults=values)
+            else:
+                TikTokProductPerformanceSnapshot.objects.create(**identity,**values)
         saved=set(TikTokProductPerformanceSnapshot.objects.filter(tenant_id=actor.tenant_id,store_id=store_id,
             window_start=start,window_end=end).values_list('product_id',flat=True))
         require(saved==set(products),'product_database_readback_mismatch')

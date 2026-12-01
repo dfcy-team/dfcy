@@ -455,6 +455,8 @@ SUPPLY_NOTIFICATION_PUBLIC_BASE_URL = os.getenv('SUPPLY_NOTIFICATION_PUBLIC_BASE
 SUPPLY_CHAIN_LEGACY_WRITES_ENABLED = os.getenv('SUPPLY_CHAIN_LEGACY_WRITES_ENABLED', 'false').lower() == 'true'
 CELERY_TIMEZONE = TIME_ZONE
 CELERY_TASK_DEFAULT_QUEUE = "celery"
+TIKTOK_WEEKLY_CAPTURE_ENABLED = env_bool("TIKTOK_WEEKLY_CAPTURE_ENABLED", False)
+TIKTOK_WEEKLY_CAPTURE_PLAN = os.getenv("TIKTOK_WEEKLY_CAPTURE_PLAN", "")
 FINANCE_SUMMARY_QUEUE = os.getenv("FINANCE_SUMMARY_QUEUE", "finance-summary")
 FINANCE_SUMMARY_REBUILD_QUEUE = os.getenv("FINANCE_SUMMARY_REBUILD_QUEUE", FINANCE_SUMMARY_QUEUE)
 CELERY_TASK_DEFAULT_PRIORITY = 5
@@ -563,6 +565,12 @@ CELERY_BEAT_SCHEDULE = {
         "args": (50,),
     },
 }
+if TIKTOK_WEEKLY_CAPTURE_ENABLED:
+    CELERY_BEAT_SCHEDULE["tiktok-weekly-capture"] = {
+        "task": "apps.reports.tiktok_weekly_capture.run_capture",
+        "schedule": crontab(minute=10, hour=19),  # 03:10 Beijing, following calendar day.
+        "options": {"queue": "tiktok-weekly-capture", "expires": 3600},
+    }
 if INVENTORY_SNAPSHOT_MAINTENANCE_TENANT_ID > 0:
     CELERY_BEAT_SCHEDULE["maintain-inventory-snapshots"] = {
         "task": "apps.alerts.tasks.maintain_inventory_snapshots",

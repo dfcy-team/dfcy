@@ -1,0 +1,42 @@
+from datetime import date
+from unittest.mock import Mock, patch
+
+import pytest
+from rest_framework.exceptions import ValidationError
+
+from apps.integrations.models import TikTokAdsAdvertiserMapping
+from apps.reports import tiktok_advertising_daily as daily
+from apps.reports.models import TikTokAdvertisingDaySnapshot
+from tests.test_gmv_campaign_api import campaign_scope  # noqa: F401
+
+DAY = date(2026, 11, 23)
+
+
+@pytest.mark.django_db
+def test_advertiser_day_is_idempotent_and_does_not_move_a_historical_binding(campaign_scope):
+    actor, tenant, store, config, _ = campaign_scope
+    mapping = TikTokAdsAdvertiserMapping.objects.create(
+        tenant=tenant, store=store, integration_config=config, advertiser_id='123',
+        token_id='tok_' + '1' * 32, currency='USD', timezone='Asia/Manila', enabled=True,
+    )
+    evidence = {'mapping_id': mapping.pk, 'store_id': store.pk, 'date': str(DAY), 'currency': 'USD',
+                'campaign_count': 1, 'cost': '7.30', 'detail_cost': '7.28', 'unallocated_cost': '0.02',
+                'creative': [{'cost': '7.28'}], 'live': [], 'status': 'spend_reconciled_with_gap',
+                'timezone': 'Asia/Manila', 'external_shop_id': '444', 'advertiser_id': '123'}
+    guard = Mock()
+
+    def collect(*, commit, **kwargs):
+        return commit(evidence, guard) if commit else evidence
+
+    args = dict(actor=actor, mapping_id=mapping.pk, day=DAY)
+    with patch.object(daily, 'collect_advertiser_day', side_effect=collect):
+        assert daily.run_day(**args)['storage_status'] == 'dry_run'
+        assert not TikTokAdvertisingDaySnapshot.objects.exists()
+        assert daily.run_day(**args, apply=True)['storage_status'] == 'saved'
+        assert daily.run_day(**args, apply=True)['storage_status'] == 'unchanged'
+        evidence['external_shop_id'] = '555'
+        with pytest.raises(ValidationError, match='historical identity'):
+            daily.run_day(**args, apply=True)
+    guard.assert_called_with(lock=True)
+    saved = TikTokAdvertisingDaySnapshot.objects.get(mapping=mapping)
+    assert saved.external_shop_id == '444' and saved.metrics['unallocated_cost'] == '0.02'

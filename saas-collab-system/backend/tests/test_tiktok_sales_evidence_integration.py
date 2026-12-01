@@ -142,3 +142,26 @@ def test_collection_is_atomic_and_rechecks_each_page(context, failure):
             assert product_traffic_section(user, store_id=store.pk, product_id='1',
                 date_from=START, date_to=date(2026,11,2))['status'] == 'available'
     if failure == 'permission': assert client._request.call_count == 1
+
+
+def test_report_daily_products_keep_identity_on_repeat_and_reject_regressive_day(context):
+    user, tenant, store = context
+    auth = SimpleNamespace(store=store, integration_config=object(), shop_cipher='test')
+    client = Mock()
+    result = page([1, 2])
+    for row in result['data']['products']:
+        row['total_performance'].update(gmv={'amount': '25.10', 'currency': 'PHP'}, items_sold=1)
+    client._request.return_value = result
+    kwargs = dict(apply=True, client_factory=lambda *args: client, preserve_previous=True, page_budget=1)
+    with patch('apps.influencers.tiktok_product_sync.resolve', return_value=auth), \
+         patch('apps.influencers.tiktok_product_sync.fingerprint', return_value='frozen'), \
+         patch('apps.influencers.tiktok_product_sync.lock_sources'):
+        run_window(user, store.pk, START, END, **kwargs)
+        pks = list(TikTokProductPerformanceSnapshot.objects.order_by('pk').values_list('pk', flat=True))
+        run_window(user, store.pk, START, END, **kwargs)
+        assert list(TikTokProductPerformanceSnapshot.objects.order_by('pk').values_list('pk', flat=True)) == pks
+        result['data']['products'].pop()
+        result['data']['total_count'] = 1
+        with pytest.raises(DatasetError, match='day_coverage_regressed'):
+            run_window(user, store.pk, START, END, **kwargs)
+        assert TikTokProductPerformanceSnapshot.objects.count() == 2

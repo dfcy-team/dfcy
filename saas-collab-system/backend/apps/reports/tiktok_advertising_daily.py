@@ -1,0 +1,52 @@
+"""Persist a verified GMV Max advertiser day without touching existing ad facts."""
+from django.db import transaction
+from django.utils import timezone
+from rest_framework.exceptions import ValidationError
+
+from apps.influencers.tiktok_shop_dataset import canonical_bytes, digest_bytes
+from apps.integrations.gmv_max_daily_detail import collect_advertiser_day
+
+from .models import TikTokAdvertisingDaySnapshot
+
+MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024
+
+
+def run_day(*, actor, mapping_id, day, apply=False, max_requests=30):
+    observed = timezone.now()
+
+    def summarize(capture):
+        return {key: capture[key] for key in ('mapping_id', 'store_id', 'date', 'currency', 'campaign_count',
+                                               'cost', 'detail_cost', 'unallocated_cost', 'status')} | {
+            'creative_rows': len(capture['creative']), 'live_rows': len(capture['live']),
+        }
+
+    def persist(capture, guard):
+        summary = summarize(capture)
+        payload = {'schema': 'tiktok-advertising-details-day-v1', **capture}
+        encoded = canonical_bytes(payload)
+        if len(encoded) > MAX_SNAPSHOT_BYTES:
+            raise ValidationError('GMV Max advertiser day exceeds the storage budget.')
+        digest = digest_bytes(encoded)
+        scope = {key: capture[key] for key in ('store_id', 'external_shop_id', 'advertiser_id', 'currency', 'timezone')}
+        with transaction.atomic():
+            # This locks and revalidates the mapping and Shop before choosing the one date row.
+            guard(lock=True)
+            key = {'mapping_id': mapping_id, 'business_date': day}
+            existing = TikTokAdvertisingDaySnapshot.objects.filter(**key).first()
+            if existing is not None:
+                if any(getattr(existing, field) != val for field, val in scope.items()):
+                    raise ValidationError('GMV Max advertiser day has a different historical identity.')
+                if existing.observed_at > observed:
+                    return {**summary, 'storage_status': 'retained_previous'}
+                if existing.payload_hash == digest:
+                    existing.observed_at = observed
+                    existing.save(update_fields=['observed_at'])
+                    return {**summary, 'storage_status': 'unchanged'}
+            TikTokAdvertisingDaySnapshot.objects.update_or_create(**key, defaults={
+                **scope, 'metrics': payload, 'payload_hash': digest, 'observed_at': observed,
+            })
+        return {**summary, 'storage_status': 'saved'}
+
+    result = collect_advertiser_day(actor=actor, mapping_id=mapping_id, day=day, max_requests=max_requests,
+                                    commit=persist if apply else None)
+    return result if apply else {**summarize(result), 'storage_status': 'dry_run'}
