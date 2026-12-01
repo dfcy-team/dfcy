@@ -3,7 +3,7 @@ from copy import deepcopy
 import pytest
 
 from apps.reports.tiktok_historical_reference import (
-    HistoricalReferenceMismatch, verify_advertising_day, verify_commission_day,
+    HistoricalReferenceMismatch, verified_commission_metrics, verify_advertising_day, verify_commission_day,
 )
 
 
@@ -20,6 +20,10 @@ def test_historical_commission_rejects_missing_even_if_visible_amount_matches():
     partial['fixed']['with_amount'] = 2
     with pytest.raises(HistoricalReferenceMismatch, match='reference_incomplete'):
         verify_commission_day(partial, payload, True, 'MYR')
+    assert verified_commission_metrics(partial, payload, 'MYR') == {'product_commission'}
+    assert verified_commission_metrics(reference, payload, 'MYR') == {'product_commission', 'est_fixed_fee'}
+    payload['products']['10']['est_fixed_fee_missing_rows'] = 1
+    assert verified_commission_metrics(reference, payload, 'MYR') == {'product_commission'}
 
 
 def test_historical_advertising_does_not_offset_creative_and_live_differences():

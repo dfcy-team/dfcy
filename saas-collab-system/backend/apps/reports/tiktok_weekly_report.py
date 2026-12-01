@@ -130,7 +130,7 @@ def _facts(user, stores, start, end):
     ).values_list('store_id', 'business_date', 'currency', 'amount_complete', 'metrics').iterator(chunk_size=100):
         products = metrics.get('products')
         if isinstance(products, dict):
-            commissions[store][day] = (currency, products, complete)
+            commissions[store][day] = (currency, products, complete, metrics.get('reference_confirmed_metrics'))
     advertising = defaultdict(list)
     for store, day, currency, totals in _advertising_snapshots(user, ids, start, end).values_list(
         'store_id', 'business_date', 'currency', 'report_totals',
@@ -229,14 +229,18 @@ def _shop_sheet(book, name, store, weeks, days, comm, ads, rates, products, titl
     def commission_value(day, product, key):
         if day not in comm or comm[day][0] != store.currency:
             return None
-        _, entries, complete = comm[day]
+        _, entries, complete, confirmed = comm[day]
+        if confirmed is not None and key not in confirmed:
+            return None
         entry = entries.get(product)
         return _commission_amount(entry, key, complete) if entry is not None else Decimal(0)
 
     def commission_total(day, key):
         if day not in comm or comm[day][0] != store.currency:
             return None
-        _, entries, complete = comm[day]
+        _, entries, complete, confirmed = comm[day]
+        if confirmed is not None and key not in confirmed:
+            return None
         return _sum_complete(_commission_amount(entry, key, complete) for entry in entries.values())
 
     def advertising_value(day, key, product=None):

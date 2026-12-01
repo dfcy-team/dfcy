@@ -61,10 +61,10 @@ def test_weekly_workbook_rolls_up_only_daily_data_and_preserves_unknowns():
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ('ordinary_missing', 'fixed_missing', 'ordinary_total', 'fixed_total'),
-    [(0, 14, 10.85, None), (2, 0, None, 5.25)],
+    ('ordinary_missing', 'fixed_missing', 'confirmed', 'ordinary_total', 'fixed_total'),
+    [(0, 14, None, 10.85, None), (2, 0, None, None, 5.25), (0, 0, ['product_commission'], 10.85, None)],
 )
-def test_weekly_commission_coverage_is_independent(ordinary_missing, fixed_missing, ordinary_total, fixed_total):
+def test_weekly_commission_coverage_is_independent(ordinary_missing, fixed_missing, confirmed, ordinary_total, fixed_total):
     actor, tenant, platform, store, *_ = _fixture('weekly-partial')
     platform.platform_type = 'tiktok'
     platform.save(update_fields=['platform_type'])
@@ -80,7 +80,7 @@ def test_weekly_commission_coverage_is_independent(ordinary_missing, fixed_missi
                 'product_commission': '1.55', 'est_fixed_fee': '0.75',
                 'product_commission_missing_rows': ordinary_missing if offset == 0 else 0,
                 'est_fixed_fee_missing_rows': fixed_missing if offset == 0 else 0,
-            }}},
+            }}, **({'reference_confirmed_metrics': confirmed} if confirmed is not None and offset == 0 else {})},
         )
     with patch.object(report, 'authorized_stores', return_value=[store]), \
          patch.object(report, 'completed_sunday', return_value=END):
@@ -91,7 +91,7 @@ def test_weekly_commission_coverage_is_independent(ordinary_missing, fixed_missi
     assert shop.cell(3, ordinary_col).value == ordinary_total
     assert fixed_row[1] == fixed_total
     assert book['数据覆盖']['F6'].value == (6 if ordinary_missing else 7)
-    assert book['数据覆盖']['I6'].value == (6 if fixed_missing else 7)
+    assert book['数据覆盖']['I6'].value == (6 if fixed_missing or confirmed else 7)
 
 
 def test_ambiguous_advertiser_day_is_not_combined_and_missing_fx_stays_empty():

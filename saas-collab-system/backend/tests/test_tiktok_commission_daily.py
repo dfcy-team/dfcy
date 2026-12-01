@@ -54,3 +54,23 @@ def test_daily_snapshot_is_idempotent_and_never_clobbered_by_partial_data():
     assert saved.amount_complete and saved.business_date == DAY
     assert saved.metrics['products']['123']['product_commission'] == '12.34'
     assert saved.metrics['products']['123']['est_fixed_fee'] == '0'
+
+
+@pytest.mark.django_db
+def test_historical_verified_metric_cannot_be_lost_to_other_partial_capture():
+    actor, _, _, store, *_ = _fixture('historical-verified-commission')
+    auth = SimpleNamespace(store=store, store_id=store.pk)
+    common = dict(actor=actor, store_id=store.pk, day=DAY, apply=True)
+    with patch.multiple(daily, resolve_export_scope=lambda *args: ([auth], []), fingerprint=lambda _: 'binding',
+                        check_user_permission=lambda *args: True, _scope_matches_store=lambda *args: True,
+                        lock_sources=lambda _: None), patch.object(daily, 'fetch_fixed_commission') as collect:
+        collect.return_value = capture(store.pk)
+        status = daily.run_day(**common, verify_reference=lambda *_: {'product_commission'})
+        assert status['status'] == 'saved' and not status['amount_complete']
+        assert status['reference_confirmed_metrics'] == ['product_commission']
+        assert daily.run_day(**common, verify_reference=lambda *_: {'est_fixed_fee'})['status'] == 'retained_previous'
+        assert daily.run_day(**common, verify_reference=lambda *_: {
+            'product_commission', 'est_fixed_fee',
+        })['status'] == 'saved'
+    saved = TikTokCommissionDaySnapshot.objects.get()
+    assert saved.amount_complete and set(saved.metrics['reference_confirmed_metrics']) == {'product_commission', 'est_fixed_fee'}

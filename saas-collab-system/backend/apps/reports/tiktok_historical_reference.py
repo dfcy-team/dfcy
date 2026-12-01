@@ -1,6 +1,8 @@
 """Compare historical API facts against exact, same-currency legacy day references."""
 from decimal import Decimal, DecimalException
 
+COMMISSION_METRICS = {'product_commission', 'est_fixed_fee'}
+COMMISSION_FIELDS = (('ordinary', 'product_commission'), ('fixed', 'est_fixed_fee'))
 
 class HistoricalReferenceMismatch(ValueError):
     pass
@@ -24,7 +26,7 @@ def _counted(row):
 def verify_commission_day(reference, payload, complete, currency):
     if not complete:
         raise HistoricalReferenceMismatch('historical_commission_api_incomplete')
-    for legacy_key, api_key in (('ordinary', 'product_commission'), ('fixed', 'est_fixed_fee')):
+    for legacy_key, api_key in COMMISSION_FIELDS:
         old = reference.get(legacy_key) or {}
         money = old.get('amount') or {}
         if not _counted(old) or money.get('currency') != currency:
@@ -33,6 +35,28 @@ def verify_commission_day(reference, payload, complete, currency):
         actual = sum((_money(row.get(api_key)) for row in payload['products'].values()), Decimal(0))
         if actual != expected:
             raise HistoricalReferenceMismatch('historical_commission_amount_mismatch')
+
+
+def verified_commission_metrics(reference, payload, currency):
+    """Only complete, matching metrics may be published from historical evidence."""
+    confirmed = set()
+    for legacy_key, api_key in COMMISSION_FIELDS:
+        old = reference.get(legacy_key) or {}
+        money = old.get('amount') or {}
+        rows = payload['products'].values()
+        if (not _counted(old) or money.get('currency') != currency
+                or any(row.get(api_key + '_missing_rows', 0) != 0 for row in rows)):
+            continue
+        try:
+            expected = _money(money.get('amount'))
+            actual = sum((_money(row.get(api_key)) for row in rows), Decimal(0))
+        except HistoricalReferenceMismatch:
+            continue
+        if actual == expected:
+            confirmed.add(api_key)
+    if not confirmed:
+        raise HistoricalReferenceMismatch('historical_commission_no_verified_metrics')
+    return frozenset(confirmed)
 
 
 def verify_advertising_day(reference, capture):
