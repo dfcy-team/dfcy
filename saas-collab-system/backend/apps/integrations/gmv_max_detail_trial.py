@@ -25,11 +25,9 @@ def _id(value):
     return isinstance(value, str) and re.fullmatch(r'[0-9]{1,32}', value) is not None
 
 
-def project_detail(pages, *, kind, day, filters, currency):
-    dimensions = FORMATS[kind]
-    local_day = day.isoformat()
-    rows_by_key = {}
-    out_of_scope = 0
+def complete_rows(pages):
+    if not pages:
+        raise ValidationError('GMV Max detail has no page evidence.')
     expected = None
     for number, page in enumerate(pages, 1):
         info, rows = page.get('page_info'), page.get('list')
@@ -49,28 +47,37 @@ def project_detail(pages, *, kind, day, filters, currency):
         for row in rows:
             if not isinstance(row, dict):
                 raise ValidationError('GMV Max detail row is invalid.')
-            dims, metrics = row.get('dimensions'), row.get('metrics')
-            if not isinstance(dims, dict) or not isinstance(metrics, dict):
-                raise ValidationError('GMV Max detail row is invalid.')
-            if any(dims.get(k) != value for k, value in filters.items()):
-                out_of_scope += 1
-                continue
-            key = tuple(dims.get(k) for k in dimensions)
-            if not all(_id(v) for v in key[:2]):
-                raise ValidationError('GMV Max detail identity is invalid.')
-            if kind == 'live' and key[2] in (local_day, local_day + ' 00:00:00'):
-                key = (*key[:2], local_day)
-            # TikTok uses -1 for the product card, not a video ID.
-            elif kind != 'creative' or not (_id(key[2]) or key[2] == '-1'):
-                raise ValidationError('GMV Max detail identity is invalid.')
-            if metrics.get('currency') not in (None, currency):
-                raise ValidationError('GMV Max detail currency differs from the advertiser currency.')
-            amounts = {k: g.decimal_value(metrics.get(k)) for k in METRICS}
-            if amounts['orders'] != amounts['orders'].to_integral_value():
-                raise ValidationError('GMV Max detail order count is not integral.')
-            if key in rows_by_key and rows_by_key[key] != amounts:
-                raise ValidationError('GMV Max detail has conflicting duplicate identities.')
-            rows_by_key[key] = amounts
+            yield row
+
+
+def project_detail(pages, *, kind, day, filters, currency):
+    dimensions = FORMATS[kind]
+    local_day = day.isoformat()
+    rows_by_key = {}
+    out_of_scope = 0
+    for row in complete_rows(pages):
+        dims, metrics = row.get('dimensions'), row.get('metrics')
+        if not isinstance(dims, dict) or not isinstance(metrics, dict):
+            raise ValidationError('GMV Max detail row is invalid.')
+        if any(dims.get(k) != value for k, value in filters.items()):
+            out_of_scope += 1
+            continue
+        key = tuple(dims.get(k) for k in dimensions)
+        if not all(_id(v) for v in key[:2]):
+            raise ValidationError('GMV Max detail identity is invalid.')
+        if kind == 'live' and key[2] in (local_day, local_day + ' 00:00:00'):
+            key = (*key[:2], local_day)
+        # TikTok uses -1 for the product card, not a video ID.
+        elif kind != 'creative' or not (_id(key[2]) or key[2] == '-1'):
+            raise ValidationError('GMV Max detail identity is invalid.')
+        if metrics.get('currency') not in (None, currency):
+            raise ValidationError('GMV Max detail currency differs from the advertiser currency.')
+        amounts = {k: g.decimal_value(metrics.get(k)) for k in METRICS}
+        if amounts['orders'] != amounts['orders'].to_integral_value():
+            raise ValidationError('GMV Max detail order count is not integral.')
+        if key in rows_by_key and rows_by_key[key] != amounts:
+            raise ValidationError('GMV Max detail has conflicting duplicate identities.')
+        rows_by_key[key] = amounts
     return {
         'pages': len(pages),
         'out_of_scope_rows': out_of_scope,
@@ -79,11 +86,7 @@ def project_detail(pages, *, kind, day, filters, currency):
     }
 
 
-def read_day(*, actor, mapping_id, day, kind, campaign_id, product_id=None):
-    if (kind not in FORMATS or not _id(campaign_id)
-            or (kind == 'creative' and not _id(product_id)) or (kind == 'live' and product_id is not None)):
-        raise ValidationError('Choose one campaign and, for creative, one product.')
-
+def verified_reader(*, actor, mapping_id, day, max_requests):
     def load():
         actor.refresh_from_db()
         mapping = g.TikTokAdsAdvertiserMapping.objects.select_related(
@@ -114,7 +117,13 @@ def read_day(*, actor, mapping_id, day, kind, campaign_id, product_id=None):
         ).exists():
             raise ValidationError('Ads collection is active; detail trial stopped.')
 
+    requests_left = max_requests
+
     def get(path, params):
+        nonlocal requests_left
+        if requests_left < 1:
+            raise ValidationError('GMV Max request budget exceeded; no complete day produced.')
+        requests_left -= 1
         sleep(2)
         guard()
         endpoint = 'account' if path == g.pilot.INFO_PATH else 'report' if path == g.REPORT_PATH else 'relationship'
@@ -130,22 +139,35 @@ def read_day(*, actor, mapping_id, day, kind, campaign_id, product_id=None):
         raise ValidationError('Advertiser identity, currency or timezone mismatch.')
     if verify_pair(get, mapping.advertiser_id, auth.platform_store_id)['relationship_status'] != 'current_verified':
         raise ValidationError('GMV Max store identity and exclusive advertiser are not verified.')
+    return mapping, auth, guard, get
 
-    scope = {'campaign_id': campaign_id}
-    filtering = {'campaign_ids': [campaign_id]}
-    if kind == 'creative':
-        scope['item_group_id'] = product_id
-        filtering['item_group_ids'] = [product_id]
+
+def report_pages(mapping, auth, day, get, *, dimensions, metrics, filtering=None):
     params = {'advertiser_id': mapping.advertiser_id, 'store_ids': json.dumps([auth.platform_store_id]),
-              'dimensions': json.dumps(FORMATS[kind]), 'metrics': json.dumps(METRICS),
-              'filtering': json.dumps(filtering), 'page_size': PAGE_SIZE,
+              'dimensions': json.dumps(dimensions), 'metrics': json.dumps(metrics), 'page_size': PAGE_SIZE,
               'start_date': day.isoformat(), 'end_date': day.isoformat()}
+    if filtering is not None:
+        params['filtering'] = json.dumps(filtering)
     pages = [get(g.REPORT_PATH, dict(params, page=1))]
     count = (pages[0].get('page_info') or {}).get('total_page')
     if type(count) is not int or not 0 <= count <= MAX_PAGES:
         raise ValidationError('GMV Max detail page budget exceeded.')
     for page in range(2, count + 1):
         pages.append(get(g.REPORT_PATH, dict(params, page=page)))
+    return pages
+
+
+def read_day(*, actor, mapping_id, day, kind, campaign_id, product_id=None):
+    if (kind not in FORMATS or not _id(campaign_id)
+            or (kind == 'creative' and not _id(product_id)) or (kind == 'live' and product_id is not None)):
+        raise ValidationError('Choose one campaign and, for creative, one product.')
+    mapping, auth, guard, get = verified_reader(actor=actor, mapping_id=mapping_id, day=day, max_requests=12)
+    scope = {'campaign_id': campaign_id}
+    filtering = {'campaign_ids': [campaign_id]}
+    if kind == 'creative':
+        scope['item_group_id'] = product_id
+        filtering['item_group_ids'] = [product_id]
+    pages = report_pages(mapping, auth, day, get, dimensions=FORMATS[kind], metrics=METRICS, filtering=filtering)
     guard()
     return {'mapping_id': mapping.pk, 'store_id': mapping.store_id, 'currency': mapping.currency,
             'date': day.isoformat(), 'kind': kind,

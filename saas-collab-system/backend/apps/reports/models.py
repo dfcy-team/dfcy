@@ -8,6 +8,23 @@ from django.db import models
 from apps.tenants.models import Tenant
 
 
+class TikTokCommissionDaySnapshot(models.Model):
+    """Verified pagination for one store-local day, separate from canonical affiliate orders."""
+    store = models.ForeignKey("masterdata.StoreMaster", on_delete=models.PROTECT)
+    business_date = models.DateField()
+    timezone = models.CharField(max_length=64)
+    currency = models.CharField(max_length=3)
+    observed_at = models.DateTimeField()
+    payload_hash = models.CharField(max_length=64)
+    amount_complete = models.BooleanField(default=False)
+    metrics = models.JSONField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("store", "business_date"), name="uniq_tk_commission_day"),
+        ]
+
+
 class ReportAnalysisJob(models.Model):
     """Short-lived, owner-scoped aggregate snapshots; never raw business records."""
     tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE)
