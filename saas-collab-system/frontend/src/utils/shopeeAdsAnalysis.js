@@ -33,19 +33,3 @@ export function smoothPath(values, width=1000, height=195) {
   const max=Math.max(0,...values.filter(v=>v!=null));
   values.forEach((v,i)=>{if(v==null){flush();return;}segment.push({x:values.length===1?width/2:width*i/(values.length-1),y:height*(1-(max?v/max:0))});});flush();return path;
 }
-
-// Missing facts are excluded from subtotals, never assumed to be zero.
-export function subtotal(rows) {
-  if (!rows.length) return {};
-  const value=Object.fromEntries(additive.map(k=>{const known=rows.filter(r=>r[k]!=null);return [k,known.length?Math.round(known.reduce((n,r)=>n+r[k],0)*100)/100:null];}));
-  const result=ratios(value);
-  if(rows.some(r=>(r.impression==null)!==(r.clicks==null)))result.ctr=null;
-  if(rows.some(r=>(r.expense==null)!==(r.broad_gmv==null)))result.broad_roas=null;
-  return result;
-}
-export function dateRange(period) {
-  if(!period?.length)return [];
-  const days=[];
-  for(let day=Date.parse(period[0]);day<=Date.parse(period[1]);day+=86400000)days.push(new Date(day).toISOString().slice(0,10));
-  return days;
-}
