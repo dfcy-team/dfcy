@@ -13,7 +13,7 @@ from .tiktok_shop_dataset import TikTokDatasetClient
 
 PATH = '/analytics/202605/shop_products/performance'
 COUNT_FIELDS = ('product_impressions','product_clicks','add_cart_count','unique_product_impressions',
-                'unique_clicks','add_cart_users','estimated_customers')
+                'unique_clicks','add_cart_users','estimated_customers','items_sold')
 RATE_FIELDS = ('ctr','add_cart_rate','click_order_rate','unique_ctr','unique_atc_rate','unique_click_order_rate')
 CHANNEL_FIELDS = ('seller_live_performance','seller_video_performance','seller_product_card_performance',
                   'affiliate_total_performance','affiliate_live_performance','affiliate_video_performance',
@@ -21,6 +21,18 @@ CHANNEL_FIELDS = ('seller_live_performance','seller_video_performance','seller_p
 CHANNEL_COUNTS = ('product_impressions','product_clicks','estimated_customers','add_cart_count','orders','items_sold',
                   'shop_tab_product_impressions','shop_tab_product_clicks','shop_tab_sold_items')
 CHANNEL_RATES = ('ctr','add_cart_rate','click_order_rate','shop_tab_ctr','shop_tab_ctor_sku')
+
+
+TOTAL_MONEY_FIELDS = ('gmv', 'gross_merchandise_value')
+CHANNEL_MONEY_FIELDS = {
+    'seller_live_performance': ('attributed_gmv',),
+    'seller_video_performance': ('attributed_gmv',),
+    'seller_product_card_performance': ('attributed_gmv',),
+    'affiliate_total_performance': ('attributed_gmv',),
+    'affiliate_live_performance': ('live_attributed_gmv',),
+    'affiliate_video_performance': ('attributed_video_gmv',),
+    'shop_tab_performance': ('shop_tab_gmv',),
+}
 
 
 def _metric(value, integer=False):
@@ -33,6 +45,21 @@ def _metric(value, integer=False):
     return int(number) if integer else str(number)
 
 
+def _money(value):
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise DatasetError('invalid_product_money')
+    amount = _metric(value.get('amount'))
+    if amount is None:
+        return None
+    currency = value.get('currency')
+    if (not isinstance(currency, str) or len(currency) != 3 or not currency.isascii()
+            or not currency.isalpha() or not currency.isupper()):
+        raise DatasetError('invalid_product_currency')
+    return {'amount': amount, 'currency': currency}
+
+
 def _project(row):
     if not isinstance(row,dict) or not str(row.get('id','')).isascii() or not str(row.get('id','')).isdecimal() or not 0<int(row['id'])<=2**63-1 or len(str(row['id']))>160:
         raise DatasetError('invalid_product_row')
@@ -40,6 +67,7 @@ def _project(row):
     if not isinstance(total,dict): raise DatasetError('invalid_product_metrics')
     values={key:_metric(total.get(key),True) for key in COUNT_FIELDS}
     values.update({key:_metric(total.get(key)) for key in RATE_FIELDS})
+    values.update({key: _money(total[key]) for key in TOTAL_MONEY_FIELDS if key in total})
     for channel in CHANNEL_FIELDS:
         detail=row.get(channel)
         if detail is not None and not isinstance(detail,dict): raise DatasetError('invalid_product_channel')
@@ -49,10 +77,12 @@ def _project(row):
                 if key in detail: values[channel][key]=_metric(detail[key],True)
             for key in CHANNEL_RATES:
                 if key in detail: values[channel][key]=_metric(detail[key])
+            for key in CHANNEL_MONEY_FIELDS[channel]:
+                if key in detail: values[channel][key] = _money(detail[key])
     return str(row['id']),values
 
 
-def run_window(actor,store_id,start,end,*,apply=False,client_factory=TikTokDatasetClient):
+def run_window(actor,store_id,start,end,*,apply=False,client_factory=TikTokDatasetClient,verify_projection=None):
     start=date.fromisoformat(str(start));end=date.fromisoformat(str(end))
     require(start < end and (end-start).days <= 31,'product_window_must_be_1_to_31_days')
     current_actor=actor.__class__._default_manager.get(pk=actor.pk)
@@ -98,6 +128,9 @@ def run_window(actor,store_id,start,end,*,apply=False,client_factory=TikTokDatas
     else: raise DatasetError('product_page_limit_exceeded')
     require(total==len(products),'product_total_mismatch')
     result={'store_id':store_id,'window_start':str(start),'window_end':str(end),'rows':len(products),'pages':len(cursors)+1,'status':'dry_run'}
+    if verify_projection is not None:
+        verify_projection(products, auth.store.currency)
+        result['reference_verified'] = True
     current=guard()
     if not apply:return result
     with transaction.atomic():

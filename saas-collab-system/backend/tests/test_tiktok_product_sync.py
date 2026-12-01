@@ -25,3 +25,26 @@ class TikTokProductProjectionTests(SimpleTestCase):
             _project({'id': '0', 'total_performance': {}})
         with self.assertRaises(DatasetError):
             _project({'id': '12', 'total_performance': {'ctr': '-1'}})
+
+    def test_preserves_sales_and_source_specific_attribution(self):
+        _, metrics = _project({
+            'id': '123',
+            'total_performance': {
+                'items_sold': '2',
+                'gmv': {'amount': '25.00', 'currency': 'PHP', 'extra': 'discard'},
+                'gross_merchandise_value': {'amount': '30.00', 'currency': 'PHP'},
+            },
+            'seller_video_performance': {'attributed_gmv': {'amount': '0', 'currency': 'PHP'}},
+            'affiliate_video_performance': {'attributed_video_gmv': None},
+        })
+        self.assertEqual(metrics['items_sold'], 2)
+        self.assertEqual(metrics['gmv'], {'amount': '25.00', 'currency': 'PHP'})
+        self.assertEqual(metrics['gross_merchandise_value']['amount'], '30.00')
+        self.assertEqual(metrics['seller_video_performance']['attributed_gmv']['amount'], '0')
+        self.assertIsNone(metrics['affiliate_video_performance']['attributed_video_gmv'])
+        self.assertNotIn('seller_live_performance', metrics)
+
+    def test_rejects_money_without_valid_currency_or_numeric_amount(self):
+        for value in ({'amount': '3'}, {'amount': 'NaN', 'currency': 'PHP'}, '3'):
+            with self.subTest(value=value), self.assertRaises(DatasetError):
+                _project({'id': '123', 'total_performance': {'gmv': value}})
