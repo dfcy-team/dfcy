@@ -11,6 +11,7 @@ from .tiktok_shop_dataset import DatasetError, TikTokDatasetClient, _money, _num
 
 PATH = '/affiliate_seller/202410/orders/search'
 COMPONENTS = ('estimated_paid_commission', 'estimated_paid_partner_commission')
+PRODUCT_COMPONENTS = ('estimated_paid_commission', 'estimated_paid_shop_ads_commission')
 
 
 def summarize_fixed_commission(rows, zone, currency):
@@ -40,6 +41,29 @@ def summarize_fixed_commission(rows, zone, currency):
             for (day, pid), bucket in sorted(buckets.items())]
 
 
+def summarize_product_commission(rows, zone, currency):
+    """Mirror the legacy product-detail metric, without treating missing amounts as zero."""
+    buckets = defaultdict(lambda: {'product_commission': None, 'sku_rows': 0, 'missing_amount_rows': 0})
+    for row in rows:
+        day = datetime.fromtimestamp(row['create_time'], zone).date().isoformat()
+        bucket = buckets[(day, row['product_id'])]
+        bucket['sku_rows'] += 1
+        amounts = []
+        for field in PRODUCT_COMPONENTS:
+            money = row[field]
+            if money['amount'] is not None:
+                if money['currency'] != currency:
+                    raise DatasetError('product_commission_currency_mismatch')
+                amounts.append(Decimal(money['amount']))
+        if amounts:
+            bucket['product_commission'] = (bucket['product_commission'] or Decimal('0')) + sum(amounts)
+        else:
+            bucket['missing_amount_rows'] += 1
+    return [{'date': day, 'product_id': pid, 'currency': currency, **bucket,
+             'product_commission': str(bucket['product_commission']) if bucket['product_commission'] is not None else None}
+            for (day, pid), bucket in sorted(buckets.items())]
+
+
 def fetch_fixed_commission(auth, start, end, *, guard, max_pages=10):
     zone = ZoneInfo(auth.store.timezone)
     start, end = validate_window(start, end, today=timezone.now().astimezone(zone).date())
@@ -62,9 +86,10 @@ def fetch_fixed_commission(auth, start, end, *, guard, max_pages=10):
         row = {key: _text(sku.get(key), 160) for key in
                ('sku_id', 'product_id', 'creator_username', 'content_id', 'commission_model')}
         row.update(create_time=ts, order_id=_text(order.get('id'), 160))
+        for field in PRODUCT_COMPONENTS:
+            row[field] = _money(sku.get(field))
         if row['commission_model'].casefold() == 'fixed commission':
-            for field in COMPONENTS:
-                row[field] = _money(sku.get(field))
+            row['estimated_paid_partner_commission'] = _money(sku.get('estimated_paid_partner_commission'))
         return row
 
     client = TrialClient(auth.integration_config, auth)
@@ -74,4 +99,5 @@ def fetch_fixed_commission(auth, start, end, *, guard, max_pages=10):
                                       body={'create_time_ge': begin, 'create_time_lt': finish}, project=project)
     guard()
     return {'store_id': auth.store_id, 'start_date': str(start), 'end_date': str(end), 'pages': pages,
-            'rows': summarize_fixed_commission(rows, zone, auth.store.currency)}
+            'rows': summarize_fixed_commission(rows, zone, auth.store.currency),
+            'product_commission_rows': summarize_product_commission(rows, zone, auth.store.currency)}
