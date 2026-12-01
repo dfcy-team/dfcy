@@ -14,6 +14,7 @@ from apps.influencers.tiktok_video_sync import fingerprint, lock_sources
 from apps.permissions.services import check_user_permission
 
 from .models import TikTokCommissionDaySnapshot
+from .tiktok_historical_reference import COMMISSION_METRICS
 
 COUNT_KEYS = ('expected_count', 'observed_count', 'sku_row_count', 'unique_sku_count')
 
@@ -88,9 +89,16 @@ def run_day(*, actor, store_id, day, apply=False, max_pages=10, verify_reference
     capture = fetch_fixed_commission(auth, day, day, guard=guard, max_pages=max_pages, verify_counts=True)
     payload, complete = _project(capture, auth, day)
     if verify_reference is not None:
-        verify_reference(deepcopy(payload), complete, auth.store.currency)
+        approved = verify_reference(deepcopy(payload), complete, auth.store.currency)
+        if approved is not None:
+            if not isinstance(approved, (set, frozenset)) or not approved or not approved <= COMMISSION_METRICS:
+                raise DatasetError('commission_daily_reference_metric_scope_invalid')
+            payload['reference_confirmed_metrics'] = sorted(approved)
+            complete = complete and approved == COMMISSION_METRICS
     result = {'store_id': store_id, 'date': str(day), 'pages': capture['pages'],
               'product_count': len(payload['products']), 'amount_complete': complete}
+    if 'reference_confirmed_metrics' in payload:
+        result['reference_confirmed_metrics'] = payload['reference_confirmed_metrics']
     if not apply:
         return dict(result, status='dry_run')
 
@@ -101,6 +109,10 @@ def run_day(*, actor, store_id, day, apply=False, max_pages=10, verify_reference
         existing = TikTokCommissionDaySnapshot.objects.filter(store_id=store_id, business_date=day).first()
         if existing is not None:
             if existing.observed_at > observed or (existing.amount_complete and not complete):
+                return dict(result, status='retained_previous')
+            old_metrics = set(existing.metrics.get('reference_confirmed_metrics', ()))
+            new_metrics = set(payload.get('reference_confirmed_metrics', ()))
+            if not complete and not old_metrics <= new_metrics:
                 return dict(result, status='retained_previous')
             if existing.payload_hash == digest and existing.currency == auth.store.currency and existing.timezone == auth.store.timezone:
                 # Advance the observation fence even when values are identical.
