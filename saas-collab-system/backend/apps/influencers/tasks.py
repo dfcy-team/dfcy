@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 def reconcile_sample_videos_task(tenant_id, store_id, video_ids=None):
     from collections import Counter
     from .models import TikTokShopVideo, VideoResult
-    from .sample_video_completion import complete_sample_from_video
+    from .sample_video_completion import REPORT_MATCH_STATUSES, complete_sample_from_video, confirmed_report_metrics
 
     actor = CustomUser.objects.filter(
         tenant_id=tenant_id, is_active=True, user_type=CustomUser.UserType.INTERNAL,
@@ -37,8 +37,21 @@ def reconcile_sample_videos_task(tenant_id, store_id, video_ids=None):
         tenant_id=tenant_id, store_id=OuterRef("store_id"), platform__iexact="tiktok",
         external_content_id=OuterRef("external_video_id"), published_at__isnull=False,
     )
-    known = videos.annotate(_registered_publication=Exists(registered)).filter(
-        Q(published_at__isnull=False) | Q(_registered_publication=True),
+    current_samples = SampleFulfillment.objects.filter(
+        tenant_id=tenant_id, store_id=OuterRef("store_id"), is_deleted=False,
+        status__in=REPORT_MATCH_STATUSES, influencer__handle__iexact=OuterRef("creator_username_normalized"),
+    )
+    report_rows = confirmed_report_metrics().filter(
+        tenant_id=tenant_id, store_id=OuterRef("store_id"), video_id=OuterRef("pk"),
+        batch__tenant_id=tenant_id, batch__store_id=OuterRef("store_id"),
+    )
+    known = videos.alias(
+        _registered_publication=Exists(registered),
+        _report_row=Exists(report_rows),
+        _report_sample=Exists(current_samples),
+    ).filter(
+        Q(published_at__isnull=False) | Q(_registered_publication=True)
+        | Q(_report_row=True, _report_sample=True),
     )
     counts["publication_unknown"] = videos.count() - known.count()
     videos = known

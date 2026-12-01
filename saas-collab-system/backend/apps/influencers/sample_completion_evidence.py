@@ -3,8 +3,39 @@ import hashlib
 from collections import defaultdict
 from django.db.models import Count, OuterRef, Subquery
 from django.utils import timezone
-from .completion_provenance import parse_completion_reason
-from .models import FulfillmentStatusEvent, Influencer, SampleFulfillment, VideoResult, normalize_tiktok_username
+from .completion_provenance import parse_completion_reason, parse_report_completion_reason
+from .models import FulfillmentStatusEvent, Influencer, SampleFulfillment, TikTokShopVideo, VideoResult, normalize_tiktok_username
+
+
+def _attach_report_evidence(tenant, subjects, report_candidates):
+    if not report_candidates:
+        return
+    videos = {
+        row.pk: row for row in TikTokShopVideo.objects.filter(
+            tenant_id=tenant, pk__in={raw for _, raw, _ in report_candidates.values()},
+        )
+    }
+    registered = defaultdict(list)
+    for row in VideoResult.objects.filter(
+        tenant_id=tenant, platform__iexact="tiktok",
+        external_content_id__in={video.external_video_id for video in videos.values()},
+    ):
+        registered[row.external_content_id].append(row)
+    for sample_id, (event, raw_id, day) in report_candidates.items():
+        sample, video = subjects[sample_id], videos.get(raw_id)
+        if not video or video.store_id != sample.store_id or video.video_type == "self_operated":
+            continue
+        results = registered[video.external_video_id]
+        if len(results) != 1:
+            continue
+        result = results[0]
+        if (result.sample_fulfillment_id == sample_id and result.influencer_id == sample.influencer_id
+                and result.store_id == sample.store_id and result.outreach_task_id == sample.outreach_task_id
+                and result.content_type == "video"):
+            sample._completion_evidence = {
+                "kind": "report_date", "at": event.created_at, "video_id": video.external_video_id,
+                "first_report_date": day.isoformat(),
+            }
 
 
 def attach_completion_evidence(samples):
@@ -23,6 +54,7 @@ def attach_completion_evidence(samples):
         events = FulfillmentStatusEvent.objects.filter(tenant_id=tenant, pk__in=latest_ids,
             actor__tenant_id=tenant).select_related('actor')
         candidates = {}
+        report_candidates = {}
         for event in events:
             sample = subjects[event.fulfillment_id]
             if event.source:
@@ -33,13 +65,18 @@ def attach_completion_evidence(samples):
             if event.reason == 'manual_edit':
                 sample._completion_evidence = {'kind':'generic','at':event.created_at,'actor':event.actor.get_username()}
                 continue
+            report = parse_report_completion_reason(event.reason, tenant_id=tenant,
+                sample_id=sample.pk, actor_id=event.actor_id)
+            if report:
+                report_candidates[sample.pk] = (event, *report)
+                continue
             parsed = parse_completion_reason(event.reason, tenant_id=tenant,
                 sample_id=sample.pk, actor_id=event.actor_id)
             if parsed:
                 candidates[sample.pk] = (event, *parsed)
+        _attach_report_evidence(tenant, subjects, report_candidates)
         if not candidates:
             continue
-        from .models import TikTokShopVideo
         raw = {v.pk:v for v in TikTokShopVideo.objects.filter(tenant_id=tenant,
             pk__in={c[1] for c in candidates.values()}).select_related('store')}
         external_ids = {candidate[2] for candidate in candidates.values()}
