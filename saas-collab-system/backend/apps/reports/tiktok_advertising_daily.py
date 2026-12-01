@@ -2,8 +2,9 @@
 from collections import defaultdict
 from copy import deepcopy
 from decimal import Decimal
+from time import sleep
 
-from django.db import transaction
+from django.db import OperationalError, transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -13,6 +14,7 @@ from apps.integrations.gmv_max_daily_detail import collect_advertiser_day
 from .models import TikTokAdvertisingDaySnapshot
 
 MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024
+RETRYABLE_WRITE_ERRORS = {1205, 1213}
 
 
 def report_totals(capture):
@@ -43,25 +45,32 @@ def run_day(*, actor, mapping_id, day, apply=False, max_requests=30, verify_refe
             raise ValidationError('GMV Max advertiser day exceeds the storage budget.')
         digest = digest_bytes(encoded)
         scope = {key: capture[key] for key in ('store_id', 'external_shop_id', 'advertiser_id', 'currency', 'timezone')}
-        with transaction.atomic():
-            # This locks and revalidates the mapping and Shop before choosing the one date row.
-            guard(lock=True)
-            key = {'mapping_id': mapping_id, 'business_date': day}
-            existing = TikTokAdvertisingDaySnapshot.objects.filter(**key).first()
-            if existing is not None:
-                if any(getattr(existing, field) != val for field, val in scope.items()):
-                    raise ValidationError('GMV Max advertiser day has a different historical identity.')
-                if existing.observed_at > observed:
-                    return {**summary, 'storage_status': 'retained_previous'}
-                if existing.payload_hash == digest and existing.report_totals:
-                    existing.observed_at = observed
-                    existing.save(update_fields=['observed_at'])
-                    return {**summary, 'storage_status': 'unchanged'}
-            TikTokAdvertisingDaySnapshot.objects.update_or_create(**key, defaults={
-                **scope, 'metrics': payload, 'payload_hash': digest, 'observed_at': observed,
-                'report_totals': report_totals(capture),
-            })
-        return {**summary, 'storage_status': 'saved'}
+        attempts = 1 if transaction.get_connection().in_atomic_block else 2
+        for attempt in range(attempts):
+            try:
+                with transaction.atomic():
+                    # Recheck the binding and runtime approval on every write attempt, without re-fetching.
+                    guard(lock=True)
+                    key = {'mapping_id': mapping_id, 'business_date': day}
+                    existing = TikTokAdvertisingDaySnapshot.objects.filter(**key).first()
+                    if existing is not None:
+                        if any(getattr(existing, field) != val for field, val in scope.items()):
+                            raise ValidationError('GMV Max advertiser day has a different historical identity.')
+                        if existing.observed_at > observed:
+                            return {**summary, 'storage_status': 'retained_previous'}
+                        if existing.payload_hash == digest and existing.report_totals:
+                            existing.observed_at = observed
+                            existing.save(update_fields=['observed_at'])
+                            return {**summary, 'storage_status': 'unchanged'}
+                    TikTokAdvertisingDaySnapshot.objects.update_or_create(**key, defaults={
+                        **scope, 'metrics': payload, 'payload_hash': digest, 'observed_at': observed,
+                        'report_totals': report_totals(capture),
+                    })
+                return {**summary, 'storage_status': 'saved'}
+            except OperationalError as exc:
+                if attempt + 1 == attempts or not exc.args or exc.args[0] not in RETRYABLE_WRITE_ERRORS:
+                    raise
+                sleep(2)
 
     result = collect_advertiser_day(actor=actor, mapping_id=mapping_id, day=day, max_requests=max_requests,
                                     commit=persist if apply else None)
