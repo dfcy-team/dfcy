@@ -8,6 +8,7 @@ from celery import shared_task
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
 
 from apps.influencers.tiktok_product_sync import run_window
@@ -15,7 +16,7 @@ from apps.integrations.models import TikTokAdsAdvertiserMapping
 from apps.masterdata.models import StoreMaster
 from apps.tenants.models import Tenant
 
-from .models import TikTokWeeklyCaptureRun
+from .models import TikTokAdvertisingDaySnapshot, TikTokWeeklyCaptureRun
 from .tiktok_advertising_daily import run_day as advertising_day
 from .tiktok_commission_daily import run_day as commission_day
 
@@ -71,6 +72,15 @@ def _safe_failure(exc):
     return 'collection_failed'
 
 
+def _has_complete_ad_snapshot(tenant_id, mapping_id, day):
+    return TikTokAdvertisingDaySnapshot.objects.filter(
+        mapping_id=mapping_id, business_date=day, mapping__tenant_id=tenant_id, store__tenant_id=tenant_id,
+        store_id=F('mapping__store_id'), advertiser_id=F('mapping__advertiser_id'),
+        currency=F('mapping__currency'), timezone=F('mapping__timezone'),
+        metrics__schema='tiktok-advertising-details-day-v1', metrics__status='spend_reconciled',
+    ).exclude(report_totals={}).exists()
+
+
 def execute_capture(plan, *, now=None):
     if not settings.TIKTOK_WEEKLY_CAPTURE_ENABLED:
         return {'status': 'disabled'}
@@ -98,7 +108,9 @@ def execute_capture(plan, *, now=None):
                 if not settings.TIKTOK_WEEKLY_CAPTURE_ENABLED:
                     terminal = 'stopped'
                     break
-                day = now.astimezone(ZoneInfo(zone)).date() - timedelta(days=offset)
+                # GMV Max reporting can lag up to 24 hours after the advertiser-local day ends.
+                day_offset = offset + int(kind == 'advertising')
+                day = now.astimezone(ZoneInfo(zone)).date() - timedelta(days=day_offset)
                 receipt = {'kind': kind, 'subject_id': pk, 'date': str(day)}
                 units.append({**receipt, 'status': 'running'})
                 TikTokWeeklyCaptureRun.objects.filter(pk=run.pk).update(units=units)
@@ -108,6 +120,8 @@ def execute_capture(plan, *, now=None):
                                            request_interval=2, page_budget=10, preserve_previous=True)
                     elif kind == 'commission':
                         value = commission_day(actor=actor, store_id=pk, day=day, apply=True, max_pages=20)
+                    elif _has_complete_ad_snapshot(plan['tenant_id'], pk, day):
+                        value = {'status': 'already_verified'}
                     else:
                         value = advertising_day(actor=actor, mapping_id=pk, day=day, apply=True, max_requests=80)
                     state = value.get('storage_status', value.get('status'))
