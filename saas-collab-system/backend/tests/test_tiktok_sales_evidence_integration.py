@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
-from django.db import DatabaseError
+from django.db import DatabaseError, OperationalError
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rest_framework.exceptions import PermissionDenied
@@ -165,3 +165,27 @@ def test_report_daily_products_keep_identity_on_repeat_and_reject_regressive_day
         with pytest.raises(DatasetError, match='day_coverage_regressed'):
             run_window(user, store.pk, START, END, **kwargs)
         assert TikTokProductPerformanceSnapshot.objects.count() == 2
+
+
+@pytest.mark.django_db(transaction=True)
+def test_report_product_lock_retry_reuses_the_verified_projection(context):
+    user, _, store = context
+    auth = SimpleNamespace(store=store, integration_config=object(), shop_cipher='test')
+    client = Mock()
+    response = page([1, 2])
+    for item in response['data']['products']:
+        item['total_performance'].update(gmv={'amount': '25.10', 'currency': 'PHP'}, items_sold=1)
+    client._request.return_value = response
+    verifier = Mock()
+    with patch('apps.influencers.tiktok_product_sync.resolve', return_value=auth), \
+         patch('apps.influencers.tiktok_product_sync.fingerprint', return_value='frozen'), \
+         patch('apps.influencers.tiktok_product_sync.lock_sources',
+               side_effect=[OperationalError(1205, 'fixture lock wait'), None]) as lock, \
+         patch('apps.influencers.tiktok_product_sync.sleep') as pause:
+        result = run_window(user, store.pk, START, END, apply=True, client_factory=lambda *args: client,
+                            verify_projection=verifier, preserve_previous=True, page_budget=1)
+    assert result['database_verified']
+    assert client._request.call_count == verifier.call_count == 1
+    assert lock.call_count == 2
+    pause.assert_called_once_with(2)
+    assert TikTokProductPerformanceSnapshot.objects.filter(store=store, window_start=START, window_end=END).count() == 2

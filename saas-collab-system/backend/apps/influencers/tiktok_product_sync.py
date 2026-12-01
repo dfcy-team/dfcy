@@ -1,9 +1,10 @@
 """Bounded TikTok product performance collection for exact completed windows."""
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
+from time import sleep
 from zoneinfo import ZoneInfo
 
-from django.db import transaction
+from django.db import OperationalError, transaction
 from django.utils import timezone
 
 from apps.tenants.models import Tenant
@@ -84,8 +85,6 @@ def _project(row):
 
 def run_window(actor,store_id,start,end,*,apply=False,client_factory=TikTokDatasetClient,verify_projection=None,
                request_interval=0,page_budget=100,preserve_previous=False):
-    from time import sleep
-
     require(type(request_interval) is int and 0<=request_interval<=10,'product_invalid_request_interval')
     require(type(page_budget) is int and 1<=page_budget<=100,'product_invalid_page_budget')
     start=date.fromisoformat(str(start));end=date.fromisoformat(str(end))
@@ -143,7 +142,7 @@ def run_window(actor,store_id,start,end,*,apply=False,client_factory=TikTokDatas
         result['reference_verified'] = True
     current=guard()
     if not apply:return result
-    with transaction.atomic():
+    def persist():
         Tenant.objects.select_for_update().get(pk=actor.tenant_id)
         lock_sources(current)
         guard()
@@ -169,4 +168,15 @@ def run_window(actor,store_id,start,end,*,apply=False,client_factory=TikTokDatas
         saved=set(TikTokProductPerformanceSnapshot.objects.filter(tenant_id=actor.tenant_id,store_id=store_id,
             window_start=start,window_end=end).values_list('product_id',flat=True))
         require(saved==set(products),'product_database_readback_mismatch')
-    return dict(result,status='completed',database_verified=True)
+        return dict(result,status='completed',database_verified=True)
+
+    attempts = 2 if preserve_previous and not transaction.get_connection().in_atomic_block else 1
+    for attempt in range(attempts):
+        try:
+            with transaction.atomic():
+                return persist()
+        except OperationalError as exc:
+            if attempt + 1 == attempts or not exc.args or exc.args[0] not in (1205, 1213):
+                raise
+            # Reuse the already verified projection after rolling back the write.
+            sleep(2)
