@@ -8,8 +8,10 @@ from rest_framework.exceptions import NotFound, ValidationError
 from django.utils import timezone
 
 from apps.influencers.models import TikTokProductPerformanceSnapshot
+from apps.integrations.models import TikTokAdsAdvertiserMapping
 from apps.reports import tiktok_weekly_report as report
-from apps.reports.models import TikTokCommissionDaySnapshot
+from apps.reports.models import TikTokAdvertisingDaySnapshot, TikTokCommissionDaySnapshot
+from tests.test_gmv_campaign_api import campaign_scope  # noqa: F401
 from tests.test_sales_realtime_board import _fixture
 
 END = date(2026, 11, 29)
@@ -96,6 +98,43 @@ def test_ambiguous_advertiser_day_is_not_combined_and_missing_fx_stays_empty():
     totals = {'campaign_cost': '3'}
     assert report._totals_by_day([(END, 'USD', totals), (END, 'PHP', totals)])[END] is None
     assert report._convert('0', 'USD', 'PHP', {}) is None
+
+
+@pytest.mark.django_db
+def test_weekly_export_includes_scoped_creative_and_live_detail_and_survives_cap(campaign_scope, monkeypatch):
+    actor, tenant, store, config, _ = campaign_scope
+    mapping = TikTokAdsAdvertiserMapping.objects.create(
+        tenant=tenant, store=store, integration_config=config, advertiser_id='123',
+        token_id='tok_' + '1' * 32, currency='USD', timezone='Asia/Manila', enabled=True,
+    )
+    TikTokProductPerformanceSnapshot.objects.create(
+        tenant=tenant, store=store, product_id=PRODUCT, window_start=START, window_end=START + timedelta(days=1),
+        metrics={'gmv': {'amount': '10.00', 'currency': 'PHP'}, 'items_sold': 2},
+    )
+    TikTokAdvertisingDaySnapshot.objects.create(
+        store=store, mapping=mapping, advertiser_id=mapping.advertiser_id, external_shop_id='444',
+        currency='USD', timezone='Asia/Manila', business_date=START, observed_at=timezone.now(), payload_hash='a' * 64,
+        report_totals={'campaign_cost': '4', 'unallocated_cost': '0', 'live_cost': '1.5', 'product_costs': {PRODUCT: '2.5'}},
+        metrics={
+            'schema': 'tiktok-advertising-details-day-v1',
+            'creative': [{'campaign_id': '12', 'item_group_id': PRODUCT, 'item_id': '-1', 'cost': '2.50',
+                          'gross_revenue': '10', 'orders': '1'}],
+            'live': [{'campaign_id': '13', 'room_id': '9876543210123456789', 'cost': '1.5',
+                      'gross_revenue': '0', 'orders': '0'}],
+        },
+    )
+    with patch.object(report, 'authorized_stores', return_value=[store]), \
+         patch.object(report, 'completed_sunday', return_value=END):
+        book = load_workbook(BytesIO(report.build_weekly_export(actor, END)), data_only=True)
+        assert book['广告创意明细']['F2'].value == PRODUCT
+        assert book['广告创意明细']['G2'].value == '-1'
+        assert book['广告创意明细']['H2'].value == 2.5
+        assert book['直播广告明细']['F2'].value == '9876543210123456789'
+        assert book['直播广告明细']['G2'].value == 1.5
+        monkeypatch.setattr(report, 'MAX_EXPORT_AD_DETAILS', 1)
+        limited = load_workbook(BytesIO(report.build_weekly_export(actor, END)), data_only=True)
+        assert limited.sheetnames == ['数据覆盖', store.code]
+        assert any('超过导出上限' in str(row[0]) for row in limited['数据覆盖'].values)
 
 
 @pytest.mark.django_db

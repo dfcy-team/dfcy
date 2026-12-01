@@ -27,6 +27,7 @@ from .models import TikTokAdvertisingDaySnapshot, TikTokCommissionDaySnapshot
 MAX_STORES = 30
 MAX_DAILY_PRODUCTS = 60000
 MAX_EXPORT_PRODUCTS = 6000
+MAX_EXPORT_AD_DETAILS = 20000
 CHANNELS = (
     ('商家直播归因 GMV', 'seller_live_performance', 'attributed_gmv'),
     ('达人直播归因 GMV', 'affiliate_live_performance', 'live_attributed_gmv'),
@@ -103,6 +104,14 @@ def _convert(amount, source, target, rates):
     return amount * new / old
 
 
+def _advertising_snapshots(user, store_ids, start, end):
+    return TikTokAdvertisingDaySnapshot.objects.filter(
+        store_id__in=store_ids, store__tenant_id=user.tenant_id, mapping__tenant_id=user.tenant_id,
+        mapping__store_id=F('store_id'), mapping__advertiser_id=F('advertiser_id'),
+        business_date__range=(start, end),
+    ).exclude(report_totals={})
+
+
 def _facts(user, stores, start, end):
     ids = [s.pk for s in stores]
     daily = defaultdict(lambda: defaultdict(dict))
@@ -123,11 +132,9 @@ def _facts(user, stores, start, end):
         if isinstance(products, dict):
             commissions[store][day] = (currency, products, complete)
     advertising = defaultdict(list)
-    for store, day, currency, totals in TikTokAdvertisingDaySnapshot.objects.filter(
-        store_id__in=ids, store__tenant_id=user.tenant_id, mapping__tenant_id=user.tenant_id,
-        mapping__store_id=F('store_id'), mapping__advertiser_id=F('advertiser_id'),
-        business_date__range=(start, end),
-    ).exclude(report_totals={}).values_list('store_id', 'business_date', 'currency', 'report_totals').iterator(chunk_size=100):
+    for store, day, currency, totals in _advertising_snapshots(user, ids, start, end).values_list(
+        'store_id', 'business_date', 'currency', 'report_totals',
+    ).iterator(chunk_size=100):
         advertising[store].append((day, currency, totals))
     return daily, commissions, {store: _totals_by_day(rows) for store, rows in advertising.items()}
 
@@ -146,6 +153,40 @@ def _header(sheet, row, color=TEAL):
         cell.font = Font(bold=True, color='FFFFFF')
         cell.alignment = Alignment(wrap_text=True, vertical='center')
     sheet.row_dimensions[row].height = 30
+
+
+def _add_ad_details(book, coverage, user, stores, start, end, ads):
+    stores = {store.pk: store.code for store in stores}
+    rows = {'creative': [], 'live': []}
+    query = _advertising_snapshots(user, stores, start, end).order_by('store_id', 'business_date', 'mapping_id')
+    for sid, day, advertiser, currency, fact in query.values_list(
+        'store_id', 'business_date', 'advertiser_id', 'currency', 'metrics',
+    ).iterator(chunk_size=2):
+        # Do not disclose details for ambiguous overlapping advertiser-day bindings.
+        if ads.get(sid, {}).get(day) is None or fact.get('schema') != 'tiktok-advertising-details-day-v1':
+            continue
+        for kind, extra in (('creative', ('item_group_id', 'item_id')), ('live', ('room_id',))):
+            items = fact.get(kind, [])
+            if sum(map(len, rows.values())) + len(items) > MAX_EXPORT_AD_DETAILS:
+                _append(coverage, ['广告明细超过导出上限；店铺周报汇总已保留，请分店导出明细。'])
+                return
+            for item in items:
+                rows[kind].append([stores[sid], str(day), str(advertiser), currency, item['campaign_id'],
+                                   *(item[key] for key in extra), _decimal(item.get('cost')),
+                                   _decimal(item.get('gross_revenue')), _decimal(item.get('orders'))])
+    for kind, title, extra in (('creative', '广告创意明细', ('商品 ID', '创意 ID')),
+                               ('live', '直播广告明细', ('直播间 ID',))):
+        if not rows[kind]:
+            continue
+        sheet = book.create_sheet(title)
+        _append(sheet, ['店铺', '业务日期', '广告户 ID', '币种', '广告计划 ID', *extra, '花费', '归因收入', '订单数'])
+        _header(sheet, 1)
+        sheet.freeze_panes = 'C2'
+        for col in range(1, sheet.max_column + 1):
+            sheet.column_dimensions[get_column_letter(col)].width = 23 if 4 < col < sheet.max_column - 2 else 16
+        for row in rows[kind]:
+            _append(sheet, row)
+        sheet.auto_filter.ref = sheet.dimensions
 
 
 def _delta(previous, recent):
@@ -293,6 +334,7 @@ def build_weekly_export(user, week_end, *, store_id=None):
         sheet_name = ''.join(c if c not in '[]:*?/\\' else '_' for c in store.code)[:31].strip("'") or str(store.pk)
         _shop_sheet(book, sheet_name, store, weeks, sales[store.pk], commission[store.pk], ads.get(store.pk, {}),
                     rates, all_products[store.pk], titles, coverage)
+    _add_ad_details(book, coverage, user, stores, start, week_end, ads)
     output = BytesIO()
     book.save(output)
     return output.getvalue()
