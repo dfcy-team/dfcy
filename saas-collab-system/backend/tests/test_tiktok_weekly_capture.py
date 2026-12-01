@@ -1,10 +1,15 @@
+import json
 from datetime import datetime
+from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
 import pytest
+from django.core.management import call_command
+from django.core.management.base import CommandError
 
+from apps.reports.management.commands import run_tiktok_weekly_capture as command
 from apps.reports import tiktok_weekly_capture as capture
 from apps.reports.models import TikTokWeeklyCaptureRun
 from tests.test_sales_realtime_board import _fixture
@@ -43,3 +48,25 @@ def test_disabled_task_cannot_consume_scope(settings):
     with patch.object(capture, 'execute_capture') as executor:
         assert capture.run_capture() == {'status': 'disabled'}
         executor.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_isolated_capture_command_validates_scope_without_dispatching(settings):
+    actor, tenant, _, store, *_ = _fixture('tk-scheduler-command')
+    settings.TIKTOK_WEEKLY_CAPTURE_ENABLED = False
+    settings.TIKTOK_WEEKLY_CAPTURE_PLAN = json.dumps(
+        {'tenant_id': tenant.pk, 'actor_id': actor.pk, 'store_ids': [store.pk], 'mapping_ids': [10]},
+    )
+    with patch.object(command, '_subjects', return_value=([store], [10])), \
+         patch.object(command, 'run_capture') as executor:
+        output = StringIO()
+        call_command('run_tiktok_weekly_capture', '--check-scope', stdout=output)
+        assert json.loads(output.getvalue()) == {'status': 'scope_valid', 'stores': 1, 'mappings': 1, 'enabled': False}
+        with pytest.raises(CommandError, match='disabled'):
+            call_command('run_tiktok_weekly_capture', '--run')
+        executor.assert_not_called()
+        settings.TIKTOK_WEEKLY_CAPTURE_ENABLED = True
+        executor.return_value = {'status': 'success'}
+        call_command('run_tiktok_weekly_capture', '--run', stdout=StringIO())
+        executor.assert_called_once_with()
+    assert not TikTokWeeklyCaptureRun.objects.filter(tenant=tenant).exists()

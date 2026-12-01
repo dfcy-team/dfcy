@@ -57,6 +57,41 @@ def test_weekly_workbook_rolls_up_only_daily_data_and_preserves_unknowns():
     assert book['数据覆盖']['G7'].value == 0
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ('ordinary_missing', 'fixed_missing', 'ordinary_total', 'fixed_total'),
+    [(0, 14, 10.85, None), (2, 0, None, 5.25)],
+)
+def test_weekly_commission_coverage_is_independent(ordinary_missing, fixed_missing, ordinary_total, fixed_total):
+    actor, tenant, platform, store, *_ = _fixture('weekly-partial')
+    platform.platform_type = 'tiktok'
+    platform.save(update_fields=['platform_type'])
+    TikTokProductPerformanceSnapshot.objects.create(
+        tenant=tenant, store=store, product_id=PRODUCT, window_start=START, window_end=START + timedelta(days=1),
+        metrics={'gmv': {'amount': '10.00', 'currency': 'PHP'}, 'items_sold': 2},
+    )
+    for offset in range(7):
+        TikTokCommissionDaySnapshot.objects.create(
+            store=store, business_date=START + timedelta(days=offset), timezone=store.timezone,
+            currency=store.currency, observed_at=timezone.now(), amount_complete=offset != 0, payload_hash='a' * 64,
+            metrics={'products': {PRODUCT: {
+                'product_commission': '1.55', 'est_fixed_fee': '0.75',
+                'product_commission_missing_rows': ordinary_missing if offset == 0 else 0,
+                'est_fixed_fee_missing_rows': fixed_missing if offset == 0 else 0,
+            }}},
+        )
+    with patch.object(report, 'authorized_stores', return_value=[store]), \
+         patch.object(report, 'completed_sunday', return_value=END):
+        book = load_workbook(BytesIO(report.build_weekly_export(actor, END)), data_only=True)
+    shop = book[store.code]
+    ordinary_col = next(cell.column for cell in shop[2] if cell.value == '前七天商品预估佣金')
+    fixed_row = next(row for row in shop.values if row[0] == '预估固定佣金')
+    assert shop.cell(3, ordinary_col).value == ordinary_total
+    assert fixed_row[1] == fixed_total
+    assert book['数据覆盖']['F6'].value == (6 if ordinary_missing else 7)
+    assert book['数据覆盖']['I6'].value == (6 if fixed_missing else 7)
+
+
 def test_ambiguous_advertiser_day_is_not_combined_and_missing_fx_stays_empty():
     totals = {'campaign_cost': '3'}
     assert report._totals_by_day([(END, 'USD', totals), (END, 'PHP', totals)])[END] is None

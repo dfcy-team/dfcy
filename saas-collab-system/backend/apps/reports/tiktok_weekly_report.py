@@ -116,10 +116,12 @@ def _facts(user, stores, start, end):
             raise ValidationError('商品数据范围过大，请分店铺导出。')
         daily[store][day][product] = metrics
     commissions = defaultdict(dict)
-    for store, day, currency, metrics in TikTokCommissionDaySnapshot.objects.filter(
-        store_id__in=ids, store__tenant_id=user.tenant_id, business_date__range=(start, end), amount_complete=True,
-    ).values_list('store_id', 'business_date', 'currency', 'metrics').iterator(chunk_size=100):
-        commissions[store][day] = (currency, metrics.get('products', {}))
+    for store, day, currency, complete, metrics in TikTokCommissionDaySnapshot.objects.filter(
+        store_id__in=ids, store__tenant_id=user.tenant_id, business_date__range=(start, end),
+    ).values_list('store_id', 'business_date', 'currency', 'amount_complete', 'metrics').iterator(chunk_size=100):
+        products = metrics.get('products')
+        if isinstance(products, dict):
+            commissions[store][day] = (currency, products, complete)
     advertising = defaultdict(list)
     for store, day, currency, totals in TikTokAdvertisingDaySnapshot.objects.filter(
         store_id__in=ids, store__tenant_id=user.tenant_id, mapping__tenant_id=user.tenant_id,
@@ -157,6 +159,15 @@ def _ratio(a, *amounts):
     return a / b if a is not None and b else None
 
 
+def _commission_amount(entry, key, complete):
+    # A partial observation needs explicit per-metric evidence, not just a subtotal.
+    missing = entry.get(key + '_missing_rows', 0 if complete else None)
+    if key == 'est_fixed_fee' and key + '_missing_rows' not in entry and entry.get(key) == '0':
+        # The writer sets this value only when no fixed-fee row was present.
+        missing = 0
+    return _decimal(entry.get(key)) if type(missing) is int and missing == 0 else None
+
+
 def _shop_sheet(book, name, store, weeks, days, comm, ads, rates, products, titles, coverage):
     sheet = book.create_sheet(name)
     _append(sheet, [store.code, '商品周报', '店铺币种', store.currency] + [str(v) for pair in weeks for v in (pair[0], pair[-1])])
@@ -177,8 +188,15 @@ def _shop_sheet(book, name, store, weeks, days, comm, ads, rates, products, titl
     def commission_value(day, product, key):
         if day not in comm or comm[day][0] != store.currency:
             return None
-        entry = comm[day][1].get(product)
-        return _decimal(entry.get(key)) if entry is not None else Decimal(0)
+        _, entries, complete = comm[day]
+        entry = entries.get(product)
+        return _commission_amount(entry, key, complete) if entry is not None else Decimal(0)
+
+    def commission_total(day, key):
+        if day not in comm or comm[day][0] != store.currency:
+            return None
+        _, entries, complete = comm[day]
+        return _sum_complete(_commission_amount(entry, key, complete) for entry in entries.values())
 
     def advertising_value(day, key, product=None):
         entry = ads.get(day)
@@ -214,8 +232,7 @@ def _shop_sheet(book, name, store, weeks, days, comm, ads, rates, products, titl
     for label, value in (
         ('商品 GMV', lambda day: _sum_complete(_money(m.get('gmv'), store.currency)
                                              for m in days[day].values()) if day in days else None),
-        ('预估固定佣金', lambda day: _sum_complete(_decimal(m.get('est_fixed_fee'))
-                           for m in comm[day][1].values()) if day in comm and comm[day][0] == store.currency else None),
+        ('预估固定佣金', lambda day: commission_total(day, 'est_fixed_fee')),
         ('广告活动总花费', lambda day: advertising_value(day, 'campaign_cost')),
         ('直播广告花费（不重复加总）', lambda day: advertising_value(day, 'live_cost')),
         ('广告未分配差额', lambda day: advertising_value(day, 'unallocated_cost')),
@@ -229,9 +246,10 @@ def _shop_sheet(book, name, store, weeks, days, comm, ads, rates, products, titl
     for index, week in enumerate(weeks, 1):
         _append(coverage, [store.code, f'第 {index} 周', str(week[0]), str(week[-1]),
                            sum(day in days for day in week),
-                           sum(day in comm and comm[day][0] == store.currency for day in week),
+                           sum(commission_total(day, 'product_commission') is not None for day in week),
                            sum(ads.get(day) is not None for day in week),
-                           sum(advertising_value(day, 'campaign_cost') is not None for day in week)])
+                           sum(advertising_value(day, 'campaign_cost') is not None for day in week),
+                           sum(commission_total(day, 'est_fixed_fee') is not None for day in week)])
 
 
 def build_weekly_export(user, week_end, *, store_id=None):
@@ -265,10 +283,11 @@ def build_weekly_export(user, week_end, *, store_id=None):
     _append(coverage, ['空白表示未核实；广告未分配差额不摊给商品。未从 API 现场采集。'])
     _append(coverage, ['汇率日期', str(snapshot.rate_date) if snapshot else '未取得', '账户原币转换为店铺币种'])
     _append(coverage, ['尚无与原周报同口径的达人商品卡、联盟 GMV、利润率和退货率；此版不代算。'])
-    _append(coverage, ['店铺', '周期', '开始日', '结束日', '商品已覆盖日', '佣金已覆盖日', '广告已覆盖日', '广告可换汇日'])
+    _append(coverage, ['店铺', '周期', '开始日', '结束日', '商品已覆盖日', '普通佣金已覆盖日',
+                       '广告已覆盖日', '广告可换汇日', '固定佣金已覆盖日'])
     _header(coverage, 5)
     coverage.freeze_panes = 'C6'
-    for col in range(1, 9):
+    for col in range(1, 10):
         coverage.column_dimensions[get_column_letter(col)].width = 20
     for store in stores:
         sheet_name = ''.join(c if c not in '[]:*?/\\' else '_' for c in store.code)[:31].strip("'") or str(store.pk)
