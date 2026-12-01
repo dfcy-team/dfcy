@@ -2,6 +2,18 @@
   <AppPage :title="performance ? 'TikTok 广告投放分析' : 'TikTok 广告总览'" capability="只读已存数据"
     subtitle="默认查看马尼拉时间最近 7 个完整自然日；查询不会触发采集。"
     boundary-note="仅展示 GMV Max 已存数据。缺失数据不是零消耗；不同币种、时区不合并。当日数据尚未结束，仅供参考。">
+    <template v-if="!performance && canExportWeekly" #action>
+      <el-button type="primary" plain @click="weeklyDialog = true">导出周报</el-button>
+    </template>
+    <el-dialog v-model="weeklyDialog" title="导出 TikTok 商品周报" width="min(460px, 94vw)">
+      <p>使用已入库的数据，对比截止周日的两个完整自然周。留空则使用最近结束的一周。</p>
+      <el-date-picker v-model="weeklyEnd" type="date" value-format="YYYY-MM-DD" placeholder="选择截止周日（可选）" />
+      <el-checkbox v-if="store" v-model="weeklySingleStore">只导出当前店铺</el-checkbox>
+      <template #footer>
+        <el-button @click="weeklyDialog = false">取消</el-button>
+        <el-button type="primary" :loading="weeklyDownloading" @click="downloadWeekly">下载 Excel</el-button>
+      </template>
+    </el-dialog>
     <el-form inline class="filters" @submit.prevent="load(1)">
       <el-form-item label="开始日期"><el-date-picker v-model="from" type="date" value-format="YYYY-MM-DD" /></el-form-item>
       <el-form-item label="结束日期"><el-date-picker v-model="to" type="date" value-format="YYYY-MM-DD" /></el-form-item>
@@ -94,10 +106,11 @@
 
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
-import { ElTable } from 'element-plus';
+import { ElMessage, ElTable } from 'element-plus';
 import AppPage from './AppPage.vue';
 import TikTokGmvCampaignDrilldown from './TikTokGmvCampaignDrilldown.vue';
-import { fetchTikTokDailySpend } from '../api/advertising';
+import { downloadTikTokWeeklyReport, fetchTikTokDailySpend } from '../api/advertising';
+import { useAuthStore } from '../stores/auth';
 import { advertisingRatio } from '../utils/advertisingRatio';
 import { gmvCoverageLabel } from '../utils/gmvCoverageLabel';
 import { pagedTable } from '../utils/gmvReportTable';
@@ -105,6 +118,29 @@ import { pagedTable } from '../utils/gmvReportTable';
 const PagedReportTable = pagedTable(ElTable);
 
 const props = defineProps({ active: { type: Boolean, default: false }, performance: Boolean });
+const auth = useAuthStore();
+const canExportWeekly = computed(() => auth.currentUser?.is_superuser ||
+  ['reports.export', 'sales_management.export', 'influencers.manage'].every(code => auth.hasPermission?.(code)));
+const weeklyDialog = ref(false);
+const weeklyEnd = ref('');
+const weeklySingleStore = ref(false);
+const weeklyDownloading = ref(false);
+async function downloadWeekly() {
+  if (weeklyEnd.value && new Date(weeklyEnd.value + 'T00:00:00Z').getUTCDay() !== 0) {
+    ElMessage.warning('请选择周日作为周报截止日。');
+    return;
+  }
+  weeklyDownloading.value = true;
+  try {
+    const result = await downloadTikTokWeeklyReport({
+      weekEnd: weeklyEnd.value, storeId: weeklySingleStore.value ? store.value : null,
+    });
+    if (result.success) weeklyDialog.value = false;
+    else ElMessage.error(result.message || '周报暂不可导出，请检查日期、数据覆盖和权限。');
+  } finally {
+    weeklyDownloading.value = false;
+  }
+}
 const campaignDrilldown = ref(null);
 function openCampaigns(item) {
   const subject = report.value?.selected_subjects?.find(s => s.store_code === item.store_code);

@@ -1,0 +1,89 @@
+from datetime import date, timedelta
+from io import BytesIO
+from unittest.mock import patch
+
+import pytest
+from openpyxl import load_workbook
+from rest_framework.exceptions import NotFound, ValidationError
+from django.utils import timezone
+
+from apps.influencers.models import TikTokProductPerformanceSnapshot
+from apps.reports import tiktok_weekly_report as report
+from apps.reports.models import TikTokCommissionDaySnapshot
+from tests.test_sales_realtime_board import _fixture
+
+END = date(2026, 11, 29)
+START = END - timedelta(days=13)
+PRODUCT = '1734462964736886022'
+
+
+@pytest.mark.django_db
+def test_weekly_workbook_rolls_up_only_daily_data_and_preserves_unknowns():
+    actor, tenant, platform, store, *_ = _fixture('weekly-file')
+    platform.platform_type = 'tiktok'
+    platform.save(update_fields=['platform_type'])
+    for offset in range(14):
+        day = START + timedelta(days=offset)
+        TikTokProductPerformanceSnapshot.objects.create(
+            tenant=tenant, store=store, product_id=PRODUCT, window_start=day, window_end=day + timedelta(days=1),
+            metrics={'gmv': {'amount': '10.00', 'currency': 'PHP'}, 'items_sold': 2},
+        )
+        if offset != 13:
+            TikTokCommissionDaySnapshot.objects.create(
+                store=store, business_date=day, timezone=store.timezone, currency=store.currency,
+                observed_at=timezone.now(), amount_complete=True, payload_hash='a' * 64,
+                metrics={'products': {PRODUCT: {'product_commission': '1.55', 'est_fixed_fee': '0.75'}}},
+            )
+    TikTokProductPerformanceSnapshot.objects.create(
+        tenant=tenant, store=store, product_id='900', window_start=START, window_end=END,
+        metrics={'gmv': {'amount': '999', 'currency': 'PHP'}, 'items_sold': 99},
+    )
+    with patch.object(report, 'authorized_stores', return_value=[store]), \
+         patch.object(report, 'completed_sunday', return_value=END):
+        content = report.build_weekly_export(actor, END)
+        with pytest.raises(ValidationError, match='周日'):
+            report.build_weekly_export(actor, END - timedelta(days=1))
+        with pytest.raises(NotFound, match='暂无'):
+            report.build_weekly_export(actor, END - timedelta(days=28))
+    book = load_workbook(BytesIO(content), data_only=True)
+    sh = book[store.code]
+    assert sh['C3'].value == PRODUCT and sh['C3'].data_type == 's'
+    assert (sh['D3'].value, sh['E3'].value, sh['G3'].value, sh['H3'].value) == (70, 70, 14, 14)
+    headers = {cell.value: cell.column for cell in sh[2] if cell.value != '对比'}
+    assert sh.cell(3, headers['前七天商品预估佣金']).value == 10.85
+    assert sh.cell(3, headers['近七天商品预估佣金']).value is None
+    assert sh.cell(3, headers['前七天商品广告花费']).value is None
+    assert book['数据覆盖']['F7'].value == 6
+    assert book['数据覆盖']['G7'].value == 0
+
+
+def test_ambiguous_advertiser_day_is_not_combined_and_missing_fx_stays_empty():
+    totals = {'campaign_cost': '3'}
+    assert report._totals_by_day([(END, 'USD', totals), (END, 'PHP', totals)])[END] is None
+    assert report._convert('0', 'USD', 'PHP', {}) is None
+
+
+@pytest.mark.django_db
+def test_weekly_download_has_real_permissions_private_file_and_tenant_scope():
+    actor, tenant, platform, store, _, client = _fixture('weekly-endpoint')
+    _, foreign_tenant, foreign_platform, foreign_store, *_ = _fixture('foreign-weekly-endpoint')
+    for item in (platform, foreign_platform):
+        item.platform_type = 'tiktok'
+        item.save(update_fields=['platform_type'])
+    for owner, subject, product in ((tenant, store, PRODUCT), (foreign_tenant, foreign_store, '9988')):
+        TikTokProductPerformanceSnapshot.objects.create(
+            tenant=owner, store=subject, product_id=product, window_start=START,
+            window_end=START + timedelta(days=1),
+            metrics={'gmv': {'amount': '14.00', 'currency': 'PHP'}, 'items_sold': 1},
+        )
+    url = '/api/internal/analytics/advertising/tiktok-weekly-export/'
+    with patch.object(report, 'completed_sunday', return_value=END):
+        assert client.get(url, {'week_end': END.isoformat()}).status_code == 403
+        actor.is_superuser = True
+        actor.save(update_fields=['is_superuser'])
+        response = client.get(url, {'week_end': END.isoformat()})
+        assert response.status_code == 200, response.content
+        assert response['Cache-Control'] == 'private, no-store'
+        book = load_workbook(BytesIO(response.content), read_only=True)
+        assert book.sheetnames == ['数据覆盖', store.code]
+        assert client.get(url, {'week_end': END.isoformat(), 'store_id': foreign_store.pk}).status_code == 404

@@ -1,4 +1,7 @@
 """Persist a verified GMV Max advertiser day without touching existing ad facts."""
+from collections import defaultdict
+from decimal import Decimal
+
 from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
@@ -9,6 +12,15 @@ from apps.integrations.gmv_max_daily_detail import collect_advertiser_day
 from .models import TikTokAdvertisingDaySnapshot
 
 MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024
+
+
+def report_totals(capture):
+    products = defaultdict(Decimal)
+    for item in capture['creative']:
+        products[item['item_group_id']] += Decimal(item['cost'])
+    return {'campaign_cost': capture['cost'], 'unallocated_cost': capture['unallocated_cost'],
+            'live_cost': str(sum((Decimal(r['cost']) for r in capture['live']), Decimal(0))),
+            'product_costs': {key: str(value) for key, value in sorted(products.items())}}
 
 
 def run_day(*, actor, mapping_id, day, apply=False, max_requests=30):
@@ -38,12 +50,13 @@ def run_day(*, actor, mapping_id, day, apply=False, max_requests=30):
                     raise ValidationError('GMV Max advertiser day has a different historical identity.')
                 if existing.observed_at > observed:
                     return {**summary, 'storage_status': 'retained_previous'}
-                if existing.payload_hash == digest:
+                if existing.payload_hash == digest and existing.report_totals:
                     existing.observed_at = observed
                     existing.save(update_fields=['observed_at'])
                     return {**summary, 'storage_status': 'unchanged'}
             TikTokAdvertisingDaySnapshot.objects.update_or_create(**key, defaults={
                 **scope, 'metrics': payload, 'payload_hash': digest, 'observed_at': observed,
+                'report_totals': report_totals(capture),
             })
         return {**summary, 'storage_status': 'saved'}
 

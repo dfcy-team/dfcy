@@ -21,7 +21,7 @@ def test_advertiser_day_is_idempotent_and_does_not_move_a_historical_binding(cam
     )
     evidence = {'mapping_id': mapping.pk, 'store_id': store.pk, 'date': str(DAY), 'currency': 'USD',
                 'campaign_count': 1, 'cost': '7.30', 'detail_cost': '7.28', 'unallocated_cost': '0.02',
-                'creative': [{'cost': '7.28'}], 'live': [], 'status': 'spend_reconciled_with_gap',
+                'creative': [{'item_group_id': '99', 'cost': '7.28'}], 'live': [], 'status': 'spend_reconciled_with_gap',
                 'timezone': 'Asia/Manila', 'external_shop_id': '444', 'advertiser_id': '123'}
     guard = Mock()
 
@@ -40,3 +40,4 @@ def test_advertiser_day_is_idempotent_and_does_not_move_a_historical_binding(cam
     guard.assert_called_with(lock=True)
     saved = TikTokAdvertisingDaySnapshot.objects.get(mapping=mapping)
     assert saved.external_shop_id == '444' and saved.metrics['unallocated_cost'] == '0.02'
+    assert saved.report_totals['product_costs'] == {'99': '7.28'}
