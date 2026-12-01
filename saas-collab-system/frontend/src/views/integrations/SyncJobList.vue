@@ -185,6 +185,7 @@
         <el-descriptions-item label="调度方式">{{ schedules[configRow.schedule_type] || '—' }}</el-descriptions-item>
         <el-descriptions-item label="采集范围">
           <template v-if="configRow.resource_type === 'warehouse_order_lookup'">绑定 WMS 仓库授权作为国家边界；同国家多仓仍逐单核验唯一性，每次最多 {{ configRow.warehouse_order_limit ?? configRow.sync_scope?.warehouse_order_limit ?? 50 }} 单，不按更新时间回看、不做历史补采</template>
+          <template v-else-if="configRow.resource_type === 'gmv_max_report'">按广告户时区采集完整自然日；间隔任务03时复查前两天，其余时段采集昨天；非间隔任务复查前两天。广告户时区：{{ configRow.advertiser_timezone || '未知' }}</template>
           <template v-else-if="configRow.resource_type === 'advertising_report' && configRow.platform === 'tiktok'">{{ configRow.query_mode === 'range' ? `${configRow.range_start_at} 至 ${configRow.range_end_at}` : `最近 ${configRow.lookback_days ?? 7} 个完整自然日，不含今天` }}（广告户时区）</template>
           <template v-else-if="configRow.resource_type === 'platform_product' && configRow.platform === 'shopee' && configRow.product_order_backfill === 'order_missing_only'">全部已落库订单的缺失商品 ID（不按月、不限制日期）</template>
           <template v-else-if="['sales_order', 'refund_return', 'settlement_bill', 'advertising_report'].includes(configRow.resource_type) || (configRow.resource_type === 'platform_product' && configRow.product_full_sync === false)">

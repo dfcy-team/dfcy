@@ -223,7 +223,7 @@ def _warehouse_authorization_queryset(request, permission_code):
     return filter_warehouse_authorizations(
         request.user,
         WarehouseAuthorization.objects.filter(tenant=request.user.tenant).select_related(
-            "warehouse", "integration_config"
+            "warehouse__service_platform", "integration_config"
         ),
         permission_code,
     )
@@ -2794,6 +2794,11 @@ def _validate_advertising_policy(job, values):
 
 
 def _set_job_scope(job, values):
+    if job.resource_type == "gmv_max_report" and set(values).intersection({
+            "query_mode", "lookback_days", "range_start_at", "range_end_at", "collection_time_basis",
+            "overlap_minutes", "query_page_size", "max_pages", "max_records", "query_statuses",
+            "product_full_sync", "product_order_backfill", "incremental_anchor", "strategy_profile"}):
+        raise ValidationError("GMV Max uses its completed-day plan, not basic Ads query bounds.")
     if "warehouse_order_limit" in values and job.resource_type != SyncJob.ResourceType.WAREHOUSE_ORDER_LOOKUP:
         raise ValidationError({"warehouse_order_limit": "仅仓库查询任务支持订单处理上限。"})
     if 'include_logistics' in values and not (job.integration_config.platform == 'shopee'
@@ -2850,7 +2855,8 @@ def _set_job_scope(job, values):
         if source in values:
             query[target] = values[source]
     scope["schedule"] = schedule
-    scope["query"] = query
+    if query or job.resource_type != SyncJob.ResourceType.GMV_MAX_REPORT:
+        scope["query"] = query
     job.sync_scope = scope
     if job.resource_type == SyncJob.ResourceType.GMV_MAX_REPORT:
         unsupported = {"product_full_sync", "product_order_backfill", "collection_time_basis", "overlap_minutes",
