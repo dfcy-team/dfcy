@@ -26,7 +26,8 @@ def resolve_fields(spec, rows):
     wanted = {k:{text(spec['expected'].get(k)), *spec.get('field_aliases',{}).get(k,[])} for k in selected | optional}
     if not selected or any('' in wanted[k] for k in selected):
         raise BillError('取数字段缺少表头名称，请重新选择列。')
-    heads = [(n,c) for n,c in rows.items() if n <= 30 and all(wanted[k] & {text(v) for v in c.values()} for k in selected)]
+    anchors = {text(v) for v in spec.get('header_fields', [])}
+    heads = [(n,c) for n,c in rows.items() if n <= 30 and (anchors <= {text(v) for v in c.values()} if anchors else all(wanted[k] & {text(v) for v in c.values()} for k in selected))]
     if len(heads) != 1:
         raise BillError('取数表头未唯一匹配，请核对必需字段。')
     number, cells = heads[0]
@@ -95,6 +96,12 @@ def resolve_config(config, samples):
         rows = actual[names[0]]
         if spec.get('header_mode') == 'fields' and spec['kind'] != 'ignore':
             resolve_fields(spec, rows)
+        if spec.get('header_fields'):
+            spec['start'] = spec['header'] + 1
+            if spec['kind'] == 'settlement' and spec.get('total_source') and not spec.get('settlement_auto'):
+                total_row = int(re.fullmatch(r'[A-Z]+([0-9]+)',spec['total_source']).group(1))
+                if total_row <= spec['header'] + 1: raise BillError('总额行之前未读取到费用项目。')
+                spec['end'] = total_row - 1
         mode = spec.pop('settlement_auto', None)
         spec.pop('month_name', None)
         if mode:

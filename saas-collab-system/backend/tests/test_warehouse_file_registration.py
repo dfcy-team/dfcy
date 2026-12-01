@@ -376,3 +376,180 @@ def test_mysql_parallel_confirmation_creates_one_supplement(context):
     assert sorted(outcomes) == ['registered','version_conflict']
     assert WarehouseFee.objects.count() == 3
     assert WarehouseFee.objects.filter(source__type='warehouse_file_supplement').count() == 1
+
+
+@pytest.mark.django_db
+def test_upload_waits_for_explicit_parse(context):
+    client, user, _, warehouse = context
+    with patch('apps.finance.warehouse_bill_uploads.enqueue') as enqueue:
+        response = client.post(URL, {'file': SimpleUploadedFile('2026年9月菲律宾.xlsx', raw()),
+            'defer_parse':'true', 'options':json.dumps({'registration_mode':POLICY, 'saved_rules_only':True})}, format='multipart')
+        assert response.status_code == 202
+        job = WarehouseBillUpload.objects.get(pk=response.data['data']['id'])
+        assert job.status == 'ready' and job.summary['awaiting_parse']
+        assert not job.rows.exists()
+        enqueue.assert_not_called()
+    response = client.post(URL + str(job.pk) + '/', {'operation':'parse','version':job.version}, format='json')
+    assert response.status_code == 202
+    job.refresh_from_db()
+    assert job.overrides['saved_rules_only'] and not job.summary.get('awaiting_parse')
+
+
+@pytest.mark.django_db
+def test_update_rule_is_versioned_and_preserves_snapshot(context, tmp_path):
+    from apps.finance.warehouse_bill_formats import save_rule, parse_new_bill
+    from rest_framework.exceptions import ValidationError
+    client, user, _, warehouse = context
+    original = save_rule(user, {'name':'原格式','warehouse_id':warehouse.pk,'config':config()})
+    path = tmp_path / 'rule.xlsx'; path.write_bytes(raw())
+    _, snapshot = parse_new_bill(user, path, '2026年9月菲律宾.xlsx', {'saved_rules_only':True})
+    changed = config(); changed['sheets'][1]['items']['仓租'] = {'role':'ignore','reason':'核对'}
+    payload = {'id':original.pk,'version':original.version,'name':'修改格式','warehouse_id':warehouse.pk,'config':changed}
+    updated = save_rule(user, payload)
+    assert updated.pk == original.pk and updated.version == original.version + 1
+    assert snapshot['applied_rule']['config']['sheets'][1]['items']['仓租']['role'] == 'other'
+    with pytest.raises(ValidationError, match='规则已被修改'):
+        save_rule(user, payload)
+    copied = save_rule(user, {'name':'副本','warehouse_id':warehouse.pk,'config':config()})
+    assert copied.pk != updated.pk
+    updated.refresh_from_db(); assert updated.config == changed
+    from apps.finance.warehouse_fee_models import WarehouseBillFormatRule
+    WarehouseBillFormatRule.objects.filter(tenant=user.tenant).delete()
+    with pytest.raises(BillError, match='暂未识别'):
+        parse_new_bill(user, path, '2026年9月菲律宾.xlsx', {'saved_rules_only':True})
+    _, result = parse_new_bill(user, path, '2026年9月菲律宾.xlsx', {
+        'format_config':snapshot['applied_rule']['config'], 'warehouse_id':warehouse.pk, 'saved_rules_only':True})
+    assert result['applied_rule']['config'] == snapshot['applied_rule']['config']
+
+
+@pytest.mark.django_db
+def test_editable_rule_filters_groups_and_separate_total_cell(context, tmp_path):
+    _, _, _, warehouse = context
+    source = workbook({'订单明细':[['订单号','金额','交易号','类型'],
+        ['ORDER001',2,'WMS1','OutBound'],['ORDER001',3,'WMS1','OutBound'],
+        ['RETURN01',9,'R1','InBound'],['ORDER002',0,'WMS2','OutBound']],
+        '结算单':[['项目','金额'],['处理费',5],['仓租',6],['总额',11]]})
+    target = tmp_path / 'rule.xlsx'; target.write_bytes(source)
+    rule = config(); spec=rule['sheets'][0]
+    spec.update(expected={'A':'订单号','B':'金额','C':'交易号','D':'类型'},
+        group_by='C',filters=[{'column':'D','values':['OutBound']}],skip_zero=True)
+    rule['sheets'][1].update(end=3,total_source='B4',reason='第4行是独立总额',
+        items={'处理费':{'role':'order'},'仓租':{'role':'other'}})
+    facts,result = parse_mapped(target,'2026年9月菲律宾.xlsx',rule,warehouse,'2026-09')
+    assert len(facts)==2
+    assert facts[0]['amount']=='5.000000' and facts[0]['source_rows']==[2,3]
+    assert result['file_total']=='11.000000'
+    assert not result['validation']['blocking']
+    rule['sheets'][1]['total_source']='sum'
+    _, result = parse_mapped(target,'2026年9月菲律宾.xlsx',rule,warehouse,'2026-09')
+    assert result['file_total']=='11.000000'
+
+
+@pytest.mark.parametrize('field,value', [('total_source','bad'),('start',0),('filters',[{'column':'A','values':[]}]),('group_by','A1')])
+def test_original_rule_extended_fields_reject_invalid_values(field,value):
+    rule=config(); rule['sheets'][0][field]=value
+    with pytest.raises(BillError): clean_config(rule)
+
+
+@pytest.mark.django_db
+def test_grouping_preserves_precision_until_the_group_is_complete(context,tmp_path):
+    _,_,_,warehouse=context
+    target=tmp_path/'precision.xlsx'
+    target.write_bytes(workbook({'订单明细':[['订单号','金额','交易号'],
+        ['ORDER001','0.0000004','W1'],['ORDER001','0.0000004','W1']],
+        '结算单':[['项目','金额'],['处理费','0.000001'],['仓租',6],['其他应收',0],['总额','6.000001']]}))
+    rule=config();rule['sheets'][0].update(group_by='C',expected={'A':'订单号','B':'金额','C':'交易号'})
+    facts,_=parse_mapped(target,'2026年9月菲律宾.xlsx',rule,warehouse,'2026-09')
+    assert facts[0]['amount']=='0.000001' and facts[0]['source_rows']==[2,3]
+
+
+@pytest.mark.django_db
+def test_conversion_creates_editable_fus_rule_without_charging_returns(context,tmp_path):
+    from apps.finance.warehouse_bill_rule_conversion import convert_file
+    from types import SimpleNamespace
+    target=tmp_path/'2026年9月马来处理费.xlsx'
+    target.write_bytes(workbook({
+        '账单汇总':[['马来2026年9月','CNY'],['计费项类型',None,'汇总'],['出库费用',None,6],['仓储费',None,10],['总费用',None,16]],
+        '出库订单':[['WMS单号','参考号','店铺编码','仓库','操作费'],['WMS1','ORDER001','SHOP','MY-A1',6]],
+        '库内操作费':[['交易单号','金额','类型','参考号','店铺编码','仓库','计费项类型'],
+          ['WMS1',2,'OutBound','ORDER001','SHOP','MY-A1','出库费用'],
+          ['WMS1',4,'OutBound','ORDER001','SHOP','MY-A1','出库费用'],
+          ['R1',8,'InBound','RETURN01','SHOP','MY-A1','退件费']]}))
+    rule,proof=convert_file(target,SimpleNamespace(country_code='MY',code='MY-A1'))
+    spec=next(s for s in rule['sheets'] if s['name']=='库内操作费')
+    assert spec['group_by']=='A' and spec['filters']
+    assert proof['rows']==2 and proof['total']=='16.000000'
+
+
+@pytest.mark.django_db
+def test_rule_rejects_mixed_warehouse_metadata_before_registering(context,tmp_path):
+    _,_,_,warehouse=context
+    target=tmp_path/'mixed.xlsx'
+    target.write_bytes(workbook({'订单明细':[['订单号','金额'],['ORDER001',4]],
+        '结算单':[['项目','金额'],['处理费',4],['仓租',6],['其他应收',0],['总额',10]],
+        '仓库清单':[['仓库名称'],['Weplay-PH'],['HY-(026)']]}))
+    rule=config();rule['sheets'].append({'name':'仓库清单','kind':'ignore','reason':'辅助信息，不重复计费',
+        'warehouse_column':'A','warehouse_header':1,'warehouse_values':['Weplay-PH']})
+    with pytest.raises(BillError,match='混仓账单'):
+        parse_mapped(target,'2026年9月菲律宾.xlsx',rule,warehouse,'2026-09')
+
+
+@pytest.mark.django_db
+def test_rule_file_history_is_deduplicated_and_private_to_uploader(context):
+    from apps.finance.models import FinanceAuditLog
+    from apps.finance.warehouse_bill_formats import save_rule
+    client,user,_,warehouse=context
+    rule=save_rule(user,{'name':'历史文件规则','warehouse_id':warehouse.pk,'config':config()})
+    colleague=user_for(user.tenant,'file-history-colleague');grant(colleague,'finance.warehouse_fees.import')
+    for actor,name,action in [(user,'成功账单.xlsx','parse_success'),(user,'成功账单.xlsx','parse_success'),
+        (user,'原始样本.xlsx','source_conversion'),(colleague,'其他账号账单.xlsx','parse_success'),(user,'失败账单.xlsx','parse_failed')]:
+        FinanceAuditLog.objects.create(tenant=user.tenant,actor=actor,object_type='warehouse_bill_format',
+            object_id=str(rule.pk),action=action,masked_detail={'file_name':name})
+    result=client.get('/api/finance/warehouse-fees/format-rules/').data['data']['results'][0]
+    assert set(result['successful_files'])=={'成功账单.xlsx','原始样本.xlsx'}
+    assert len(result['successful_files'])==2
+    other=client_for(colleague).get('/api/finance/warehouse-fees/format-rules/').data['data']['results'][0]
+    assert other['successful_files']==['其他账号账单.xlsx']
+
+
+@pytest.mark.django_db
+def test_completed_rule_parse_records_file_history(context):
+    from apps.finance.models import FinanceAuditLog
+    from apps.finance.warehouse_bill_formats import save_rule
+    client,user,_,warehouse=context
+    rule=save_rule(user,{'name':'执行记录规则','warehouse_id':warehouse.pk,'config':config()})
+    with patch('apps.finance.warehouse_bill_uploads.enqueue'):
+        response=client.post(URL,{'file':SimpleUploadedFile('2026年9月菲律宾.xlsx',raw()),
+            'options':json.dumps({'registration_mode':POLICY,'format_rule_id':rule.pk})},format='multipart')
+    job=WarehouseBillUpload.objects.get(pk=response.data['data']['id'])
+    process_job(str(job.pk),job.version,'parse');job.refresh_from_db()
+    assert job.status=='ready'
+    assert FinanceAuditLog.objects.filter(object_type='warehouse_bill_format',object_id=str(rule.pk),action='parse_success').count()==1
+    job.status='failed';job.save(update_fields=['status'])
+    result=client.get('/api/finance/warehouse-fees/format-rules/').data['data']['results'][0]
+    assert result['successful_files']==['2026年9月菲律宾.xlsx']
+
+
+@pytest.mark.django_db
+def test_saved_rule_preview_rejects_stale_rule_version(context,tmp_path):
+    from apps.finance.warehouse_bill_formats import save_rule,parse_new_bill
+    _,user,_,warehouse=context
+    rule=save_rule(user,{'name':'版本核对','warehouse_id':warehouse.pk,'config':config()})
+    target=tmp_path/'version.xlsx';target.write_bytes(raw())
+    with pytest.raises(BillError,match='规则已更新'):
+        parse_new_bill(user,target,'2026年9月菲律宾.xlsx',{'format_rule_id':rule.pk,'format_rule_version':rule.version-1})
+
+
+@pytest.mark.django_db
+def test_api_keeps_incomplete_amount_difference_unavailable_and_blocks_registration(context):
+    client, _, _, _ = context
+    job = upload(context, order='')
+    response = client.get(URL+str(job.pk)+'/')
+    assert response.status_code == 200
+    summary=response.data['data']['summary']
+    assert summary['processing_difference'] is None and summary['net_difference'] is None
+    assert summary['difference_state']=='unavailable' and summary['validation']['blocking']
+    response=client.post(URL+str(job.pk)+'/',{'operation':'register','version':job.version,'rows':[2],
+        'coverage_confirmed':True,'difference_confirmed':True},format='json')
+    assert response.status_code==400
+    assert WarehouseFee.objects.count()==0
