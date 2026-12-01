@@ -64,7 +64,7 @@ def summarize_product_commission(rows, zone, currency):
             for (day, pid), bucket in sorted(buckets.items())]
 
 
-def fetch_fixed_commission(auth, start, end, *, guard, max_pages=10):
+def fetch_fixed_commission(auth, start, end, *, guard, max_pages=10, verify_counts=False):
     zone = ZoneInfo(auth.store.timezone)
     start, end = validate_window(start, end, today=timezone.now().astimezone(zone).date())
     begin = int(datetime.combine(start, time.min, tzinfo=zone).timestamp())
@@ -93,11 +93,13 @@ def fetch_fixed_commission(auth, start, end, *, guard, max_pages=10):
         return row
 
     client = TrialClient(auth.integration_config, auth)
+    client.strict_affiliate_contract = verify_counts
     client._require_scope('seller.affiliate_collaboration.read')
     client.verify_shop()
     rows, pages = client.collect_pages(PATH, 'orders', query={}, sku_total=True, max_pages=max_pages,
                                       body={'create_time_ge': begin, 'create_time_lt': finish}, project=project)
     guard()
     return {'store_id': auth.store_id, 'start_date': str(start), 'end_date': str(end), 'pages': pages,
+            'coverage': client.last_page_summary,
             'rows': summarize_fixed_commission(rows, zone, auth.store.currency),
             'product_commission_rows': summarize_product_commission(rows, zone, auth.store.currency)}

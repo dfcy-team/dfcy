@@ -1,0 +1,47 @@
+from datetime import date
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+from apps.influencers.tiktok_shop_dataset import AFFILIATE_CONTRACT_VERSION, AFFILIATE_COUNT_UNIT, DatasetError
+from apps.reports import tiktok_commission_daily as daily
+from apps.reports.models import TikTokCommissionDaySnapshot
+from tests.test_sales_realtime_board import _fixture
+
+DAY = date(2026, 11, 23)
+
+
+def capture(store_id, *, amount='12.34', missing=0, verified=True):
+    return {
+        'store_id': store_id, 'start_date': str(DAY), 'end_date': str(DAY), 'pages': 1,
+        'coverage': {'version': AFFILIATE_CONTRACT_VERSION, 'count_unit': AFFILIATE_COUNT_UNIT,
+                     'status': 'complete', 'pagination_exhausted': verified, **dict.fromkeys(daily.COUNT_KEYS, 1)},
+        'product_commission_rows': [{'product_id': '123', 'date': str(DAY), 'currency': 'PHP',
+                                     'product_commission': amount, 'missing_amount_rows': missing, 'sku_rows': 1}],
+        'rows': [],
+    }
+
+
+@pytest.mark.django_db
+def test_daily_snapshot_is_idempotent_and_never_clobbered_by_partial_data():
+    actor, _, _, store, *_ = _fixture('daily-commission')
+    auth = SimpleNamespace(store=store, store_id=store.pk)
+    common = dict(actor=actor, store_id=store.pk, day=DAY)
+    with patch.multiple(daily, resolve_export_scope=lambda *args: ([auth], []), fingerprint=lambda _: 'binding',
+                        check_user_permission=lambda *args: True, _scope_matches_store=lambda *args: True,
+                        lock_sources=lambda _: None), patch.object(daily, 'fetch_fixed_commission') as collect:
+        collect.return_value = capture(store.pk)
+        assert daily.run_day(**common)['status'] == 'dry_run'
+        assert not TikTokCommissionDaySnapshot.objects.exists()
+        assert daily.run_day(**common, apply=True)['status'] == 'saved'
+        assert daily.run_day(**common, apply=True)['status'] == 'unchanged'
+        collect.return_value = capture(store.pk, amount=None, missing=1)
+        assert daily.run_day(**common, apply=True)['status'] == 'retained_previous'
+        collect.return_value = capture(store.pk, verified=False)
+        with pytest.raises(DatasetError, match='coverage_unverified'):
+            daily.run_day(**common, apply=True)
+    saved = TikTokCommissionDaySnapshot.objects.get()
+    assert saved.amount_complete and saved.business_date == DAY
+    assert saved.metrics['products']['123']['product_commission'] == '12.34'
+    assert saved.metrics['products']['123']['est_fixed_fee'] == '0'
