@@ -44,14 +44,28 @@ export function primaryOrderTime(order) {
 
 export function warehouseItemPairs(order) {
   const remaining = new Map(warehouseItems(order).map(item => [item.key, item]));
-  const pairs = (order.items || []).map(line => {
-    const matches = !order.warehouse_summary?.stale && line.seller_sku && (order.items || []).filter(item => item.seller_sku === line.seller_sku).length === 1
-      ? [...remaining.values()].filter(item => (item.sku === line.seller_sku || item.warehouse_sku === line.seller_sku) && (order.items || []).filter(platformItem => platformItem.seller_sku && [item.sku, item.warehouse_sku].includes(platformItem.seller_sku)).length === 1) : [];
-    matches.forEach(item => remaining.delete(item.key));
-    const quantityKnown = matches.length && matches.every(item => item.quantity != null && Number.isFinite(Number(item.quantity)));
-    return { line, matches, mismatch: !!quantityKnown && matches.reduce((sum, item) => sum + Number(item.quantity), 0) !== Number(line.quantity) };
+  const groups = new Map();
+  (order.items || []).forEach((line, index) => {
+    const identity = [line.platform_product_id || '', line.platform_variant_id || '', line.internal_sku || ''];
+    const identified = (identity[0] && identity[1]) || identity[2];
+    const key = line.seller_sku && identified ? JSON.stringify([line.seller_sku, ...identity]) : `line-${index}`;
+    if (!groups.has(key)) groups.set(key, { line, lines: [] });
+    groups.get(key).lines.push(line);
   });
-  return [...pairs, ...[...remaining.values()].map(item => ({ line: null, matches: [item], mismatch: false }))];
+  const candidates = [...groups.values()];
+  const totalQuantity = items => items.every(item => item.quantity != null && String(item.quantity).trim() !== ''
+    && Number.isFinite(Number(item.quantity)) && Number(item.quantity) >= 0)
+    ? items.reduce((sum, item) => sum + Number(item.quantity), 0) : null;
+  const pairs = candidates.map(({ line, lines }) => {
+    const matches = !order.warehouse_summary?.stale && line.seller_sku && candidates.filter(group => group.line.seller_sku === line.seller_sku).length === 1
+      ? [...remaining.values()].filter(item => (item.sku === line.seller_sku || item.warehouse_sku === line.seller_sku)
+        && candidates.filter(group => group.line.seller_sku && [item.sku, item.warehouse_sku].includes(group.line.seller_sku)).length === 1) : [];
+    matches.forEach(item => remaining.delete(item.key));
+    const quantity = totalQuantity(lines), warehouseQuantity = matches.length ? totalQuantity(matches) : null;
+    const quantityKnown = quantity !== null && warehouseQuantity !== null;
+    return { line, lines, matches, quantity, warehouseQuantity, quantityKnown, mismatch: quantityKnown && quantity !== warehouseQuantity };
+  });
+  return [...pairs, ...[...remaining.values()].map(item => ({ line: null, lines: [], matches: [item], mismatch: false }))];
 }
 export const warehousePackages = order => order.warehouse_summary?.snapshot?.packages || [];
 // Read explicit event descriptions, never treat a generic status code as a milestone.
