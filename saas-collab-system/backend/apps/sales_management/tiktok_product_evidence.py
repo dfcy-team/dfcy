@@ -102,6 +102,17 @@ def product_traffic_section(user, *, store_id, product_id, date_from, date_to):
         ("预估购买客户数", "estimated_customers", "count"),
     )
     metrics = [{"label": label, "value": data.get(key), "unit": unit} for label, key, unit in labels]
+    if data.get("items_sold") is not None:
+        metrics.append({"label": "平台商品销量", "value": data["items_sold"], "unit": "件"})
+
+    def add_money(label, value):
+        if isinstance(value, dict) and value.get("amount") is not None and value.get("currency"):
+            metrics.append({"label": label, "value": value["amount"], "unit": value["currency"]})
+
+    add_money("平台商品 GMV", data.get("gmv"))
+    seller_video = data.get("seller_video_performance")
+    if isinstance(seller_video, dict):
+        add_money("商家视频归因 GMV", seller_video.get("attributed_gmv"))
     channel_names = {
         "seller_product_card_performance": "卖家商品卡",
         "seller_video_performance": "卖家视频", "seller_live_performance": "卖家直播",
