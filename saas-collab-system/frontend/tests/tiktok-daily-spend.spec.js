@@ -1,10 +1,12 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import ElementPlus from 'element-plus';
+import { createPinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Overview from '../src/components/TikTokAdsDailySpendOverview.vue';
-import { fetchTikTokDailySpend } from '../src/api/advertising';
+import { downloadTikTokWeeklyReport, fetchTikTokDailySpend } from '../src/api/advertising';
+import { useAuthStore } from '../src/stores/auth';
 
-vi.mock('../src/api/advertising', () => ({ fetchTikTokDailySpend: vi.fn() }));
+vi.mock('../src/api/advertising', () => ({ fetchTikTokDailySpend: vi.fn(), downloadTikTokWeeklyReport: vi.fn() }));
 const wrappers = [];
 const subject = { mapping_id: 1, store_id: 7, store_code: 'TK1', store_name: '店铺一', advertiser_id: '100',
   collection_enabled: false, local_evidence: 'unverified' };
@@ -17,8 +19,10 @@ const response = (spend = '0.000000') => ({ success: true, data: {
   gmv_max_shop_overview: [{ store_code: 'TK1', currency: 'PHP', timezone: 'Asia/Manila', cost: null }],
   page: 1, page_size: 50, count: 1,
 } });
-function render(active = true) {
-  const wrapper = mount(Overview, { props: { active }, global: { plugins: [ElementPlus] } });
+function render(active = true, { performance = false, superuser = false } = {}) {
+  const pinia = createPinia();
+  if (superuser) useAuthStore(pinia).currentUser = { is_superuser: true };
+  const wrapper = mount(Overview, { props: { active, performance }, global: { plugins: [ElementPlus, pinia] } });
   wrappers.push(wrapper);
   return wrapper;
 }
@@ -38,6 +42,8 @@ const deferred = () => {
 beforeEach(() => {
   fetchTikTokDailySpend.mockReset();
   fetchTikTokDailySpend.mockResolvedValue(response());
+  downloadTikTokWeeklyReport.mockReset();
+  downloadTikTokWeeklyReport.mockResolvedValue({ success: true });
 });
 afterEach(() => {
   wrappers.splice(0).forEach((wrapper) => wrapper.unmount());
@@ -45,6 +51,17 @@ afterEach(() => {
 });
 
 describe('TikTok stored spend', () => {
+  it('limits weekly export to authorized overview and downloads without requesting Ads again', async () => {
+    expect(render(false).text()).not.toContain('导出周报');
+    expect(render(false, { superuser: true, performance: true }).text()).not.toContain('导出周报');
+    const wrapper = render(false, { superuser: true });
+    const button = (name) => wrapper.findAllComponents({ name: 'ElButton' }).find((item) => item.text() === name);
+    await button('导出周报').trigger('click');
+    await flushPromises();
+    await button('下载 Excel').trigger('click');
+    expect(downloadTikTokWeeklyReport).toHaveBeenCalledWith({ weekEnd: '', storeId: null });
+    expect(fetchTikTokDailySpend).not.toHaveBeenCalled();
+  });
   it('pages long daily tables without requesting or summing the data again', async () => {
     const payload = response();
     payload.data.gmv_max_snapshots = Array.from({ length: 51 }, (_, i) => ({
@@ -90,8 +107,7 @@ describe('TikTok stored spend', () => {
       { store_code: 'TK1', advertiser_id: '100', date: '2026-11-03', status: 'not_collected' },
     ];
     fetchTikTokDailySpend.mockResolvedValue(payload);
-    const wrapper = mount(Overview, { props: { active: true, performance: true }, global: { plugins: [ElementPlus] } });
-    wrappers.push(wrapper);
+    const wrapper = render(true, { performance: true });
     await flushPromises();
     expect(wrapper.text()).toContain('查询成功、无广告数据');
     expect(wrapper.text()).toContain('采集失败');
@@ -115,8 +131,7 @@ describe('TikTok stored spend', () => {
     expect(fetchTikTokDailySpend).toHaveBeenCalledTimes(1);
   });
   it('uses the analysis title and daily detail layer without implying plan-level metrics', async () => {
-    const wrapper = mount(Overview, { props: { active: true, performance: true }, global: { plugins: [ElementPlus] } });
-    wrappers.push(wrapper);
+    const wrapper = render(true, { performance: true });
     await flushPromises();
     expect(wrapper.text()).toContain('TikTok 广告投放分析');
     expect(wrapper.text()).toContain('广告户每日明细与来源');
