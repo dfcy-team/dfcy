@@ -1,4 +1,6 @@
 """Single-day commission input for the TikTok weekly report, never an order write."""
+from copy import deepcopy
+
 from django.db import transaction
 from django.utils import timezone
 
@@ -63,7 +65,7 @@ def _project(result, auth, day):
     return payload, missing == 0
 
 
-def run_day(*, actor, store_id, day, apply=False, max_pages=10):
+def run_day(*, actor, store_id, day, apply=False, max_pages=10, verify_reference=None):
     def resolve():
         actor.refresh_from_db()
         auths, _ = resolve_export_scope(actor, [store_id], 0)
@@ -85,6 +87,8 @@ def run_day(*, actor, store_id, day, apply=False, max_pages=10):
 
     capture = fetch_fixed_commission(auth, day, day, guard=guard, max_pages=max_pages, verify_counts=True)
     payload, complete = _project(capture, auth, day)
+    if verify_reference is not None:
+        verify_reference(deepcopy(payload), complete, auth.store.currency)
     result = {'store_id': store_id, 'date': str(day), 'pages': capture['pages'],
               'product_count': len(payload['products']), 'amount_complete': complete}
     if not apply:

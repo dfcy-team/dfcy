@@ -1,5 +1,6 @@
 """Persist a verified GMV Max advertiser day without touching existing ad facts."""
 from collections import defaultdict
+from copy import deepcopy
 from decimal import Decimal
 
 from django.db import transaction
@@ -23,7 +24,7 @@ def report_totals(capture):
             'product_costs': {key: str(value) for key, value in sorted(products.items())}}
 
 
-def run_day(*, actor, mapping_id, day, apply=False, max_requests=30):
+def run_day(*, actor, mapping_id, day, apply=False, max_requests=30, verify_reference=None):
     observed = timezone.now()
 
     def summarize(capture):
@@ -33,6 +34,8 @@ def run_day(*, actor, mapping_id, day, apply=False, max_requests=30):
         }
 
     def persist(capture, guard):
+        if verify_reference is not None:
+            verify_reference(deepcopy(capture))
         summary = summarize(capture)
         payload = {'schema': 'tiktok-advertising-details-day-v1', **capture}
         encoded = canonical_bytes(payload)
@@ -62,4 +65,6 @@ def run_day(*, actor, mapping_id, day, apply=False, max_requests=30):
 
     result = collect_advertiser_day(actor=actor, mapping_id=mapping_id, day=day, max_requests=max_requests,
                                     commit=persist if apply else None)
+    if not apply and verify_reference is not None:
+        verify_reference(deepcopy(result))
     return result if apply else {**summarize(result), 'storage_status': 'dry_run'}
