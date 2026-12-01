@@ -28,6 +28,7 @@ MAX_STORES = 30
 MAX_DAILY_PRODUCTS = 60000
 MAX_EXPORT_PRODUCTS = 6000
 MAX_EXPORT_AD_DETAILS = 20000
+AD_DETAIL_FETCH_BATCH = 4
 CHANNELS = (
     ('商家直播归因 GMV', 'seller_live_performance', 'attributed_gmv'),
     ('达人直播归因 GMV', 'affiliate_live_performance', 'live_attributed_gmv'),
@@ -155,15 +156,41 @@ def _header(sheet, row, color=TEAL):
     sheet.row_dimensions[row].height = 30
 
 
+def _ordered_ad_details(user, store_ids, start, end, ads):
+    query = _advertising_snapshots(user, store_ids, start, end)
+    ordered_ids = []
+    seen = set()
+    ambiguous = set()
+    for pk, sid, day in query.order_by('store_id', 'business_date', 'mapping_id').values_list(
+        'pk', 'store_id', 'business_date',
+    ).iterator(chunk_size=100):
+        # Recheck overlapping bindings before disclosing any detail.
+        if ads.get(sid, {}).get(day) is None:
+            continue
+        key = sid, day
+        if key in seen:
+            ambiguous.add(key)
+        else:
+            ordered_ids.append((pk, key))
+            seen.add(key)
+    ids = [pk for pk, key in ordered_ids if key not in ambiguous]
+    for offset in range(0, len(ids), AD_DETAIL_FETCH_BATCH):
+        batch = ids[offset:offset + AD_DETAIL_FETCH_BATCH]
+        # MySQL buffers results; keep large JSON out of filesort and bound each read.
+        facts = {pk: (sid, day, advertiser, currency, fact)
+                 for pk, sid, day, advertiser, currency, fact in query.filter(pk__in=batch).order_by().values_list(
+                     'pk', 'store_id', 'business_date', 'advertiser_id', 'currency', 'metrics',
+                 )}
+        for pk in batch:
+            if pk in facts:
+                yield facts[pk]
+
+
 def _add_ad_details(book, coverage, user, stores, start, end, ads):
     stores = {store.pk: store.code for store in stores}
     rows = {'creative': [], 'live': []}
-    query = _advertising_snapshots(user, stores, start, end).order_by('store_id', 'business_date', 'mapping_id')
-    for sid, day, advertiser, currency, fact in query.values_list(
-        'store_id', 'business_date', 'advertiser_id', 'currency', 'metrics',
-    ).iterator(chunk_size=2):
-        # Do not disclose details for ambiguous overlapping advertiser-day bindings.
-        if ads.get(sid, {}).get(day) is None or fact.get('schema') != 'tiktok-advertising-details-day-v1':
+    for sid, day, advertiser, currency, fact in _ordered_ad_details(user, stores, start, end, ads):
+        if fact.get('schema') != 'tiktok-advertising-details-day-v1':
             continue
         for kind, extra in (('creative', ('item_group_id', 'item_id')), ('live', ('room_id',))):
             items = fact.get(kind, [])
