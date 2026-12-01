@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from rest_framework.exceptions import ValidationError
 
 from apps.integrations.models import TikTokAdsAdvertiserMapping
 from apps.reports.management.commands import run_tiktok_weekly_capture as command
@@ -21,6 +22,14 @@ def test_plan_requires_explicit_unique_scope():
     with pytest.raises(ValueError):
         capture.parse_plan('{"actor_id": 1, "tenant_id": 1, "store_ids": [2, 2], "mapping_ids": [3]}')
     assert capture.parse_plan('{"actor_id": 1, "tenant_id": 1, "store_ids": [2], "mapping_ids": [3]}')['mapping_ids'] == [3]
+
+
+@pytest.mark.parametrize(('code', 'reason'), [
+    ('gmv_max_report_page_limit', 'advertising_report_page_limit'),
+    ('gmv_max_request_limit', 'request_budget_exceeded'),
+])
+def test_advertising_limits_produce_distinct_safe_receipts(code, reason):
+    assert capture._safe_failure(ValidationError('provider detail not retained', code=code)) == reason
 
 
 @pytest.mark.django_db

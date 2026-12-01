@@ -10,6 +10,7 @@ from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import F
 from django.utils import timezone
+from rest_framework.exceptions import ValidationError
 
 from apps.influencers.tiktok_product_sync import run_window
 from apps.integrations.models import TikTokAdsAdvertiserMapping
@@ -56,6 +57,12 @@ def _subjects(plan):
 
 def _safe_failure(exc):
     # Provider exceptions can carry credentials or request bodies. Store only known diagnostic classes.
+    if isinstance(exc, ValidationError):
+        codes = exc.get_codes()
+        if codes == ['gmv_max_report_page_limit']:
+            return 'advertising_report_page_limit'
+        if codes == ['gmv_max_request_limit']:
+            return 'request_budget_exceeded'
     text = str(exc).lower()
     if type(exc).__name__ == 'SoftTimeLimitExceeded':
         return 'time_budget_exceeded'

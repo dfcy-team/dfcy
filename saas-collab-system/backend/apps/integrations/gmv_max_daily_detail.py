@@ -9,6 +9,7 @@ from .gmv_max_detail_trial import (
 )
 
 CAMPAIGN_INFO = '/open_api/v1.3/campaign/gmv_max/info/'
+MAX_REPORT_PAGES = 8
 
 
 def _cost_by_dimension(pages, key, currency, *, campaign=None):
@@ -91,7 +92,8 @@ def collect_advertiser_day(*, actor, mapping_id, day, max_requests=30, commit=No
                                                 day=day, max_requests=max_requests)
 
     def fetch_report(dimensions, metrics, filtering=None):
-        return report_pages(mapping, auth, day, get, dimensions=dimensions, metrics=metrics, filtering=filtering)
+        return report_pages(mapping, auth, day, get, dimensions=dimensions, metrics=metrics, filtering=filtering,
+                            max_pages=MAX_REPORT_PAGES)
 
     def fetch_campaign_type(campaign):
         info = get(CAMPAIGN_INFO, {'advertiser_id': mapping.advertiser_id, 'campaign_id': campaign})

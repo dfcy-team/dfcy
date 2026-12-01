@@ -1,10 +1,13 @@
 from datetime import date
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import pytest
 from rest_framework.exceptions import ValidationError
 
+from apps.integrations import gmv_max_daily_detail as daily
 from apps.integrations.gmv_max_daily_detail import collect_details
-from apps.integrations.gmv_max_detail_trial import FORMATS, PAGE_SIZE
+from apps.integrations.gmv_max_detail_trial import FORMATS, METRICS, PAGE_SIZE, report_pages
 
 DAY = date(2026, 11, 23)
 
@@ -57,3 +60,36 @@ def test_advertiser_day_rejects_partial_detail_even_when_pagination_is_complete(
     with pytest.raises(ValidationError, match='does not reconcile'):
         collect_details(day=DAY, currency='USD', fetch_report=fixture(creative, live),
                         fetch_campaign_type={'1': 'PRODUCT', '2': 'LIVE'}.__getitem__)
+
+
+def test_only_the_advertiser_day_collector_can_read_reports_larger_than_three_pages():
+    mapping = SimpleNamespace(pk=1, store_id=2, advertiser_id='3', currency='USD', timezone='Asia/Manila')
+    auth = SimpleNamespace(platform_store_id='5')
+    guard = Mock()
+    get = Mock(return_value={'page_info': {'total_page': 4}})
+    actor = object()
+
+    with pytest.raises(ValidationError) as trial_error:
+        report_pages(mapping, auth, DAY, get, dimensions=FORMATS['creative'], metrics=METRICS)
+    assert trial_error.value.get_codes() == ['gmv_max_report_page_limit']
+    assert get.call_count == 1
+    get.reset_mock()
+
+    def collect(*, fetch_report, **kwargs):
+        assert len(fetch_report(FORMATS['creative'], METRICS)) == 4
+        return {}
+
+    with patch.object(daily, 'verified_reader', return_value=(mapping, auth, guard, get)) as reader, \
+         patch.object(daily, 'collect_details', side_effect=collect):
+        daily.collect_advertiser_day(actor=actor, mapping_id=mapping.pk, day=DAY, max_requests=50)
+    reader.assert_called_once_with(actor=actor, mapping_id=1, day=DAY, max_requests=50)
+    assert [args.args[1]['page'] for args in get.call_args_list] == [1, 2, 3, 4]
+    guard.assert_called_once_with()
+
+    get.reset_mock(return_value=True)
+    get.return_value = {'page_info': {'total_page': daily.MAX_REPORT_PAGES + 1}}
+    with pytest.raises(ValidationError) as oversized:
+        report_pages(mapping, auth, DAY, get, dimensions=FORMATS['creative'], metrics=METRICS,
+                     max_pages=daily.MAX_REPORT_PAGES)
+    assert oversized.value.get_codes() == ['gmv_max_report_page_limit']
+    assert get.call_count == 1
