@@ -4,12 +4,14 @@ from datetime import timedelta
 
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
+from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.integrations.history_schedule import BEIJING
-from apps.integrations.history_sync import create_history_batch, history_validation_job, missing_affiliate_day_scopes, scoped_jobs
-from apps.integrations.models import HistorySyncBatch, HistorySyncSegment
+from apps.integrations.history_sync import create_history_batch, history_validation_job, scoped_jobs
+from apps.integrations.history_tiktok_collection import tiktok_day_scopes
+from apps.integrations.models import HistorySyncBatch, HistorySyncSegment, SyncJob
 from apps.integrations.sync_services import validate_manual_sync_job
 from apps.permissions.services import check_user_permission, get_permission_data_scopes
 
@@ -21,6 +23,58 @@ def target_month(today):
     previous = (today.replace(day=1) - timedelta(days=1)).replace(day=1)
     end = previous - timedelta(days=1)
     return end.replace(day=1), end
+
+
+def _eligible_jobs(actor):
+    return scoped_jobs(actor, PERMISSIONS).filter(
+        integration_config__platform="tiktok", resource_type="affiliate_order", is_enabled=True,
+        ads_mapping__isnull=True, store_authorization__status="active",
+        store_authorization__store__tenant_id=actor.tenant_id, store_authorization__store__status="active",
+        integration_config__tenant_id=actor.tenant_id, store_authorization__tenant_id=actor.tenant_id,
+    ).exclude(status="disabled")
+
+
+def _uncovered(job, start, end, now):
+    completed = {}
+    qs = HistorySyncSegment.objects.filter(
+        batch__tenant_id=job.tenant_id, sync_job=job, status="success",
+        batch__start_date__lte=end, batch__end_date__gte=start,
+    ).values_list("scope", flat=True)
+    for scope in qs.iterator():
+        identity = scope.get("tiktok_day_history") or {}
+        completed.setdefault(identity.get("day"), []).append(scope)
+    return [scope for scope in tiktok_day_scopes(job, start, end, now)
+            if scope not in completed.get(scope["tiktok_day_history"]["day"], ())]
+
+
+@transaction.atomic
+def _schedule_one(actor, candidate, key, start, end, now):
+    SyncJob.objects.select_for_update().get(pk=candidate.pk, tenant_id=actor.tenant_id)
+    job = _eligible_jobs(actor).get(pk=candidate.pk)
+    previous = HistorySyncBatch.objects.filter(tenant_id=actor.tenant_id, idempotency_key=key).first()
+    if previous:
+        return {"status": "existing", "batch_id": previous.pk, "batch_status": previous.status}
+    scopes = _uncovered(job, start, end, now)
+    if not scopes:
+        return {"status": "already_covered", "missing_days": 0}
+    batch = create_history_batch(actor, {
+        "job_ids": [job.pk], "name": f"TikTok 联盟订单月度补采 {start:%Y-%m} · {job.store_authorization.store.code}",
+        "idempotency_key": key, "start_date": str(start), "end_date": str(end), "execution_policy": POLICY,
+    })
+    segments = list(batch.segments.order_by("sequence"))
+    expected = list(tiktok_day_scopes(job, start, end, now))
+    if len(segments) != len(expected) or any(
+        s.sync_job_id != job.pk or s.status != "pending" or s.scope != scope for s, scope in zip(segments, expected)
+    ):
+        raise ValidationError("Monthly history scope did not match the registered day partition.")
+    already_covered = [segment.pk for segment in segments if segment.scope not in scopes]
+    if len(already_covered) != len(expected) - len(scopes):
+        raise ValidationError("Monthly history day coverage did not reconcile.")
+    # The standard dispatcher never sees completed dates as pending: both operations commit together.
+    if batch.segments.filter(pk__in=already_covered, status="pending").update(status="superseded") != len(already_covered):
+        raise ValidationError("Previously covered history days did not reconcile.")
+    return {"status": "scheduled", "batch_id": batch.pk, "pending_days": len(scopes),
+            "missing_days": len(scopes), "covered_days": len(already_covered)}
 
 
 class Command(BaseCommand):
@@ -42,12 +96,7 @@ class Command(BaseCommand):
                                 for code in PERMISSIONS):
             raise CommandError("The configured actor has no monthly history authority.")
         start, end = target_month(today)
-        jobs = scoped_jobs(actor, PERMISSIONS).filter(
-            integration_config__platform="tiktok", resource_type="affiliate_order", is_enabled=True,
-            ads_mapping__isnull=True, store_authorization__status="active",
-            store_authorization__store__tenant_id=actor.tenant_id, store_authorization__store__status="active",
-            integration_config__tenant_id=actor.tenant_id, store_authorization__tenant_id=actor.tenant_id,
-        ).exclude(status="disabled").order_by("pk")
+        jobs = _eligible_jobs(actor).order_by("pk")
         job_list = list(jobs[:101])
         if len(job_list) > 100:
             raise CommandError("Monthly planning exceeds the maximum number of shops.")
@@ -69,7 +118,7 @@ class Command(BaseCommand):
                 row.update(status="existing", batch_id=previous.pk, batch_status=previous.status)
                 continue
             try:
-                scopes = missing_affiliate_day_scopes(job, start, end, now)
+                scopes = _uncovered(job, start, end, now)
                 row.update(missing_days=len(scopes), covered_days=(end - start).days + 1 - len(scopes))
                 if not scopes:
                     row["status"] = "already_covered"
@@ -84,16 +133,8 @@ class Command(BaseCommand):
                     validate_manual_sync_job(history_validation_job(job, HistorySyncSegment(scope=scopes[0])), live_only=True)
                     row["status"] = "ready"
                     continue
-                batch = create_history_batch(actor, {
-                    "job_ids": [job.pk], "name": f"TikTok 联盟订单月度补采 {start:%Y-%m} · {store.code}",
-                    "idempotency_key": key, "start_date": str(start), "end_date": str(end),
-                    "execution_policy": POLICY,
-                }, skip_completed_affiliate_days=True)
-                if batch is None:
-                    row["status"] = "already_covered"
-                else:
-                    row.update(status="scheduled", batch_id=batch.pk, pending_days=batch.segments.count())
-            except (PermissionDenied, ValidationError, ValueError, KeyError):
+                row.update(_schedule_one(actor, job, key, start, end, now))
+            except (PermissionDenied, ValidationError, ValueError, KeyError, SyncJob.DoesNotExist):
                 row["status"] = "source_or_history_validation_blocked"
         self.stdout.write(json.dumps({"mode": "apply" if opts["apply"] else "preview", "start_date": str(start),
                                       "end_date": str(end), "execution_policy": POLICY, "shops": rows}, sort_keys=True))

@@ -235,21 +235,7 @@ def adjust_history_range(batch, user, payload):
         return batch
 
 
-def missing_affiliate_day_scopes(job, start_day, end_day, now):
-    from .history_tiktok_collection import tiktok_day_scopes
-    completed = {}
-    scopes = HistorySyncSegment.objects.filter(
-        batch__tenant_id=job.tenant_id, sync_job_id=job.pk, status="success",
-        batch__start_date__lte=end_day, batch__end_date__gte=start_day,
-    ).values_list("scope", flat=True)
-    for scope in scopes.iterator():
-        identity = scope.get("tiktok_day_history") or {}
-        completed.setdefault(identity.get("day"), []).append(scope)
-    return [scope for scope in tiktok_day_scopes(job, start_day, end_day, now)
-            if scope not in completed.get(scope["tiktok_day_history"]["day"], ())]
-
-
-def create_history_batch(user, payload, *, skip_completed_affiliate_days=False):
+def create_history_batch(user, payload):
     if not is_module_enabled("api_integrations"):
         raise ValidationError("API 数据接入模块已停用，不能创建历史补采。")
     if not isinstance(payload, dict) or set(payload) - {"name", "job_ids", "start_date", "end_date", "idempotency_key", "execution_policy", "advertising_datasets", "refund_page_size", "refund_segment_days"}:
@@ -273,8 +259,6 @@ def create_history_batch(user, payload, *, skip_completed_affiliate_days=False):
     now = timezone.now()
     start_day, end_day, start, end = _history_range(payload, now)
     normalized = {"job_ids": ids, "start_date": str(start_day), "end_date": str(end_day), "name": name}
-    if skip_completed_affiliate_days:
-        normalized["skip_completed_affiliate_days"] = True
     policy = validate_execution_policy(payload.get("execution_policy", {
         "mode": "night", "timezone": "Asia/Shanghai", "start_time": "20:00", "end_time": "06:00",
     }))
@@ -294,10 +278,6 @@ def create_history_batch(user, payload, *, skip_completed_affiliate_days=False):
                     .filter(pk__in=ids).select_for_update().order_by("pk"))
         if len(jobs) != len(ids):
             raise PermissionDenied("所选任务超出权限范围或不存在。")
-        if skip_completed_affiliate_days and (len(jobs) != 1 or jobs[0].resource_type != "affiliate_order"
-                or jobs[0].integration_config.platform != "tiktok" or not jobs[0].store_authorization_id
-                or jobs[0].ads_mapping_id):
-            raise ValidationError("月度补采每批须使用一个已有的 TikTok 联盟订单任务。")
         if "advertising_datasets" in payload and any(job.resource_type != "advertising_report" for job in jobs):
             raise ValidationError("广告报表参数只能用于广告任务。")
         if refund_policy_requested and any(job.resource_type != "refund_return" for job in jobs):
@@ -309,11 +289,6 @@ def create_history_batch(user, payload, *, skip_completed_affiliate_days=False):
             if existing.request_hash != fingerprint:
                 raise ValidationError("幂等键已经用于不同的历史补采请求。")
             return existing
-        affiliate_scopes = None
-        if skip_completed_affiliate_days:
-            affiliate_scopes = missing_affiliate_day_scopes(jobs[0], start_day, end_day, now)
-            if not affiliate_scopes:
-                return None
         # Locking the common job serializes overlapping batch creation on MySQL.
         # Completed work for a selected job must not be blocked by unfinished
         # work for other jobs in the shared batch.
@@ -356,8 +331,7 @@ def create_history_batch(user, payload, *, skip_completed_affiliate_days=False):
                 continue
             if platform == "tiktok" and job.resource_type in {"affiliate_order", "video_metrics"}:
                 from .history_tiktok_collection import tiktok_day_scopes
-                day_scopes = affiliate_scopes if affiliate_scopes is not None else tiktok_day_scopes(job, start_day, end_day, now)
-                for sequence, scope in enumerate(day_scopes, 1):
+                for sequence, scope in enumerate(tiktok_day_scopes(job, start_day, end_day, now), 1):
                     segment = HistorySyncSegment(batch=batch, sync_job=job, sequence=sequence, scope=scope)
                     validate_manual_sync_job(history_validation_job(job, segment), live_only=True)
                     segments.append(segment)

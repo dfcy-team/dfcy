@@ -106,7 +106,8 @@ def test_monthly_affiliate_only_plans_uncovered_days_and_does_not_change_daily_j
     assert result['status'] == 'scheduled' and result['covered_days'] == 1 and result['pending_days'] == 30
     assert json.loads(repeat.getvalue())['shops'][0]['status'] == 'existing'
     monthly = HistorySyncBatch.objects.get(pk=result['batch_id'])
-    assert monthly.segments.first().scope['tiktok_day_history']['day'] == '2026-10-02'
+    assert monthly.segments.get(status='superseded').scope['tiktok_day_history']['day'] == '2026-10-01'
+    assert monthly.segments.filter(status='pending').order_by('sequence').first().scope['tiktok_day_history']['day'] == '2026-10-02'
     assert monthly.task_controls.get().execution_policy['start_time'] == '20:00'
     assert SyncJob.objects.get(pk=job.pk).sync_scope == job.sync_scope
 
