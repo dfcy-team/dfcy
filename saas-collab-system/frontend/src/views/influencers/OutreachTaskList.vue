@@ -423,6 +423,7 @@
                 <div><b>{{ displayValue(sample.fulfillment_no) }}</b><el-tag size="small">{{ statusLabel(FULFILLMENT_STATUS_LABELS, sample.status) }}</el-tag></div>
                 <p>样品订单：{{ displayValue(sample.sample_order_no) }}</p>
                 <p>达人：{{ displayValue(sampleInfluencerName(sample)) }}　成本：{{ displayValue(sample.calculated_cost) }}　视频匹配：{{ sample.video_match_count || 0 }}</p>
+                <p>送样人：{{ displayValue(sampleSenderName(sample)) }}</p>
                 <small>创建时间：{{ formatTaskTime(sample.created_at) }}（北京时间）</small>
                 <small v-if="publishedEvidenceNotice(sample)">{{ publishedEvidenceNotice(sample) }}</small>
               </article>
@@ -585,6 +586,7 @@ const displayValue = (value) => hasValue(value) ? String(value) : '—';
 const formatTaskTime = (value) => formatTaskDateTime(value);
 const newRequestKey = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
 const sampleInfluencerName = (row) => creatorHandleFirst(row);
+const sampleSenderName = (row) => row?.owner_name?.trim() || row?.source_owner_name_snapshot?.trim();
 const taskOwnerNames = (row) => (row?.owner_names?.length ? row.owner_names : [row?.owner_name]).filter(hasValue).join('、');
 
 const filterStoreOptions = computed(() => {
