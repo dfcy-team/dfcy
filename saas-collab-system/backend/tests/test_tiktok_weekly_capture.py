@@ -1,13 +1,14 @@
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from io import StringIO
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 from zoneinfo import ZoneInfo
 
 import pytest
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db import OperationalError
 from rest_framework.exceptions import ValidationError
 
 from apps.integrations.models import TikTokAdsAdvertiserMapping
@@ -92,6 +93,53 @@ def test_disabled_task_cannot_consume_scope(settings):
     with patch.object(capture, 'execute_capture') as executor:
         assert capture.run_capture() == {'status': 'disabled'}
         executor.assert_not_called()
+
+
+@pytest.mark.parametrize('acquired', [0, 1, None])
+def test_capture_claim_uses_short_namespaced_mysql_lock(acquired):
+    db = MagicMock(vendor='mysql', settings_dict={'NAME': 'reporting'})
+    cursor = db.cursor.return_value.__enter__.return_value
+    cursor.fetchone.return_value = (acquired,)
+    with patch.object(capture, 'connection', db):
+        with capture._capture_claim_lock(17) as locked:
+            assert locked is (acquired == 1)
+            assert cursor.execute.call_count == 1
+    query, (name,) = cursor.execute.call_args_list[0].args
+    assert query == 'SELECT GET_LOCK(%s, 2)'
+    assert name.startswith('tk-weekly-capture:')
+    if acquired == 1:
+        cursor.execute.assert_called_with('SELECT RELEASE_LOCK(%s)', [name])
+    else:
+        assert cursor.execute.call_count == 1
+
+
+@pytest.mark.django_db
+def test_active_receipt_prevents_overlapping_dates():
+    _, tenant, *_ = _fixture('tk-active-receipt')
+    now = datetime(2026, 12, 2, 0, 10, tzinfo=ZoneInfo('Asia/Shanghai'))
+    TikTokWeeklyCaptureRun.objects.create(
+        tenant=tenant, schedule_date=date(2026, 12, 1), started_at=now - timedelta(minutes=15),
+    )
+    assert capture._reserve_capture(tenant.pk, now.date(), now) == (None, 'previous_capture_active')
+    assert TikTokWeeklyCaptureRun.objects.filter(tenant=tenant).count() == 1
+
+
+@pytest.mark.django_db
+def test_database_lock_timeout_retries_claim_only_and_never_calls_provider(settings):
+    settings.TIKTOK_WEEKLY_CAPTURE_ENABLED = True
+    actor, tenant, _, store, *_ = _fixture('tk-claim-timeout')
+    plan = {'tenant_id': tenant.pk, 'actor_id': actor.pk}
+    now = datetime(2026, 12, 2, 3, 10, tzinfo=ZoneInfo('Asia/Shanghai'))
+    with patch.multiple(capture, _subjects=lambda _: ([store], []),
+                        sleep=Mock(), run_window=Mock(), commission_day=Mock(), advertising_day=Mock()), \
+         patch.object(TikTokWeeklyCaptureRun.objects, 'filter', side_effect=OperationalError(1205, 'locked')) as lookup:
+        assert capture.execute_capture(plan, now=now)['status'] == 'capture_database_busy'
+        assert lookup.call_count == 2
+        capture.sleep.assert_called_once_with(2)
+        capture.run_window.assert_not_called()
+        capture.commission_day.assert_not_called()
+        capture.advertising_day.assert_not_called()
+    assert not TikTokWeeklyCaptureRun.objects.filter(tenant=tenant).exists()
 
 
 @pytest.mark.django_db

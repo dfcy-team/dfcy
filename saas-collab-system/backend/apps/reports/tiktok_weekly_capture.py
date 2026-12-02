@@ -1,13 +1,15 @@
 """Opt-in low-concurrency capture: report data only, no changes to existing jobs."""
 import json
+from contextlib import contextmanager
 from datetime import timedelta
+from hashlib import sha256
 from time import sleep
 from zoneinfo import ZoneInfo
 
 from celery import shared_task
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.db import transaction
+from django.db import OperationalError, connection, transaction
 from django.db.models import F
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
@@ -15,7 +17,6 @@ from rest_framework.exceptions import ValidationError
 from apps.influencers.tiktok_product_sync import run_window
 from apps.integrations.models import TikTokAdsAdvertiserMapping
 from apps.masterdata.models import StoreMaster
-from apps.tenants.models import Tenant
 
 from .models import TikTokAdvertisingDaySnapshot, TikTokWeeklyCaptureRun
 from .tiktok_advertising_daily import run_day as advertising_day
@@ -88,6 +89,51 @@ def _has_complete_ad_snapshot(tenant_id, mapping_id, day):
     ).exclude(report_totals={}).exists()
 
 
+@contextmanager
+def _capture_claim_lock(tenant_id):
+    if connection.vendor != 'mysql':
+        yield True
+        return
+    name_digest = sha256(f"{connection.settings_dict['NAME']}:{tenant_id}".encode()).hexdigest()[:24]
+    name = f'tk-weekly-capture:{name_digest}'
+    with connection.cursor() as cursor:
+        cursor.execute('SELECT GET_LOCK(%s, 2)', [name])
+        acquired = cursor.fetchone() == (1,)
+    if not acquired:
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT RELEASE_LOCK(%s)', [name])
+
+
+def _reserve_capture(tenant_id, schedule_date, now):
+    # The receipt claim must not acquire an exclusive lock on the shared Tenant row.
+    with _capture_claim_lock(tenant_id) as acquired:
+        if not acquired:
+            return None, 'capture_claim_busy'
+        for attempt in range(2):
+            try:
+                with transaction.atomic():
+                    existing = TikTokWeeklyCaptureRun.objects.filter(tenant_id=tenant_id)
+                    if existing.filter(schedule_date=schedule_date).exists():
+                        return None, 'already_attempted'
+                    if existing.filter(status='running', started_at__gt=now - timedelta(seconds=RUN_LIMIT + 300)).exists():
+                        return None, 'previous_capture_active'
+                    receipt, created = existing.get_or_create(
+                        schedule_date=schedule_date, defaults={'tenant_id': tenant_id, 'started_at': now},
+                    )
+                    return (receipt, None) if created else (None, 'already_attempted')
+            except OperationalError as exc:
+                if not exc.args or exc.args[0] not in (1205, 1213):
+                    raise
+                if attempt:
+                    return None, 'capture_database_busy'
+                sleep(2)
+
+
 def execute_capture(plan, *, now=None):
     if not settings.TIKTOK_WEEKLY_CAPTURE_ENABLED:
         return {'status': 'disabled'}
@@ -95,15 +141,9 @@ def execute_capture(plan, *, now=None):
     schedule_date = now.astimezone(ZoneInfo('Asia/Shanghai')).date()
     stores, mappings = _subjects(plan)
     actor = get_user_model().objects.get(tenant_id=plan['tenant_id'], pk=plan['actor_id'], is_active=True)
-    with transaction.atomic():
-        Tenant.objects.select_for_update().get(pk=plan['tenant_id'])
-        existing = TikTokWeeklyCaptureRun.objects.filter(tenant_id=plan['tenant_id'])
-        if existing.filter(schedule_date=schedule_date).exists():
-            return {'status': 'already_attempted', 'schedule_date': str(schedule_date)}
-        if existing.filter(status='running', started_at__gt=now - timedelta(seconds=RUN_LIMIT + 300)).exists():
-            return {'status': 'previous_capture_active'}
-        run = TikTokWeeklyCaptureRun.objects.create(tenant_id=plan['tenant_id'], schedule_date=schedule_date,
-                                                   started_at=now)
+    run, claim_status = _reserve_capture(plan['tenant_id'], schedule_date, now)
+    if claim_status:
+        return {'status': claim_status, 'schedule_date': str(schedule_date)}
     units = []
     actions = [('products', s.pk, s.timezone) for s in stores]
     actions += [('commission', s.pk, s.timezone) for s in stores]
