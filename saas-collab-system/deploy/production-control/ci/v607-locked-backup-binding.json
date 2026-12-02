@@ -1,0 +1,151 @@
+{
+  "audit_root": "/opt/saas-collab/release-control/v607-locked-gate-dfcccd3bfb4e",
+  "backup_bytes": 566321684,
+  "backup_path": "/home/dfcy01/backups/production-control/v607-1ab2d471d1a3de67-58e664e40c75c1c4be209cf7f01ed8df4842b98f.sql.gz",
+  "backup_sha256": "7db49c59ab05d233c31b4ba21d530a915d7e0908b8978787317454327ef7e250",
+  "candidate_source": "dfcccd3bfb4e137da5488667e9dbd63f38e34edf",
+  "database_backend": "application-backend-1",
+  "deploy_program": "/opt/saas-collab/release-control/unified/ci-control/bin/production-deploy",
+  "deploy_program_sha256": "bcd96aa40215717e6d6771d07644a1a73ae9ede5f6945266368b9d2082120fa2",
+  "expected_enabled_sync_jobs": 0,
+  "expected_nodes": 562,
+  "expected_tables": 441,
+  "formal_parent": "58e664e40c75c1c4be209cf7f01ed8df4842b98f",
+  "formal_pointer": "/opt/saas-collab/release-control/unified/ci-control/current.json",
+  "lock_path": "/opt/saas-collab/release-control/unified/ci-control/locks/production-release.lock",
+  "protected_files": {
+    "/opt/saas-collab/release-control/unified/ci-control/bin/production-backup": "37f681539f07f326c534fb276d381593234395458da727e359a82f3b545bf33f",
+    "/opt/saas-collab/release-control/unified/ci-control/current.json": "505b9265524c538cfb75a4155240bc5db69ef6b2eab331503a86942321aa0b50",
+    "/opt/saas-collab/release-control/unified/ledger/current-version.json": "f20a6ecc630919dbc5d563ece84bb020ed72dd3459e23b6f36199f48bc58f0e9"
+  },
+  "roles": {
+    "application-backend-1": {
+      "cid": "973fbf42ce5a86bd402a8e32294ef103fc817e04713849f2e6dbe4994bfd16db",
+      "config": "492b5323bf9351f88e2718c3b5623f043a2ebe858ad863f93f4eed1a6ceb19dc",
+      "host": "4802a2578c76ec9ba5e48c39266e2da047402e37d59092a2d8e493b1498b50ee",
+      "image": "sha256:5c8d90f5c4595fc76bd67ecf8422cfad856de3bc87716ec738f2938317a32b46",
+      "mounts": "01efbb262f60c4a31572953fecb65cbe58bfe5db2d6d2f26fabf219b48cd04d9",
+      "started_at": "2026-12-02T05:53:26.783589599Z"
+    },
+    "application-celery-1": {
+      "cid": "31172532b25ac874d90e6ba9143ab52de0a09b2b20532018c2090ffc169d6c2e",
+      "config": "663990762d62a670b6d94a11dce4931335085a08730630fa48ed626ebae64d89",
+      "host": "37457566aaabdb83e4ba105ee35fa4f62d0748d7e7b56556bf4afd71a13a078d",
+      "image": "sha256:5c8d90f5c4595fc76bd67ecf8422cfad856de3bc87716ec738f2938317a32b46",
+      "mounts": "072a122c7fe3a9c017b0ad4f28b96af1fcf449e49040c327b1b511859a89c388",
+      "started_at": "2026-12-02T05:53:26.810998991Z"
+    },
+    "application-celery-background-1": {
+      "cid": "b573ce889737274480b8c564f9e11b9139a46106a550fed77989c6bb333390d7",
+      "config": "5ab0d47c7602a6ef1ccd64e6f16299f63e3063f8084d8e302b7ef375ed353c04",
+      "host": "37457566aaabdb83e4ba105ee35fa4f62d0748d7e7b56556bf4afd71a13a078d",
+      "image": "sha256:5c8d90f5c4595fc76bd67ecf8422cfad856de3bc87716ec738f2938317a32b46",
+      "mounts": "072a122c7fe3a9c017b0ad4f28b96af1fcf449e49040c327b1b511859a89c388",
+      "started_at": "2026-12-02T05:53:26.83640031Z"
+    },
+    "application-celery-beat-1": {
+      "cid": "edf051aadd442b0772f69914ae001cac191493d757c5c9162e4282de2f97b819",
+      "config": "82c0ba56a33ae8e21467621f1501b6ba6030cd60556ca85debf85b53d8aa36f7",
+      "host": "b19dac186de5dacb2ca2d2b16d4a7ba929286382ad6030d92ca9268c3a100f92",
+      "image": "sha256:5c8d90f5c4595fc76bd67ecf8422cfad856de3bc87716ec738f2938317a32b46",
+      "mounts": "c3c22487d40d4df6282717b978d384e4412c712b66c602fb0d189b4873e1f592",
+      "started_at": "2026-12-02T07:28:02.169259182Z"
+    },
+    "application-celery-control-1": {
+      "cid": "d51dfa0842a8e2f02e29a25504201e6a6ec998e1c9746525fa4f0244d39c28eb",
+      "config": "23e5244a61fe1c01faf644f4e0c14a642d331e527dfc0f2273adaf9c7088dd59",
+      "host": "09830315aa0c59caa2123f77d6ad8b095d43ae108f8ab7fbd4b5b63dad5d5cbe",
+      "image": "sha256:5c8d90f5c4595fc76bd67ecf8422cfad856de3bc87716ec738f2938317a32b46",
+      "mounts": "4f5db3bfceb739671b6ea36c2dd2c673f3535a45bdeafdd630dfb3eefc3e4b4c",
+      "started_at": "2026-12-02T05:53:26.844451804Z"
+    },
+    "application-celery-credentials-1": {
+      "cid": "01ff63bf7f1b494f7c3a7dd792ce4243af1122d61b450c3bfe968fe9cf1b8e21",
+      "config": "d3a1d615a967dadc3beac11b5388ec2bf4dcbf689dd13c3652b8b3747a4e659d",
+      "host": "09830315aa0c59caa2123f77d6ad8b095d43ae108f8ab7fbd4b5b63dad5d5cbe",
+      "image": "sha256:5c8d90f5c4595fc76bd67ecf8422cfad856de3bc87716ec738f2938317a32b46",
+      "mounts": "4f5db3bfceb739671b6ea36c2dd2c673f3535a45bdeafdd630dfb3eefc3e4b4c",
+      "started_at": "2026-12-02T05:53:26.787252802Z"
+    },
+    "application-celery-finance-summary-1": {
+      "cid": "79082989ba279975c0cfb0aef4226eb4c3a0d22aa54b8175ced57b9ced6c3c96",
+      "config": "cfeadbd66702ae974f44a6a01a4f45dd0f9236ccac0b04afd09e1f8a6979571e",
+      "host": "739c2c42ef426e3ea8fe6bfa80f3bf3cfbcf15b40e86f9defa9345f892308726",
+      "image": "sha256:5c8d90f5c4595fc76bd67ecf8422cfad856de3bc87716ec738f2938317a32b46",
+      "mounts": "a91677c5835cefe699f5057d4e5a30c29bac31d5a1ede3f21f39b7d34ab5e58c",
+      "started_at": "2026-12-02T07:26:12.997573654Z"
+    },
+    "application-celery-history-1": {
+      "cid": "288454b3b04e25771742828ea456a7f801270b67d73e52ee8f21b822cd360e38",
+      "config": "36ebac4370515b41f59960ae14e1db4c3b041d945c29a60b67ec5373b07a2524",
+      "host": "09830315aa0c59caa2123f77d6ad8b095d43ae108f8ab7fbd4b5b63dad5d5cbe",
+      "image": "sha256:5c8d90f5c4595fc76bd67ecf8422cfad856de3bc87716ec738f2938317a32b46",
+      "mounts": "4f5db3bfceb739671b6ea36c2dd2c673f3535a45bdeafdd630dfb3eefc3e4b4c",
+      "started_at": "2026-12-02T05:53:26.966989233Z"
+    },
+    "application-celery-realtime-board-1": {
+      "cid": "e31535ddbc27490846007bbfa50e524f8b93a38da1b137d1260ef10bac0882ae",
+      "config": "9d1568522a9cd554ec8155b844571ded970d5b3ddb97bdcad8c915f20f627f67",
+      "host": "a1e5e5b4315e9a7c7bd65aca62b89d61bbc6f9ad463caedfcedcb8fba2da16b6",
+      "image": "sha256:5c8d90f5c4595fc76bd67ecf8422cfad856de3bc87716ec738f2938317a32b46",
+      "mounts": "4f5db3bfceb739671b6ea36c2dd2c673f3535a45bdeafdd630dfb3eefc3e4b4c",
+      "started_at": "2026-12-02T07:26:53.076347141Z"
+    },
+    "application-celery-video-1": {
+      "cid": "2b8a87a26cb97ca1eadeb9b5cac1dfea1eef754dbb166a30c988cbb524b49cb2",
+      "config": "6b7bf734f7ead7131773c3e70b2a64f6d67a657317370e1687cc9cfb273aedf7",
+      "host": "a62867db46b542a566ec2dafc10715f05f1131298f5553f097b775c9beff87ef",
+      "image": "sha256:5c8d90f5c4595fc76bd67ecf8422cfad856de3bc87716ec738f2938317a32b46",
+      "mounts": "4f5db3bfceb739671b6ea36c2dd2c673f3535a45bdeafdd630dfb3eefc3e4b4c",
+      "started_at": "2026-12-02T05:53:26.827260702Z"
+    },
+    "application-celery-warehouse-fees-1": {
+      "cid": "6be84edb7902a3f695417c6ad82afb41c311900b8b768baeba1a5b72b8d18713",
+      "config": "414232c8dc7a5373d489f8998193f3f5ab45308eda93d550f7c72444bf7da703",
+      "host": "dca50d9a725c87c9b6870ef25307886ab067963b4374aa5431d4dad88dcef4cf",
+      "image": "sha256:5c8d90f5c4595fc76bd67ecf8422cfad856de3bc87716ec738f2938317a32b46",
+      "mounts": "5c6831301e038635251ae13341c91aa501e8330166f8dc675bc7b0f5fa29d07c",
+      "started_at": "2026-12-02T07:27:29.177965875Z"
+    },
+    "application-custody-sidecar-1": {
+      "cid": "072a0f3b2af02e5d9da2b93e6ba98515571a4ac50c0aac70968cda6ac2df17d9",
+      "config": "97c1fe252d85e23ccfdbd601e0b76738d4061eff2e0a14d3b68c2b2bc6cb00e9",
+      "host": "c2891a9089b45f6936915dd5ff07079d8f47e53d512a7f5415f5b2fb03bfb3e0",
+      "image": "sha256:8584091f52b7dbcfbedf58bfa35ee6df5003fed9f1887a9bd75f73a01f8ea642",
+      "mounts": "8122c0e0bd376ac0d60790c2bb2fbfe1b94ec20ebda2eccb51bbb608aa69d20f",
+      "started_at": "2026-11-28T23:51:04.8845846Z"
+    },
+    "application-frontend-1": {
+      "cid": "d114d3dabfbc49299f4ab0580a6fb3da08995e82226cf042d91dc5bf6b9c5172",
+      "config": "d23acadc98f3b3f18e01e7201e6e405cd4ac0929659b2191edc94a83db20e0ae",
+      "host": "0a8a4ce72654d54323e720dc8e962895103737873c3e01d04578c69006971f3d",
+      "image": "sha256:2e738352b038b52ea38582eb26fff3e91c19f9f4ddb3bacc23dd8823d757a696",
+      "mounts": "9d19b6cf55bedef6baabac0d2ca492dd7db70c23b402d939d455b4686164bca7",
+      "started_at": "2026-12-02T05:53:29.882361959Z"
+    },
+    "application-redis-1": {
+      "cid": "e6e134a57cb94195e76488819db5e2c6ad59bf89e17a9e509487000d708cb57e",
+      "config": "bad4becb6b8373a632abefc3e9a0268a8b9cefbd43af073dca8272b16bd09f49",
+      "host": "8afeb78d461c48c068bb6c5f47ea27abc8495b9caf6cca80821cd90c017a0449",
+      "image": "sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99",
+      "mounts": "9ceff8fd4f2e7ff0bf30deec436cd52333f4e78cd496cca1fd7496c4922e3474",
+      "started_at": "2026-11-13T15:08:03.752578466Z"
+    },
+    "saas-demo-runtime-backend": {
+      "cid": "8e32fa5e32f6fea7170896a7dffabb40f20aa161ed2514796b7019f759d59ee5",
+      "config": "9c1545835d02bf6476974d467011d7f8323313c8b752bf8404c541d44c93eb96",
+      "host": "e2e4880bf4e8f98f7af861dc02b91dc9aacf28260fdba725c6f3dcb499180dff",
+      "image": "sha256:c7dee00972dc9415b972fb4f62b56cb93a56e0a70e39213e1aa05d6aca6a7ebf",
+      "mounts": "4f0704d0bd998a217edde147805f4437711b4981fe9023f963cacd456d133481",
+      "started_at": "2026-11-28T08:47:43.703843501Z"
+    },
+    "saas-demo-runtime-preview": {
+      "cid": "ec8456cf181e5de39e2a74234d67239e5c417daab58cb9fcfafea3fc5d273b40",
+      "config": "c9ffd4a70df5443e64cb71afa48565a61a43ce4cd1f08661fa0acbb2b2c8239f",
+      "host": "4b4241656a633c85a134bcc27fc00ec305d297e438cf2825168c381ca5821bed",
+      "image": "sha256:59a1089b548b39d5df739032a8533f349874395c404015f1f1f09b05d6e7c090",
+      "mounts": "c43d251e1831a3cd4fbac0fd0aeeff2e0eb147aa1e90cc86e66c9c6d826a3df2",
+      "started_at": "2026-11-28T08:47:45.060690949Z"
+    }
+  }
+}
