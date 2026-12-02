@@ -1,9 +1,13 @@
 from datetime import UTC, date, datetime
+from io import StringIO
+import json
 from types import SimpleNamespace
 from unittest.mock import patch
 import pytest
+from django.core.management import call_command
 from rest_framework.exceptions import ValidationError
 from apps.integrations.history_sync import create_history_batch
+from apps.integrations.management.commands.plan_tiktok_affiliate_month import target_month
 from apps.integrations.models import HistorySyncBatch, SyncJob, TikTokAdsAdvertiserMapping
 from apps.permissions.models import Permission, Role, UserRole, DataScope
 from tests.test_shopee_tiktok_finance_ingestion import _finance_scope
@@ -68,6 +72,43 @@ def test_tiktok_affiliate_history_uses_store_local_days(tkctx):
     assert len(segments)==3
     assert [s.scope['tiktok_day_history']['day'] for s in segments]==['2026-09-01','2026-09-02','2026-09-03']
     assert all(s.scope['time_basis']=='created' and s.scope['time_to']-s.scope['time_from']<86400 for s in segments)
+
+
+def test_monthly_affiliate_calendar_uses_second_previous_full_month():
+    assert target_month(date(2026, 12, 2)) == (date(2026, 10, 1), date(2026, 10, 31))
+    assert target_month(date(2027, 1, 1)) == (date(2026, 11, 1), date(2026, 11, 30))
+    assert target_month(date(2028, 4, 1)) == (date(2028, 2, 1), date(2028, 2, 29))
+
+
+def test_monthly_affiliate_only_plans_uncovered_days_and_does_not_change_daily_job(tkctx):
+    user, job, _ = tkctx
+    job.resource_type = 'affiliate_order'
+    job.sync_scope = {**job.sync_scope, 'affiliate': {'snapshot_source': 'orders', 'site': 'PH'}}
+    job.save(update_fields=['resource_type', 'sync_scope'])
+    now = datetime(2026, 12, 2, 9, tzinfo=UTC)
+    with patch('django.utils.timezone.now', return_value=now), \
+         patch('apps.integrations.history_sync.validate_manual_sync_job'), \
+         patch('apps.integrations.management.commands.plan_tiktok_affiliate_month.validate_manual_sync_job'):
+        old = create_history_batch(user, {**payload([job]), 'start_date': '2026-10-01', 'end_date': '2026-10-02'})
+        old.segments.filter(sequence=1).update(status='success')
+        old.segments.filter(sequence=2).update(status='failed')
+        preview = StringIO()
+        call_command('plan_tiktok_affiliate_month', tenant_id=user.tenant_id, actor_id=user.pk, stdout=preview)
+        assert json.loads(preview.getvalue())['shops'][0]['status'] == 'existing_history_pending'
+        assert HistorySyncBatch.objects.count() == 1
+        old.status = 'failed'
+        old.save(update_fields=['status'])
+        first, repeat = StringIO(), StringIO()
+        for out in (first, repeat):
+            call_command('plan_tiktok_affiliate_month', tenant_id=user.tenant_id, actor_id=user.pk,
+                         apply=True, stdout=out)
+    result = json.loads(first.getvalue())['shops'][0]
+    assert result['status'] == 'scheduled' and result['covered_days'] == 1 and result['pending_days'] == 30
+    assert json.loads(repeat.getvalue())['shops'][0]['status'] == 'existing'
+    monthly = HistorySyncBatch.objects.get(pk=result['batch_id'])
+    assert monthly.segments.first().scope['tiktok_day_history']['day'] == '2026-10-02'
+    assert monthly.task_controls.get().execution_policy['start_time'] == '20:00'
+    assert SyncJob.objects.get(pk=job.pk).sync_scope == job.sync_scope
 
 def test_tiktok_api_capability_and_job_option(tkctx):
     user,job,_=tkctx
