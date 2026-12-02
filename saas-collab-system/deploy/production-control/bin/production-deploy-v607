@@ -221,6 +221,11 @@ for reviewed_service in "${reviewed_services[@]}"; do
   [[ "$reviewed_seen" != *",$reviewed_service,"* ]] || die 'V607 required services contain a duplicate.'
   reviewed_seen+="$reviewed_service,"
 done
+application_services=()
+for reviewed_service in "${reviewed_services[@]}"; do
+  [[ "$reviewed_service" = redis ]] || application_services+=("$reviewed_service")
+done
+[[ ${#application_services[@]} = 12 ]] || die 'V607 requires exactly twelve application upgrade targets.'
 [[ "$migration_timeout_seconds" =~ ^[0-9]+$ ]] || die 'migration timeout must be an integer number of seconds.'
 (( migration_timeout_seconds >= 60 && migration_timeout_seconds <= 3600 )) || die 'migration timeout must be between 60 and 3600 seconds.'
 
@@ -237,9 +242,26 @@ verify_protected_custody() {
   [[ "$current_snapshot" = "$protected_custody_snapshot" ]]
 }
 
+# Redis is existing protected infrastructure. Its old effective configuration
+# may differ from today's Compose chain; never reconcile or recreate it here.
+protected_redis_id=$("${COMPOSE[@]}" ps -q "$redis_service") || die 'cannot locate protected Redis service.'
+[[ "$protected_redis_id" =~ ^[a-f0-9]{64}$ ]] || die 'Redis must have exactly one existing container.'
+protected_redis_image=$(docker image inspect "$redis_image" --format '{{.Id}}') || die 'cannot inspect verified Redis image.'
+redis_snapshot() {
+  docker inspect "$1" | jq -e -S -c --arg image "$protected_redis_image" '.[0] | select(.Image == $image and .State.Running == true and .State.OOMKilled == false and .State.Health.Status == "healthy") | {Id,Image,Config,HostConfig,Mounts:(.Mounts|sort_by(.Destination)),StartedAt:.State.StartedAt,Running:.State.Running,OOMKilled:.State.OOMKilled,Health:.State.Health.Status}'
+}
+protected_redis_snapshot=$(redis_snapshot "$protected_redis_id") || die 'protected Redis identity or health differs from its verified image.'
+verify_protected_redis() {
+  local current_id current_snapshot
+  current_id=$("${COMPOSE[@]}" ps -q "$redis_service") || return 1
+  [[ "$current_id" = "$protected_redis_id" ]] || return 1
+  current_snapshot=$(redis_snapshot "$current_id") || return 1
+  [[ "$current_snapshot" = "$protected_redis_snapshot" ]]
+}
+
 # Validate interpolation before changing any running container.
 "${COMPOSE[@]}" config --quiet >/dev/null
-"${COMPOSE[@]}" up --no-build --no-deps -d --wait --wait-timeout 180 "$redis_service" >/dev/null
+verify_protected_redis || die 'protected Redis changed before migration.'
 migration_container="production-migrate-${release_sha}"
 log_info "running database migrations with a ${migration_timeout_seconds}s timeout."
 migration_status=0
@@ -270,11 +292,11 @@ rollback_previous() {
   ensure_rollback_image backend "$old_backend" || return 1
   ensure_rollback_image frontend "$old_frontend" || return 1
   ensure_rollback_image Redis "$old_redis" || return 1
-  "${COMPOSE[@]}" up --no-build --no-deps -d --wait --wait-timeout 180 "$redis_service" >/dev/null || return 1
-  IFS=, read -r -a services_array <<< "$required_services"
-  "${COMPOSE[@]}" up --no-build --no-deps -d --wait --wait-timeout 180 "${services_array[@]}" >/dev/null || return 1
+  verify_protected_redis || return 1
+  "${COMPOSE[@]}" up --no-build --no-deps -d --wait --wait-timeout 180 "${application_services[@]}" >/dev/null || return 1
   "$SCRIPT_DIR/production-health-check-v607" --quiet >/dev/null || return 1
   verify_protected_custody || return 1
+  verify_protected_redis || return 1
   cp -p -- "$current_file" "$CONTROL_ROOT/releases/$release_id.failed.json" || return 1
   cp -p -- "$previous_file" "$current_file" || return 1
   chmod 600 "$CONTROL_ROOT/releases/$release_id.failed.json" "$current_file"
@@ -305,10 +327,10 @@ on_exit() {
 trap on_exit EXIT
 
 deployment_started=1
-IFS=, read -r -a services_array <<< "$required_services"
-"${COMPOSE[@]}" up --no-build --no-deps -d --wait --wait-timeout 180 "${services_array[@]}" >/dev/null
+"${COMPOSE[@]}" up --no-build --no-deps -d --wait --wait-timeout 180 "${application_services[@]}" >/dev/null
 "$SCRIPT_DIR/production-health-check-v607" --quiet >/dev/null
 verify_protected_custody || die 'protected custody identity changed.'
+verify_protected_redis || die 'protected Redis identity changed.'
 
 completed_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 write_json_atomic "$current_file" \

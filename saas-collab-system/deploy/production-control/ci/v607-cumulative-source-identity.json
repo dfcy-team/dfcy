@@ -248,15 +248,15 @@
     "tables": 441
   },
   "backup_receipt_sha256": "4809a23e357d07dc25813d03e855e59953174279e729f67340703332887cb0f8",
-  "preflight_protected_files_sha256": "f8125bde1fedd32117ee389c2cbe6ee306850f2fc4a1c302f26edcf416ff1ce8",
+  "preflight_protected_files_sha256": "75f76f830c73063b045b1b1a8bd88f07d0b38376ea7f0602944e7c77221e328f",
   "installed_control_files_sha256": {
-    "/opt/saas-collab/release-control/unified/ci-control/bin/production-deploy": "bcd96aa40215717e6d6771d07644a1a73ae9ede5f6945266368b9d2082120fa2",
+    "/opt/saas-collab/release-control/unified/ci-control/bin/production-deploy": "8ca9b44fb1dc5f7cb600064716b77c8fa6c0fd095ec94261f7cf7879856e64eb",
     "/opt/saas-collab/release-control/unified/ci-control/bin/production-health-check-v607": "061709e52cfd5f8d4fa6eee61f2593ce643b576b4b4dd8846328f40addb153d7",
     "/opt/saas-collab/release-control/unified/ci-control/lib/production-common-v607.sh": "dc61192514b8eccfc0f49e38e663d9b381c5e13fae28afc6076478fd19428e32",
     "/opt/saas-collab/release-control/unified/ci-control/bin/v607_locked_backup_gate.py": "19a1e3d7e595a0e7d81b09745b33cef56f66c94477d763de30ca360d893edbe8",
-    "/opt/saas-collab/release-control/unified/ci-control/bin/v607_locked_backup_gate.binding.json": "da35b0215edd35f40e5066b750cbd6b077c49cd7794c5490d4d0bc3c112c25f2",
+    "/opt/saas-collab/release-control/unified/ci-control/bin/v607_locked_backup_gate.binding.json": "335368c1288b7df0d310d653f90ed657b05bd8c033a9081dfc78fb49246c8707",
     "/opt/saas-collab/release-control/unified/ci-control/config/control.env": "3e457f8c72be0f35a38d95b588a9aa90af8b94321d75266808bb4c9fe54ee5ef"
   },
-  "installed_baseline_sha256": "9a96acebe6f62512a8152833153d9bed476d900c7f4dd72f57670508b5ad5ec6",
+  "installed_baseline_sha256": "c5cb4aea44aa4dbdfc64bfcb0de3a9ef2525dd2c84b3556cc28310125dd38f98",
   "redis_image": "redis@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99"
 }
