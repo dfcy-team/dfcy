@@ -25,8 +25,16 @@ def verify_restore_source(identity, restore, git=None):
  assert restore['source_sha']==old and restore['source_tree']==identity['rehearsal_source_tree']
  git('merge-base','--is-ancestor',old,new)
  changed=git('diff','--name-only',old,new).splitlines()
- assert changed and all(p.startswith('saas-collab-system/frontend/tests/') for p in changed),'non-test successor delta'
- for rel in ('backend','frontend/src','frontend/package.json','frontend/package-lock.json','deploy'):
+ allowed=('saas-collab-system/frontend/tests/','saas-collab-system/backend/tests/')
+ assert changed and all(p.startswith(allowed) for p in changed),'non-test successor delta'
+ # Backend test assertions can change without altering the production code
+ # restored in the actual rehearsal. Compare every non-test Git object, not
+ # just selected changed modules or a working-tree filesystem snapshot.
+ def backend_runtime(commit):
+  rows=git('ls-tree','-r',commit+':saas-collab-system/backend').splitlines()
+  return [row for row in rows if not row.partition('\t')[2].startswith('tests/')]
+ assert backend_runtime(old)==backend_runtime(new),'backend runtime object changed'
+ for rel in ('frontend/src','frontend/package.json','frontend/package-lock.json','deploy'):
   path='saas-collab-system/'+rel
   assert git('rev-parse',old+':'+path)==git('rev-parse',new+':'+path),'runtime object changed: '+rel
  return True

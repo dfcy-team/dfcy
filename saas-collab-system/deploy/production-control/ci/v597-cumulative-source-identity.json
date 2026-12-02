@@ -1,7 +1,7 @@
 {
   "version": "2.44.597",
-  "source_sha": "6b5c63f88bd227804bfe862984900b598260542c",
-  "source_tree": "91ceacfb285a364266f93a26cbe8bb6e00e9ddb8",
+  "source_sha": "58e664e40c75c1c4be209cf7f01ed8df4842b98f",
+  "source_tree": "f167349459d16ed359e9e7a880afbacf14b4096b",
   "parent_sha": "6de6e41c25cb1218a047896946b904098a133f7e",
   "source_pr": 691,
   "branch": "codex/v597-vm-20261202-r4",
@@ -32,6 +32,14 @@
     "saas-collab-system/backend/config/settings/base.py": "e086458d787a2df0832138fdbe0b19379885ac7e6ce9b603e1714d62515317a6",
     "saas-collab-system/backend/tests/test_cost_projection_cache.py": "93f926b427652d4fad7acf92a14afc8f0a2272263c0dd036eace96a7121f34ac",
     "saas-collab-system/backend/tests/test_monthly_cost_api.py": "8bc2f0c5aa794d4ecb8c0a8e369cd062afb917613c62213d220d34e3ecd56da9",
+    "saas-collab-system/backend/tests/test_product_actions.py": "9aed8fe3878d54c31c58db0f8feb7f77f99627261c6da60d2c7daa550a3ce2fe",
+    "saas-collab-system/backend/tests/test_product_detail_fields.py": "e7e4fb60a9a5ec347521b931fe98e9dbaad54e7ef5cc38a549de78bd8c30c375",
+    "saas-collab-system/backend/tests/test_production_build_only_contract.py": "344dbca11bf16d68d7f121301dd03a83a3af7a6236e02c629b2bb1851f5fd227",
+    "saas-collab-system/backend/tests/test_production_build_only_history.py": "a8cd91ba3f90dc02b8e302ab2d587be31b9d6c522b19cc656da182b824a0033d",
+    "saas-collab-system/backend/tests/test_replenishment_jobs_acceptance.py": "7d06ac5066e0b3e204a2e38d14b5df12f692113b15b322ef14e4ecfe730bb928",
+    "saas-collab-system/backend/tests/test_replenishment_strategy_math.py": "a2af37fe18bcb9f48a2852335a977809ae397a85d66889ccbc186483dc2d5c51",
+    "saas-collab-system/backend/tests/test_sales_operations.py": "0c240eb5243dd8f6f30adcda6300dd57adb043234a353209eb3490c4b83dcf37",
+    "saas-collab-system/backend/tests/test_supply_chain_v2_completion.py": "01e96f0fec791c91c7db11e8a73edf471949a2d5aa40ee9c545464b2a26748ba",
     "saas-collab-system/backend/tests/test_supply_chain_v2_notifications.py": "19cf257bcff472ae7983fc42580d00ec6b0114e8a5d6e6b4126b427559dabe6f",
     "saas-collab-system/backend/tests/test_v584_dispatch_switch.py": "e54be59e3d67d48b874a6a008623056aee26f429365079372878bc378da1a935",
     "saas-collab-system/backend/tests/test_v586_cancel_guard.py": "1232dcc44553b56912d4bad6e7099c432ebd46246c9c6468001b818529e9650b",
@@ -79,8 +87,8 @@
     "saas-collab-system/frontend/tests/warehouse-recovered-panel-537.spec.js": "d120c04d0b7ea85a9252fa6932d6543fd4c74b854c72d76477dc034fab90d5a4"
   },
   "source_runs": [
-    46793163594,
-    46793171181
+    46803838211,
+    46803842832
   ],
   "required_migrations": [
     "0088_dispatch_cancel_preserve_logistics",
@@ -112,7 +120,7 @@
   "protection_receipt_sha256": "07fe64aeb37797988ad6bfbcbfa4845dc7e062a22b6ce603f5b195023b826850",
   "source_run_contracts": [
     {
-      "id": 46793163594,
+      "id": 46803838211,
       "path": ".github/workflows/phase2-ci.yml",
       "jobs": [
         "Repository safety and file guard",
@@ -123,7 +131,7 @@
       ]
     },
     {
-      "id": 46793171181,
+      "id": 46803842832,
       "path": ".github/workflows/phase3-ci.yml",
       "jobs": [
         "Phase 3 Django, data quality, and pytest",
@@ -264,5 +272,5 @@
     }
   },
   "locked_backup_gate_sha256": "5f51e01e6b0f3151cb204021a043dcdb6c8f76c0861c6faadf1eb708ff8947a6",
-  "locked_backup_binding_sha256": "222025be6caabe307a02b797286e842fa9d74ca14d30a4e53cf6db40118b6d63"
+  "locked_backup_binding_sha256": "d380beb432e12f1ef831eec0d690f38bb983144cdab7dd4fa1c4462585f8b71c"
 }

@@ -295,7 +295,7 @@ jobs:
           path: .v583-cumulative-control
           persist-credentials: false
       - name: Check out protected V597 cumulative release control
-        if: inputs.action == 'deploy' && inputs.release_sha == '6b5c63f88bd227804bfe862984900b598260542c'
+        if: inputs.action == 'deploy' && inputs.release_sha == '58e664e40c75c1c4be209cf7f01ed8df4842b98f'
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
@@ -504,7 +504,7 @@ jobs:
             python .v557-cumulative-control/saas-collab-system/deploy/production-control/ci/verify_v557_cumulative_source.py
           elif [[ "$action" = deploy && "$release_sha" = 178d4ce1878c81e3e32dcd0ca84209347b0565ed ]]; then
             python .v561-cumulative-control/saas-collab-system/deploy/production-control/ci/verify_v561_cumulative_source.py
-          elif [[ "$action" = deploy && "$release_sha" = 6b5c63f88bd227804bfe862984900b598260542c ]]; then
+          elif [[ "$action" = deploy && "$release_sha" = 58e664e40c75c1c4be209cf7f01ed8df4842b98f ]]; then
             python .v597-cumulative-control/saas-collab-system/deploy/production-control/ci/verify_v597_cumulative_source.py
           elif [[ "$action" = deploy && "$release_sha" = 933f2ef30f20d94c40806bfcb7a0dabcc880a7bf ]]; then
             python .v583-cumulative-control/saas-collab-system/deploy/production-control/ci/verify_v583_cumulative_source.py
@@ -638,14 +638,14 @@ jobs:
           path: .v583-cumulative-control
           persist-credentials: false
       - name: Check out protected V597 cumulative build control
-        if: needs.validate.outputs.action == 'deploy' && needs.validate.outputs.release_sha == '6b5c63f88bd227804bfe862984900b598260542c'
+        if: needs.validate.outputs.action == 'deploy' && needs.validate.outputs.release_sha == '58e664e40c75c1c4be209cf7f01ed8df4842b98f'
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           path: .v597-cumulative-control
           persist-credentials: false
       - name: Recheck V597 source and production evidence before image build
-        if: needs.validate.outputs.action == 'deploy' && needs.validate.outputs.release_sha == '6b5c63f88bd227804bfe862984900b598260542c'
+        if: needs.validate.outputs.action == 'deploy' && needs.validate.outputs.release_sha == '58e664e40c75c1c4be209cf7f01ed8df4842b98f'
         shell: bash
         run: |
           git fetch --no-tags origin 6de6e41c25cb1218a047896946b904098a133f7e
@@ -860,10 +860,10 @@ jobs:
         run: |
           & "$env:GITHUB_WORKSPACE/saas-collab-system/deploy/production-control/ci/write_failure_receipt.ps1" -Path "$env:GITHUB_WORKSPACE/production-failure-receipt.json" -Stage deploy -Reason unknown -RunId $env:GITHUB_RUN_ID -Attempt $env:GITHUB_RUN_ATTEMPT -ReleaseSha $env:RELEASE_SHA -ControllerSha $env:GITHUB_SHA
       - name: Recheck V597 production evidence before forced VM call
-        if: env.RELEASE_SHA == '6b5c63f88bd227804bfe862984900b598260542c'
+        if: env.RELEASE_SHA == '58e664e40c75c1c4be209cf7f01ed8df4842b98f'
         shell: pwsh
         run: |
-          git fetch --no-tags origin 6b5c63f88bd227804bfe862984900b598260542c 19e5527ba8160026ea54a52c0c40e227cbc766ca
+          git fetch --no-tags origin 58e664e40c75c1c4be209cf7f01ed8df4842b98f 19e5527ba8160026ea54a52c0c40e227cbc766ca
           if($LASTEXITCODE -ne 0){throw 'V597 exact source graph unavailable.'}
           & python 'saas-collab-system/deploy/production-control/ci/verify_v597_cumulative_source.py' --production-only
           if($LASTEXITCODE -ne 0){throw 'V597 production evidence is incomplete or stale; VM call denied.'}
