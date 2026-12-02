@@ -114,8 +114,9 @@ def read_content(voucher):
         return validate_content(bytes(voucher.content or b""), voucher.byte_size, voucher.sha256)
     if not alias or not key or voucher.content:
         raise VoucherStorageError("凭证存储引用无效。")
-    parent_kind = "supplier_deposit" if voucher.supplier_deposit_id else ("payment" if voucher.payment_id else "settlement_revision")
-    parent_id = voucher.supplier_deposit_id or voucher.payment_id or voucher.settlement_revision_id
+    supplier_deposit_id = getattr(voucher, "supplier_deposit_id", None)
+    parent_kind = "supplier_deposit" if supplier_deposit_id else ("payment" if voucher.payment_id else "settlement_revision")
+    parent_id = supplier_deposit_id or voucher.payment_id or voucher.settlement_revision_id
     expected = object_key(voucher.tenant_id, parent_kind, parent_id, voucher.idempotency_key, voucher.sha256)
     if key != expected:
         raise VoucherStorageError("凭证存储引用无效。")

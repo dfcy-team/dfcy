@@ -19,16 +19,17 @@ def test_effective_delivery_both_switches(global_on,tenant_on):
         assert data['dispatch_enabled']==tenant_on
         assert data['live_delivery_enabled']==(global_on and tenant_on)
 
-@pytest.mark.parametrize('manageable',[False,True])
-def test_only_manager_sees_tenant_recipient_directory(manageable):
+@pytest.mark.parametrize('feishu_manage,todo_manage',[(False,False),(True,True),(False,True),(True,False)])
+def test_only_todo_manager_sees_tenant_recipient_directory(feishu_manage,todo_manage):
     actor=Mock(tenant_id=71);row=Mock(todo_recipients={'MY':[1]})
-    with patch.object(inbound.Config,'objects')as manager,patch.object(inbound,'can_manage',return_value=manageable),patch.object(inbound,'recipient_options',return_value=[{'id':1,'name':'local'}])as options:
+    with patch.object(inbound.Config,'objects')as manager,patch.object(inbound,'can_manage',return_value=feishu_manage),patch.object(inbound,'can_manage_todo',return_value=todo_manage),patch.object(inbound,'recipient_options',return_value=[{'id':1,'name':'local'}])as options:
         manager.filter.return_value.first.return_value=row
         data=inbound.config_data(actor)
         manager.filter.assert_called_once_with(tenant_id=71)
-        assert data['todo_recipients']==({'MY':[1]}if manageable else {})
-        assert data['todo_recipient_options']==([{'id':1,'name':'local'}]if manageable else [])
-        assert options.call_count==int(manageable)
+        assert data['todo_recipients']==([1]if todo_manage else [])
+        assert data['todo_recipient_options']==([{'id':1,'name':'local'}]if todo_manage else [])
+        assert data['can_manage']==feishu_manage and data['can_manage_todo']==todo_manage
+        assert options.call_count==int(todo_manage)
 
 @pytest.mark.parametrize('global_on',[False,True])
 def test_dispatch_due_reports_effective_global_gate(global_on):

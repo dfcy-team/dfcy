@@ -50,6 +50,11 @@ class VoucherStorageTests(SimpleTestCase):
         return SimpleNamespace(tenant_id=7, payment_id=9, settlement_revision_id=None,
             idempotency_key="upload-1", sha256=self.sha, byte_size=len(self.body), **fields)
 
+    def deposit_voucher(self, fields):
+        return SimpleNamespace(tenant_id=7, payment_id=None, settlement_revision_id=None,
+            supplier_deposit_id=23, idempotency_key="deposit-upload-1", sha256=self.sha,
+            byte_size=len(self.body), **fields)
+
     def test_external_readback_and_contract(self):
         fields = subject.store_content(**self.args)
         self.assertEqual(fields["content"], b"")
@@ -115,6 +120,27 @@ class VoucherStorageTests(SimpleTestCase):
         key = subject.object_key(7, "payment", 9, "upload-1", self.sha)
         self.assertEqual(key, subject.object_key(7, "payment", 9, "upload-1", self.sha))
         self.assertNotEqual(key, subject.object_key(7, "settlement_revision", 9, "upload-1", self.sha))
+
+    def test_supplier_deposit_parent_type_and_identity_are_preserved(self):
+        args = dict(self.args, parent_kind="supplier_deposit", parent_id=23,
+                    idempotency_key="deposit-upload-1")
+        fields = subject.store_content(**args)
+        self.assertEqual(subject.read_content(self.deposit_voucher(fields)), self.body)
+
+        row = self.deposit_voucher(fields)
+        row.supplier_deposit_id = 24
+        self.storage.reads.clear()
+        with self.assertRaises(subject.VoucherStorageError):
+            subject.read_content(row)
+        self.assertFalse(self.storage.reads)
+
+    def test_legacy_settlement_object_without_deposit_field_reads_content(self):
+        args = dict(self.args, parent_kind="settlement_revision", parent_id=17)
+        fields = subject.store_content(**args)
+        row = SimpleNamespace(tenant_id=7, payment_id=None, settlement_revision_id=17,
+            idempotency_key="upload-1", sha256=self.sha, byte_size=len(self.body), **fields)
+        self.assertFalse(hasattr(row, "supplier_deposit_id"))
+        self.assertEqual(subject.read_content(row), self.body)
 
     def test_renaming_missing_reference_and_mixed_content_rejected(self):
         self.storage.renamed = True
