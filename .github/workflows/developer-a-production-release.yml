@@ -7,6 +7,10 @@ name: Developer A Production Release
 on:
   workflow_dispatch:
     inputs:
+      v607_preflight_sha256:
+        description: V607 exact fresh read-only preflight raw SHA256
+        type: string
+        required: false
       v597_preflight_sha256:
         description: V597 exact fresh read-only preflight raw SHA256
         type: string
@@ -83,6 +87,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  V607_PREFLIGHT_SHA256: ${{ inputs.v607_preflight_sha256 }}
+  V607_PROOF_RECEIPTS_JSON: ${{ vars.V607_PROOF_RECEIPTS_JSON }}
   V597_PREFLIGHT_SHA256: ${{ inputs.v597_preflight_sha256 }}
   V597_PROOF_RECEIPTS_JSON: ${{ vars.V597_PROOF_RECEIPTS_JSON }}
   GH_TOKEN: ${{ github.token }}
@@ -294,6 +300,13 @@ jobs:
           ref: ${{ github.sha }}
           path: .v583-cumulative-control
           persist-credentials: false
+      - name: Check out protected V607 cumulative release control
+        if: inputs.action == 'deploy' && inputs.release_sha == 'dfcccd3bfb4e137da5488667e9dbd63f38e34edf'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .v607-cumulative-control
+          persist-credentials: false
       - name: Check out protected V597 cumulative release control
         if: inputs.action == 'deploy' && inputs.release_sha == '58e664e40c75c1c4be209cf7f01ed8df4842b98f'
         uses: actions/checkout@v4
@@ -504,6 +517,9 @@ jobs:
             python .v557-cumulative-control/saas-collab-system/deploy/production-control/ci/verify_v557_cumulative_source.py
           elif [[ "$action" = deploy && "$release_sha" = 178d4ce1878c81e3e32dcd0ca84209347b0565ed ]]; then
             python .v561-cumulative-control/saas-collab-system/deploy/production-control/ci/verify_v561_cumulative_source.py
+          elif [[ "$action" = deploy && "$release_sha" = dfcccd3bfb4e137da5488667e9dbd63f38e34edf ]]; then
+            git fetch --no-tags origin 58e664e40c75c1c4be209cf7f01ed8df4842b98f
+            python .v607-cumulative-control/saas-collab-system/deploy/production-control/ci/verify_v607_cumulative_source.py
           elif [[ "$action" = deploy && "$release_sha" = 58e664e40c75c1c4be209cf7f01ed8df4842b98f ]]; then
             python .v597-cumulative-control/saas-collab-system/deploy/production-control/ci/verify_v597_cumulative_source.py
           elif [[ "$action" = deploy && "$release_sha" = 933f2ef30f20d94c40806bfcb7a0dabcc880a7bf ]]; then
@@ -535,6 +551,12 @@ jobs:
           if [[ "$action" = deploy ]]; then
             [[ "$transport" = ssh ]] || { echo 'deploy requires explicit ssh transport.' >&2; exit 1; }
             printf '%s' "${REQUESTED_REDIS:-}" | grep -Eq '^([A-Za-z0-9._/:@-]+)@sha256:[0-9a-f]{64}$' || { echo 'deploy requires an approved immutable redis_image.' >&2; exit 1; }
+          fi
+          if [[ "$action" = deploy && "$release_sha" = dfcccd3bfb4e137da5488667e9dbd63f38e34edf ]]; then
+            case "$REQUESTED_REDIS" in
+              redis@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99|docker.io/library/redis@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99) ;;
+              *) echo 'V607 must preserve the verified Redis digest.' >&2; exit 1 ;;
+            esac
           fi
           if [[ "$action" = rollback ]]; then
             [[ "$transport" = ssh ]] || { echo 'rollback requires explicit ssh transport.' >&2; exit 1; }
@@ -637,6 +659,13 @@ jobs:
           ref: ${{ github.sha }}
           path: .v583-cumulative-control
           persist-credentials: false
+      - name: Check out protected V607 cumulative build control
+        if: needs.validate.outputs.action == 'deploy' && needs.validate.outputs.release_sha == 'dfcccd3bfb4e137da5488667e9dbd63f38e34edf'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .v607-cumulative-control
+          persist-credentials: false
       - name: Check out protected V597 cumulative build control
         if: needs.validate.outputs.action == 'deploy' && needs.validate.outputs.release_sha == '58e664e40c75c1c4be209cf7f01ed8df4842b98f'
         uses: actions/checkout@v4
@@ -644,6 +673,12 @@ jobs:
           ref: ${{ github.sha }}
           path: .v597-cumulative-control
           persist-credentials: false
+      - name: Recheck V607 source and production evidence before image build
+        if: needs.validate.outputs.action == 'deploy' && needs.validate.outputs.release_sha == 'dfcccd3bfb4e137da5488667e9dbd63f38e34edf'
+        shell: bash
+        run: |
+          git fetch --no-tags origin 58e664e40c75c1c4be209cf7f01ed8df4842b98f
+          python .v607-cumulative-control/saas-collab-system/deploy/production-control/ci/verify_v607_cumulative_source.py
       - name: Recheck V597 source and production evidence before image build
         if: needs.validate.outputs.action == 'deploy' && needs.validate.outputs.release_sha == '58e664e40c75c1c4be209cf7f01ed8df4842b98f'
         shell: bash
@@ -746,6 +781,10 @@ jobs:
           print(digest.hexdigest())
           PY
           )
+          if [[ '${{ needs.validate.outputs.release_sha }}' = dfcccd3bfb4e137da5488667e9dbd63f38e34edf ]]; then
+            expected=$(python -c "import json; print(json.load(open('.v607-cumulative-control/saas-collab-system/deploy/production-control/ci/v607-cumulative-source-identity.json'))['migration_sha256'])")
+            [[ "$sha256sum_value" = "$expected" ]] || { echo 'V607 built migration tree differs from actual restoration proof.' >&2; exit 1; }
+          fi
           printf 'sha256=%s\n' "$sha256sum_value" >> "$GITHUB_OUTPUT"
       - name: Create immutable release manifest
         id: manifest
@@ -859,6 +898,14 @@ jobs:
         shell: pwsh
         run: |
           & "$env:GITHUB_WORKSPACE/saas-collab-system/deploy/production-control/ci/write_failure_receipt.ps1" -Path "$env:GITHUB_WORKSPACE/production-failure-receipt.json" -Stage deploy -Reason unknown -RunId $env:GITHUB_RUN_ID -Attempt $env:GITHUB_RUN_ATTEMPT -ReleaseSha $env:RELEASE_SHA -ControllerSha $env:GITHUB_SHA
+      - name: Recheck V607 production evidence before forced VM call
+        if: env.RELEASE_SHA == 'dfcccd3bfb4e137da5488667e9dbd63f38e34edf'
+        shell: pwsh
+        run: |
+          git fetch --no-tags origin dfcccd3bfb4e137da5488667e9dbd63f38e34edf
+          if($LASTEXITCODE -ne 0){throw 'V607 exact source graph unavailable.'}
+          & python 'saas-collab-system/deploy/production-control/ci/verify_v607_cumulative_source.py' --production-only
+          if($LASTEXITCODE -ne 0){throw 'V607 production evidence is incomplete or stale; VM call denied.'}
       - name: Recheck V597 production evidence before forced VM call
         if: env.RELEASE_SHA == '58e664e40c75c1c4be209cf7f01ed8df4842b98f'
         shell: pwsh
