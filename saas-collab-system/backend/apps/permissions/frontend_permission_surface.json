@@ -240,6 +240,14 @@
     },
     {
       "file": "src/components/supply-chain/ProductCostLedgerV2.vue",
+      "permission_code": "menu.products.inventory_cost_ledger.view"
+    },
+    {
+      "file": "src/components/supply-chain/ProductCostLedgerV2.vue",
+      "permission_code": "products.cost.view"
+    },
+    {
+      "file": "src/components/supply-chain/ProductCostLedgerV2.vue",
       "permission_code": "supply.v2.view"
     },
     {
@@ -1575,6 +1583,14 @@
       "permission_code": "pilot.verification.view"
     },
     {
+      "file": "src/views/products/MonthlyCostLedger.vue",
+      "permission_code": "products.cost.view"
+    },
+    {
+      "file": "src/views/products/MonthlyCostLedger.vue",
+      "permission_code": "supply.v2.view"
+    },
+    {
       "file": "src/views/products/ProductBundleManager.vue",
       "permission_code": "products.bundle.manage"
     },
@@ -1911,5 +1927,5 @@
       "permission_code": "workflow.exceptions.view"
     }
   ],
-  "surface_hash": "435ca8ebbc4b06300518b76e7f4bd03e9c6f4288b977046a41c0fe899a542099"
+  "surface_hash": "ba44bf3ef9c1dda247a6f0e0cdc5f92681c0b4b3f1e1d3e12c8b075ad88875a1"
 }
