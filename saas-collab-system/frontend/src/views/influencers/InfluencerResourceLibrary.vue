@@ -31,7 +31,7 @@
         <el-table-column label="昵称 ID / 账号昵称" min-width="200" fixed="left"><template #default="{ row }"><b>{{ influencerDisplayName(row) }}</b><small>账号昵称：{{ accountNickname(row) }}</small><small v-if="!hasPlatformIdentity(row) && row.name">历史名称：{{ row.name }}</small><small v-if="!hasPlatformIdentity(row)">档案编码：{{ displayValue(row.code) }}</small><small v-if="sameNicknameFields(row)" class="muted">与昵称 ID 相同，待核实</small><small>{{ profileValue(row, 'external_influencer_id') }}</small><div class="platform-tags"><el-tag v-for="platform in registeredPlatforms(row)" :key="platform" size="small" effect="plain">{{ platformLabel(platform) }}</el-tag></div></template></el-table-column>
         <el-table-column label="等级 / 粉丝" min-width="120"><template #default="{ row }"><b>{{ profileValue(row, 'level') }}</b><small>{{ formatCount(row.follower_count) }} 粉丝 · {{ profileValue(row, 'tier') }}</small></template></el-table-column>
         <el-table-column label="平均播放" min-width="105"><template #default="{ row }">{{ formatCount(row.profile?.average_video_views) }}</template></el-table-column>
-        <el-table-column label="市场 / 赛道" min-width="145"><template #default="{ row }"><b>{{ profileValue(row, 'market') }}</b><small>{{ displayValue(row.category) }}</small></template></el-table-column>
+        <el-table-column label="市场 / 赛道" min-width="145"><template #default="{ row }"><b>{{ displayMarket(row) }}</b><small>{{ displayValue(row.category) }}</small></template></el-table-column>
         <el-table-column label="首次合作" min-width="115"><template #default="{ row }">{{ formatDate(row.profile?.first_cooperation_at) }}</template></el-table-column>
         <el-table-column label="合作表现" min-width="125"><template #default="{ row }"><b>{{ formatCount(row.profile?.cooperation_count) }} 次合作</b><small>{{ formatCount(row.profile?.fulfilled_cooperation_count) }} 次履约</small></template></el-table-column>
         <el-table-column label="历史 GMV" min-width="125"><template #default="{ row }"><b>{{ formatMoney(row.profile?.historical_gmv) }}</b><small>{{ formatCount(row.profile?.historical_orders) }} 个订单</small></template></el-table-column>
@@ -69,7 +69,13 @@
       </div><el-divider content-position="left">扩展档案</el-divider><div class="form-grid">
         <el-form-item label="等级"><el-input v-model="form.profile.level" /></el-form-item>
         <el-form-item label="层级"><el-input v-model="form.profile.tier" /></el-form-item>
-        <el-form-item label="市场"><el-input v-model="form.profile.market" /></el-form-item>
+        <el-form-item label="市场">
+          <el-select v-if="isTikTok(form.platform)" v-model="form.profile.market" clearable filterable placeholder="请选择一个市场" @clear="form.profile.market = ''">
+            <el-option v-for="option in creatorMarketOptions" :key="option.value" :label="option.label" :value="option.value" />
+          </el-select>
+          <el-input v-else v-model="form.profile.market" />
+          <small v-if="marketNeedsReview && !form.profile.market">历史市场待核验，未选择时保留原记录。</small>
+        </el-form-item>
         <el-form-item label="内容类型"><el-input v-model="form.profile.content_types" placeholder="多个值用逗号分隔" /></el-form-item>
         <el-form-item label="平均视频播放"><el-input-number v-model="form.profile.average_video_views" :min="0" controls-position="right" disabled /></el-form-item>
         <el-form-item label="平均直播观看"><el-input-number v-model="form.profile.average_live_views" :min="0" controls-position="right" disabled /></el-form-item>
@@ -108,7 +114,7 @@
         <p class="muted">关联档案共享联系渠道；平台账号、送样、建联、绩效和黑名单规则各自独立。现有达人不会自动关联。</p>
         <h3>身份概览</h3>
         <div class="platform-tags"><el-tag v-for="platform in registeredPlatforms(detail)" :key="platform" effect="plain">{{ platformLabel(platform) }}</el-tag></div>
-        <el-descriptions :column="2" border><el-descriptions-item label="昵称 ID">{{ influencerDisplayName(detail) }}</el-descriptions-item><el-descriptions-item label="数字外部 ID">{{ profileValue(detail, 'external_influencer_id') }}</el-descriptions-item><el-descriptions-item label="账号昵称">{{ accountNickname(detail) }}</el-descriptions-item><el-descriptions-item label="系统档案编码">{{ displayValue(detail.code) }}</el-descriptions-item><el-descriptions-item label="平台">{{ displayValue(detail.platform) }}</el-descriptions-item><el-descriptions-item label="市场">{{ profileValue(detail, 'market') }}</el-descriptions-item><el-descriptions-item label="等级 / 层级">{{ profileValue(detail, 'level') }} / {{ profileValue(detail, 'tier') }}</el-descriptions-item><el-descriptions-item label="档案状态">{{ archiveStateLabel(detail) }}</el-descriptions-item></el-descriptions>
+        <el-descriptions :column="2" border><el-descriptions-item label="昵称 ID">{{ influencerDisplayName(detail) }}</el-descriptions-item><el-descriptions-item label="数字外部 ID">{{ profileValue(detail, 'external_influencer_id') }}</el-descriptions-item><el-descriptions-item label="账号昵称">{{ accountNickname(detail) }}</el-descriptions-item><el-descriptions-item label="系统档案编码">{{ displayValue(detail.code) }}</el-descriptions-item><el-descriptions-item label="平台">{{ displayValue(detail.platform) }}</el-descriptions-item><el-descriptions-item label="市场">{{ displayMarket(detail) }}</el-descriptions-item><el-descriptions-item label="等级 / 层级">{{ profileValue(detail, 'level') }} / {{ profileValue(detail, 'tier') }}</el-descriptions-item><el-descriptions-item label="档案状态">{{ archiveStateLabel(detail) }}</el-descriptions-item></el-descriptions>
         <template v-if="String(detail.platform).toLowerCase() === 'tiktok'">
           <h3>TikTok Shop 达人查询</h3>
           <p class="muted">仅按现有可信达人 ID 查询。官方结果单独留档，不覆盖原账号及送样记录。</p>
@@ -150,6 +156,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue';
 import { hasPlatformIdentity, archiveStateLabel } from './recordEvidence';
+import { creatorMarketCode, creatorMarketLabel, creatorMarketOptions } from './creatorMarket';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { collectionRows, collectionTotal } from '../../utils/businessResponse';
 import { useAuthStore } from '../../stores/auth';
@@ -186,6 +193,9 @@ const profileForm = (profile = {}) => ({ ...blankProfile(), ...profile, platform
 const blankForm = () => ({ code: '', nickname_id: '', account_nickname: '', platform: '', category: '', follower_count: 0, cooperation_status: 'prospect', profile: profileForm(), contacts: [blankContact()] });
 const form = reactive(blankForm());
 const normalizePlatform = (value) => String(value || '').trim().toLowerCase();
+const isTikTok = (platform) => normalizePlatform(platform) === 'tiktok';
+const marketNeedsReview = computed(() => isTikTok(form.platform) && Boolean(editing.value?.profile?.market?.trim()) && !creatorMarketCode(editing.value.profile.market));
+const displayMarket = (row) => isTikTok(row.platform) ? creatorMarketLabel(row.profile?.market) : profileValue(row, 'market');
 const platformLabel = (value) => INFLUENCER_PLATFORM_LABELS[normalizePlatform(value)] || displayValue(value);
 const registeredPlatforms = (row) => [...new Set([row?.platform, ...(row?.registered_platforms || [])].map(normalizePlatform).filter(Boolean))];
 const selectablePlatforms = INFLUENCER_PLATFORM_LABELS;
@@ -270,6 +280,7 @@ async function openEdit(row) {
   relatedSource.value = null;
   editing.value = record;
   Object.assign(form, { ...blankForm(), code: record.code, nickname_id: record.nickname_id, account_nickname: record.account_nickname, platform: normalizePlatform(record.platform), category: record.category, follower_count: record.follower_count, cooperation_status: record.cooperation_status, profile: profileForm(record.profile || {}), contacts: (contacts.length ? contacts : [blankContact()]).map((contact) => ({ ...contact, key: contact.id || `${contact.channel}-${contact.value}` })) });
+  if (isTikTok(form.platform)) form.profile.market = creatorMarketCode(form.profile.market);
   formSnapshot = JSON.stringify(form);
   editVisible.value = true;
 }
@@ -284,7 +295,12 @@ async function openRelatedCreate(row) {
   formSnapshot = JSON.stringify(form);
   editVisible.value = true;
 }
-function profilePayload() { const profile = form.profile; return { external_influencer_id: profile.external_influencer_id.trim(), level: profile.level.trim(), tier: profile.tier.trim(), is_active: Boolean(profile.is_active), market: profile.market.trim(), content_types: profile.content_types.split(',').map((item) => item.trim()).filter(Boolean), profile_url: profile.profile_url.trim(), duplicate_reason: profile.duplicate_reason.trim(), profile_notes: profile.profile_notes.trim() }; }
+function profilePayload() {
+  const profile = form.profile;
+  const market = String(profile.market ?? '').trim();
+  const unchangedTikTokMarket = isTikTok(form.platform) && editing.value && market === creatorMarketCode(editing.value.profile?.market);
+  return { external_influencer_id: profile.external_influencer_id.trim(), level: profile.level.trim(), tier: profile.tier.trim(), is_active: Boolean(profile.is_active), ...(!unchangedTikTokMarket ? { market } : {}), content_types: profile.content_types.split(',').map((item) => item.trim()).filter(Boolean), profile_url: profile.profile_url.trim(), duplicate_reason: profile.duplicate_reason.trim(), profile_notes: profile.profile_notes.trim() };
+}
 function payload() {
   const data = { platform: form.platform.trim(), category: form.category.trim(), follower_count: Number(form.follower_count || 0), cooperation_status: form.cooperation_status, profile: profilePayload() };
   if (!editing.value || form.account_nickname !== editing.value.account_nickname) data.account_nickname = form.account_nickname.trim();
