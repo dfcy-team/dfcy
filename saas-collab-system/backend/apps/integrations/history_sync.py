@@ -3,7 +3,7 @@ import hashlib
 import json
 from copy import copy
 from datetime import UTC, date, datetime, time, timedelta
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.db import transaction
 from django.utils import timezone
@@ -38,6 +38,37 @@ def history_execution_allowed(segment):
     return scoped_jobs(user, codes).filter(pk=segment.sync_job_id).exists()
 
 
+def _tiktok_store_zone(store):
+    try:
+        return ZoneInfo(store.timezone)
+    except (ZoneInfoNotFoundError, ValueError, TypeError):
+        raise ValidationError("TikTok 店铺时区配置无效，不能创建历史补采分段。")
+
+
+def validate_tiktok_history_window(resource, first_day, last_day, yesterday):
+    if first_day > last_day or last_day > yesterday:
+        raise ValidationError("历史补采只能选择已完整结束的店铺日期。")
+    if resource == "video_metrics" and first_day < yesterday - timedelta(days=29):
+        raise ValidationError("视频历史补采仅支持最近30个完整店铺日期。")
+
+
+def validate_tiktok_history_plan(adapter, candidate):
+    frozen = getattr(candidate, "_history_frozen", None)
+    if not isinstance(frozen, dict):
+        return
+    scope = getattr(adapter, "scope", {})
+    resource = frozen.get("resource")
+    key = "affiliate_plan" if resource == "affiliate_order" else "collection_plan"
+    plan = scope.get(key) if isinstance(scope, dict) else None
+    expected = frozen.get("provider_plan")
+    if getattr(candidate, "_history_plan_initializing", False) and expected is None:
+        return
+    if not isinstance(plan, dict) or not isinstance(expected, dict) or plan != expected:
+        raise ValidationError("TikTok 补采实际计划与创建时冻结的店铺日期不一致。")
+    if frozen.get("store_id") != plan.get("store_id", frozen.get("store_id")) or frozen.get("timezone") != plan.get("timezone", frozen.get("timezone")):
+        raise ValidationError("TikTok 补采店铺或时区与冻结计划不一致。")
+
+
 def history_validation_job(job, segment):
     candidate = copy(job)
     if job.resource_type == "advertising_report":
@@ -52,6 +83,34 @@ def history_validation_job(job, segment):
             if not isinstance(frozen, dict) or frozen != resolved:
                 raise ValidationError("广告户映射或时区已变化；历史补采必须沿用创建时冻结的广告户范围。")
         candidate.sync_scope = {"query": dict(query)}
+        return candidate
+    if job.resource_type in {"affiliate_order", "video_metrics"}:
+        frozen = segment.scope if isinstance(segment.scope, dict) else {}
+        if frozen.get("_tiktok_history_policy") != "local_day_v1":
+            raise ValidationError("TikTok 达人和视频补采缺少冻结的店铺日期计划。")
+        store = job.store_authorization.store if job.store_authorization_id else None
+        if not store or frozen.get("store_id") != store.pk or frozen.get("store_timezone") != store.timezone:
+            raise ValidationError("TikTok 补采店铺或时区已变化，不能沿用当前分段。")
+        if job.resource_type == "affiliate_order":
+            days = frozen.get("local_dates")
+            if not isinstance(days, list) or not 1 <= len(days) <= 7:
+                raise ValidationError("达人补采分段须冻结 1～7 个完整店铺日期。")
+            candidate.sync_scope = dict(job.sync_scope or {})
+            if hasattr(candidate, "_frozen_sync_scope"):
+                delattr(candidate, "_frozen_sync_scope")
+            candidate.sync_scope["affiliate"] = {**dict(candidate.sync_scope.get("affiliate") or {}), "trial_days": list(days)}
+            candidate._history_frozen = {"resource": job.resource_type, "local_dates": list(days), "store_id": store.pk,
+                "timezone": store.timezone, "provider_plan": frozen.get("_frozen_adapter_plan")}
+        else:
+            days = frozen.get("local_dates")
+            if not isinstance(days, list) or len(days) != 1:
+                raise ValidationError("视频补采分段必须恰好冻结一个店铺日期。")
+            candidate.sync_scope = dict(job.sync_scope or {})
+            if hasattr(candidate, "_frozen_sync_scope"):
+                delattr(candidate, "_frozen_sync_scope")
+            candidate._history_video_day = date.fromisoformat(days[0])
+            candidate._history_frozen = {"resource": job.resource_type, "local_dates": list(days), "store_id": store.pk,
+                "timezone": store.timezone, "provider_plan": frozen.get("_frozen_adapter_plan")}
         return candidate
     candidate.sync_scope = {"query": {
         "mode": "range", "start_at": datetime.fromtimestamp(segment.scope["time_from"], UTC).isoformat(),
@@ -124,6 +183,10 @@ def _range_snapshot(batch, segments, now):
         invalid, protected_start, protected_end = True, None, None
     active = any(job.status == "running" or job.lock_expires_at and job.lock_expires_at > now for job in jobs.values())
     active |= any(run.status == "running" for segment in segments for run in segment.runs.all())
+    custom_tiktok_local_day = any(
+        segment.sync_job.resource_type in {"affiliate_order", "video_metrics"}
+        for segment in segments
+    )
     custom_refund_policy = any(
         segment.sync_job.resource_type == "refund_return"
         and isinstance(segment.scope, dict)
@@ -138,6 +201,7 @@ def _range_snapshot(batch, segments, now):
     )
     reason = (
         "批次缺少可调整的分段，请先核对运行记录。" if not segments else
+        "达人/视频批次按已冻结的店铺日期执行；不能调整其日期计划。" if custom_tiktok_local_day else
         "广告批次按已冻结的日期续跑；追加日期请在当前补采结束后另建补采。" if any(job.resource_type == "advertising_report" for job in jobs.values()) else
         "退款小批次使用已冻结的20条分页和1天分段；当前不支持调整范围，请在受支持的恢复流程中处理。" if custom_refund_policy or custom_tiktok_refund_policy else
         "运行中的批次请先暂停，再调整补采范围。" if batch.status == "running" else
@@ -296,7 +360,7 @@ def create_history_batch(user, payload):
         for job in jobs:
             platform = job.integration_config.platform
             shopee_resource = platform == "shopee" and job.resource_type in {"sales_order", "refund_return", "settlement_bill", "advertising_report"}
-            tiktok_resource = platform == "tiktok" and job.resource_type in {"sales_order", "refund_return", "settlement_bill"}
+            tiktok_resource = platform == "tiktok" and job.resource_type in {"sales_order", "refund_return", "settlement_bill", "affiliate_order", "video_metrics"}
             tiktok_ads = platform == "tiktok" and job.resource_type == "advertising_report" and bool(job.ads_mapping_id)
             authorized_shop_job = bool(job.store_authorization_id) and not job.ads_mapping_id
             if not (shopee_resource and authorized_shop_job or tiktok_resource and authorized_shop_job or tiktok_ads and not job.store_authorization_id):
@@ -316,6 +380,48 @@ def create_history_batch(user, payload):
                     segment = HistorySyncSegment(batch=batch, sync_job=job, sequence=sequence, scope=scope)
                     validate_manual_sync_job(history_validation_job(job, segment), live_only=True)
                     segments.append(segment)
+                continue
+            if platform == "tiktok" and job.resource_type in {"affiliate_order", "video_metrics"}:
+                if refund_policy_requested or "advertising_datasets" in payload:
+                    raise ValidationError("达人/视频补采不接受其他资源的分段参数。")
+                store = job.store_authorization.store
+                zone = _tiktok_store_zone(store)
+                # Request dates are calendar dates; interpret them in each
+                # selected store's timezone instead of converting Shanghai UTC bounds.
+                first_day, last_day = start_day, end_day
+                yesterday = now.astimezone(zone).date() - timedelta(days=1)
+                validate_tiktok_history_window(job.resource_type, first_day, last_day, yesterday)
+                group_size = 7 if job.resource_type == "affiliate_order" else 1
+                cursor_day, sequence = first_day, 1
+                while cursor_day <= last_day:
+                    segment_days = [cursor_day + timedelta(days=i) for i in range(min(group_size, (last_day-cursor_day).days+1))]
+                    local_start = datetime.combine(segment_days[0], time.min, zone).astimezone(UTC)
+                    local_end = datetime.combine(segment_days[-1] + timedelta(days=1), time.min, zone).astimezone(UTC) - timedelta(seconds=1)
+                    scope = {"time_from": int(local_start.timestamp()), "time_to": int(local_end.timestamp()),
+                        "time_basis": "store_local_day", "page_size": 50,
+                        "_tiktok_history_policy": "local_day_v1", "store_id": store.pk,
+                        "store_timezone": store.timezone, "local_dates": [d.isoformat() for d in segment_days]}
+                    segment = HistorySyncSegment(batch=batch, sync_job=job, sequence=sequence, scope=scope)
+                    candidate = history_validation_job(job, segment)
+                    candidate._history_plan_initializing = True
+                    validated_adapter = validate_manual_sync_job(candidate, live_only=True)
+                    frozen = getattr(candidate, "_history_frozen", None)
+                    if validated_adapter is None:
+                        raise ValidationError("TikTok 历史补采适配器未返回已验证的冻结计划。")
+                    if job.resource_type == "affiliate_order":
+                        actual = getattr(validated_adapter, "scope", {}).get("affiliate_plan")
+                        if not isinstance(actual, dict) or actual.get("store_id") != store.pk or actual.get("timezone") != store.timezone or actual.get("days") != scope["local_dates"]:
+                            raise ValidationError("达人适配器计划与冻结的店铺日期不一致。")
+                        scope["_frozen_adapter_plan"] = actual
+                    else:
+                        actual = getattr(validated_adapter, "scope", {}).get("collection_plan")
+                        if not isinstance(actual, dict) or actual.get("units") != scope["local_dates"] or actual.get("resource") != "video_metrics":
+                            raise ValidationError("视频适配器计划与冻结的单日范围不一致。")
+                        scope["_frozen_adapter_plan"] = actual
+                    segment.scope = scope
+                    segments.append(segment)
+                    sequence += 1
+                    cursor_day = segment_days[-1] + timedelta(days=1)
                 continue
             cursor, sequence = start, 1
             if refund_policy_requested:

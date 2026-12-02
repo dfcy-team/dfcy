@@ -38,6 +38,13 @@ def collection(request):
         if not selected.isascii() or not selected.isdecimal() or int(selected) < 1:
             raise ValidationError("同步任务 ID 必须为正整数。")
         jobs = jobs.filter(pk=int(selected))
+    if request.method == "GET" and request.query_params.get("view") == "warehouse_history":
+        if request.query_params.get("sync_job_id") is None:
+            raise ValidationError("必须指定同步任务。")
+        job = jobs.first()
+        if job is None:
+            raise PermissionDenied("任务不存在或超出权限范围。")
+        return success_response(warehouse_history_data(job))
     ids = list(jobs.values_list("pk", flat=True))
     editable_ids = manageable_ids(request.user)
     if request.method == "POST":
@@ -59,7 +66,7 @@ def collection(request):
     from django.db.models import Q
     eligible = jobs.filter(
         Q(integration_config__platform="shopee", resource_type__in=["sales_order", "refund_return", "settlement_bill", "advertising_report"], store_authorization__isnull=False)
-        | Q(integration_config__platform="tiktok", resource_type__in=["sales_order", "refund_return", "settlement_bill"], store_authorization__isnull=False)
+        | Q(integration_config__platform="tiktok", resource_type__in=["sales_order", "refund_return", "settlement_bill", "affiliate_order", "video_metrics"], store_authorization__isnull=False)
         | Q(integration_config__platform="tiktok", resource_type="advertising_report", ads_mapping__isnull=False),
     )
     options = []
@@ -94,7 +101,8 @@ def collection(request):
                                       "execution": history_task_gate(batch, ids[0])}
         records.append(record)
     return success_response({"batches": records, "jobs": options,
-                             "features": ["advertising_backfill", "tiktok_backfill", "task_controls", "night_windows", "segment_recovery"]})
+                             "features": ["advertising_backfill", "tiktok_backfill", "tiktok_affiliate_backfill",
+                                          "tiktok_video_metrics_backfill", "task_controls", "night_windows", "segment_recovery"]})
 
 
 @api_view(["POST"])
@@ -120,3 +128,32 @@ def action(request, pk):
     batch = batch_action(batch, request.user, request.data["action"], payload)
     ids = list(scoped_jobs(request.user, ["integrations.history.manage"]).values_list("pk", flat=True))
     return success_response(batch_data(batch, ids, manageable_ids(request.user)))
+
+
+def warehouse_history_data(job):
+    """Read-only frozen-window summary; discovery exhaustion is not coverage."""
+    from .models import SyncCursor, SyncRun
+    if job.resource_type != "warehouse_order_history_lookup":
+        raise ValidationError("仅支持历史出库任务。")
+    scope = job.sync_scope or {}
+    window = scope.get("warehouse_window") or {}
+    dates = {"history_november_2026": ("2026-11-01", "2026-11-30"),
+             "history_september_2026": ("2026-09-01", "2026-09-30")}
+    if window.get("mode") not in dates:
+        raise ValidationError("不支持的历史出库冻结窗口。")
+    start, end = dates[window["mode"]]
+    schedule = scope.get("schedule") or {}
+    cursor = SyncCursor.objects.filter(tenant_id=job.tenant_id, sync_job_id=job.pk,
+                                       cursor_key="warehouse-discovery").first()
+    state = (cursor.detail_state or {}) if cursor else {}
+    runs = SyncRun.objects.filter(tenant_id=job.tenant_id, sync_job_id=job.pk).order_by("-id")[:20]
+    return {"kind": "warehouse_history", "job": {"id": job.pk, "resource_type": job.resource_type},
+            "window": {"mode": window["mode"], "start_date": start, "end_date": end, "timezone": "Asia/Shanghai"},
+            "schedule": {key: schedule.get(key) for key in ("timezone", "interval_minutes", "interval_offset_seconds", "catch_up")},
+            "execution_mode": window.get("execution_mode", "night"),
+            "is_enabled": job.is_enabled, "next_run_at": job.next_run_at,
+            "order_limit": scope.get("warehouse_order_limit"),
+            "budget_seconds": schedule.get("execution_budget_seconds"),
+            "discovery": {key: state.get(key) for key in ("last_pk", "scan_exhausted", "blocked_in_pass", "last_pass_blocked", "last_scanned_at")},
+            "runs": [{key: getattr(run, key) for key in ("id", "status", "started_at", "finished_at", "fetched_count", "failed_count", "error_code")} for run in runs],
+            "coverage_certified": False, "can_manage": False, "batches": [], "jobs": []}

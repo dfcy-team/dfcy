@@ -120,9 +120,10 @@
               v-if="canShowManualBackfill(row)"
               link type="primary"
               :disabled="!canOpenManualBackfill(row)"
-              :title="manualBackfillReason(row) || '按当前任务手动补采 Shopee 历史数据'"
+              :title="manualBackfillReason(row) || '按当前任务手动补采历史数据'"
               @click.stop="openManualBackfill(row)"
             >手动补采</el-button>
+            <el-button v-if="canShowWarehouseHistory(row)" link type="primary" :disabled="!auth.hasPermission('integrations.history.view')" @click.stop="openWarehouseHistory(row)">历史出库补采（只读）</el-button>
             <el-button
               v-if="!row.is_enabled && actionAccess(actionConfigs[2]).visible"
               link type="primary"
@@ -176,6 +177,7 @@
     </el-dialog>
     <BulkSyncJobPolicyDialog v-model="batchPolicyOpen" :jobs="batchPolicyJobs" @saved="load" />
     <ManualSyncBackfill v-model="manualBackfillOpen" :job="manualBackfillJob" />
+    <WarehouseHistorySummary v-model="warehouseHistoryOpen" :job="warehouseHistoryJob" />
     <el-drawer v-model="configOpen" title="任务配置与定时" size="min(560px, 94vw)">
       <el-descriptions :column="1" border>
         <el-descriptions-item label="任务">#{{ configRow.id }} · {{ resourceLabel(configRow.resource_type) }}</el-descriptions-item>
@@ -231,6 +233,7 @@ import MissingSyncJobsPreview from '../../components/MissingSyncJobsPreview.vue'
 import HistorySyncBatches from '../../components/HistorySyncBatches.vue';
 import BulkSyncJobPolicyDialog from '../../components/BulkSyncJobPolicyDialog.vue';
 import ManualSyncBackfill from '../../components/ManualSyncBackfill.vue';
+import WarehouseHistorySummary from '../../components/WarehouseHistorySummary.vue';
 import { useMock } from '../../api/request';
 
 import {
@@ -283,6 +286,8 @@ const jobsTable = ref(null);
 const selectedJobs = ref([]);
 const manualBackfillOpen = ref(false);
 const manualBackfillJob = ref(null);
+const warehouseHistoryOpen = ref(false);
+const warehouseHistoryJob = ref(null);
 const historyBatchesOpen = ref(false);
 const batchPolicyJobs = ref([]);
 const batchPolicyOpen = ref(false);
@@ -518,7 +523,7 @@ const manualBackfillResources = ['sales_order', 'refund_return', 'settlement_bil
 function canShowManualBackfill(row) {
   return auth.hasPermission('integrations.history.view')
     && ((row?.platform === 'shopee' && manualBackfillResources.includes(row.resource_type))
-      || (row?.platform === 'tiktok' && (['sales_order', 'refund_return', 'settlement_bill'].includes(row.resource_type)
+      || (row?.platform === 'tiktok' && (['sales_order', 'refund_return', 'settlement_bill', 'affiliate_order', 'video_metrics'].includes(row.resource_type)
         || (row.resource_type === 'advertising_report' && Boolean(row.ads_mapping_id)))))
     && ['pilot', 'production'].includes(row.environment);
 }
@@ -532,6 +537,14 @@ function openManualBackfill(row) {
   if (!canOpenManualBackfill(row)) return;
   manualBackfillJob.value = row;
   manualBackfillOpen.value = true;
+}
+function canShowWarehouseHistory(row) {
+  return row?.resource_type === 'warehouse_order_history_lookup' && ['pilot', 'production'].includes(row.environment);
+}
+function openWarehouseHistory(row) {
+  if (!auth.hasPermission('integrations.history.view') || !canShowWarehouseHistory(row)) return;
+  warehouseHistoryJob.value = row;
+  warehouseHistoryOpen.value = true;
 }
 
 function mockRunReason(row) {

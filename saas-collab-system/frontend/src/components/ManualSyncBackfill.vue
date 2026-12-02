@@ -20,7 +20,7 @@
         </div>
         <template v-if="isAdvertising">
           <el-form-item v-if="!isTikTokAds" label="广告报表"><el-select v-model="form.advertising_datasets" multiple collapse-tags collapse-tags-tooltip :disabled="!advertisingAvailable" placeholder="选择要补采的报表"><el-option v-for="item in advertisingDatasets" :key="item.value" :value="item.value" :label="item.label" /></el-select></el-form-item>
-          <el-alert v-if="!advertisingAvailable" type="warning" :closable="false" title="当前后端未声明广告补采能力，请升级后再使用。" />
+          <el-alert v-if="!advertisingAvailable && !isTikTokAds" type="warning" :closable="false" title="当前后端未声明广告补采能力，请升级后再使用。" />
           <el-alert v-if="!shopToday" type="info" :closable="false" :title="isTikTokAds ? '请按广告户时区选择已完成日期；当前任务未提供有效时区，最终日期范围由后端校验。' : '请按店铺站点日期选择最近 6 个月；当前任务未提供有效站点时区，最终日期范围由后端校验。'" />
           <p v-else class="notice">日期按{{ isTikTokAds ? '广告户' : '店铺站点' }}时区 {{ shopTimezone }} 计算；{{ isTikTokAds ? '仅补采已完成日期的 BASIC 竞价广告花费，每段最多 7 天。' : '最近 6 个月由表单校验。' }}</p>
         </template>
@@ -124,7 +124,7 @@ const features = ref(null), featuresLoaded = ref(false), segmentState = reactive
 const scheduleDialog = ref(false), scheduleBatch = ref(null), scheduleForm = reactive({ mode: 'anytime', start_time: '00:30', end_time: '06:00' });
 let submittedRequest = null, requestSequence = 0, diagnosticsSequence = 0, mutationSequence = 0, activeMutation = 0, timer = null, unmounted = false;
 const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
-const resourceLabels = { sales_order: '销售订单', refund_return: '退货退款', settlement_bill: '财务流水', advertising_report: '广告报表' };
+const resourceLabels = { sales_order: '销售订单', refund_return: '退货退款', settlement_bill: '财务流水', advertising_report: '广告报表', tiktok_affiliate_order: 'TikTok 联盟订单', tiktok_video_metrics: 'TikTok 视频指标' };
 const advertisingDatasets = [
   { value: 'campaign_daily', label: '广告活动每日' }, { value: 'shop_daily', label: '店铺每日' },
   { value: 'campaign_hourly', label: '广告活动每小时' }, { value: 'shop_hourly', label: '店铺每小时' },
@@ -134,6 +134,8 @@ const isAdvertising = computed(() => props.job?.resource_type === 'advertising_r
 const isTikTokAds = computed(() => isAdvertising.value && props.job?.platform === 'tiktok' && Boolean(props.job?.ads_mapping_id));
 const featureEnabled = name => Array.isArray(features.value) ? features.value.includes(name) : features.value?.[name] === true;
 const advertisingAvailable = computed(() => featureEnabled('advertising_backfill'));
+const tiktokAffiliateAvailable = computed(() => featureEnabled('tiktok_affiliate_order_backfill'));
+const tiktokVideoAvailable = computed(() => featureEnabled('tiktok_video_metrics_backfill'));
 const nightWindowsAvailable = computed(() => featureEnabled('night_windows'));
 const taskControlsAvailable = computed(() => featureEnabled('task_controls'));
 const segmentRecoveryAvailable = computed(() => featureEnabled('segment_recovery'));
@@ -148,9 +150,12 @@ const shopToday = computed(() => {
 });
 const cutoffDate = computed(() => isTikTokAds.value ? '2025-01-01' : shopToday.value ? subtractMonthsClamped(shopToday.value, 6) : '');
 const supportedHistoryJob = computed(() => (props.job?.platform === 'shopee' && ['sales_order', 'refund_return', 'settlement_bill', 'advertising_report'].includes(props.job.resource_type))
-  || (props.job?.platform === 'tiktok' && (['sales_order', 'refund_return', 'settlement_bill'].includes(props.job.resource_type) || isTikTokAds.value)));
+  || (props.job?.platform === 'tiktok' && (['sales_order', 'refund_return', 'settlement_bill'].includes(props.job.resource_type) || isTikTokAds.value
+    || props.job.resource_type === 'tiktok_affiliate_order' || props.job.resource_type === 'tiktok_video_metrics')));
+const resourceFeatureMissing = computed(() => props.job?.platform === 'tiktok' && ((props.job.resource_type === 'tiktok_affiliate_order' && !tiktokAffiliateAvailable.value)
+  || (props.job.resource_type === 'tiktok_video_metrics' && !tiktokVideoAvailable.value)));
 const canOperateJob = computed(() => supportedHistoryJob.value
-  && (props.job.platform !== 'tiktok' || featureEnabled('tiktok_backfill'))
+  && (props.job.platform !== 'tiktok' || featureEnabled('tiktok_backfill') || (props.job.resource_type === 'tiktok_affiliate_order' && tiktokAffiliateAvailable.value) || (props.job.resource_type === 'tiktok_video_metrics' && tiktokVideoAvailable.value))
   && ['pilot', 'production'].includes(props.job.environment)
   && props.job.is_enabled === true
   && ['ready', 'not_required'].includes(props.job.capability_state)
@@ -183,14 +188,16 @@ const scheduleValidationFor = policy => {
 };
 const scheduleValidation = computed(() => scheduleValidationFor(form));
 const validForm = computed(() => !validationMessage.value && !scheduleValidation.value && !!props.job?.id && canOperateJob.value
-  && (!isAdvertising.value || (advertisingAvailable.value && form.advertising_datasets.length > 0)));
+  && !resourceFeatureMissing.value
+  && (!isAdvertising.value || (isTikTokAds.value || (advertisingAvailable.value && form.advertising_datasets.length > 0))));
 const createBlockReason = computed(() => {
   if (!canManage.value) return '当前账号缺少历史补采管理或真实只读执行权限；仍可查看已有进度。';
   if (!props.job) return '当前任务信息不可用。';
-  if (!['sales_order', 'refund_return', 'settlement_bill', 'advertising_report'].includes(props.job.resource_type)) return '该资源类型不支持历史补采。';
+  if (!['sales_order', 'refund_return', 'settlement_bill', 'advertising_report', 'tiktok_affiliate_order', 'tiktok_video_metrics'].includes(props.job.resource_type)) return '该资源类型不支持历史补采。';
   if (props.job.resource_type === 'advertising_report' && !advertisingAvailable.value) return '后端未声明广告补采能力，请升级后再使用。';
+  if (resourceFeatureMissing.value) return props.job.resource_type === 'tiktok_affiliate_order' ? '后端未声明 TikTok 联盟订单补采能力，请升级后再使用。' : '后端未声明 TikTok 视频指标补采能力，请升级后再使用。';
   if (!['pilot', 'production'].includes(props.job.environment) || !supportedHistoryJob.value) return '仅支持 Shopee 或 TikTok 的受支持实际任务。';
-  if (props.job.platform === 'tiktok' && !featureEnabled('tiktok_backfill')) return '后端未声明 TikTok 历史补采能力，请升级后再使用。';
+  if (props.job.platform === 'tiktok' && !featureEnabled('tiktok_backfill') && !((props.job.resource_type === 'tiktok_affiliate_order' && tiktokAffiliateAvailable.value) || (props.job.resource_type === 'tiktok_video_metrics' && tiktokVideoAvailable.value))) return '后端未声明 TikTok 历史补采能力，请升级后再使用。';
   if (!props.job.is_enabled || props.job.status === 'disabled') return '任务已停用；启用后才能创建补采，现有进度仍可查看。';
   if (props.job.blocked_reason) return `任务当前受阻：${props.job.blocked_reason}`;
   if (!['ready', 'not_required'].includes(props.job.capability_state)) return '只读能力未就绪；检查能力和授权后才能创建补采。';

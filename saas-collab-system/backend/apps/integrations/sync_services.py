@@ -26,13 +26,23 @@ def _freeze_adapter_scope(adapter_scope):
         "time_basis", "statuses", "_sync_policy", "_refund_daily_pilot", "start_date", "end_date",
         "report_timezone", "advertising_datasets", "affiliate_plan", "ads_mapping_id",
         "advertiser_id", "advertiser_timezone", "report_scope", "collection_plan",
-        "warehouse_order_limit", "warehouse_country_code",
+        "warehouse_order_limit", "warehouse_country_code", "_tiktok_history_policy", "store_id",
+        "store_timezone", "local_dates", "_frozen_adapter_plan",
     )
     return {
         key: adapter_scope[key]
         for key in allowed
         if isinstance(adapter_scope, dict) and key in adapter_scope
     }
+def _validate_tiktok_history_resume(resource_type, segment_scope, adapter_scope, runtime_scope):
+    plan_key = "affiliate_plan" if resource_type == "affiliate_order" else "collection_plan"
+    expected = segment_scope.get("_frozen_adapter_plan") if isinstance(segment_scope, dict) else None
+    if not isinstance(expected, dict) or not isinstance(adapter_scope, dict) or not isinstance(runtime_scope, dict):
+        raise ValidationError("TikTok 历史补采续跑缺少已冻结的适配器计划。")
+    if adapter_scope.get(plan_key) != expected or runtime_scope.get(plan_key) != expected:
+        raise ValidationError("TikTok 历史补采续跑计划与原分段不一致。")
+
+
 def _save_run(run, *, update_fields=None):
     """Framework log writers never own the concurrently acknowledged outbox."""
     if update_fields is not None and "masked_log" not in update_fields:
@@ -202,6 +212,9 @@ def validate_manual_sync_job(sync_job, *, live_only=False):
                 raise ValidationError("主体授权缺少 Token 托管引用，请先完成授权。")
         require_sync_read_capability(sync_job, mode)
     adapter.validate_configuration(sync_job)
+    from .history_sync import validate_tiktok_history_plan
+    validate_tiktok_history_plan(adapter, sync_job)
+    return adapter
 def enqueue_sync_run(sync_job, idempotency_key=None):
     """Persist a manual queue request before publishing it to the worker."""
     now = timezone.now()
@@ -281,8 +294,27 @@ def run_sync_job(sync_job, adapter=None, idempotency_key=None, retry_wait=None, 
     )
     if history_segment:
         from .history_sync import history_validation_job
-        adapter.validate_configuration(history_validation_job(sync_job, history_segment))
-        if not sync_job.ads_mapping_id:
+        candidate = history_validation_job(sync_job, history_segment)
+        adapter.validate_configuration(candidate)
+        from .history_sync import validate_tiktok_history_plan
+        validate_tiktok_history_plan(adapter, candidate)
+        if sync_job.resource_type in {"affiliate_order", "video_metrics"}:
+            frozen = history_segment.scope
+            actual = getattr(adapter, "scope", {})
+            store = sync_job.store_authorization.store if sync_job.store_authorization_id else None
+            dates = frozen.get("local_dates") if isinstance(frozen, dict) else None
+            expected = frozen.get("_frozen_adapter_plan") if isinstance(frozen, dict) else None
+            if not store or frozen.get("store_id") != store.pk or frozen.get("store_timezone") != store.timezone or not dates:
+                raise ValidationError("TikTok 补采店铺身份或冻结日期无效。")
+            if sync_job.resource_type == "affiliate_order":
+                plan = actual.get("affiliate_plan") if isinstance(actual, dict) else None
+                if not isinstance(plan, dict) or not isinstance(expected, dict) or plan != expected or plan.get("days") != dates:
+                    raise ValidationError("达人补采实际计划与创建时冻结的店铺日期不一致。")
+            else:
+                plan = actual.get("collection_plan") if isinstance(actual, dict) else None
+                if not isinstance(plan, dict) or not isinstance(expected, dict) or plan != expected or plan.get("units") != dates or len(dates) != 1:
+                    raise ValidationError("视频补采实际计划与创建时冻结的单日范围不一致。")
+        elif not sync_job.ads_mapping_id:
             adapter.scope = dict(history_segment.scope)
     else:
         if sync_job.resource_type == "video_metrics":
@@ -387,6 +419,9 @@ def run_sync_job(sync_job, adapter=None, idempotency_key=None, retry_wait=None, 
             return existing, False
         if resume_sequence and not isinstance(continuation.get("resolved_scope"), dict):
             raise ValidationError("续跑缺少已保存的查询范围，请检查原运行记录。")
+        if resume_sequence and history_segment and locked_job.resource_type in {"affiliate_order", "video_metrics"}:
+            _validate_tiktok_history_resume(locked_job.resource_type, segment.scope,
+                getattr(adapter, "scope", {}), continuation.get("resolved_scope"))
         from .history_schedule import blocking_runs
         if blocking_runs(locked_job.runs.filter(status=SyncRun.Status.QUEUED), now).exclude(pk=existing.pk if existing else None).exists():
             raise ValidationError("任务正在排队或等待续跑，请勿创建其他执行。")
@@ -473,7 +508,7 @@ def run_sync_job(sync_job, adapter=None, idempotency_key=None, retry_wait=None, 
     runtime_budget = dict((run.masked_log or {}).get("runtime_budget") or {})
     # A resumed provider cursor must address the identical query window, even
     # when the continuation starts after midnight or the policy was refreshed.
-    if resume_sequence or (sync_job.ads_mapping_id and runtime_budget.get("resolved_scope")):
+    if not (history_segment and sync_job.resource_type in {"affiliate_order", "video_metrics"}) and (resume_sequence or (sync_job.ads_mapping_id and runtime_budget.get("resolved_scope"))):
         frozen_scope = runtime_budget.get("resolved_scope")
         if hasattr(adapter, "scope"):
             adapter.scope = dict(frozen_scope)

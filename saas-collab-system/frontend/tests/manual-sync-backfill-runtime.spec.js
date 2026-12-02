@@ -547,3 +547,48 @@ describe('TK mapping-backed advertising history', () => {
     wrapper.unmount();
   });
 });
+
+describe('TikTok affiliate and video history backfill', () => {
+  it.each([
+    ['tiktok_affiliate_order', 'tiktok_affiliate_order_backfill'],
+    ['tiktok_video_metrics', 'tiktok_video_metrics_backfill'],
+  ])('enables %s only with its declared feature and preserves date payload', async (resource_type, feature) => {
+    api.fetchHistorySyncBatches.mockResolvedValue({ success: true, data: { features: [feature], batches: [] } });
+    const wrapper = mountDrawer({ job: { ...job, platform: 'tiktok', resource_type, is_enabled: true } });
+    await flushPromises(); await enterDates(wrapper, '2026-01-02', '2026-01-05');
+    expect(wrapper.vm.validForm).toBe(true);
+    const button = wrapper.findAll('button').find(item => item.text() === '确认补采');
+    expect(button.element.disabled).toBe(false);
+    await button.trigger('click'); await flushPromises();
+    expect(api.createHistorySyncBatch).toHaveBeenCalledWith(expect.objectContaining({ start_date: '2026-01-02', end_date: '2026-01-05' }));
+    wrapper.unmount();
+  });
+
+  it.each([
+    ['tiktok_affiliate_order', '后端未声明 TikTok 联盟订单补采能力'],
+    ['tiktok_video_metrics', '后端未声明 TikTok 视频指标补采能力'],
+  ])('blocks %s when its feature is missing', async (resource_type, reason) => {
+    api.fetchHistorySyncBatches.mockResolvedValue({ success: true, data: { features: [], batches: [] } });
+    const wrapper = mountDrawer({ job: { ...job, platform: 'tiktok', resource_type } });
+    await flushPromises();
+    expect(wrapper.text()).toContain(reason);
+    expect(wrapper.findAll('button').find(item => item.text() === '确认补采').attributes('disabled')).toBeDefined();
+    wrapper.unmount();
+  });
+
+  it('does not enable Shopee affiliate/video or create without readonly execution permission', async () => {
+    api.fetchHistorySyncBatches.mockResolvedValue({ success: true, data: { features: ['tiktok_affiliate_order_backfill', 'tiktok_video_metrics_backfill'], batches: [] } });
+    const shopee = mountDrawer({ job: { ...job, platform: 'shopee', resource_type: 'tiktok_affiliate_order' } });
+    await flushPromises();
+    expect(shopee.text()).toContain('仅支持 Shopee 或 TikTok 的受支持实际任务');
+    shopee.unmount();
+    permissions.state.delete('integrations.run_live_readonly');
+    api.createHistorySyncBatch.mockClear();
+    const readonly = mountDrawer({ job: { ...job, platform: 'tiktok', resource_type: 'tiktok_video_metrics' } });
+    await flushPromises(); await enterDates(readonly, '2026-01-02', '2026-01-05');
+    expect(readonly.findAll('button').find(item => item.text() === '确认补采').attributes('disabled')).toBeDefined();
+    await readonly.vm.create();
+    expect(api.createHistorySyncBatch).not.toHaveBeenCalled();
+    readonly.unmount();
+  });
+});
