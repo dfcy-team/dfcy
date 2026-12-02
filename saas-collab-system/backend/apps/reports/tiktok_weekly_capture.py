@@ -15,7 +15,7 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from apps.influencers.tiktok_product_sync import run_window
-from apps.integrations.models import TikTokAdsAdvertiserMapping
+from apps.integrations.models import TikTokAdsAdvertiserMapping, TikTokAdsSyncLease
 from apps.masterdata.models import StoreMaster
 
 from .models import TikTokAdvertisingDaySnapshot, TikTokWeeklyCaptureRun
@@ -89,6 +89,12 @@ def _has_complete_ad_snapshot(tenant_id, mapping_id, day):
     ).exclude(report_totals={}).exists()
 
 
+def _ads_collection_busy(tenant_id):
+    return TikTokAdsSyncLease.objects.filter(
+        tenant_id=tenant_id, lease_expires_at__gt=timezone.now(),
+    ).exists()
+
+
 @contextmanager
 def _capture_claim_lock(tenant_id):
     if connection.vendor != 'mysql':
@@ -149,6 +155,44 @@ def execute_capture(plan, *, now=None):
     actions += [('commission', s.pk, s.timezone) for s in stores]
     actions += [('advertising', m.pk, m.timezone) for m in mappings]
     terminal = 'success'
+    deferred = {}
+
+    def record_unit(index, receipt, day, *, may_defer):
+        nonlocal terminal
+        kind, pk = receipt['kind'], receipt['subject_id']
+        try:
+            if kind == 'advertising':
+                if _has_complete_ad_snapshot(plan['tenant_id'], pk, day):
+                    units[index] = {**receipt, 'status': 'already_verified'}
+                    return
+                if _ads_collection_busy(plan['tenant_id']):
+                    if may_defer:
+                        deferred[index] = (receipt, day)
+                        units[index] = {**receipt, 'status': 'running', 'reason': 'other_collection_active'}
+                    else:
+                        units[index] = {**receipt, 'status': 'failed', 'reason': 'other_collection_active'}
+                        terminal = 'partial'
+                    return
+            if kind == 'products':
+                value = run_window(actor, pk, day, day + timedelta(days=1), apply=True,
+                                   request_interval=2, page_budget=10, preserve_previous=True)
+            elif kind == 'commission':
+                value = commission_day(actor=actor, store_id=pk, day=day, apply=True, max_pages=20)
+            else:
+                value = advertising_day(actor=actor, mapping_id=pk, day=day, apply=True, max_requests=80)
+            state = value.get('storage_status', value.get('status'))
+            partial = value.get('amount_complete') is False or value.get('status') == 'spend_reconciled_with_gap'
+            units[index] = {**receipt, 'status': 'partial' if partial else state}
+            if partial:
+                terminal = 'partial'
+        except Exception as exc:
+            reason = _safe_failure(exc)
+            units[index] = {**receipt, 'status': 'failed', 'reason': reason}
+            terminal = 'stopped' if reason in ('rate_limited', 'time_budget_exceeded') else 'partial'
+
+    def publish_units():
+        TikTokWeeklyCaptureRun.objects.filter(pk=run.pk).update(units=units)
+
     try:
         for offset in (1, 2):
             for kind, pk, zone in actions:
@@ -160,37 +204,34 @@ def execute_capture(plan, *, now=None):
                 day = now.astimezone(ZoneInfo(zone)).date() - timedelta(days=day_offset)
                 receipt = {'kind': kind, 'subject_id': pk, 'date': str(day)}
                 units.append({**receipt, 'status': 'running'})
-                TikTokWeeklyCaptureRun.objects.filter(pk=run.pk).update(units=units)
-                try:
-                    if kind == 'products':
-                        value = run_window(actor, pk, day, day + timedelta(days=1), apply=True,
-                                           request_interval=2, page_budget=10, preserve_previous=True)
-                    elif kind == 'commission':
-                        value = commission_day(actor=actor, store_id=pk, day=day, apply=True, max_pages=20)
-                    elif _has_complete_ad_snapshot(plan['tenant_id'], pk, day):
-                        value = {'status': 'already_verified'}
-                    else:
-                        value = advertising_day(actor=actor, mapping_id=pk, day=day, apply=True, max_requests=80)
-                    state = value.get('storage_status', value.get('status'))
-                    partial = value.get('amount_complete') is False or value.get('status') == 'spend_reconciled_with_gap'
-                    units[-1] = {**receipt, 'status': 'partial' if partial else state}
-                    if partial:
-                        terminal = 'partial'
-                except Exception as exc:
-                    reason = _safe_failure(exc)
-                    units[-1] = {**receipt, 'status': 'failed', 'reason': reason}
-                    terminal = 'partial'
-                    if reason in ('rate_limited', 'time_budget_exceeded'):
-                        terminal = 'stopped'
-                        break
-                TikTokWeeklyCaptureRun.objects.filter(pk=run.pk).update(units=units)
+                publish_units()
+                record_unit(len(units) - 1, receipt, day, may_defer=True)
+                if terminal == 'stopped':
+                    break
+                publish_units()
                 sleep(2)
             if terminal == 'stopped':
                 break
+        # Revisit only units that never called the provider, once, after other work.
+        for index in tuple(deferred):
+            if terminal == 'stopped':
+                break
+            if not settings.TIKTOK_WEEKLY_CAPTURE_ENABLED:
+                terminal = 'stopped'
+                break
+            receipt, day = deferred.pop(index)
+            units[index] = {**receipt, 'status': 'running'}
+            publish_units()
+            record_unit(index, receipt, day, may_defer=False)
+            publish_units()
+            if terminal != 'stopped':
+                sleep(2)
     except BaseException:
         terminal = 'failed'
         raise
     finally:
+        for index, (receipt, _) in deferred.items():
+            units[index] = {**receipt, 'status': 'failed', 'reason': 'other_collection_active'}
         TikTokWeeklyCaptureRun.objects.filter(pk=run.pk).update(
             units=units, status=terminal, finished_at=timezone.now(),
         )

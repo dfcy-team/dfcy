@@ -88,6 +88,36 @@ def test_capture_does_not_refetch_a_verified_advertiser_day(settings, campaign_s
     assert ads.call_args.kwargs['day'].isoformat() == '2026-11-29'
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize('busy_on_second_pass', [False, True])
+def test_capture_defers_only_ad_units_without_provider_calls(settings, busy_on_second_pass):
+    settings.TIKTOK_WEEKLY_CAPTURE_ENABLED = True
+    actor, tenant, _, store, *_ = _fixture('tk-ads-deferred')
+    mapping = SimpleNamespace(pk=10, timezone='Asia/Manila')
+    plan = {'tenant_id': tenant.pk, 'actor_id': actor.pk, 'store_ids': [store.pk], 'mapping_ids': [10]}
+    now = datetime(2026, 12, 3, 3, 10, tzinfo=ZoneInfo('Asia/Shanghai'))
+    ads = Mock(side_effect=[
+        ValidationError('Ads collection is active; detail trial stopped.'),
+        {'status': 'spend_reconciled', 'storage_status': 'saved'},
+    ])
+    lease = Mock(side_effect=[True, False, busy_on_second_pass])
+    with patch.multiple(capture, _subjects=lambda _: ([store], [mapping]),
+                        run_window=Mock(return_value={'status': 'completed'}),
+                        commission_day=Mock(return_value={'status': 'saved'}),
+                        advertising_day=ads, _ads_collection_busy=lease, sleep=lambda _: None):
+        assert capture.execute_capture(plan, now=now)['status'] == 'partial'
+    receipts = [r for r in TikTokWeeklyCaptureRun.objects.get(tenant=tenant).units if r['kind'] == 'advertising']
+    assert len(receipts) == 2
+    assert receipts[0]['status'] == ('failed' if busy_on_second_pass else 'saved')
+    if busy_on_second_pass:
+        assert receipts[0]['reason'] == 'other_collection_active'
+    assert receipts[1]['status'] == 'failed' and receipts[1]['reason'] == 'other_collection_active'
+    assert lease.call_count == 3
+    assert [str(call.kwargs['day']) for call in ads.call_args_list] == (
+        ['2026-11-30'] if busy_on_second_pass else ['2026-11-30', '2026-12-01']
+    )
+
+
 def test_disabled_task_cannot_consume_scope(settings):
     settings.TIKTOK_WEEKLY_CAPTURE_ENABLED = False
     with patch.object(capture, 'execute_capture') as executor:
