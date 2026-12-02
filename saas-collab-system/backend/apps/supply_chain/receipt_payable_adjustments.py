@@ -1,8 +1,10 @@
 """SQL projection of confirmed inbound shortage for grouped payable reports."""
 from decimal import Decimal
 
-from django.db.models import DecimalField, Exists, ExpressionWrapper, F, OuterRef, Subquery, Sum, Value
+from django.db.models import Case, When, Q, DecimalField, Exists, ExpressionWrapper, F, OuterRef, Subquery, Sum, Value
 from django.db.models.functions import Cast, Coalesce, Greatest, Least
+
+from django.db.models.fields.json import KeyTextTransform
 
 from .models import DispatchAllocation, InboundLine, ShipmentLine, ReceiptDifferenceDecision
 
@@ -37,5 +39,10 @@ def annotate_receipt_shortage(shipments):
     total = lines.order_by().values('shipment_id').annotate(
         amount=Sum(ExpressionWrapper(F('shortage') * F('unit_price'), output_field=MONEY))
     ).values('amount')
-    decisions = ReceiptDifferenceDecision.objects.filter(tenant_id=OuterRef('tenant_id'), shipment_id=OuterRef('pk')).order_by().values('shipment_id').annotate(total=Sum('payable_delta')).values('total')
+    legacy = (Q(option='wrong_item_net_settlement') | Q(reverses__option='wrong_item_net_settlement')) & Q(source_snapshot__type='short') & (Q(source_snapshot__settlement_basis__isnull=True) | ~Q(source_snapshot__settlement_basis='shipment_invoice_v1'))
+    effective = ExpressionWrapper(F('payable_delta') + Case(
+        When(legacy & Q(reverses__isnull=True), then=-Cast(KeyTextTransform('amount', 'source_snapshot'), MONEY)),
+        When(legacy & Q(reverses__isnull=False), then=Cast(KeyTextTransform('amount', 'source_snapshot'), MONEY)),
+        default=ZERO, output_field=MONEY), output_field=MONEY)
+    decisions = ReceiptDifferenceDecision.objects.filter(tenant_id=OuterRef('tenant_id'), shipment_id=OuterRef('pk')).order_by().values('shipment_id').annotate(total=Sum(effective)).values('total')
     return shipments.annotate(inbound_shortage_amount=Coalesce(Subquery(total, output_field=MONEY), ZERO), receipt_decision_delta=Coalesce(Subquery(decisions, output_field=MONEY), ZERO))

@@ -393,7 +393,7 @@ def prepare_target_financials(kind, rows):
         for item in line_data:
             if item['shipment_id'] in valid_shipments:
                 due[item['shipment_id']] = None if item['missing'] else (item['total'] or ZERO) + taxes.get(
-                    item['shipment_id'], ZERO) - discounts.get(item['shipment_id'], ZERO)
+                    item['shipment_id'], confirmed_taxes.get(item['shipment_id'], ZERO)) - discounts.get(item['shipment_id'], ZERO)
     elif kind == 'batch':
         active_batches = {row.pk for row in rows if row.status == 'active'}
         for item in FeeRecord.objects.filter(tenant_id=rows[0].tenant_id, batch_id__in=ids).select_related('current_revision'):
@@ -413,7 +413,7 @@ def prepare_target_financials(kind, rows):
             if d < ZERO:
                 raise ValidationError('发货单优惠合计超过原应付金额。')
             from .receipt_differences import payable_delta
-            d = max(d - shipment_receipt_adjustment(row)[0] + payable_delta(row), ZERO)
+            d = max(d + payable_delta(row), ZERO)
         opening_amount = opening.get(oid, ZERO)
         paid = opening_amount + payments.get(oid, ZERO)
         use = applied.get(oid, ZERO)
@@ -1093,6 +1093,20 @@ def shipment_receipt_adjustment(obj):
     return sum((Decimal(row['amount']) for row in details), ZERO), details
 
 
+def shipment_invoice_base(obj):
+    """Unclamped invoice basis, shared by stored balances and decision previews."""
+    lines = source_lines('shipment', obj)
+    if obj.status != 'submitted' or not lines or any(line.unit_price is None for line in lines):
+        return None
+    with localcontext() as ctx:
+        ctx.prec = 60
+        gross = sum((money(line.unit_price * line.quantity) for line in lines), ZERO) + shipment_added_tax(obj)
+        due = gross - shipment_discount_total(obj)
+        if due < ZERO:
+            raise ValidationError('发货单优惠合计超过原应付金额。')
+        return due
+
+
 def settlement_amount(kind, obj):
     if kind == 'domestic_expense':
         return obj.amount if obj.is_active and obj.shipment.status == 'submitted' else None
@@ -1106,17 +1120,11 @@ def settlement_amount(kind, obj):
         revision = record.current_revision if record else None
         return revision.amount if revision and revision.state == 'confirmed' else None
     if kind == 'shipment':
-        lines = source_lines(kind, obj)
-        if obj.status != 'submitted' or not lines or any(line.unit_price is None for line in lines):
+        due = shipment_invoice_base(obj)
+        if due is None:
             return None
-        with localcontext() as ctx:
-            ctx.prec = 60
-            gross = sum((money(line.unit_price * line.quantity) for line in lines), ZERO) + contract_payable_tax(obj)
-            due = gross - shipment_discount_total(obj)
-            if due < ZERO:
-                raise ValidationError('发货单优惠合计超过原应付金额。')
-            from .receipt_differences import payable_delta
-            return max(due - shipment_receipt_adjustment(obj)[0] + payable_delta(obj), ZERO)
+        from .receipt_differences import payable_delta
+        return max(due + payable_delta(obj), ZERO)
     if kind == 'batch':
         record = fee_record(kind, obj)
         revision = record.current_revision if record else None
@@ -1358,17 +1366,17 @@ def payment_summary(actor, kind, pk):
         # A source PO can only fund its own shipment goods. Additional unlinked
         # lines are assigned to the primary anchor by source_order_ids().
         source_caps = {}
-        shortage_by_line = {row['shipment_line_id']: Decimal(row['amount']) for row in shipment_receipt_adjustment(obj)[1]}
         for line in obj.lines.filter(is_active=True).select_related('purchase_line'):
             source_id = line.purchase_line.order_id if line.purchase_line_id else obj.order_id
-            source_caps[source_id] = source_caps.get(source_id, ZERO) + (line.quantity * line.unit_price if line.unit_price is not None else ZERO) - shortage_by_line.get(line.pk, ZERO)
+            source_caps[source_id] = source_caps.get(source_id, ZERO) + (line.quantity * line.unit_price if line.unit_price is not None else ZERO)
         from .models import ReceiptDifferenceDecision
         source_map = {line.pk: (line.purchase_line.order_id if line.purchase_line_id else obj.order_id)
                       for line in obj.lines.filter(is_active=True).select_related('purchase_line')}
         for decision in ReceiptDifferenceDecision.objects.filter(tenant_id=obj.tenant_id, shipment=obj):
             source_id = source_map.get(decision.source_snapshot.get('shipment_line_id'), obj.order_id)
-            source_caps[source_id] = source_caps.get(source_id, ZERO) + decision.payable_delta
-        source_caps = _allocate_source_tax(source_caps, contract_payable_tax(obj))
+            from .decision_projection import effective_delta
+            source_caps[source_id] = source_caps.get(source_id, ZERO) + effective_delta(decision)
+        source_caps = _allocate_source_tax(source_caps, shipment_added_tax(obj))
         cross_allocations = dict(BusinessEvent.objects.filter(tenant_id=actor.tenant_id,
             aggregate_type='paymentapplication', action='prepayment_applied',
             aggregate_id__in=[row.pk for row in effective_applications],
@@ -1560,10 +1568,14 @@ def payment_summary(actor, kind, pk):
     receipt_summary = {}
     if kind == 'shipment':
         shortage_amount, shortage_details = shipment_receipt_adjustment(obj)
+        from .receipt_differences import payable_delta
         receipt_summary = {
             'shipped_goods_amount': text_number(sum((money(line.unit_price * line.quantity)
                 for line in obj.lines.filter(is_active=True) if line.unit_price is not None), ZERO)),
             'inbound_shortage_amount': text_number(shortage_amount),
+            'inbound_shortage_auto_deducted': False,
+            'receipt_settlement_basis': 'shipment_invoice_v1',
+            'receipt_decision_delta': text_number(payable_delta(obj)),
             'inbound_shortage_details': shortage_details,
             'cash_paid_amount': text_number(paid - opening),
             'historical_difference_settled_amount': text_number(opening if legacy and legacy.current_revision and (legacy.current_revision.notes or '').startswith('HIST-PH-COUNT-20261106') else ZERO),

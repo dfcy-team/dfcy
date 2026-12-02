@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import jifengLogo from '../assets/jifeng-wms-logo.png';
+import bestLogo from '../assets/best-cloud-warehouse-logo.png';
 const props = withDefaults(defineProps<{
   modelValue: string | string[];
   options: string[];
@@ -14,7 +15,7 @@ const selected = computed(() => Array.isArray(props.modelValue) ? props.modelVal
 const choices = computed(() => [...new Set([...props.options, ...selected.value])].filter(Boolean));
 function brand(value: string) {
   const key = value.toLowerCase().replace(/[ _-]/g, '');
-  return ({ shopee: 'shopee', lazada: 'lazada', tiktok: 'tiktok', tiktokshop: 'tiktok', jifengwms: 'jifeng' } as Record<string, string>)[key] || '';
+  return ({ shopee: 'shopee', lazada: 'lazada', tiktok: 'tiktok', tiktokshop: 'tiktok', jifengwms: 'jifeng', bestecapi: 'best' } as Record<string, string>)[key] || '';
 }
 function select(value: string) {
   const next = props.multiple
@@ -29,7 +30,7 @@ function select(value: string) {
   <div class="platform-picker" role="group" aria-label="平台筛选">
     <button type="button" :aria-pressed="selected.length === 0" @click="select('')">全部平台</button>
     <button v-for="value in choices" :key="value" type="button" :title="brand(value) === 'jifeng' ? '极风 WMS' : value" :aria-label="value" :aria-pressed="selected.includes(value)" @click="select(value)">
-      <span v-if="brand(value)" class="logo-frame" aria-hidden="true"><img v-if="brand(value) === 'jifeng'" :src="jifengLogo" class="jifeng-logo" alt="" /><span v-else :class="['platform-logo', brand(value)]" /></span>
+      <span v-if="brand(value)" class="logo-frame" aria-hidden="true"><img v-if="['jifeng', 'best'].includes(brand(value))" :src="brand(value) === 'best' ? bestLogo : jifengLogo" class="jifeng-logo" alt="" /><span v-else :class="['platform-logo', brand(value)]" /></span>
       <span v-else>{{ value }}</span>
     </button>
   </div>

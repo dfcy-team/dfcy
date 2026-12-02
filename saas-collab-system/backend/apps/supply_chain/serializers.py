@@ -92,7 +92,7 @@ class FreightInput(serializers.Serializer):
     shipping_marks = serializers.CharField(max_length=500, allow_blank=True, default="")
     fee_per_cbm = serializers.DecimalField(max_digits=14, decimal_places=4, min_value=0, allow_null=True, default=None)
     tax_percent = serializers.DecimalField(max_digits=5, decimal_places=2, min_value=0, max_value=100, default=0)
-    notes = serializers.CharField(max_length=10000, allow_blank=True, default="")
+    notes = serializers.CharField(allow_blank=True, default="", trim_whitespace=False, error_messages={"invalid": "备注必须为文本。", "null": "备注不能为空值，请填写文本或留空。"})
     is_active = serializers.BooleanField(default=True)
     service_scopes = serializers.ListField(child=serializers.ChoiceField(choices=['domestic', 'international', 'destination']), max_length=3, allow_empty=False, required=False)
     payment_term_days = serializers.IntegerField(required=False, allow_null=True, min_value=0, max_value=3650)

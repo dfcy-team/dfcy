@@ -1,4 +1,5 @@
 <script setup>
+import { ElMessageBox } from 'element-plus';
 import { computed, ref, watch } from 'vue';
 import { requestApi } from '../../api/request';
 import { createIdempotencyKey } from '../../api/supplyChainV2';
@@ -7,28 +8,47 @@ import PaymentLedgerV2 from './PaymentLedgerV2.vue';
 const props = defineProps({ shipment: Object, editable: Boolean, disabled: Boolean, hideSave: Boolean, transportDefaults: Object });
 const emit = defineEmits(['updated']);
 const groups = ref([]), lines = ref([]), suppliers = ref([]), carriers = ref([]);
-const legacyFee = ref(null), legacyAction = ref(''), legacyGroupId = ref(null);
-const loaded = ref(false);
+const legacyFee = ref(null), legacyAction = ref(''), legacyGroupId = ref([]);
+const correctionReason = ref(''), historicalCorrection = ref(null);
+const loaded = ref(false), baseline = ref('');
+const dirty = computed(() => loaded.value && (JSON.stringify(lines.value) !== baseline.value || !!legacyAction.value));
+function advanceVersion(previous, next) { if (version.value === previous) version.value = next; }
 const loading = ref(false), saving = ref(false), error = ref(''), version = ref(0);
 const ledgerOpen = ref(false), ledgerGroup = ref(null);
 let generation = 0;
 let pending = null;
 const url = computed(() => `/api/internal/supply-chain/v2/supplier-shipments/${props.shipment.id}/domestic-expenses/`);
+function failureMessage(response) {
+  const detail = response?.data?.detail ?? response?.detail;
+  const flatten = value => typeof value === 'string' ? value : Array.isArray(value)
+    ? value.map(flatten).filter(Boolean).join('；') : value && typeof value === 'object'
+      ? Object.entries(value).map(([key, item]) => `${key}：${flatten(item)}`).join('；') : '';
+  return flatten(detail) || flatten(response?.data?.errors) || response?.message || '费用操作失败，请稍后重试';
+}
+function operationError(e) {
+  if (e?.response?.data) return failureMessage(e.response.data);
+  if (e?.code === 'ECONNABORTED' || /timeout|timed out/i.test(e?.message || '')) return '请求超时，保存结果待确认；请保留输入并重试';
+  return e?.message || '费用操作失败，请稍后重试';
+}
 function unwrap(response) {
-  if (!response?.success) throw new Error(response?.message || '费用操作失败');
+  if (!response?.success) throw new Error(failureMessage(response));
   return response.data;
 }
 function assign(data) {
   legacyFee.value = data.legacy_fee || null;
+  historicalCorrection.value = data.historical_fee_correction || null;
   legacyAction.value = '';
-  legacyGroupId.value = null;
+  correctionReason.value = '';
+  legacyGroupId.value = [];
   groups.value = data.groups || [];
   lines.value = (data.lines || []).map(line => ({ ...line }));
   suppliers.value = data.suppliers || [];
   carriers.value = data.carriers || [];
   version.value = data.version;
+  baseline.value = JSON.stringify(lines.value);
 }
 async function load() {
+  if (dirty.value) { error.value = '存在未保存费用，请先保存后刷新付款汇总'; return false; }
   const token = ++generation;
   loading.value = true;
   error.value = '';
@@ -36,7 +56,7 @@ async function load() {
     const data = unwrap(await requestApi({ method: 'get', url: url.value }));
     if (token === generation) { assign(data); loaded.value = true; }
   } catch (e) {
-    if (token === generation) error.value = e.message;
+    if (token === generation) error.value = operationError(e);
   } finally {
     if (token === generation) loading.value = false;
   }
@@ -51,13 +71,21 @@ function add(name = '国内运费') {
 }
 async function save() {
   if (loading.value || !loaded.value) { error.value = '费用尚未成功加载，请关闭重开后重试'; return false; }
-  if (lines.value.some(row => !row.name?.trim() || !Number.isFinite(Number(row.amount)) || Number(row.amount) <= 0 || !row.payee_id)) { error.value = '请填写费用名称、大于零的金额及收款单位'; return false; }
+  if (!dirty.value) return true;
+  if (lines.value.some(row => !row.name?.trim() || !Number.isFinite(Number(row.amount)) || (legacyAction.value === 'replace' ? Number(row.amount) < 0 : Number(row.amount) <= 0) || (Number(row.amount) > 0 && !row.payee_id))) { error.value = '请填写费用名称、大于零的金额及收款单位'; return false; }
   if (saving.value || props.disabled || !props.editable) return false;
-  const body = { expected_version: props.shipment.version ?? version.value, lines: lines.value };
+  const body = { expected_version: version.value, lines: lines.value };
   if (Number(legacyFee.value?.amount) > 0 && lines.value.length) {
-    if (!legacyAction.value) { error.value = '请选择替换历史同笔费用或另增费用'; return false; }
+    if (!legacyAction.value) { error.value = '请选择更正/替换历史费用或另增费用'; return false; }
     body.legacy_action = legacyAction.value;
     if (legacyAction.value === 'replace') {
+      if (!correctionReason.value.trim()) { error.value = '请填写历史费用更正原因'; return false; }
+      if (!legacyFee.value.can_replace) { error.value = legacyFee.value.blocked_reason; return false; }
+      const total = lines.value.reduce((sum, row) => sum + Number(row.amount), 0);
+      try { await ElMessageBox.confirm(`历史费用 ${legacyFee.value.amount} → ${total.toFixed(4)} ${legacyFee.value.currency}；已付 ${legacyFee.value.paid_amount}；剩余 ${total.toFixed(4)}。已计成本需复算后生成新成本版本。更正原因：${correctionReason.value.trim()}`, '确认历史费用更正', { type: 'warning' }); } catch { return false; }
+      body.legacy_correction = true;
+      body.legacy_correction_reason = correctionReason.value.trim();
+      body.legacy_correction_confirmed = true;
       body.legacy_expected_version = legacyFee.value.version;
       body.legacy_replacement_amount = lines.value.reduce((sum, row) => sum + Number(row.amount), 0).toFixed(4);
     }
@@ -66,11 +94,15 @@ async function save() {
 }
 async function replaceExisting() {
   if (saving.value || loading.value || !loaded.value || props.disabled || !props.editable) return false;
-  const group = groups.value.find(row => row.id === legacyGroupId.value);
-  if (!group) { error.value = '请明确选择替换历史费用的人工记录'; return false; }
-  return submit({ expected_version: props.shipment.version ?? version.value,
-    legacy_action: 'replace', legacy_group_id: group.id,
-    legacy_expected_version: legacyFee.value.version, legacy_replacement_amount: group.amount });
+  const selected = groups.value.filter(row => legacyGroupId.value.includes(row.id));
+  const amount = selected.reduce((sum, row) => sum + Math.round(Number(row.amount) * 10000), 0);
+  if (!selected.length || selected.some(row => row.currency !== legacyFee.value.currency) || amount !== Math.round(Number(legacyFee.value.amount) * 10000)) {
+    error.value = '请选择同币种且合计等于历史金额的人工费用记录'; return false;
+  }
+  if (dirty.value) { error.value = '请先保存明细修改，再替换历史费用'; return false; }
+  return submit({ expected_version: version.value,
+    legacy_action: 'replace', legacy_group_ids: selected.map(row => row.id),
+    legacy_expected_version: legacyFee.value.version, legacy_replacement_amount: (amount / 10000).toFixed(4) });
 }
 async function submit(body) {
   const signature = JSON.stringify(body);
@@ -84,7 +116,7 @@ async function submit(body) {
     emit('updated', { version: data.version });
     pending = null;
     return true;
-  } catch (e) { error.value = e.message; return false; }
+  } catch (e) { error.value = operationError(e); return false; }
   finally { saving.value = false; }
 }
 function payeeName(row) { return (row.payee_type === 'supplier' ? suppliers.value : carriers.value).find(p => p.id === row.payee_id)?.name || '待选择收款单位'; }
@@ -93,26 +125,28 @@ function payments(group) {
   ledgerOpen.value = true;
 }
 watch(() => props.shipment.id, () => { pending = null; loaded.value = false; lines.value = []; load(); }, { immediate: true });
-defineExpose({ save });
+defineExpose({ save, dirty, load, advanceVersion });
 </script>
 
 <template>
   <section v-loading="loading" class="shipment-expenses">
     <h3>国内运输费用明细</h3>
     <el-alert v-if="error" :title="error" type="error" :closable="false"/>
+    <p v-if="historicalCorrection">历史费用已更正，原值保留在历史修订中；已计入成本的单据需复算后生成新的成本版本。</p>
     <div v-if="legacyFee && Number(legacyFee.amount) > 0" class="legacy-resolution">
       <p>历史费用：{{ legacyFee.amount }} {{ legacyFee.currency || '币种待核对' }}；请人工确认与本次费用的关系。</p>
       <el-radio-group v-if="editable" v-model="legacyAction" :disabled="saving || disabled">
-        <el-radio value="replace" label="replace" :disabled="!legacyFee.can_replace">替换历史同笔费用</el-radio>
+        <el-radio value="replace" label="replace" :disabled="!legacyFee.can_replace">更正/替换历史费用</el-radio>
         <el-radio value="additional" label="additional">另增费用（保留历史费用）</el-radio>
       </el-radio-group>
       <div v-if="editable && groups.length" class="expense-actions">
-        <el-select v-model="legacyGroupId" placeholder="选择已维护的同笔人工费用" :disabled="saving || disabled">
+        <el-select v-model="legacyGroupId" multiple placeholder="选择已维护的同笔人工费用" :disabled="saving || disabled">
           <el-option v-for="group in groups" :key="group.id" :value="group.id" :label="`${group.payee_name} · ${group.amount} ${group.currency}（记录 ${group.id}）`"/>
         </el-select>
-        <el-button :disabled="saving || disabled || !legacyGroupId || !legacyFee.can_replace" :loading="saving" @click="replaceExisting">以此人工记录替换历史费用</el-button>
+        <el-button :disabled="saving || disabled || !legacyGroupId.length || !legacyFee.can_replace" :loading="saving" @click="replaceExisting">以此人工记录替换历史费用</el-button>
       </div>
       <small>替换保留人工记录的原金额及付款记录；另增费用将同时保留历史费用。请按实际业务选择。</small>
+      <el-input v-if="legacyAction === 'replace'" v-model="correctionReason" placeholder="请输入历史费用更正原因（金额0表示取消错误费用）" :disabled="saving || disabled" maxlength="2000"/>
       <small v-if="legacyFee.blocked_reason">{{ legacyFee.blocked_reason }}</small>
     </div>
     <el-table :data="lines" border empty-text="暂无我司承担费用；需要付款时添加费用">

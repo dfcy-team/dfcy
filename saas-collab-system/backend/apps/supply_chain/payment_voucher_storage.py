@@ -25,7 +25,7 @@ def _canonical(value):
 
 def _identity(tenant_id, parent_kind, parent_id, idempotency_key, sha256):
     if (type(tenant_id) is not int or tenant_id <= 0 or type(parent_id) is not int
-            or parent_id <= 0 or parent_kind not in {"payment", "settlement_revision"}
+            or parent_id <= 0 or parent_kind not in {"payment", "settlement_revision", "supplier_deposit"}
             or not isinstance(idempotency_key, str) or not 0 < len(idempotency_key) <= 128
             or not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256)):
         raise VoucherStorageError("凭证存储标识无效。")
@@ -114,8 +114,8 @@ def read_content(voucher):
         return validate_content(bytes(voucher.content or b""), voucher.byte_size, voucher.sha256)
     if not alias or not key or voucher.content:
         raise VoucherStorageError("凭证存储引用无效。")
-    parent_kind = "payment" if voucher.payment_id else "settlement_revision"
-    parent_id = voucher.payment_id or voucher.settlement_revision_id
+    parent_kind = "supplier_deposit" if voucher.supplier_deposit_id else ("payment" if voucher.payment_id else "settlement_revision")
+    parent_id = voucher.supplier_deposit_id or voucher.payment_id or voucher.settlement_revision_id
     expected = object_key(voucher.tenant_id, parent_kind, parent_id, voucher.idempotency_key, voucher.sha256)
     if key != expected:
         raise VoucherStorageError("凭证存储引用无效。")

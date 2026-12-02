@@ -3,7 +3,11 @@ from django.urls import path
 from .payment_vouchers import (PaymentVoucherDownload, PaymentVouchers,
     PaymentRecordVouchers, PaymentRecordVoucherDownload)
 
+from .supplier_deposit_vouchers import SupplierDepositVouchers, SupplierDepositVoucherDownload
+
 urlpatterns = [
+    path("supplier-deposits/<int:entry_id>/vouchers/", SupplierDepositVouchers.as_view()),
+    path("supplier-deposits/<int:entry_id>/vouchers/<int:voucher_id>/download/", SupplierDepositVoucherDownload.as_view()),
     path("costs/<str:kind>/<int:pk>/settlements/<int:revision_id>/vouchers/",
          PaymentVouchers.as_view(), name="sc2-settlement-vouchers"),
     path("costs/<str:kind>/<int:pk>/settlements/<int:revision_id>/vouchers/<int:voucher_id>/download/",

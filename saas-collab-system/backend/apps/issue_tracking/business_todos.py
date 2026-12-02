@@ -29,7 +29,8 @@ def recipient_batches(actor, queryset, config, batches_for, check_user_permissio
     excluded = Q(pk__in=[])
     if config:
         from apps.accounts.models import CustomUser
-        mapping = config.todo_recipients or {}
+        from apps.supply_chain.inbound_notifications import todo_ids
+        mapping = {None: todo_ids(config.todo_recipients)}
         ids = {pk for selected in mapping.values() for pk in selected}
         eligible = {u.pk:u for u in CustomUser.objects.filter(tenant_id=actor.tenant_id,
             is_active=True, user_type='internal', pk__in=ids) if check_user_permission(u, 'supply.v2.view')}
@@ -41,7 +42,7 @@ def recipient_batches(actor, queryset, config, batches_for, check_user_permissio
                 accessible = Q(pk__in=[])
                 for user in users:
                     accessible |= Q(pk__in=batches_for(user).values('pk'))
-                excluded |= Q(country_code_snapshot=code) & accessible
+                excluded |= accessible
     return queryset.exclude(excluded)
 
 

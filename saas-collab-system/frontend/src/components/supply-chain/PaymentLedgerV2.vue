@@ -26,8 +26,8 @@
       <p v-if="kind==='shipment' && Number(data.summary.historical_difference_settled_amount)>0" class="hint">
         历史差额结清 {{display(data.summary.historical_difference_settled_amount)}} · 实际付款登记 {{display(data.summary.cash_paid_amount)}}
       </p>
-      <div v-if="kind==='shipment'" class="hint">发货货值 {{display(data.summary.shipped_goods_amount)}} · 确认入库短收扣减 {{display(data.summary.inbound_shortage_amount)}}
-        <details v-if="data.summary.inbound_shortage_details?.length"><summary>入库短收明细</summary><p v-for="row in data.summary.inbound_shortage_details" :key="row.shipment_line_id">{{row.sku}}：应收 {{row.expected_quantity}} / 实收 {{row.received_quantity}}，扣减 {{row.amount}}</p></details>
+      <div v-if="kind==='shipment'" class="hint">发货货值 {{display(data.summary.shipped_goods_amount)}} · 入库短收观察（待人工确认，不自动扣款） {{display(data.summary.inbound_shortage_amount)}}
+        <details v-if="data.summary.inbound_shortage_details?.length"><summary>入库短收来源明细</summary><p v-for="row in data.summary.inbound_shortage_details" :key="row.shipment_line_id">{{row.sku}}：应收 {{row.expected_quantity}} / 实收 {{row.received_quantity}}，差异货值 {{row.amount}}</p></details>
       </div>
       <el-alert v-if="data.summary.due_amount!=null && Number(data.summary.paid_amount)+Number(kind==='purchase'?0:data.summary.applied_amount)>Number(data.summary.due_amount)" title="已付及抵扣高于当前应付，请核对历史登记或单据金额变化。" type="warning" :closable="false" />
       <div v-if="['batch','inbound'].includes(kind)&&data.itemized" class="fee-item-balances"><h4>{{kind==='inbound'?'入库清关分项余额':'批次费用分项余额'}}</h4><p v-for="item in data.fee_items" :key="item.fee_item_id">{{item.name}}（{{natureLabel(item.nature)}}）：应付 {{item.amount}} · 已付 {{item.paid_amount}} · 未付 {{item.remaining_amount}}</p></div>

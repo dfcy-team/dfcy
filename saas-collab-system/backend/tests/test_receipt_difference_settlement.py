@@ -54,13 +54,14 @@ def test_manual_net_settlement_and_reverse(world):
     body=dict(keys=[r['key'] for r in rows],option='wrong_item_net_settlement',reason='verified wrong item',expected_versions={r['key']:r['version'] for r in rows})
     response=api.post(BASE+'receipt-differences/preview/',body,format='json')
     assert response.status_code==200,response.data
-    assert Decimal(response.data['data']['incremental_adjustment'])==5
+    # Invoice basis: three missing units at 2.50, offset by one surplus at 5.
+    assert Decimal(response.data['data']['incremental_adjustment'])==Decimal('-2.50')
     body['preview_token']=response.data['data']['preview_token']
     response=api.post(BASE+'receipt-differences/settle/',body,format='json',HTTP_IDEMPOTENCY_KEY='net-one')
     assert response.status_code==201,response.data
-    assert costs.settlement_amount('shipment',shipment)==before+5
+    assert costs.settlement_amount('shipment',shipment)==before-Decimal('2.50')
     row=annotate_receipt_shortage(SupplierShipment.objects.filter(pk=shipment.pk)).get()
-    assert row.receipt_decision_delta==5
+    assert row.receipt_decision_delta==Decimal('-2.50')
     assert api.post(BASE+'receipt-differences/settle/',body,format='json',HTTP_IDEMPOTENCY_KEY='net-one').status_code==200
     for pk in response.data['data']['decision_ids']:
         reversal=api.post(BASE+f'receipt-differences/{pk}/reverse/',{'reason':'correction'},format='json')

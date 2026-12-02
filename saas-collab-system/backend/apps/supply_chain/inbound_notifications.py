@@ -28,6 +28,17 @@ def can_manage(actor):
         any(s['scope_type']==DataScope.ScopeType.ALL for s in get_permission_data_scopes(actor,MANAGE)))
 
 
+def todo_ids(value):
+    # Legacy per-country selections become one deterministic union; no schema change.
+    values = [pk for ids in value.values() for pk in ids] if isinstance(value, dict) else (value or [])
+    return sorted({pk for pk in values if type(pk) is int and pk > 0})
+
+
+def can_manage_todo(actor):
+    return bool(check_user_permission(actor, MANAGE) and
+        any(s['scope_type']==DataScope.ScopeType.ALL for s in get_permission_data_scopes(actor,MANAGE)))
+
+
 def recipient_options(actor):
     from apps.accounts.models import CustomUser
     return [{'id':u.pk, 'name':u.full_name or u.username} for u in
@@ -37,16 +48,16 @@ def recipient_options(actor):
 
 def config_data(actor):
     row=Config.objects.filter(tenant_id=actor.tenant_id).first()
-    manageable=can_manage(actor)
     return {'chat_id':row.chat_id if row else '', 'chat_name':row.chat_name if row else '',
         'country_codes':row.country_codes if row else [],'all_countries':row.all_countries if row else False,
         'arrival_unreceived_reminder_days':row.arrival_unreceived_reminder_days if row else 3,
-        'todo_recipients':row.todo_recipients if row and manageable else {}, 'todo_recipient_options':recipient_options(actor) if manageable else [],
-        'enabled':row.enabled if row else False,'version':row.version if row else 0,'can_manage':manageable}
+        'todo_recipients':todo_ids(row.todo_recipients) if row else [], 'todo_recipient_options':recipient_options(actor),
+        'enabled':row.enabled if row else False,'version':row.version if row else 0,'can_manage':can_manage(actor), 'can_manage_todo':can_manage_todo(actor)}
 
 
 class ConfigInput(serializers.Serializer):
-    todo_recipients=serializers.DictField(child=serializers.ListField(child=serializers.IntegerField(min_value=1),max_length=100),required=False)
+    section=serializers.ChoiceField(choices=['todo','feishu'], default='feishu')
+    todo_recipients=serializers.JSONField(required=False)
     arrival_unreceived_reminder_days=serializers.IntegerField(min_value=1,max_value=365,required=False)
     chat_id=serializers.RegexField(r'^oc_[A-Za-z0-9_-]+$',max_length=191,allow_blank=True)
     chat_name=serializers.CharField(max_length=191,allow_blank=True)
@@ -65,25 +76,37 @@ class ConfigAPI(InternalAPI):
     def put(self,request):
         actor=request.user
         require_internal_supply_permission(actor,MANAGE)
-        if not can_manage(actor): raise PermissionDenied('需全部数据范围的供应链维护及飞书通知管理权限。')
+        if not (can_manage_todo(actor) if request.data.get('section') == 'todo' else can_manage(actor)): raise PermissionDenied('需全部数据范围的供应链维护及飞书通知管理权限。')
         services._tenant_lock(actor)
-        data=ConfigInput(data=request.data);data.is_valid(raise_exception=True);p=data.validated_data
+        is_todo=request.data.get('section') == 'todo'
+        data=ConfigInput(data=request.data, partial=is_todo);data.is_valid(raise_exception=True);p=data.validated_data
         row=Config.objects.select_for_update().filter(tenant_id=actor.tenant_id).first()
-        if p.pop('expected_version') != (row.version if row else 0): raise ValidationError('配置已变化，请刷新后重试。')
-        codes=sorted(set(p['country_codes']))
-        known=set(CountrySiteMaster.objects.filter(tenant_id=actor.tenant_id).values_list('country_code',flat=True))
-        if set(codes)-known: raise ValidationError('通知国家必须来自当前系统国家档案。')
-        if p['enabled'] and (not p['chat_id'] or not p['chat_name'] or (not p['all_countries'] and not codes)):
-            raise ValidationError('启用前请填写接收群并选择通知国家。')
-        if p['enabled'] and not FeishuConnection.objects.filter(tenant_id=actor.tenant_id,enabled=True).exclude(app_secret_ref='').exists():
-            raise ValidationError('请先配置并启用飞书应用连接。')
-        if 'todo_recipients' in p:
-            mapping=p['todo_recipients']
+        if p.pop('expected_version', None) != (row.version if row else 0): raise ValidationError('配置已变化，请刷新后重试。')
+        p.pop('section', None)
+        if is_todo:
+            if 'expected_version' not in request.data or 'todo_recipients' not in p:
+                raise ValidationError('待办保存必须包含版本及接收人员。')
+            if set(request.data) - {'section','expected_version','todo_recipients','arrival_unreceived_reminder_days'}:
+                raise ValidationError('待办保存不可包含飞书字段。')
+            ids=p['todo_recipients']
+            if not isinstance(ids,list) or len(ids)>100 or any(type(pk) is not int or pk<1 for pk in ids):
+                raise ValidationError('接收人员必须为人员ID列表。')
             eligible={u['id'] for u in recipient_options(actor)}
-            if set(mapping)-known or any(set(ids)-eligible for ids in mapping.values()):
-                raise ValidationError('Invalid country or inactive, external, foreign-tenant, or unauthorized recipient.')
-            p['todo_recipients']={code:sorted(set(ids)) for code,ids in mapping.items() if ids}
-        p['country_codes']=codes
+            if set(p['todo_recipients'])-eligible:
+                raise ValidationError('接收人员必须为当前租户有效且具有查看权限的内部人员。')
+            p['todo_recipients']=todo_ids(p['todo_recipients'])
+        else:
+            # Legacy clients may include old todo fields: Feishu saves leave them untouched.
+            p.pop('todo_recipients', None)
+            p.pop('arrival_unreceived_reminder_days', None)
+            codes=sorted(set(p['country_codes']))
+            known=set(CountrySiteMaster.objects.filter(tenant_id=actor.tenant_id).values_list('country_code',flat=True))
+            if set(codes)-known: raise ValidationError('通知国家必须来自当前系统国家档案。')
+            if p['enabled'] and (not p['chat_id'] or not p['chat_name'] or (not p['all_countries'] and not codes)):
+                raise ValidationError('启用前请填写接收群并选择通知国家。')
+            if p['enabled'] and not FeishuConnection.objects.filter(tenant_id=actor.tenant_id,enabled=True).exclude(app_secret_ref='').exists():
+                raise ValidationError('请先配置并启用飞书应用连接。')
+            p['country_codes']=codes
         if row:
             for k,v in p.items():setattr(row,k,v)
             row.version+=1;row.updated_by=actor;row.save()

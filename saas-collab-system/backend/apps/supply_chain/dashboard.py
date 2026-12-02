@@ -213,7 +213,7 @@ def _money_targets(kind, scoped):
             query = annotate_receipt_shortage(query).annotate(
                 due=Case(
                     When(due__isnull=True, then=Value(None)),
-                    default=Greatest(F('due') - F('inbound_shortage_amount') + F('receipt_decision_delta'), ZERO),
+                    default=Greatest(F('due') + F('receipt_decision_delta'), ZERO),
                     output_field=MONEY,
                 ))
             records = SettlementRecord.objects.filter(shipment_id=OuterRef('pk'))

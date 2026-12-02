@@ -3,6 +3,13 @@ import { describe, it, expect } from 'vitest';
 import Picker from '../src/components/IntegrationPlatformPicker.vue';
 
 describe('platform image selector', () => {
+  it('uses the Best warehouse logo without changing the API platform value', async () => {
+    const wrapper = mount(Picker, { props: { modelValue: '', options: ['best_ecapi'] } });
+    const best = wrapper.get('[aria-label="best_ecapi"]');
+    expect(best.get('img').attributes('src')).toContain('best-cloud-warehouse-logo.png');
+    await best.trigger('click');
+    expect(wrapper.emitted('change')[0]).toEqual(['best_ecapi']);
+  });
   it('emits the original API value and clear value in single mode', async () => {
     const wrapper = mount(Picker, { props: { modelValue: '', options: ['Shopee', 'jifeng_wms'] } });
     await wrapper.get('[aria-label="Shopee"]').trigger('click');

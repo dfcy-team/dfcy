@@ -32,7 +32,8 @@ def input_data(data):
 
 
 def payable_delta(shipment):
-    return ReceiptDifferenceDecision.objects.filter(tenant_id=shipment.tenant_id, shipment=shipment).aggregate(total=Sum('payable_delta'))['total'] or ZERO
+    from .decision_projection import effective_delta
+    return sum((effective_delta(d) for d in ReceiptDifferenceDecision.objects.filter(tenant_id=shipment.tenant_id, shipment=shipment)), ZERO)
 
 
 def _shipment_currencies(actor,sources):
@@ -66,11 +67,13 @@ def rows_for(actor,keys=None):
     from . import dispatch_allocations
     valid=dispatch_allocations.active().filter(shipment_line_id=OuterRef('shipment_line_id'),membership__batch_id=OuterRef('inbound__batch_id'))
     actual_totals = defaultdict(int)
+    expected_totals = defaultdict(int)
     source_quantities = {}
     for line in InboundLine.objects.filter(tenant_id=actor.tenant_id, shipment_line__shipment_id__in=sources, inbound__status='confirmed', inbound__batch__status='active').filter(Exists(valid)).select_related('shipment_line__sku','inbound'):
         source = line.shipment_line
         if line.received_quantity is not None:
             actual_totals[source.pk] += line.received_quantity
+            expected_totals[source.pk] += line.expected_quantity
         source_quantities[source.pk] = source.quantity
         if line.received_quantity is None or line.received_quantity == line.expected_quantity:
             continue
@@ -108,6 +111,9 @@ def rows_for(actor,keys=None):
             take=min(surplus,max(row['difference_quantity'],0));surplus-=take
             row['payable_increment']=str(Decimal(row['unit_price'])*take) if row['unit_price'] is not None else None
             row['shipment_line_id']=mapping[int(row['key'].split(':')[1])]
+            short_quantity = max(min(source_quantities[source_id], expected_totals[source_id]) - actual_totals[source_id], 0)
+            row['line_short_capacity'] = str(Decimal(row['unit_price']) * short_quantity) if row['unit_price'] is not None else None
+            row['line_over_capacity'] = str(Decimal(row['unit_price']) * max(actual_totals[source_id] - source_quantities[source_id], 0)) if row['unit_price'] is not None else None
     from .document_time import document_time
     inbounds={obj.pk:obj for obj in InboundOrder.objects.filter(tenant_id=actor.tenant_id,pk__in={r['inbound_id'] for r in rows}).select_related('batch')}
     inbound_dates={pk:document_time('inbound',obj) for pk,obj in inbounds.items()}
@@ -178,12 +184,28 @@ def preview(actor,data):
     if data.get('option') not in OPTIONS:raise ValidationError('请选择处理方式。')
     short=sum((Decimal(r['amount']) for r in selected if r['type']=='short'),ZERO)
     over=sum((Decimal(r['amount']) for r in selected if r['type']=='over'),ZERO)
-    increment=sum((Decimal(r['payable_increment']) for r in selected if r['type']=='over'),ZERO) if data['option']=='wrong_item_net_settlement' else ZERO
+    from .decision_projection import allocate_payable_plan, effective_delta, new_delta, project_shipment_balance
     from . import costs
     shipment_ids=sorted({r['shipment_id'] for r in selected})
+    all_decisions=list(ReceiptDifferenceDecision.objects.filter(tenant_id=actor.tenant_id,shipment_id__in=shipment_ids).select_related('reverses','reversal','created_by'))
+    unselected_active=[]
+    if data['option']=='wrong_item_net_settlement':
+        for decision in all_decisions:
+            if decision.source_key in keys or decision.reverses_id or decision.option=='assigned' or hasattr(decision,'reversal') or not decision.source_key.startswith('line:'):
+                continue
+            line_id=(rows.get(decision.source_key) or {}).get('shipment_line_id') or decision.source_snapshot.get('shipment_line_id')
+            delta=effective_delta(decision)
+            if not line_id and delta:
+                raise ValidationError('原处理来源关系不完整，请先撤销或核实原处理。')
+            if line_id:unselected_active.append({'shipment_line_id':line_id,'delta':delta})
+    try:plan=allocate_payable_plan(selected,data['option'],unselected_active)
+    except (ValueError,KeyError):raise ValidationError('累计收货或原处理已变化，请将相关原处理一并选择调整后重新预览。')
+    for row in selected:
+        row['planned_payable_delta']=str(plan[row['key']])
+        row['payable_increment']=str(max(plan[row['key']],ZERO))
     summaries=[costs.payment_summary(actor,'shipment',sid)['summary'] for sid in shipment_ids]
-    fields={'due_before':'due_amount','cash_paid':'cash_paid_amount','historical_settled':'historical_difference_settled_amount'}
-    amounts={out:str(sum((Decimal(s.get(field) or '0') for s in summaries),ZERO)) for out,field in fields.items()}
+    fields={'cash_paid':'cash_paid_amount','historical_settled':'historical_difference_settled_amount'}
+    amounts={out:str(sum((Decimal(summary.get(field) or '0')for summary in summaries),ZERO))for out,field in fields.items()}
     previous_decisions=list(ReceiptDifferenceDecision.objects.filter(pk__in=[r['decision_id'] for r in selected if r['decision_id']],tenant_id=actor.tenant_id).select_related('created_by'))
     history_restorations=[]
     if data['option']!='pending_review':
@@ -192,28 +214,28 @@ def preview(actor,data):
             if applied:
                 history_restorations.append(dict(decision_id=decision.pk,shipment_id=decision.shipment_id,
                     revision_id=applied['revision_id'],amount=str(Decimal(str(applied['amount'])))))
-    previous=sum((r.payable_delta for r in previous_decisions),ZERO)
-    increment=increment-previous if data['option']!='pending_review' else ZERO
-    amounts['due_after']=str(Decimal(amounts['due_before'])+increment)
+    from .decision_projection import effective_delta
+    history_restorations=history_restorations if data['option']!='pending_review' else []
     from .receipt_difference_history import preview_history
-    history = []
+    history=[]
     if data['option']=='wrong_item_net_settlement' or history_restorations:
-        history=preview_history(actor, selected if data['option']=='wrong_item_net_settlement' else [],
-            restoring=previous_decisions if data['option']!='pending_review' else ())
-    balances={sid:Decimal(summary.get('due_amount') or '0')-Decimal(summary.get('paid_amount') or '0')-Decimal(summary.get('applied_amount') or '0') for sid,summary in zip(shipment_ids,summaries)}
-    for row in selected:
-        old=next((d.payable_delta for d in previous_decisions if d.pk==row['decision_id']),ZERO)
-        delta=Decimal(row['payable_increment']) if row['type']=='over' and data['option']=='wrong_item_net_settlement' else ZERO
-        balances[row['shipment_id']]+=delta-old if data['option']!='pending_review' else ZERO
-    for restore in history_restorations:
-        # Restoring a prior historical settlement increases the historical
-        # settled amount, reducing the supplier balance by this exact amount.
-        balances[restore['shipment_id']]-=Decimal(restore['amount'])
-    for plan in history:
-        for row in selected:
-            if row['key'] in plan.get('allocations',{}):balances[row['shipment_id']]+=Decimal(plan['allocations'][row['key']])
-    amounts.update(remaining_after=str(sum((max(x,ZERO) for x in balances.values()),ZERO)),prepaid_balance_after=str(sum((max(-x,ZERO) for x in balances.values()),ZERO)))
-    details=[dict(id=d.pk,option=d.option,reason=d.reason,amount=str(d.payable_delta),created_at=d.created_at,created_by=d.created_by.full_name or d.created_by.username) for d in previous_decisions]
+        history=preview_history(actor,selected if data['option']=='wrong_item_net_settlement' else [],restoring=previous_decisions if data['option']!='pending_review' else ())
+    shipment_objects={obj.pk:obj for obj in SupplierShipment.objects.filter(tenant_id=actor.tenant_id,pk__in=shipment_ids)}
+    projections=[];raw_increment=ZERO
+    for sid,summary in zip(shipment_ids,summaries):
+        previous_total=sum((effective_delta(d)for d in all_decisions if d.shipment_id==sid),ZERO)
+        prior_selected=sum((effective_delta(d)for d in previous_decisions if d.shipment_id==sid),ZERO)
+        adjustment=(sum((plan[row['key']]for row in selected if row['shipment_id']==sid),ZERO)-prior_selected) if data['option']!='pending_review' else ZERO
+        restored=sum((Decimal(item['amount'])for item in history_restorations if item['shipment_id']==sid),ZERO)
+        deducted=sum((Decimal(amount)for item in history for key,amount in item.get('allocations',{}).items()if rows[key]['shipment_id']==sid),ZERO)
+        try:
+            projected=project_shipment_balance(costs.shipment_invoice_base(shipment_objects[sid]),previous_total,adjustment,summary.get('paid_amount'),summary.get('applied_amount'),restored,deducted)
+        except (ValueError,KeyError):raise ValidationError('发货应付或付款基数尚未明确，请先核实来源金额。')
+        if projected['due_before']!=Decimal(str(summary.get('due_amount'))):raise ValidationError('应付口径已变化，请刷新后重新预览。')
+        projections.append(projected);raw_increment+=adjustment
+    amounts.update(due_before=str(sum((x['due_before']for x in projections),ZERO)),due_after=str(sum((x['due_after']for x in projections),ZERO)),remaining_after=str(sum((x['remaining']for x in projections),ZERO)),prepaid_balance_after=str(sum((x['prepaid']for x in projections),ZERO)),raw_incremental_adjustment=str(raw_increment))
+    increment=sum((x['incremental_adjustment']for x in projections),ZERO)
+    details=[dict(id=d.pk,option=d.option,reason=d.reason,amount=str(effective_delta(d)),created_at=d.created_at,created_by=(d.created_by.full_name or d.created_by.username) if d.created_by_id else '') for d in previous_decisions]
     token=hashlib.sha256(json.dumps(dict(rows=selected,history=history,history_restorations=history_restorations,amounts=amounts,option=data['option']),sort_keys=True,default=str).encode()).hexdigest()
     return dict(preview_token=token,rows=selected,short_amount=str(short),over_amount=str(over),net_difference_amount=str(over-short),incremental_adjustment=str(increment),requires_adjust_previous=any(r['status']=='processed' for r in selected) or bool(history),history_adjustments=history,history_restorations=history_restorations,previous_decisions=details,**amounts)
 
@@ -264,10 +286,13 @@ class ReceiptDifferenceSettle(InternalAPI):
                 raise ValidationError('历史款调整与预览不一致，请刷新后重新核实。')
             for row in result['rows']:
                 snapshot=dict(row)
+                snapshot['settlement_basis']='shipment_invoice_v1'
                 for plan in plans:
                     if row['key'] in plan['allocations']:
                         snapshot['history_applied']=dict(revision_id=plan['revision_id'],amount=plan['allocations'][row['key']])
-                delta=Decimal(row['payable_increment']) if row['type']=='over' and data['option']=='wrong_item_net_settlement' else ZERO
+                from .decision_projection import new_delta, BASIS
+                snapshot['settlement_basis']=BASIS
+                delta=new_delta(row, data['option'])
                 item=ReceiptDifferenceDecision.objects.create(tenant_id=request.user.tenant_id,created_by=request.user,shipment_id=row['shipment_id'],source_key=row['key'],option=data['option'],payable_delta=delta,source_snapshot=snapshot,reason=reason,request_key=request_key)
                 created.append(item.pk)
         return Response({'data':dict(result,decision_ids=created)},status=201)
