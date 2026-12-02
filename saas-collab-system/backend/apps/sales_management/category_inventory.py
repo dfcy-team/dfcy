@@ -157,7 +157,9 @@ class CategoryInventory(CountryDecisionAPI):
         permissions = getattr(request, '_permission_resolution_cache', {})
         countries = list(domain.countries_for(actor, permissions).values('id', 'name', 'country_code'))
         if 'country_id' not in q:
-            return Response({'data': {'countries': countries, 'results': [], 'count': 0}})
+            return Response({'data': {'countries': countries, 'results': [], 'count': 0,
+                'categories': list(ProductCategory.objects.filter(tenant_id=actor.tenant_id).values(
+                    'id', 'parent_id', 'name', 'code', 'level'))}})
         country = domain.country_for(actor, q['country_id'], permissions)
         if q['level'] == 'unmapped':
             return unmapped_inventory(actor, country, permissions, q, countries)
@@ -186,7 +188,7 @@ class CategoryInventory(CountryDecisionAPI):
                 | Q(spu__spu_code__icontains=term) | Q(spu__legacy_spu_code__icontains=term)
                 | Q(specification__icontains=term))
         categories = {row['id']: row for row in ProductCategory.objects.filter(
-            tenant_id=actor.tenant_id).values('id', 'parent_id', 'name')}
+            tenant_id=actor.tenant_id).values('id', 'parent_id', 'name', 'code', 'level')}
         category_id = q.get('category_id')
         selected = set(q.get('category_ids', []))
         if (category_id and category_id not in categories) or not selected <= categories.keys():

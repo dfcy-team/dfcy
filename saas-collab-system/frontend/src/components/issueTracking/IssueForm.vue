@@ -3,9 +3,10 @@
 import { computed, reactive, ref, watch } from 'vue';
 import { tracking } from '../../api/issueTracking';
 import ScreenshotEditor from './ScreenshotEditor.vue';
-const props=defineProps({context:{type:Object,default:()=>({})},candidates:{type:Object,required:true},initialDescription:{type:String,default:''},initialScreenshot:{default:null},hideCapture:{type:Boolean,default:false}}),emit=defineEmits(['created']);
+const props=defineProps({context:{type:Object,default:()=>({})},candidates:{type:Object,required:true},initialDescription:{type:String,default:''},initialScreenshot:{default:null},hideCapture:{type:Boolean,default:false}}),emit=defineEmits(['created','description-change']);
 const editor=ref(null);
 const form=reactive({title:'',description:props.initialDescription,assignee:null,collaborators:[],department:null,due_at:'',menu_key:'',page_path:'',record_type:'',record_id:'',record_number:''}),error=ref(''),busy=ref(false),screenshot=ref(props.initialScreenshot),files=ref([]),createdIssue=ref(null);
+watch(()=>form.description,value=>emit('description-change',value));
 watch(()=>props.initialDescription,value=>{if(!createdIssue.value)form.description=value;});
 watch(()=>props.initialScreenshot,value=>{if(!createdIssue.value)screenshot.value=value;});
 defineExpose({busy,hasSavedIssue:computed(()=>Boolean(createdIssue.value))});

@@ -1,12 +1,12 @@
 import html2canvas from 'html2canvas';
-const EXCLUDED = 'input,textarea,select,button,nav,script,style,[hidden],[aria-hidden="true"],[data-tracking-private],.main-scroll-controls,.tracking-float,.el-overlay,.el-drawer,.el-dialog,.el-popper';
+export const CAPTURE_EXCLUDED = 'input,textarea,select,button,nav,script,style,[hidden],[aria-hidden="true"],[data-tracking-private],.main-scroll-controls,.tracking-float,.el-overlay,.el-drawer,.el-dialog,.el-popper';
 export function workspace() {
   const el = document.querySelector('#workspace-content');
   if (!el) throw new Error('当前页面尚未就绪');
   return el;
 }
 export function isVisibleBusinessElement(el, root = workspace()) {
-  if (!el || el.closest(EXCLUDED)) return false;
+  if (!el || el.closest(CAPTURE_EXCLUDED)) return false;
   for (let node = el; node; node = node.parentElement) {
     const style = getComputedStyle(node);
     if (style.display === 'none' || ['hidden', 'collapse'].includes(style.visibility) || style.opacity === '0' || style.contentVisibility === 'hidden') return false;
@@ -32,7 +32,7 @@ export async function captureWorkspace() {
   const canvas = await html2canvas(root, {
     logging: false, scale: 1, useCORS: true, allowTaint: false,
     width: Math.min(root.clientWidth, innerWidth), height: Math.min(root.clientHeight, innerHeight),
-    ignoreElements: el => el !== root && (Boolean(el.closest(EXCLUDED)) || !isVisibleBusinessElement(el, root)),
+    ignoreElements: el => el !== root && (Boolean(el.closest(CAPTURE_EXCLUDED)) || !isVisibleBusinessElement(el, root)),
   });
   const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
   if (!blob || !blob.size) throw new Error('截图失败，请改用页面明细或本地图片');

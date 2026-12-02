@@ -71,7 +71,7 @@ def channel_data(obj):
         'credential_configured': bool(obj.credential_id), 'enabled': obj.enabled,
         'qualified': qualified(obj), 'qualification': obj.qualification, 'connectivity': obj.connectivity,
         'last_checked_at': obj.last_checked_at, 'public_base_url': public_base(),
-        'live_delivery_enabled': bool(getattr(settings, 'SUPPLY_NOTIFICATION_DELIVERY_ENABLED', False))}
+        'live_delivery_enabled': dispatch_switch(obj.tenant_id)['enabled']}
 
 
 @transaction.atomic
@@ -256,3 +256,35 @@ def check_callback(obj, token):
             raise ValueError()
     except (signing.BadSignature, ValueError, TypeError):
         raise PermissionDenied('执行回调凭据无效。') from None
+
+
+SWITCH_ACTION = "supplier_dispatch_switch"
+
+def dispatch_switch(tenant_id):
+    event = services.BusinessEvent.objects.filter(tenant_id=tenant_id,
+        aggregate_type="supplier_dispatch", aggregate_id=tenant_id,
+        action=SWITCH_ACTION).order_by("-aggregate_version", "-pk").first()
+    return {"enabled": bool(event and event.payload.get("enabled") is True),
+            "version": event.aggregate_version if event else 0}
+
+
+@transaction.atomic
+def save_dispatch_switch(actor, payload, key):
+    require_notify(actor)
+    services._tenant_lock(actor)
+    previous = services.BusinessEvent.objects.filter(tenant_id=actor.tenant_id,
+        aggregate_type="supplier_dispatch", aggregate_id=actor.tenant_id,
+        action=SWITCH_ACTION, request_key=services._key(key)).first()
+    if previous:
+        services._matching_replay(previous, services.request_hash(payload))
+        return dispatch_switch(actor.tenant_id)
+    current = dispatch_switch(actor.tenant_id)
+    if current["version"] != payload["expected_version"]:
+        raise ValidationError("设置已变化，请刷新后重试。")
+    with domain_write():
+        services.BusinessEvent.objects.create(tenant=actor.tenant, created_by=actor,
+            aggregate_type="supplier_dispatch", aggregate_id=actor.tenant_id,
+            aggregate_version=current["version"] + 1, action=SWITCH_ACTION,
+            request_key=services._key(key), request_hash=services.request_hash(payload),
+            payload={"enabled": payload["enabled"], "reason": payload["reason"]})
+    return dispatch_switch(actor.tenant_id)

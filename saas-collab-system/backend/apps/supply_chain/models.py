@@ -344,9 +344,8 @@ class DispatchBatch(Record):
         constraints = [
             models.UniqueConstraint(fields=["tenant", "number"], name="sc2_dispatch_number"),
             models.UniqueConstraint(fields=["tenant", "creation_key"], name="sc2_dispatch_create_key"),
-            models.CheckConstraint(condition=models.Q(status="active") | models.Q(
-                status="cancelled", stage="unmarked", departed_at__isnull=True,
-                arrived_port_at__isnull=True, arrived_warehouse_at__isnull=True), name="sc2_cancel_before_departure"),
+            models.CheckConstraint(condition=models.Q(status__in=["active", "cancelled"]),
+                                   name="sc2_dispatch_status_valid"),
         ]
         ordering = ["-id"]
 

@@ -1,0 +1,3 @@
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+2-59/5 * * * * root /usr/bin/python3 /opt/saas-collab/production/operations/maintain_inventory_warnings.py >> /var/log/saas-inventory-warnings.log 2>&1

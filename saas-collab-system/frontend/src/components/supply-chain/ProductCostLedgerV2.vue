@@ -1,13 +1,16 @@
 <template>
   <section class="supply-cost-ledger">
-    <p>按商品、国家、仓库和发运批次查看供应链成本。默认显示各来源的最新版本；输入变化后显示待复算，历史金额保留。</p>
-    <el-alert v-if="!allowed" title="需要供应链查看权限及对应数据范围。" type="info" :closable="false" />
-    <template v-else>
+    <el-radio-group v-model="mode" aria-label="成本台账模式" @change="onModeChange"><el-radio-button value="batch">批次成本</el-radio-button><el-radio-button v-if="canViewMonthlyLedger" value="period">期间成本</el-radio-button></el-radio-group>
+    <p v-if="mode==='batch'">按来源批次追溯供应链成本，默认显示各来源最新版本；仅查询已生成的成本，不会自动重算。批次是发运来源，不代表会计期间。</p>
+    <MonthlyCostLedger v-if="canViewMonthlyLedger" v-show="mode==='period'" embedded :initial-filters="monthlyFilters" />
+    <el-alert v-if="mode==='batch'&&!allowed" title="需要供应链查看权限及对应数据范围。" type="info" :closable="false" />
+    <template v-else-if="mode==='batch'">
       <el-form class="ledger-filters" inline @submit.prevent="search">
-        <el-form-item label="SKU / 商品"><el-input v-model="draft.search" clearable placeholder="SKU 或商品名称" @input="draft.sku_id=''" @keyup.enter="search" /></el-form-item>
-        <el-form-item label="国家"><el-select v-model="draft.country_id" clearable filterable remote :remote-method="v=>loadOptions('countries',v)" @visible-change="v=>v&&!options.countries.length&&loadOptions('countries')" placeholder="全部国家"><el-option v-for="o in options.countries" :key="o.id" :value="o.id" :label="`${o.name} (${o.country_code})`" /></el-select></el-form-item>
-        <el-form-item label="仓库"><el-select v-model="draft.warehouse_id" clearable filterable remote :remote-method="v=>loadOptions('warehouses',v)" @visible-change="v=>v&&!options.warehouses.length&&loadOptions('warehouses')" placeholder="全部仓库"><el-option v-for="o in options.warehouses" :key="o.id" :value="o.id" :label="`${o.name} (${o.country_code})`" /></el-select></el-form-item>
-        <el-form-item label="发运批次"><el-select v-model="draft.batch_id" clearable filterable remote :remote-method="v=>loadOptions('batches',v)" @visible-change="v=>v&&!options.batches.length&&loadOptions('batches')" placeholder="全部批次"><el-option v-for="o in options.batches" :key="o.id" :value="o.id" :label="o.name" /></el-select></el-form-item>
+        <el-form-item label="SKU档案"><el-select v-model="draft.sku_id" clearable filterable remote :remote-method="v=>scheduleOptions('skus',v)" @visible-change="v=>v&&!options.skus.length&&loadOptions('skus')" placeholder="选择SKU档案"><el-option v-for="o in options.skus" :key="o.id" :value="o.id" :label="`${o.sku || o.legacy_sku_code} · ${o.name || ''}`" /></el-select><el-button v-if="optionPages.skus.more" @click="loadMore('skus')">加载更多SKU</el-button></el-form-item>
+        <el-form-item label="SKU / 商品"><el-input v-model="draft.search" clearable placeholder="SKU 或商品名称（模糊查询）" @keyup.enter="search" /></el-form-item>
+        <el-form-item label="国家"><el-select v-model="draft.country_id" clearable filterable remote :remote-method="v=>scheduleOptions('countries',v)" @visible-change="v=>v&&!options.countries.length&&loadOptions('countries')" placeholder="全部国家"><el-option v-for="o in options.countries" :key="o.id" :value="o.id" :label="`${o.name} (${o.country_code})`" /></el-select><el-button v-if="optionPages.countries.more" @click="loadMore('countries')">加载更多</el-button></el-form-item>
+        <el-form-item label="仓库"><el-select :disabled="!draft.country_id" v-model="draft.warehouse_id" clearable filterable remote :remote-method="v=>scheduleOptions('warehouses',v)" @visible-change="v=>v&&!options.warehouses.length&&loadOptions('warehouses')" :placeholder="draft.country_id ? '全部仓库' : '请先选择国家'"><el-option v-for="o in options.warehouses" :key="o.id" :value="o.id" :label="`${o.name} (${o.country_code})`" /></el-select><el-button v-if="optionPages.warehouses.more" @click="loadMore('warehouses')">加载更多</el-button></el-form-item>
+        <el-form-item label="发运批次"><el-select v-model="draft.batch_id" clearable filterable remote :remote-method="v=>scheduleOptions('batches',v)" @visible-change="v=>v&&!options.batches.length&&loadOptions('batches')" placeholder="全部批次"><el-option v-for="o in options.batches" :key="o.id" :value="o.id" :label="o.name" /></el-select><el-button v-if="optionPages.batches.more" @click="loadMore('batches')">加载更多</el-button></el-form-item>
         <el-form-item label="版本"><el-select v-model="draft.versions"><el-option label="最新版本" value="latest" /><el-option label="包含历史" value="all" /></el-select></el-form-item>
         <el-form-item><el-button type="primary" :disabled="loading" @click="search">查询</el-button><el-button :disabled="loading" @click="reset">重置</el-button></el-form-item>
       </el-form>
@@ -48,14 +51,24 @@ import {computed, onUnmounted, reactive, ref, watch} from 'vue';
 import {useAuthStore} from '../../stores/auth';
 import {fetchSupplyProductCosts, fetchSupplyCostOptions} from '../../api/supplyCostsV2';
 
+import {createCostOptionRequests} from '../../utils/costOptionRequests.mjs';
+import MonthlyCostLedger from '../../views/products/MonthlyCostLedger.vue';
+
+const optionRequests=createCostOptionRequests(fetchSupplyCostOptions);
 const auth=useAuthStore();
 const allowed=computed(()=>!auth.authorizationStale && auth.hasPermission('supply.v2.view'));
+const canViewMonthlyLedger=computed(()=>!auth.authorizationStale&&auth.hasPermission('products.cost.view')&&auth.hasPermission('menu.products.inventory_cost_ledger.view'));
+const mode=ref('batch'),monthlyFilters=reactive({month:'',warehouse:'',sku_id:'',search:''});
+function onModeChange(value){if(value==='period'&&!canViewMonthlyLedger.value){mode.value='batch';return;}if(value==='period')Object.assign(monthlyFilters,{month:monthlyFilters.month||new Date().toISOString().slice(0,7),warehouse_id:draft.warehouse_id,sku_id:draft.sku_id,search:draft.search});}
 const empty=()=>({search:'',sku_id:'',country_id:'',warehouse_id:'',batch_id:'',versions:'latest'});
-const draft=reactive(empty()), applied=ref(empty()), options=reactive({countries:[],warehouses:[],batches:[]});
+const draft=reactive(empty()), applied=ref(empty()), options=reactive({countries:[],warehouses:[],batches:[],skus:[]});
+const optionPages=reactive(Object.fromEntries(['countries','warehouses','batches','skus'].map(k=>[k,{search:'',offset:0,more:false}])));
 const queried=ref(false);
 const rows=ref([]),total=ref(0),page=ref(1),loading=ref(false),error=ref(''),optionError=ref(''),detail=ref(null);
 let sequence=0;
-const optionSequences={countries:0,warehouses:0,batches:0};
+const optionSequences={countries:0,warehouses:0,batches:0,skus:0};
+const optionErrors=reactive({countries:'',warehouses:'',batches:'',skus:''});
+const syncOptionError=()=>{optionError.value=Object.values(optionErrors).filter(Boolean).join('；');};
 const amounts={goods_amount:'发货货值',collection_fee:'到集货点费用',freight_fee:'货运费用',clearance_fee:'实收清货费用',shipped_total:'发货总成本',received_goods_amount:'实收货值',received_collection_fee:'实收到仓费',received_freight_fee:'实收运费',received_total:'实收总成本',pending_total:'待处理成本'};
 const value=v=>v===null||v===undefined?'未确定':v;
 const unitCost = amount => amount == null || amount === '' ? '未确定' : Number(amount).toFixed(4);
@@ -74,22 +87,36 @@ async function load(){
   }catch(e){if(current===sequence){rows.value=[];total.value=0;error.value=e?.message||'商品成本查询失败';}}
   finally{if(current===sequence)loading.value=false;}
 }
-async function loadOptions(kind,search=''){
+function scheduleOptions(kind,search=''){
+  optionSequences[kind]++;
+  if(allowed.value){optionPages[kind].search=search;optionPages[kind].offset=0;options[kind]=[];optionRequests.schedule(kind,search,loadOptions);}
+}
+async function loadOptions(kind,search=optionPages[kind].search,{append=false}={}){
+  if(kind==='warehouses'&&!draft.country_id)return;
   const current=++optionSequences[kind];
   if(!allowed.value)return;
   try{
-    const result=await fetchSupplyCostOptions({kind,search,limit:50});
+    const offset=append?optionPages[kind].offset:0;
+    const result=await optionRequests.request(kind,search,{country_id:draft.country_id,warehouse_id:draft.warehouse_id},{offset});
     if(current!==optionSequences[kind]||!allowed.value)return;
     if(!result?.success)throw new Error(result?.message||'筛选项加载失败');
-    options[kind]=Array.isArray(result.data)?result.data:[];
-  }catch(e){if(current===optionSequences[kind])optionError.value=e?.message||'筛选项加载失败';}
+    const data=Array.isArray(result.data)?result.data:[];
+    options[kind]=append?[...options[kind],...data]:data;
+    optionPages[kind].offset=offset+data.length;optionPages[kind].more=Boolean(result.has_more ?? (Number(result.count)>optionPages[kind].offset));
+    optionErrors[kind]='';syncOptionError();
+  }catch(e){if(current===optionSequences[kind]){optionErrors[kind]=e?.message||'筛选项加载失败';syncOptionError();}}
 }
+function loadMore(kind){return loadOptions(kind,optionPages[kind].search,{append:true});}
 function search(){queried.value=true;applied.value={...draft};page.value=1;return load();}
 function reset(){Object.assign(draft,empty());applied.value=empty();page.value=1;queried.value=false;error.value='';optionError.value='';clear();}
 function changePage(v){page.value=v;return load();}
 function history(row){Object.assign(draft,{...empty(),sku_id:row.sku_id,search:row.sku,country_id:row.country_id,versions:'all'});return search();}
-function clear(){sequence++;rows.value=[];total.value=0;detail.value=null;loading.value=false;for(const kind of Object.keys(options)){optionSequences[kind]++;options[kind]=[];}}
+function clear(){optionRequests.clear();sequence++;rows.value=[];total.value=0;detail.value=null;loading.value=false;for(const kind of Object.keys(options)){optionSequences[kind]++;options[kind]=[];optionErrors[kind]='';optionPages[kind]={search:'',offset:0,more:false};}syncOptionError();}
 watch(allowed,v=>{if(!v)clear();});
+watch(canViewMonthlyLedger,v=>{if(!v&&mode.value==='period')mode.value='batch';});
+watch(mode,value=>{if(value==='period'&&canViewMonthlyLedger.value)Object.assign(monthlyFilters,{warehouse_id:draft.warehouse_id,sku_id:draft.sku_id,search:draft.search});});
+watch(()=>draft.country_id,(v,old)=>{if(v===old)return;draft.warehouse_id='';draft.batch_id='';for(const k of ['warehouses','batches']){optionRequests.cancel(k);options[k]=[];optionPages[k]={search:'',offset:0,more:false};optionSequences[k]++;}});
+watch(()=>draft.warehouse_id,(v,old)=>{if(v===old)return;draft.batch_id='';optionRequests.cancel('batches');options.batches=[];optionPages.batches={search:'',offset:0,more:false};optionSequences.batches++;});
 onUnmounted(clear);
 defineExpose({draft,applied,rows,total,load,search,reset,history,changePage,detail});
 </script>

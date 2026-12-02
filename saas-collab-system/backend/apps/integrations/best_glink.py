@@ -312,9 +312,15 @@ class BestGlinkClient:
                 if not quantity.is_finite() or quantity != quantity.to_integral_value():
                     raise ValidationError("GLINK inventory quantities must be finite integers.")
                 values.append(quantity)
-            if any(value < 0 for value in values):
+            # Physical stock is the inclusion gate. A negative salable value is
+            # an invalid/unknown field, but must not discard a valid on-hand
+            # quantity; omit it so downstream persistence can mark it absent.
+            if values[0] < 0:
                 excluded += 1
             else:
+                if values[1] < 0:
+                    record.pop("normalQuantity", None)
+                    record["_best_glink_salable_missing"] = True
                 accepted.append(record)
         if excluded:
             getLogger(__name__).warning("BEST_INVENTORY_NEGATIVE_EXCLUDED count=%s", excluded)

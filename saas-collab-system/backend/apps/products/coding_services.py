@@ -23,27 +23,45 @@ SPEC_VALUE_PATTERN = re.compile(r"^[0-9]+(?:\.[0-9]+)?(?:cm|mm|kg|m|inch)$", re.
 SKU_CODE_MAX_LENGTH = 80
 
 
-def category_path(category):
+def category_path(category, *, allow_l2_leaf=False):
+    if allow_l2_leaf and category.level == ProductCategory.Level.L2:
+        if (
+            not category.parent_id
+            or category.parent.level != ProductCategory.Level.L1
+            or category.parent.tenant_id != category.tenant_id
+            or not category.parent.is_active
+        ):
+            raise ValidationError("L2 category must belong to an L1 category.")
+        if category.children.exists():
+            raise ValidationError("L2 category must be a leaf category.")
+        return category.parent, category, None
     if category.level != ProductCategory.Level.L3 or not category.parent_id or not category.parent.parent_id:
         raise ValidationError("SPU must use a complete L1/L2/L3 leaf category.")
     l2 = category.parent
     l1 = l2.parent
+    if (
+        l2.tenant_id != category.tenant_id
+        or l1.tenant_id != category.tenant_id
+        or not l2.is_active
+        or not l1.is_active
+    ):
+        raise ValidationError("Category ancestors must be active and belong to the same tenant.")
     return l1, l2, category
 
 
 @transaction.atomic
-def allocate_spu_code(*, tenant, category, season_code):
+def allocate_spu_code(*, tenant, category, season_code, allow_l2_leaf=False):
     if category.tenant_id != tenant.id or not category.is_active:
         raise ValidationError("Category must be active and belong to the current tenant.")
     season_code = str(season_code or "").strip().upper()
     if season_code not in ATTRIBUTE_CODES:
         raise ValidationError("Unsupported attribute code.")
-    l1, l2, l3 = category_path(category)
+    l1, l2, l3 = category_path(category, allow_l2_leaf=allow_l2_leaf)
     sequence, _ = ProductCodeSequence.objects.select_for_update().get_or_create(
         tenant=tenant,
         l1_code=l1.code,
         l2_code=l2.code,
-        l3_code=l3.code,
+        l3_code=l3.code if l3 else "",
         season_code=season_code,
         defaults={"current_value": 0},
     )
@@ -52,7 +70,7 @@ def allocate_spu_code(*, tenant, category, season_code):
     # use the category's new path.  Synchronize the sequence with persisted
     # SPU codes before incrementing so a stale/missing sequence row cannot
     # recreate an already-used code (manual imports are covered too).
-    prefix = f"{l1.code}{l2.code}{l3.code}{season_code}"
+    prefix = f"{l1.code}{l2.code}{l3.code if l3 else ''}{season_code}"
     highest_used = sequence.current_value
     for existing_code in ProductSPU.objects.filter(
         tenant=tenant,
@@ -67,7 +85,7 @@ def allocate_spu_code(*, tenant, category, season_code):
         raise ValidationError("This category and attribute code has exhausted its 001-999 SPU sequence.")
     sequence.current_value = next_value
     sequence.save(update_fields=["current_value", "updated_at"])
-    return f"{l1.code}{l2.code}{l3.code}{season_code}{next_value:03d}", (l1.code, l2.code, l3.code)
+    return f"{prefix}{next_value:03d}", (l1.code, l2.code, l3.code if l3 else "")
 
 
 def build_specification(category, spec_values):

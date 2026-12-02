@@ -6,17 +6,17 @@ from datetime import timedelta
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import transaction, IntegrityError
-from django.db.models import Exists, OuterRef
+from django.db.models import Exists, OuterRef, Subquery
 from django.utils import timezone
 from rest_framework.exceptions import NotFound, PermissionDenied
 from . import services, notification_config as cfg
 from .documents import purchase_workbook, sku_labels
 from .models import (NotificationOutbox, NotificationPart, NotificationAttempt, NotificationEvidence,
-    NotificationReceipt, NotificationDownload, SupplierGroupBinding, NotificationChannel, PurchaseOrder, domain_write)
+    BusinessEvent, NotificationReceipt, NotificationDownload, SupplierGroupBinding, NotificationChannel, PurchaseOrder, domain_write)
 from .permissions import internal_orders, VIEW, MANAGE
 from .worktool import WorkTool, TransportError, RateLimited
 
-MESSAGES = {'channel_not_verified': '尚未绑定或验证通知通道。', 'missing_binding': '请为此订单明确绑定供应商目标群。',
+MESSAGES = {'dispatch_disabled': '供应商群通知派发总开关已关闭。', 'channel_not_verified': '尚未绑定或验证通知通道。', 'missing_binding': '请为此订单明确绑定供应商目标群。',
     'source_changed': '采购单数量已变化，此通知快照已失效。',
     'binding_changed': '群绑定或发送账号已变化，请核对原目标，未发送时可刷新绑定。',
     'binding_not_verified': '请核实并启用供应商群绑定。', 'channel_disabled': '发送通道未启用。',
@@ -72,6 +72,8 @@ def blocked(obj, reason, *, status='blocked'):
 
 
 def guard(obj, *, live=True):
+    if live and not cfg.dispatch_switch(obj.tenant_id)['enabled']:
+        return 'dispatch_disabled'
     if obj.order.status != 'confirmed' or not obj.created_by.is_active:
         return 'source_unavailable'
     if obj.order_version != obj.order.version:
@@ -554,8 +556,16 @@ def dispatch_due(*, limit=20, dry_run=False, adapter=None):
     rows = NotificationOutbox.objects.exclude(status='delivered').annotate(has_pending=Exists(pending), has_watch=Exists(watch)).filter(
         Q(prepared_at__isnull=True) | Q(has_pending=True) & ~Q(status='unknown') | Q(has_watch=True)).filter(
         Q(next_attempt_at__isnull=True) | Q(next_attempt_at__lte=now)).order_by(F('next_attempt_at').asc(nulls_first=True), 'id')
-    result = {'prepared_or_processed': 0, 'dry_run': dry_run, 'live_delivery_enabled': bool(getattr(settings, 'SUPPLY_NOTIFICATION_DELIVERY_ENABLED', False)), 'outcomes': []}
+    latest_switch = BusinessEvent.objects.filter(tenant_id=OuterRef("tenant_id"),
+        aggregate_type="supplier_dispatch", aggregate_id=OuterRef("tenant_id"),
+        action=cfg.SWITCH_ACTION).order_by("-aggregate_version", "-pk")
+    rows = rows.annotate(dispatch_enabled=Subquery(
+        latest_switch.values("payload__enabled")[:1])).filter(dispatch_enabled=True)
+    result = {'prepared_or_processed': 0, 'dry_run': dry_run, 'live_delivery_enabled': False, 'outcomes': []}
     for obj in rows.select_related('order', 'created_by', 'binding__channel')[:limit]:
+        if not cfg.dispatch_switch(obj.tenant_id)['enabled']:
+            continue
+        result['live_delivery_enabled'] = True
         if dry_run:
             outcome = guard(obj) or ('ready' if obj.prepared_at else 'needs_preparation')
         else:

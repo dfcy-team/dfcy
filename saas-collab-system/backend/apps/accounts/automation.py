@@ -122,12 +122,24 @@ def safe_sync_schedule(scope, schedule_type):
     return clean or {"type": schedule_type}
 
 
+def readable_schedule(value):
+    if isinstance(value, (int, float)):
+        return f"每{value:g}秒"
+    if isinstance(value, dict):
+        if value.get("interval_minutes"):
+            return f"每{value['interval_minutes']}分钟"
+        if value.get("local_time"):
+            return f"每天 {value['local_time']}（{value.get('timezone') or '任务时区'}）"
+        return {"manual": "手动", "daily": "每日", "interval": "按间隔"}.get(value.get("type"), "待确认")
+    return str(value)
+
+
 def catalogue(user):
     now = timezone.now()
     rows = []
     for key, value in settings.CELERY_BEAT_SCHEDULE.items():
         rows.append(dict(id="beat:" + key, name=BEAT_NAMES.get(key, key), source="beat", module="系统",
-            schedule=str(value["schedule"]), timezone=str(settings.CELERY_TIMEZONE),
+            schedule=readable_schedule(value["schedule"]), timezone=str(settings.CELERY_TIMEZONE),
             enabled=None, state="unknown", observed_at=None, stale=True,
             next_run_at=None, last_result=None, business_url=None))
     latest = SyncRun.objects.filter(sync_job_id=OuterRef("pk")).order_by("-pk")
@@ -138,7 +150,7 @@ def catalogue(user):
     for job in jobs.order_by("pk").iterator(chunk_size=200):
         rows.append(dict(id=f"sync:{job.pk}", name=f"{job.integration_config.platform} · {job.resource_type} #{job.pk}",
             source="sync_job", module=job.integration_config.platform,
-            schedule=json.dumps(safe_sync_schedule(job.sync_scope, job.schedule_type), ensure_ascii=False), timezone=safe_sync_schedule(job.sync_scope, job.schedule_type).get("timezone"), enabled=job.is_enabled,
+            schedule=readable_schedule(safe_sync_schedule(job.sync_scope, job.schedule_type)), timezone=safe_sync_schedule(job.sync_scope, job.schedule_type).get("timezone"), enabled=job.is_enabled,
             state=job.status, observed_at=now, stale=False, next_run_at=job.next_run_at,
             last_result=job.latest_result, business_url="/integrations/sync-jobs"))
     plans = Plan.objects.filter(tenant_id=user.tenant_id, deleted_at__isnull=True) if Plan else None

@@ -64,6 +64,9 @@ class FakeWorkTool:
 
 
 def _channel(actor, supplier, custody, *, title="SupplierA", enabled=True):
+    current = cfg.dispatch_switch(actor.tenant_id)
+    if not current["enabled"]:
+        cfg.save_dispatch_switch(actor, {"enabled": True, "expected_version": current["version"], "reason": "explicit test tenant opt-in"}, "test-enable-dispatch")
     with patch("apps.supply_chain.notification_config.get_custody_backend", return_value=custody):
         channel = cfg.save_channel(actor, None, {
             "name": "supplier-notices", "sender_name": "Buyer", "device_name": "Work PC",

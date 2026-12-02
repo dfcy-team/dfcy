@@ -10,6 +10,7 @@ from django.db import connection
 from rest_framework.exceptions import ValidationError
 
 from apps.integrations.best_glink import BestGlinkClient
+from apps.integrations.adapters import BestInventoryAdapter
 from apps.sales_management import warehouse_unified
 from apps.flash_sales.provider import _manual_credential_recovery_required
 
@@ -41,6 +42,27 @@ def test_inventory_filters_only_valid_negative_and_requires_full_coverage():
     client = _client([("negative", -1, 0)])
     with pytest.raises(ValidationError):
         client.fetch_inventory(None, {"sku_codes": ["negative", "missing"]})
+
+
+def test_inventory_keeps_physical_stock_when_salable_is_negative():
+    client = _client([("physical", 1, -1), ("negative-physical", -1, 0), ("valid", 3, 2)])
+    records = client.fetch_inventory(None, {"sku_codes": ["physical", "negative-physical", "valid"]})["records"]
+
+    assert [record["itemSkuCode"] for record in records] == ["physical", "valid"]
+    assert records[0]["totalQuantity"] == 1
+    assert "normalQuantity" not in records[0]
+    assert (records[1]["totalQuantity"], records[1]["normalQuantity"]) == (3, 2)
+
+    adapter = BestInventoryAdapter.__new__(BestInventoryAdapter)
+    adapter.config = SimpleNamespace(platform_config={})
+    adapter.resource_type = "inventory_snapshot"
+    adapter.authorization = SimpleNamespace(store=None)
+    adapter.warehouse_authorization = SimpleNamespace(
+        warehouse=SimpleNamespace(country_code="PH"), warehouse_id=7)
+    normalized = adapter.normalize_record(records[0])
+    assert normalized["on_hand_qty"] == 1
+    assert normalized["available_qty"] is None
+    assert "available_qty" not in normalized["provided_quantity_fields"]
 
 
 @pytest.mark.django_db(transaction=True)

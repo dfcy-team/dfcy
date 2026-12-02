@@ -329,6 +329,43 @@ def _editable_members(obj):
         raise ValidationError('只有尚未开船的有效批次可以调整集货或取消。')
 
 
+def _cancellable_batch(obj):
+    """Release only unposted batches; keep transport and cancelled receipt history."""
+    if obj.status != 'active':
+        raise ValidationError('只能撤销有效批次。')
+    if obj.stage == 'unmarked' and not InboundOrder.objects.filter(batch=obj).exists():
+        return _editable_members(obj)
+    if InboundOrder.objects.filter(batch=obj).exclude(status='cancelled').exists():
+        raise ValidationError('请先作废全部未记账入库单，再撤销批次。')
+    if InboundOrder.objects.filter(batch=obj).exclude(stock_receipt_ref__isnull=True).exclude(stock_receipt_ref='').exists() or InboundOrder.objects.filter(batch=obj).filter(confirmed_at__isnull=False).exists():
+        raise ValidationError('批次已有入库记账，不能撤销。')
+    for inbound in InboundOrder.objects.filter(batch=obj):
+        for rel in inbound._meta.related_objects:
+            if rel.related_model.__name__ in {'InboundLine', 'InboundExtraLine'}:
+                continue
+            if rel.related_model.objects.filter(**{rel.field.attname: inbound.pk}).exists():
+                raise ValidationError('入库单仍有费用、库存或其他下游关联，不能撤销批次。')
+    from django.apps import apps
+    for name in ('InternalStockReceipt', 'InboundNotificationOutbox'):
+        model = apps.get_model('supply_chain', name)
+        if model.objects.filter(inbound__batch=obj).exists():
+            raise ValidationError('批次已有库存或入库通知关联，不能撤销。')
+    # Unknown downstream relations fail closed rather than disappearing on release.
+    allowed = {'DispatchMembership', 'InboundOrder', 'FeeRecord'}
+    for rel in obj._meta.related_objects:
+        if rel.related_model.__name__ in allowed:
+            continue
+        if rel.related_model.objects.filter(**{rel.field.attname: obj.pk}).exists():
+            raise ValidationError('批次已有成本、付款或其他下游关联，不能撤销。')
+    fee_model = apps.get_model('supply_chain', 'FeeRecord')
+    for fee in fee_model.objects.filter(batch=obj).select_related('current_revision'):
+        revision = fee.current_revision
+        if revision is None or revision.amount != 0:
+            raise ValidationError('请先作废原批次费用并保留历史，再撤销批次。')
+        if any(Decimal(str(item.get('amount', 0))) != 0 for item in revision.item_breakdown):
+            raise ValidationError('批次仍有有效费用项目，不能撤销。')
+
+
 def _reason(payload):
     if not str(payload.get('reason', '')).strip():
         raise ValidationError('请填写本次调整原因。')
@@ -395,7 +432,7 @@ def cancel_batch(actor, pk, payload, key):
     if services._prior_event(actor, obj, 'batch_cancelled', key, payload):
         return obj
     services._version(obj, payload['expected_version'])
-    _editable_members(obj)
+    _cancellable_batch(obj)
     _reason(payload)
     members = list(obj.memberships.filter(active_guard=True).select_related('shipment'))
     with domain_write():

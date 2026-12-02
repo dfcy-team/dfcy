@@ -1431,9 +1431,18 @@ class BestInventoryAdapter(JifengInventoryAdapter):
                     converted[field] = int(quantity)
                 except (ArithmeticError, TypeError, ValueError):
                     raise ValidationError("百世返回了无效或小数库存；当前库存台账仅支持非负整数，未截断或置零。") from None
-        if "totalNum" not in converted or "availableNum" not in converted:
+        salable_missing = record.get("_best_glink_salable_missing") is True and "availableNum" not in converted
+        if "totalNum" not in converted or ("availableNum" not in converted and not salable_missing):
             raise ValidationError("百世库存数量字段缺失，不能默认为零。")
-        return super().normalize_record(converted)
+        normalized = super().normalize_record(converted)
+        if salable_missing:
+            # The shared inventory contract defaults absent quantities to zero
+            # for storage compatibility; BEST must retain the unknown value.
+            normalized["available_qty"] = None
+            normalized["provided_quantity_fields"] = [
+                field for field in normalized.get("provided_quantity_fields", [])
+                if field != "available_qty"]
+        return normalized
 
 
 class BestInboundAdapter(ProductionReadonlyAdapter):

@@ -19,11 +19,37 @@ def cutoff(now, days=3):
     # Arrival date plus three calendar days, inclusive of that whole arrival date.
     return datetime.combine(today - timedelta(days=days-1), time.min, BEIJING)
 
+def recipient_excludes(actor_id, active_authorized_ids):
+    # Missing/all-stale selections must retain the original query and its data scope.
+    return bool(active_authorized_ids) and actor_id not in active_authorized_ids
+
+
+def recipient_batches(actor, queryset, config, batches_for, check_user_permission):
+    from django.db.models import Q
+    excluded = Q(pk__in=[])
+    if config:
+        from apps.accounts.models import CustomUser
+        mapping = config.todo_recipients or {}
+        ids = {pk for selected in mapping.values() for pk in selected}
+        eligible = {u.pk:u for u in CustomUser.objects.filter(tenant_id=actor.tenant_id,
+            is_active=True, user_type='internal', pk__in=ids) if check_user_permission(u, 'supply.v2.view')}
+        for code, selected in mapping.items():
+            users = [eligible[pk] for pk in selected if pk in eligible]
+            if recipient_excludes(actor.pk, [u.pk for u in users]):
+                # Restrict only batches at least one configured recipient can actually see.
+                # Otherwise retain normal viewers so configuration cannot orphan work.
+                accessible = Q(pk__in=[])
+                for user in users:
+                    accessible |= Q(pk__in=batches_for(user).values('pk'))
+                excluded |= Q(country_code_snapshot=code) & accessible
+    return queryset.exclude(excluded)
+
+
 def pending_batches(actor, now=None):
     from apps.permissions.services import check_user_permission
     from apps.supply_chain.logistics import batches_for
     from apps.supply_chain.models import DispatchAllocation, InboundOrder, InboundShortageTermination
-    if not check_user_permission(actor, 'supply.v2.view'):
+    if not actor.is_active or not check_user_permission(actor, 'supply.v2.view'):
         from apps.supply_chain.models import DispatchBatch
         return DispatchBatch.objects.none()
     from apps.supply_chain.inbound_notify_models import InboundNotificationConfig
@@ -32,7 +58,8 @@ def pending_batches(actor, now=None):
     allocations = DispatchAllocation.objects.filter(membership__batch_id=OuterRef('pk'), membership__active_guard=True,
         shipment_line__is_active=True, shipment_line__shipment__status='submitted').values('membership__batch_id').annotate(total=Sum('quantity')).values('total')
     closed = InboundShortageTermination.objects.filter(batch_id=OuterRef('pk')).values('batch_id').annotate(total=Sum('quantity')).values('total')
-    return batches_for(actor).filter(status='active', stage='arrived_warehouse',
+    config = InboundNotificationConfig.objects.filter(tenant_id=actor.tenant_id).first()
+    return recipient_batches(actor, batches_for(actor), config, batches_for, check_user_permission).filter(status='active', stage='arrived_warehouse',
         arrived_warehouse_at__lt=cutoff(now or timezone.now(), days)).annotate(
         has_confirmed=Exists(confirmed),
         pending_quantity=Greatest(Cast(Coalesce(Subquery(allocations, output_field=IntegerField()), Value(0)), BigIntegerField())-

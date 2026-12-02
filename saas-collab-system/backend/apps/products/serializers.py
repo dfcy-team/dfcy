@@ -361,7 +361,7 @@ class ProductSPUSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("An active product category is required.")
         if value:
             try:
-                category_path(value)
+                category_path(value, allow_l2_leaf=self.context.get("allow_l2_leaf_spu_code", False))
             except DjangoValidationError as exc:
                 raise serializers.ValidationError(exc.messages) from exc
         return value
@@ -393,7 +393,7 @@ class ProductSPUSerializer(serializers.ModelSerializer):
             if str(attrs.get("season_code") or "") not in ATTRIBUTE_CODES:
                 raise serializers.ValidationError({"season_code": "Attribute code must be one uppercase letter or digit."})
             try:
-                category_path(attrs["category_node"])
+                category_path(attrs["category_node"], allow_l2_leaf=self.context.get("allow_l2_leaf_spu_code", False))
             except DjangoValidationError as exc:
                 raise serializers.ValidationError({"category_node": exc.messages}) from exc
         return attrs
@@ -413,6 +413,7 @@ class ProductSPUSerializer(serializers.ModelSerializer):
                     tenant=tenant,
                     category=validated_data["category_node"],
                     season_code=validated_data["season_code"],
+                    allow_l2_leaf=self.context.get("allow_l2_leaf_spu_code", False),
                 )
             except DjangoValidationError as exc:
                 raise serializers.ValidationError({"spu_code": exc.messages}) from exc

@@ -28,15 +28,24 @@ def can_manage(actor):
         any(s['scope_type']==DataScope.ScopeType.ALL for s in get_permission_data_scopes(actor,MANAGE)))
 
 
+def recipient_options(actor):
+    from apps.accounts.models import CustomUser
+    return [{'id':u.pk, 'name':u.full_name or u.username} for u in
+        CustomUser.objects.filter(tenant_id=actor.tenant_id,is_active=True,user_type='internal').order_by('pk')
+        if check_user_permission(u, VIEW)]
+
+
 def config_data(actor):
     row=Config.objects.filter(tenant_id=actor.tenant_id).first()
     return {'chat_id':row.chat_id if row else '', 'chat_name':row.chat_name if row else '',
         'country_codes':row.country_codes if row else [],'all_countries':row.all_countries if row else False,
         'arrival_unreceived_reminder_days':row.arrival_unreceived_reminder_days if row else 3,
+        'todo_recipients':row.todo_recipients if row else {}, 'todo_recipient_options':recipient_options(actor),
         'enabled':row.enabled if row else False,'version':row.version if row else 0,'can_manage':can_manage(actor)}
 
 
 class ConfigInput(serializers.Serializer):
+    todo_recipients=serializers.DictField(child=serializers.ListField(child=serializers.IntegerField(min_value=1),max_length=100),required=False)
     arrival_unreceived_reminder_days=serializers.IntegerField(min_value=1,max_value=365,required=False)
     chat_id=serializers.RegexField(r'^oc_[A-Za-z0-9_-]+$',max_length=191,allow_blank=True)
     chat_name=serializers.CharField(max_length=191,allow_blank=True)
@@ -67,6 +76,12 @@ class ConfigAPI(InternalAPI):
             raise ValidationError('启用前请填写接收群并选择通知国家。')
         if p['enabled'] and not FeishuConnection.objects.filter(tenant_id=actor.tenant_id,enabled=True).exclude(app_secret_ref='').exists():
             raise ValidationError('请先配置并启用飞书应用连接。')
+        if 'todo_recipients' in p:
+            mapping=p['todo_recipients']
+            eligible={u['id'] for u in recipient_options(actor)}
+            if set(mapping)-known or any(set(ids)-eligible for ids in mapping.values()):
+                raise ValidationError('Invalid country or inactive, external, foreign-tenant, or unauthorized recipient.')
+            p['todo_recipients']={code:sorted(set(ids)) for code,ids in mapping.items() if ids}
         p['country_codes']=codes
         if row:
             for k,v in p.items():setattr(row,k,v)

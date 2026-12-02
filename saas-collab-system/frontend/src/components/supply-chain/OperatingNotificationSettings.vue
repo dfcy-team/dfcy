@@ -1,5 +1,6 @@
 <template>
   <section>
+    <SupplierDispatchSwitch />
     <h2>运营订货确认通知</h2>
     <el-alert v-if="error" :title="error" type="error" :closable="false"/>
     <el-form label-position="top">
@@ -12,6 +13,7 @@
 </template>
 <script setup>
 import {onMounted,ref,reactive} from 'vue';
+import SupplierDispatchSwitch from './SupplierDispatchSwitch.vue';
 import {requestApi} from '../../api/request';
 const url='/api/internal/supply-chain/v2/settings/operating-notification/';
 const form=reactive({enabled:false,recipient_user_ids:[]});

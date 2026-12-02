@@ -38,3 +38,6 @@ export const verifySupplyNotificationPart = (id, partId, data) => write(`verify:
 export const downloadSupplyNotificationPart = (id, partId, filename) => downloadApiFile(
   `${BASE}notifications/${enc(id)}/parts/${enc(partId)}/download/`, filename
 );
+
+export const fetchSupplierDispatchSwitch = () => read('notification-dispatch-switch/');
+export const saveSupplierDispatchSwitch = (data) => write('dispatch-switch', 'notification-dispatch-switch/', data, 'put');

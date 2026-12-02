@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily replenishment reference materialization
+After=docker.service
+Requires=docker.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/saas-collab/production/operations/replenishment-night/dispatch_daily.py
+TimeoutStartSec=18000
+
+[Service]
+RestartPreventExitStatus=75

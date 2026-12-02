@@ -1,5 +1,5 @@
-from .permissions import IsProductCategoryStyleReadOrManage
 import hashlib
+from .permissions import IsProductCategoryStyleReadOrManage
 import csv
 import io
 import ipaddress
@@ -118,12 +118,14 @@ def _require_manage_scope(user, *permission_codes):
     the fallback permission class incorrectly returns 403 to those managers.
     Keep the fallback explicit and still enforce the selected code's scope.
     """
+    from rest_framework.exceptions import PermissionDenied
     for permission_code in permission_codes:
         if check_user_permission(user, permission_code):
-            require_create_scope(user, permission_code)
+            try:
+                require_create_scope(user, permission_code)
+            except PermissionDenied:
+                continue
             return
-    # Preserve the normal PermissionDenied response if the caller somehow
-    # reaches this helper without one of the route's accepted permissions.
     require_create_scope(user, permission_codes[0])
 
 
@@ -892,6 +894,8 @@ def _lock_active_legacy_category(item, tenant):
         )
     if not valid:
         return None
+    if category.level == ProductCategory.Level.L2 and category.children.exists():
+        return None
     if grandparent is not None:
         parent.parent = grandparent
     category.parent = parent
@@ -1131,7 +1135,7 @@ def product_sku_collection(request):
     return success_response(ProductSKUSerializer(item).data, status=201)
 
 
-def _sku_business_references(item):
+def _sku_business_references(item, *, excluded_legacy_ids=()):
     """Return every reverse relation that would make a SKU unsafe to delete.
 
     ProductSKU is consumed by several apps (orders, listings, inventory,
@@ -1160,6 +1164,8 @@ def _sku_business_references(item):
             exists = related is not None
         else:
             related = getattr(item, accessor, None)
+            if relation.related_model is ProductLegacyItem and excluded_legacy_ids:
+                related = related.exclude(pk__in=excluded_legacy_ids)
             exists = bool(related is not None and related.exists())
         if exists:
             references.append(relation.related_model._meta.verbose_name)
@@ -1482,6 +1488,52 @@ def _sync_legacy_fields_to_sku(item, sku=None):
     return sku
 
 
+def _legacy_spu_name(item, request):
+    """Use a shared base title for a fully imported color/spec variant group."""
+    rows = ProductLegacyItem.objects.filter(
+        tenant=request.user.tenant,
+        category_node_id=item.category_node_id,
+        attribute_code=item.attribute_code,
+    )
+    if item.import_batch_id and item.spu_group:
+        rows = rows.filter(import_batch_id=item.import_batch_id, spu_group=item.spu_group)
+    elif item.legacy_spu_code:
+        rows = rows.filter(legacy_spu_code=item.legacy_spu_code)
+    else:
+        rows = rows.filter(pk=item.pk)
+    rows = list(rows.only("product_name", "color_code", "specification"))
+
+    color_names = dict(ProductColor.objects.filter(tenant=request.user.tenant).values_list("code", "name"))
+    def clean(row):
+        name = row.product_name.strip()
+        patterns = []
+        spec = (row.specification or "").strip()
+        if spec and spec != "0":
+            escaped = re.escape(spec).replace(r"\ ", r"\s*")
+            escaped = re.sub("[xX×*]", lambda _: "[xX×*]", escaped.replace(r"\*", "*"))
+            patterns.append(r"(?:[-_\s]+)?" + escaped + r"$")
+        for suffix in (color_names.get(row.color_code, ""), row.color_code):
+            suffix = (suffix or "").strip()
+            if not suffix:
+                continue
+            prefix = r"[-_\s]+" if re.search(r"[A-Za-z]", suffix) else ""
+            patterns.append(prefix + re.escape(suffix) + r"$")
+        remaining = list(patterns)
+        while remaining:
+            for pattern in remaining:
+                updated = re.sub(pattern, "", name, flags=re.IGNORECASE).rstrip(" -_/")
+                if updated and updated != name:
+                    name = updated
+                    remaining.remove(pattern)
+                    break
+            else:
+                break
+        return name
+
+    cleaned = {clean(row) for row in rows}
+    return next(iter(cleaned)) if len(cleaned) == 1 else item.product_name
+
+
 @transaction.atomic
 def _generate_legacy_item(item, request):
     category = item.category_node
@@ -1586,39 +1638,18 @@ def _generate_legacy_item(item, request):
             if str(spu.season_code or "0") != str(item.attribute_code or "0"):
                 raise DjangoValidationError("同一 SPU 分组标识的属性编码必须一致。")
     if not spu:
-        if category.level == ProductCategory.Level.L2:
-            # Automatic SPU coding deliberately requires an L3 leaf.  Legacy
-            # conversion is a compatibility path, so preserve L2 imports with
-            # an explicit non-coded identifier instead of rejecting the row.
-            parent = category.parent
-            if parent is None or parent.tenant_id != request.user.tenant_id:
-                raise DjangoValidationError("Legacy category hierarchy is invalid.")
-            spu = ProductSPU.objects.create(
-                tenant=request.user.tenant,
-                spu_code=f"LEGACY-{item.id}",
-                legacy_spu_code=item.legacy_spu_code,
-                product_name=item.product_name,
-                category=category.name,
-                category_node=category,
-                product_type=ProductSPU.ProductType.STANDARD,
-                season_code=item.attribute_code or "0",
-                l1_code=parent.code,
-                l2_code=category.code,
-                l3_code="",
-            )
-        else:
-            spu_serializer = ProductSPUSerializer(
-                data={
-                    "product_name": item.product_name,
-                    "category_node": category.id,
-                    "season_code": item.attribute_code or "0",
-                    "legacy_spu_code": item.legacy_spu_code,
-                    "product_type": "standard",
-                },
-                context=_serializer_context(request),
-            )
-            spu_serializer.is_valid(raise_exception=True)
-            spu = spu_serializer.save(tenant=request.user.tenant)
+        spu_serializer = ProductSPUSerializer(
+            data={
+                "product_name": _legacy_spu_name(item, request),
+                "category_node": category.id,
+                "season_code": item.attribute_code or "0",
+                "legacy_spu_code": item.legacy_spu_code,
+                "product_type": "standard",
+            },
+            context={**_serializer_context(request), "allow_l2_leaf_spu_code": True},
+        )
+        spu_serializer.is_valid(raise_exception=True)
+        spu = spu_serializer.save(tenant=request.user.tenant)
     sku_serializer = ProductSKUSerializer(
         data={
             "spu": spu.id,
@@ -2664,20 +2695,36 @@ def product_legacy_detail(request, pk):
         pk=pk,
     )
     if request.method == "DELETE":
-        # A generated legacy row is the audit bridge for the generated SPU/SKU.
-        # Removing only the source row would leave the generated SKU orphaned
-        # from its import history, so it is a protected reference.  The UI can
-        # still deactivate the generated SKU through its status action.
         references = _product_reverse_references(item)
+        generated_sku = None
         if item.generated_sku_id:
-            references.append("generated_sku")
-        if item.generated_spu_id:
+            sku_visible_ids = filter_product_skus(
+                request.user,
+                ProductSKU.objects.filter(tenant=request.user.tenant),
+                "products.master.manage",
+            ).filter(pk=item.generated_sku_id).values("pk")
+            generated_sku = get_object_or_404(
+                ProductSKU.objects.filter(tenant=request.user.tenant, pk__in=sku_visible_ids)
+                .select_for_update(of=("self",)),
+                pk=item.generated_sku_id,
+            )
+            if generated_sku.tenant_id != request.user.tenant_id:
+                references.append("generated_sku_scope")
+            elif item.generated_spu_id and (
+                item.generated_spu is None
+                or item.generated_spu.tenant_id != request.user.tenant_id
+                or generated_sku.spu_id != item.generated_spu_id
+            ):
+                references.append("generated_spu_scope")
+            else:
+                references.extend(_sku_business_references(generated_sku, excluded_legacy_ids=(item.pk,)))
+        if item.generated_spu_id and not item.generated_sku_id:
             references.append("generated_spu")
         references = sorted(set(references))
         if references:
             return error_response(
                 ErrorCode.STATE_CONFLICT,
-                "已生成商品的明细属于商品映射记录，不能删除，请改为停用对应 SKU。",
+                "该商品仍有关联业务数据，不能删除，请先处理关联数据。",
                 data={
                     # A legacy row with only a generated SPU is malformed and
                     # has no SKU status action to offer in the UI.
@@ -2694,7 +2741,31 @@ def product_legacy_detail(request, pk):
             "product_name": item.product_name,
             "status": item.status,
         }
-        item.delete()
+        if generated_sku is not None:
+            sku_id = generated_sku.pk
+            old_sku_image_url = generated_sku.image_url
+            sku_before = {
+                "sku_code": generated_sku.sku_code,
+                "product_name": generated_sku.product_name,
+                "is_active": generated_sku.is_active,
+            }
+        else:
+            sku_id = None
+        try:
+            # The bridge itself is protected by ProductSKU. Delete both under a
+            # savepoint so an unexpected reference restores the bridge as well.
+            with transaction.atomic():
+                item.delete()
+                if generated_sku is not None:
+                    generated_sku.delete()
+        except ProtectedError:
+            references = _sku_business_references(generated_sku, excluded_legacy_ids=(item_id,)) if generated_sku else []
+            return error_response(
+                ErrorCode.STATE_CONFLICT,
+                "该 SKU 已被业务数据引用，不能删除，请改为停用。",
+                data={"can_deactivate": bool(generated_sku), "references": references or ["protected_relation"]},
+                status=409,
+            )
         from apps.audit.services import write_operation_log
 
         write_operation_log(
@@ -2707,6 +2778,26 @@ def product_legacy_detail(request, pk):
             before_data=before,
             after_data={"deleted": True},
         )
+        if sku_id is not None:
+            write_operation_log(
+                tenant=request.user.tenant,
+                user=request.user,
+                module="products",
+                action="product_sku.delete",
+                object_type="ProductSKU",
+                object_id=sku_id,
+                before_data=sku_before,
+                after_data={"deleted": True},
+            )
+            def cleanup_deleted_generated_sku_media():
+                _delete_product_image_if_unreferenced(old_sku_image_url)
+                AttachmentFile.objects.filter(
+                    tenant=request.user.tenant,
+                    business_type="product_sku_image",
+                    business_id=str(sku_id),
+                ).delete()
+
+            transaction.on_commit(cleanup_deleted_generated_sku_media)
 
         def cleanup_deleted_legacy_media():
             # Defer physical storage cleanup until the delete and its audit
@@ -2761,10 +2852,7 @@ def product_legacy_generate(request, pk):
     )
     category = _lock_active_legacy_category(item, request.user.tenant)
     try:
-        # Automatic coding requires an L3 leaf, but legacy data commonly has
-        # only an active L2 owner.  The compatibility generator supports both
-        # levels; `_generate_legacy_item` uses a deterministic LEGACY SPU code
-        # for L2 rows while retaining normal L3 coding for new catalog data.
+        # Imports may use an active L2 leaf or L3 category for automatic coding.
         valid_category = bool(
             category and _bulk_category_path(category)
         )

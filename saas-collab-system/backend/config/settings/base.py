@@ -717,7 +717,7 @@ if MONTHLY_PRODUCT_COST_ENABLED:
         "schedule": monthly_cost_crontab(hour=MONTHLY_PRODUCT_COST_BEAT_UTC_HOUR, minute=0),
     }
 # Sanitized observations from privileged host collection.
-AUTOMATION_OBSERVATIONS_FILE = os.environ.get("AUTOMATION_OBSERVATIONS_FILE", "")
+AUTOMATION_OBSERVATIONS_FILE = os.environ.get("AUTOMATION_OBSERVATIONS_FILE", "/app/var/automation/observations.json")
 
 
 FINANCE_SUMMARY_SCHEDULED_READS_ENABLED = env_bool("FINANCE_SUMMARY_SCHEDULED_READS_ENABLED", True)

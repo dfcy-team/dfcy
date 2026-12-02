@@ -221,3 +221,24 @@ class PublicDownload(APIView):
             raise NotFound('文件下载授权已失效。')
         part, body = service.download_material(attempt_id, token)
         return file_response(part, body)
+
+
+class DispatchSwitchInput(VersionInput):
+    enabled = serializers.BooleanField()
+    reason = serializers.CharField(max_length=300)
+
+
+class DispatchSwitch(NotifyWriteAPI):
+    def get(self, request):
+        cfg.require_internal_supply_permission(request.user, VIEW)
+        data = cfg.dispatch_switch(request.user.tenant_id)
+        try:
+            cfg.require_notify(request.user)
+            data["can_edit"] = True
+        except PermissionDenied:
+            data["can_edit"] = False
+        return Response({"data": data})
+
+    def put(self, request):
+        return Response({"data": cfg.save_dispatch_switch(request.user,
+            validated(DispatchSwitchInput, request), key(request))})

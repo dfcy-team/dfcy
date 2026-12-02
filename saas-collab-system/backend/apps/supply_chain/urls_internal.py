@@ -36,6 +36,7 @@ from .monthly_shipment_drilldown import MonthlyShipmentDrilldown
 
 from .daily_replenishment import DailyLatest, DailyRows
 urlpatterns = [
+    path('notification-dispatch-switch/', na.DispatchSwitch.as_view(), name='sc2-notification-dispatch-switch'),
     path("supplier-deposits/", SupplierDeposits.as_view(), name="sc2-supplier-deposits"),
     path("replenishment-daily/", DailyLatest.as_view(), name="sc2-replenishment-daily"),
     path("replenishment-daily/<uuid:pk>/rows/", DailyRows.as_view(), name="sc2-replenishment-daily-rows"),

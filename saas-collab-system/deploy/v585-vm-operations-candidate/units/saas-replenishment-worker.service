@@ -1,0 +1,11 @@
+[Unit]
+Description=Dedicated night replenishment worker
+Requires=docker.service
+After=docker.service
+PartOf=saas-replenishment-daily.service
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 /opt/saas-collab/production/operations/replenishment-night/run_night_worker.py
+ExecStop=-/usr/bin/docker stop -t 30 production-replenishment-daily
+Restart=no
+TimeoutStopSec=45s

@@ -106,7 +106,16 @@ def filter_entries(rows, params):
     return rows
 
 
-def serialize(entry, fingerprints, details=None, settlements=None):
+def serialize(entry, fingerprints, details=None, settlements=None, *, projection_cache=None):
+    projection_cache = {} if projection_cache is None else projection_cache
+    warehouse_cache = projection_cache.setdefault("warehouses", {})
+    allocation_cache = projection_cache.setdefault("allocations", {})
+    def warehouse_for(warehouse_id):
+        from apps.masterdata.models import WarehouseMaster
+        key = (entry.tenant_id, warehouse_id)
+        if key not in warehouse_cache:
+            warehouse_cache[key] = WarehouseMaster.objects.get(tenant_id=entry.tenant_id, pk=warehouse_id)
+        return warehouse_cache[key]
     version, line = entry.cost_version, entry.shipment_line
     batch = version.batch
     current_owner = bool((batch and batch.status == 'active' and entry.in_owner_batch) or
@@ -166,7 +175,13 @@ def serialize(entry, fingerprints, details=None, settlements=None):
         'freight_payment_amount': freight_payment.get('paid_amount', '0.0000'),
         'freight_payment_classification': freight_payment.get('classification', 'unclassified')}
     if 'receipt_cost_allocations' in version.summary:
-        allocations = [row for row in version.summary['receipt_cost_allocations'] if row['shipment_line_id'] == line.pk]
+        key = (entry.tenant_id, version.pk)
+        if key not in allocation_cache:
+            indexed = {}
+            for row in version.summary['receipt_cost_allocations']:
+                indexed.setdefault(row['shipment_line_id'], []).append(row)
+            allocation_cache[key] = indexed
+        allocations = list(allocation_cache[key].get(line.pk, ()))
         projection = getattr(entry, '_projection_warehouse_id', None)
         if projection is not None:
             allocations = [row for row in allocations if row['warehouse_id'] == projection]
@@ -179,14 +194,14 @@ def serialize(entry, fingerprints, details=None, settlements=None):
             # Planned and pending costs remain explicitly batch-wide.
             result['aggregation_basis'] = 'warehouse_received; planned_and_pending_are_batch_totals; payments_are_source_totals'
             from apps.masterdata.models import WarehouseMaster
-            warehouse = WarehouseMaster.objects.get(tenant_id=entry.tenant_id, pk=projection)
+            warehouse = warehouse_for(projection)
             result.update(warehouse_id=warehouse.pk, warehouse_name=warehouse.name)
         else:
             result['aggregation_basis'] = 'batch_totals; receipt_cost_allocations identify warehouse shares'
             warehouse_ids = {row['warehouse_id'] for row in allocations}
             if len(warehouse_ids) == 1:
                 from apps.masterdata.models import WarehouseMaster
-                warehouse = WarehouseMaster.objects.get(tenant_id=entry.tenant_id, pk=next(iter(warehouse_ids)))
+                warehouse = warehouse_for(next(iter(warehouse_ids)))
                 result.update(warehouse_id=warehouse.pk, warehouse_name=warehouse.name)
         result['receipt_cost_allocations'] = allocations
         result['warehouse_ids'] = sorted({row['warehouse_id'] for row in allocations})
@@ -272,4 +287,5 @@ def serialize_many(entries, fingerprints):
         data['classification'] = ('unclassified' if not natures else
             next(iter(natures)) if len(natures) == 1 and not data['unclassified'] else 'mixed')
     settlements['payments'] = payments
-    return [serialize(entry, fingerprints, details.get(entry.shipment_line_id, {}), settlements) for entry in entries]
+    projection_cache = {}
+    return [serialize(entry, fingerprints, details.get(entry.shipment_line_id, {}), settlements, projection_cache=projection_cache) for entry in entries]
