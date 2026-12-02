@@ -191,7 +191,8 @@ docker_login_from_stdin "$registry_user"
 # Pull exactly the digests built by CI. The target host never builds source.
 pull_immutable_image backend "$backend_image" || die 'backend image pull did not complete.'
 pull_immutable_image frontend "$frontend_image" || die 'frontend image pull did not complete.'
-pull_immutable_image Redis "$redis_image" || die 'Redis image pull did not complete.'
+# Redis is retained in place; registry availability must not gate its reuse.
+docker image inspect "$redis_image" >/dev/null 2>&1 || die 'protected Redis image is not cached.'
 
 [[ "$(image_revision "$backend_image")" = "$release_sha" ]] || die 'backend OCI revision does not match the release SHA.'
 [[ "$(image_revision "$frontend_image")" = "$release_sha" ]] || die 'frontend OCI revision does not match the release SHA.'
@@ -291,7 +292,8 @@ rollback_previous() {
   export PRODUCTION_REDIS_IMAGE="$old_redis"
   ensure_rollback_image backend "$old_backend" || return 1
   ensure_rollback_image frontend "$old_frontend" || return 1
-  ensure_rollback_image Redis "$old_redis" || return 1
+  [[ "$old_redis" = "$redis_image" ]] || return 1
+  docker image inspect "$old_redis" >/dev/null 2>&1 || return 1
   verify_protected_redis || return 1
   "${COMPOSE[@]}" up --no-build --no-deps -d --wait --wait-timeout 180 "${application_services[@]}" >/dev/null || return 1
   "$SCRIPT_DIR/production-health-check-v607" --quiet >/dev/null || return 1

@@ -6,7 +6,7 @@
   "candidate_source": "dfcccd3bfb4e137da5488667e9dbd63f38e34edf",
   "database_backend": "application-backend-1",
   "deploy_program": "/opt/saas-collab/release-control/unified/ci-control/bin/production-deploy",
-  "deploy_program_sha256": "8ca9b44fb1dc5f7cb600064716b77c8fa6c0fd095ec94261f7cf7879856e64eb",
+  "deploy_program_sha256": "18c3465a37415e7f54d955695ab74902cb96a731c1b31618845909926680661c",
   "expected_enabled_sync_jobs": 0,
   "expected_nodes": 562,
   "expected_tables": 441,
