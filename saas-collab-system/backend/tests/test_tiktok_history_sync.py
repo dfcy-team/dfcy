@@ -4,7 +4,7 @@ from unittest.mock import patch
 import pytest
 from rest_framework.exceptions import ValidationError
 from apps.integrations.history_sync import create_history_batch
-from apps.integrations.models import HistorySyncBatch, SyncJob, TikTokAdsAdvertiserMapping
+from apps.integrations.models import HistorySyncBatch, SyncJob, SyncRun, TikTokAdsAdvertiserMapping
 from apps.permissions.models import Permission, Role, UserRole, DataScope
 from tests.test_shopee_tiktok_finance_ingestion import _finance_scope
 from tests.test_history_sync_batches import ctx, payload
@@ -50,7 +50,7 @@ def test_tiktok_contiguous_bounded_frozen_scope_and_idempotency(tkctx, resource)
     with pytest.raises(ValidationError):
         create_history_batch(user,{**data,'idempotency_key':'different'})
 
-@pytest.mark.parametrize('resource',['advertising_report','platform_product','affiliate_order'])
+@pytest.mark.parametrize('resource',['advertising_report','platform_product'])
 def test_tiktok_unsupported_resource_atomic(tkctx,resource):
     user,job,_=tkctx;job.resource_type=resource;job.save(update_fields=['resource_type'])
     with patch('apps.integrations.history_sync.validate_manual_sync_job'),pytest.raises(ValidationError):
@@ -217,3 +217,112 @@ def test_tiktok_ads_history_commit_stops_when_history_authority_missing(tkctx):
     adapter.source_run = SimpleNamespace(history_segment_id=999999, run_id="test-run")
     with pytest.raises(ads_sync.AdsExecutionStopped, match="History authorization was revoked before commit"):
         adapter.persist_records(job, [{"date": "2026-10-01", "spend": "1", "currency": "PHP"}])
+
+
+def test_tiktok_actual_provider_plans_are_frozen_and_drift_rejected(tkctx):
+    from apps.integrations.affiliate_sync import build_plan
+    from apps.integrations.collection_sync import collection_plan
+    from apps.integrations.history_sync import validate_tiktok_history_plan
+    now = datetime(2026, 11, 30, 12, tzinfo=UTC)
+    affiliate_dates = [f"2026-11-{day:02d}" for day in range(20, 28)]
+    _, affiliate_job, _ = tkctx
+    store = affiliate_job.store_authorization.store
+    affiliate_plan = build_plan(affiliate_job, store, {
+        "historical_start": "2025-01-01", "snapshot_source": "history-ui", "site": "PH",
+        "trial_days": affiliate_dates[:7],
+    }, now=now)
+    assert affiliate_plan["days"] == affiliate_dates[:7]
+    tail_plan = build_plan(affiliate_job, store, {
+        "historical_start": "2025-01-01", "snapshot_source": "history-ui", "site": "PH",
+        "trial_days": affiliate_dates[7:],
+    }, now=now)
+    assert tail_plan["days"] == affiliate_dates[7:]
+
+    video_day = date(2026, 11, 28)
+    video_plan = collection_plan({"actor_id": 100, "page_size": 10, "recent_days": 1}, "video_metrics", date(2026, 11, 29))
+    video_plan["units"] = [video_day.isoformat()]
+    for resource, plan, dates in (("affiliate_order", affiliate_plan, affiliate_dates[:7]),
+                                  ("video_metrics", video_plan, [video_day.isoformat()])):
+        candidate = SimpleNamespace(_history_frozen={"resource": resource, "local_dates": dates,
+            "store_id": store.pk, "timezone": store.timezone, "provider_plan": plan})
+        adapter = SimpleNamespace(scope={"affiliate_plan" if resource == "affiliate_order" else "collection_plan": plan})
+        validate_tiktok_history_plan(adapter, candidate)
+        changed = dict(plan)
+        changed["days" if resource == "affiliate_order" else "units"] = ["2026-11-27"]
+        adapter.scope = {"affiliate_plan" if resource == "affiliate_order" else "collection_plan": changed}
+        with pytest.raises(ValidationError):
+            validate_tiktok_history_plan(adapter, candidate)
+
+
+def test_tiktok_history_rejects_store_or_timezone_drift():
+    from apps.integrations.history_sync import history_validation_job
+    store = SimpleNamespace(pk=42, timezone="Asia/Manila")
+    job = SimpleNamespace(resource_type="affiliate_order", store_authorization_id=9,
+        store_authorization=SimpleNamespace(store=store), sync_scope={"affiliate": {}})
+    segment = SimpleNamespace(scope={"_tiktok_history_policy": "local_day_v1", "store_id": 41,
+        "store_timezone": "Asia/Manila", "local_dates": ["2026-11-25"], "_frozen_adapter_plan": {}})
+    with pytest.raises(ValidationError):
+        history_validation_job(job, segment)
+
+
+def test_tiktok_video_window_and_resume_plan_drift():
+    from apps.integrations.history_sync import validate_tiktok_history_window
+    from apps.integrations.sync_services import _validate_tiktok_history_resume
+    from datetime import timedelta
+    today = date(2026, 11, 30)
+    yesterday = today - timedelta(days=1)
+    validate_tiktok_history_window("video_metrics", yesterday - timedelta(days=29), yesterday, yesterday)
+    with pytest.raises(ValidationError):
+        validate_tiktok_history_window("video_metrics", yesterday - timedelta(days=30), yesterday, yesterday)
+    plan = {"actor_id": 10, "resource": "video_metrics", "units": ["2026-11-28"], "page_size": 10}
+    segment = {"_frozen_adapter_plan": plan}
+    _validate_tiktok_history_resume("video_metrics", segment,
+        {"collection_plan": plan}, {"collection_plan": plan})
+    changed = {**plan, "units": ["2026-11-27"]}
+    with pytest.raises(ValidationError):
+        _validate_tiktok_history_resume("video_metrics", segment,
+            {"collection_plan": changed}, {"collection_plan": plan})
+
+
+def test_tiktok_unknown_store_timezone_returns_validation_error():
+    from apps.integrations.history_sync import _tiktok_store_zone
+    with pytest.raises(ValidationError):
+        _tiktok_store_zone(SimpleNamespace(timezone="Not/A_Real_Zone"))
+
+
+def test_tiktok_resume_runtime_scope_drift_rejects_before_lease(tkctx):
+    from apps.integrations import sync_services
+    user, job, _ = tkctx
+    job.resource_type = "affiliate_order"
+    job.status = "idle"
+    job.save(update_fields=["resource_type", "status"])
+    store = job.store_authorization.store
+    plan = {"version": "affiliate-v1", "count_unit": "order", "tenant_id": job.tenant_id,
+        "store_id": store.pk, "timezone": store.timezone, "snapshot_source": "ui", "site": "PH",
+        "historical_start": "2025-01-01", "days": ["2026-11-28"], "new_days": [],
+        "archive_next": None, "identity_retry_next": None, "pending_outside_approved_range_count": 0}
+    candidate = SimpleNamespace(_history_frozen={"resource": "affiliate_order", "provider_plan": plan,
+        "local_dates": plan["days"], "store_id": store.pk, "timezone": store.timezone})
+    adapter = SimpleNamespace(execution_mode="live_readonly", scope={"affiliate_plan": plan},
+        validate_configuration=lambda _job: None)
+    batch = HistorySyncBatch.objects.create(tenant=job.tenant, created_by=user, name="resume drift",
+        idempotency_key="resume-drift-batch", request_hash="a"*64, start_date=date(2026,11,28),
+        end_date=date(2026,11,28), status="running")
+    segment = HistorySyncBatch.objects.get(pk=batch.pk).segments.create(sync_job=job, sequence=1,
+        status="queued", scope={"_tiktok_history_policy":"local_day_v1", "store_id":store.pk,
+            "store_timezone":store.timezone, "local_dates":plan["days"], "_frozen_adapter_plan":plan})
+    run = SyncRun.objects.create(tenant=job.tenant, sync_job=job, history_segment=segment,
+        run_id="resume-drift-test-run", idempotency_key="resume-drift-test-key", status="queued",
+        masked_log={"runtime_budget":{"sequence":1,"resolved_scope":{"affiliate_plan":{**plan,"days":["2026-11-27"]}}}})
+    before = (job.status, job.lock_token, job.lock_expires_at)
+    with patch("apps.integrations.history_sync.history_validation_job", return_value=candidate), \
+         patch("apps.integrations.sync_services.require_sync_read_capability"), \
+         patch("apps.integrations.history_sync.history_execution_allowed", return_value=True), \
+         patch("apps.integrations.history_schedule.history_task_gate", return_value={"allowed":True}), \
+         pytest.raises(ValidationError, match="续跑计划"):
+        sync_services.run_sync_job(job, adapter=adapter, idempotency_key=run.idempotency_key,
+            history_segment=segment, resume_sequence=1)
+    job.refresh_from_db(); run.refresh_from_db(); segment.refresh_from_db()
+    assert (job.status, job.lock_token, job.lock_expires_at) == before
+    assert run.status == "queued"
+    assert segment.status == "queued"
