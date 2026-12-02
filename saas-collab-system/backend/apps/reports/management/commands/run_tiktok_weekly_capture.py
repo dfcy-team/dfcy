@@ -34,5 +34,5 @@ class Command(BaseCommand):
         else:
             result = run_capture()
         self.stdout.write(json.dumps(result, sort_keys=True))
-        if result['status'] in {'failed', 'stopped', 'disabled'}:
+        if result['status'] in {'failed', 'stopped', 'disabled', 'capture_claim_busy', 'capture_database_busy'}:
             raise CommandError('TikTok weekly capture did not finish.')
