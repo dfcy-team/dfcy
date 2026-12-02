@@ -26,6 +26,14 @@ def require_notify(actor, supplier_id=None):
         authorize_internal_supplier(actor, MANAGE, supplier_id)
 
 
+def require_dispatch_admin(actor):
+    require_notify(actor)
+    from apps.permissions.models import DataScope
+    from apps.permissions.services import get_permission_data_scopes
+    if not any(s["scope_type"] == DataScope.ScopeType.ALL for s in get_permission_data_scopes(actor, NOTIFY)):
+        raise PermissionDenied("租户派发总开关需要通知权限的全部数据范围。")
+
+
 def public_base():
     value = getattr(settings, 'SUPPLY_NOTIFICATION_PUBLIC_BASE_URL', 'https://xtsy.dingfengchuangyu.com').rstrip('/')
     parsed = urlsplit(value)
@@ -71,7 +79,8 @@ def channel_data(obj):
         'credential_configured': bool(obj.credential_id), 'enabled': obj.enabled,
         'qualified': qualified(obj), 'qualification': obj.qualification, 'connectivity': obj.connectivity,
         'last_checked_at': obj.last_checked_at, 'public_base_url': public_base(),
-        'live_delivery_enabled': dispatch_switch(obj.tenant_id)['enabled']}
+        'dispatch_enabled': dispatch_switch(obj.tenant_id)['enabled'],
+        'live_delivery_enabled': bool(getattr(settings, 'SUPPLY_NOTIFICATION_DELIVERY_ENABLED', False) and dispatch_switch(obj.tenant_id)['enabled'])}
 
 
 @transaction.atomic
@@ -270,7 +279,7 @@ def dispatch_switch(tenant_id):
 
 @transaction.atomic
 def save_dispatch_switch(actor, payload, key):
-    require_notify(actor)
+    require_dispatch_admin(actor)
     services._tenant_lock(actor)
     previous = services.BusinessEvent.objects.filter(tenant_id=actor.tenant_id,
         aggregate_type="supplier_dispatch", aggregate_id=actor.tenant_id,

@@ -37,11 +37,12 @@ def recipient_options(actor):
 
 def config_data(actor):
     row=Config.objects.filter(tenant_id=actor.tenant_id).first()
+    manageable=can_manage(actor)
     return {'chat_id':row.chat_id if row else '', 'chat_name':row.chat_name if row else '',
         'country_codes':row.country_codes if row else [],'all_countries':row.all_countries if row else False,
         'arrival_unreceived_reminder_days':row.arrival_unreceived_reminder_days if row else 3,
-        'todo_recipients':row.todo_recipients if row else {}, 'todo_recipient_options':recipient_options(actor),
-        'enabled':row.enabled if row else False,'version':row.version if row else 0,'can_manage':can_manage(actor)}
+        'todo_recipients':row.todo_recipients if row and manageable else {}, 'todo_recipient_options':recipient_options(actor) if manageable else [],
+        'enabled':row.enabled if row else False,'version':row.version if row else 0,'can_manage':manageable}
 
 
 class ConfigInput(serializers.Serializer):

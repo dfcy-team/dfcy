@@ -52859,6 +52859,61 @@
       "risk": "normal"
     },
     {
+      "route": "api/internal/supply-chain/v2/notification-dispatch-switch/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "supply.v2.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "IsNonMiniAppChannel",
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "supply_chain",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/supply-chain/v2/notification-dispatch-switch/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "supply.v2.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "IsNonMiniAppChannel",
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "supply_chain",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/supply-chain/v2/notification-dispatch-switch/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "IsNonMiniAppChannel",
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "supply_chain"
+    },
+    {
+      "route": "api/internal/supply-chain/v2/notification-dispatch-switch/",
+      "method": "PUT",
+      "action": "update",
+      "permission_code": "supply.v2.notify",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "IsNonMiniAppChannel",
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "supply_chain",
+      "risk": "normal"
+    },
+    {
       "route": "api/internal/supply-chain/v2/notifications/",
       "method": "GET",
       "action": "read",
@@ -54447,7 +54502,7 @@
         "IsNonMiniAppChannel"
       ],
       "owner": "supply_chain",
-      "guard_source_sha256": "faaff10c68ee54eac3a9eb66a74152c2ddf81f11c4ab59ab48b6465193aa851e"
+      "guard_source_sha256": "107e87b2b9b0e4d0a9f519fb21b73b5334cd62ea3d53de8aa08517405c3431bb"
     },
     {
       "route": "api/internal/supply-chain/v2/replenishment-daily/<uuid:pk>/rows/",
@@ -54460,7 +54515,7 @@
         "IsNonMiniAppChannel"
       ],
       "owner": "supply_chain",
-      "guard_source_sha256": "faaff10c68ee54eac3a9eb66a74152c2ddf81f11c4ab59ab48b6465193aa851e"
+      "guard_source_sha256": "107e87b2b9b0e4d0a9f519fb21b73b5334cd62ea3d53de8aa08517405c3431bb"
     },
     {
       "route": "api/internal/supply-chain/v2/replenishment-daily/<uuid:pk>/rows/",
@@ -54574,7 +54629,7 @@
         "IsNonMiniAppChannel"
       ],
       "owner": "supply_chain",
-      "guard_source_sha256": "faaff10c68ee54eac3a9eb66a74152c2ddf81f11c4ab59ab48b6465193aa851e"
+      "guard_source_sha256": "107e87b2b9b0e4d0a9f519fb21b73b5334cd62ea3d53de8aa08517405c3431bb"
     },
     {
       "route": "api/internal/supply-chain/v2/replenishment-jobs/<uuid:pk>/rows/",
@@ -54587,7 +54642,7 @@
         "IsNonMiniAppChannel"
       ],
       "owner": "supply_chain",
-      "guard_source_sha256": "faaff10c68ee54eac3a9eb66a74152c2ddf81f11c4ab59ab48b6465193aa851e"
+      "guard_source_sha256": "107e87b2b9b0e4d0a9f519fb21b73b5334cd62ea3d53de8aa08517405c3431bb"
     },
     {
       "route": "api/internal/supply-chain/v2/replenishment-jobs/<uuid:pk>/rows/",
@@ -60520,5 +60575,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "ffabbc521506b5c1cae841e5fa09af1dd3af218d9fafb53197dd5ec8bd3ea8e8"
+  "catalog_hash": "5d17e90cbe77ef3522023eeeb3e22153642d0bb89c7f4a1a9f5710d00043ca10"
 }

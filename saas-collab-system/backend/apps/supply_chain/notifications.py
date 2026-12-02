@@ -565,7 +565,7 @@ def dispatch_due(*, limit=20, dry_run=False, adapter=None):
     for obj in rows.select_related('order', 'created_by', 'binding__channel')[:limit]:
         if not cfg.dispatch_switch(obj.tenant_id)['enabled']:
             continue
-        result['live_delivery_enabled'] = True
+        result['live_delivery_enabled'] = bool(getattr(settings, 'SUPPLY_NOTIFICATION_DELIVERY_ENABLED', False))
         if dry_run:
             outcome = guard(obj) or ('ready' if obj.prepared_at else 'needs_preparation')
         else:

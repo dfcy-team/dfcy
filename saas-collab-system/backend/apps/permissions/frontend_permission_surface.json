@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "catalog_hash": "ffabbc521506b5c1cae841e5fa09af1dd3af218d9fafb53197dd5ec8bd3ea8e8",
+  "catalog_hash": "5d17e90cbe77ef3522023eeeb3e22153642d0bb89c7f4a1a9f5710d00043ca10",
   "references": [
     {
       "file": "src/components/HistorySyncBatches.vue",
@@ -1927,5 +1927,5 @@
       "permission_code": "workflow.exceptions.view"
     }
   ],
-  "surface_hash": "ba44bf3ef9c1dda247a6f0e0cdc5f92681c0b4b3f1e1d3e12c8b075ad88875a1"
+  "surface_hash": "853d3b65c59c9101e3dea88bee37685c510ca523c02d016493a7458f68c505fc"
 }

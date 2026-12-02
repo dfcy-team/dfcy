@@ -233,7 +233,7 @@ class DispatchSwitch(NotifyWriteAPI):
         cfg.require_internal_supply_permission(request.user, VIEW)
         data = cfg.dispatch_switch(request.user.tenant_id)
         try:
-            cfg.require_notify(request.user)
+            cfg.require_dispatch_admin(request.user)
             data["can_edit"] = True
         except PermissionDenied:
             data["can_edit"] = False
