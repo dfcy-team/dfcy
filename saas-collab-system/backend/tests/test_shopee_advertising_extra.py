@@ -208,10 +208,10 @@ def test_extra_sync_engine_persists_selected_reports_with_source_run():
     instance = client()
     instance.authorization = auth
     instance.preflight = Mock()
-    instance._request.side_effect = [response({"campaign_id": 33, "report": {"expense": 1}}),
+    instance._request.side_effect = [response({"campaign_id": 33, "report": {"expense": 1}})] * 7 + [
         response({"data_timestamp": 1790812800, "auto_top_up": False, "campaign_surge": False}),
         response([{"item_id": 22, "item_status_list": [], "sku_tag_list": [], "ongoing_ad_type_list": []}])]
     run, created = run_sync_job(job, adapter=ShopeeAdvertisingAdapter(config, client=instance), idempotency_key="ads-extra-test")
-    assert created and run.status == "success" and run.created_count == 3
-    assert ShopeeAdvertisingRecord.objects.filter(source_run=run).count() == 3
+    assert created and run.status == "success" and run.created_count == 9
+    assert ShopeeAdvertisingRecord.objects.filter(source_run=run).count() == 9
     assert run.masked_log["runtime_budget"]["resolved_scope"]["advertising_datasets"] == ["gms_campaign", "shop_toggle", "recommended_item"]

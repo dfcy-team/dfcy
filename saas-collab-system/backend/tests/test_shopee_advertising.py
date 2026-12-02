@@ -120,7 +120,7 @@ def test_rejects_bad_metrics_without_fabricating_zero(row):
 
 
 @pytest.mark.parametrize("override", [
-    {"query": {"lookback_days": 1}}, {"query": {"lookback_days": 31}},
+    {"query": {"lookback_days": 0}}, {"query": {"lookback_days": 31}},
     {"query": {"lookback_days": True}},
     {"query": {"mode": "range", "start_at": "2026-01-01", "end_at": "2026-01-07"}},
     {"query": {"mode": "range", "start_at": "2026-10-10", "end_at": "2026-10-12"}},
@@ -259,6 +259,14 @@ def test_report_tenant_and_dimension_scope(monkeypatch):
     assert api.get(endpoint, {"kind": "shop_hourly", "period_start": "2026-10-01", "period_end": "2026-10-01"}).data["data"]["count"] == 1
     assert api.get(endpoint, {"kind": "gms_item", "period_start": "2026-10-02"}).data["data"]["count"] == 0
     assert api.get(endpoint, {"kind": "gms_item", "period_start": "2026-10-01", "period_end": "2026-10-07"}).data["data"]["count"] == 1
+    for day in ("2026-10-01", "2026-10-02"):
+        ShopeeAdvertisingRecord.objects.create(tenant=job.tenant, store=auth.store, source_run=run,
+            kind="gms_campaign", campaign_id="33", record_key=f"gms:{day}", report_date=day,
+            currency="PHP", report_timezone="Asia/Manila", dimensions={"store_id": str(auth.store_id)},
+            data={"period_start": day, "period_end": day, "expense": "1"})
+    assert api.get(endpoint, {"kind": "gms_campaign", "period_start": "2026-10-01", "period_end": "2026-10-02"}).data["data"]["count"] == 2
+    assert api.get(endpoint, {"kind": "gms_campaign", "period_start": "2026-10-01", "period_end": "2026-10-07"}).data["data"]["count"] == 3
+    assert api.get(endpoint, {"kind": "gms_campaign", "period_start": "2026-10-02", "period_end": "2026-10-02"}).data["data"]["count"] == 1
     assert api.get(endpoint, {"kind": "recommended_keyword"}).status_code == 400
     scope.config = {"analytics_dimensions": [{"store_id": "999999"}]}
     scope.save()

@@ -1,7 +1,7 @@
 from contextlib import nullcontext
 
 from django.db import connections
-from django.db.models import Exists, F, OuterRef
+from django.db.models import Exists, F, OuterRef, Q
 from rest_framework.exceptions import PermissionDenied
 from apps.common.module_gate import is_module_enabled
 from rest_framework import serializers
@@ -84,14 +84,21 @@ def advertising_records(request):
         if values.get("period_end"):
             queryset = queryset.filter(report_date__lte=values["period_end"])
     elif values["kind"] in {"gms_campaign", "gms_item"}:
-        # Period aggregates must be matched exactly, not treated as daily rows.
+        # Return daily facts plus exact legacy aggregates; the UI selects one coverage per campaign.
+        exact, daily = Q(), Q(data__period_start=F("data__period_end"))
         if values.get("period_start"):
-            queryset = queryset.filter(data__period_start=values["period_start"].isoformat())
+            start = values["period_start"].isoformat()
+            exact &= Q(data__period_start=start)
+            daily &= Q(data__period_start__gte=start)
         if values.get("period_end"):
-            queryset = queryset.filter(data__period_end=values["period_end"].isoformat())
+            end = values["period_end"].isoformat()
+            exact &= Q(data__period_end=end)
+            daily &= Q(data__period_end__lte=end)
+        if values.get("period_start") or values.get("period_end"):
+            queryset = queryset.filter(exact | daily) if values["kind"] == "gms_campaign" else queryset.filter(exact)
     connection = connections[queryset.db]
     query_context = nullcontext()
-    if values["kind"] == "campaign_daily" and connection.vendor == "mysql":
+    if values["kind"] in {"campaign_daily", "campaign_hourly"} and connection.vendor == "mysql":
         query_context = connection.execute_wrapper(_prefer_shopee_ads_order_index)
     with query_context:
         result = paginated_data(

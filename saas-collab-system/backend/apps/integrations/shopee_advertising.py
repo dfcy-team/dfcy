@@ -1,5 +1,6 @@
 """Shopee Ads readonly contract, with bounded pages and resumable cursors."""
 import json
+import re
 from calendar import monthrange
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
@@ -61,8 +62,8 @@ def advertising_sync_scope(config, override=None, authorization=None):
     month_index = today.year * 12 + today.month - 1 - 6
     year, month = divmod(month_index, 12)
     oldest = date(year, month + 1, min(today.day, monthrange(year, month + 1)[1]))
-    if not 2 <= (end - start).days + 1 <= 30 or end > today or start < oldest:
-        raise ValidationError("Shopee 广告日报须采集最近六个月内的 2～30 天，结束日期不能晚于今天。")
+    if not 1 <= (end - start).days + 1 <= 30 or end > today or start < oldest:
+        raise ValidationError("Shopee 广告日报须采集最近六个月内的 1～30 天，结束日期不能晚于今天。")
     datasets = scope.get("advertising_datasets", DEFAULT_DATASETS)
     if not isinstance(datasets, list) or not datasets or any(value not in DATASETS for value in datasets):
         raise ValidationError("请选择有效的广告数据类型。")
@@ -118,6 +119,15 @@ def _campaign_data(row):
 
 class ShopeeAdvertisingReadonlyClient(ShopeeReadonlyClient):
     PREFIX = "/api/v2/ads/"
+
+    def _response_json(self, response):
+        from .shopee_advertising_coverage import InvalidCampaignIds
+        payload = super()._response_json(response)
+        if payload.get("error") == "error_param":
+            match = re.fullmatch(r"Wrong parameters\. campaign_id_list: has invalid product ads campaign ids- ([0-9]+(?:\s*,\s*[0-9]+)*);", str(payload.get("message", "")))
+            if match:
+                raise InvalidCampaignIds(re.split(r"\s*,\s*", match.group(1)))
+        return payload
 
     def _ads_request(self, name, query, *, readonly_body=None):
         payload = self._request(self.PREFIX + name, query, **({"readonly_body": readonly_body} if readonly_body is not None else {}))
@@ -203,9 +213,10 @@ class ShopeeAdvertisingReadonlyClient(ShopeeReadonlyClient):
                 if seen != set(ids):
                     raise ValidationError("Shopee Ads campaign settings are incomplete.")
             if ids and "campaign_daily" in datasets:
-                performance = self._ads_request("get_product_campaign_daily_performance", {
+                from .shopee_advertising_coverage import campaign_performance
+                performance = campaign_performance(self, "get_product_campaign_daily_performance", ids, {
                     **query, "start_date": scope["start_date"], "end_date": scope["end_date"],
-                })
+                }, records)
                 groups = [performance] if isinstance(performance, dict) else _list(performance)
                 for group in groups:
                     self._shop(group)
@@ -237,7 +248,7 @@ class ShopeeAdvertisingReadonlyClient(ShopeeReadonlyClient):
                 raise ValidationError("Shopee Ads returned an invalid balance.")
             records = [{"kind": "balance", "record_key": f"balance:{stamp}",
                         "data": {"data_timestamp": stamp, "total_balance": str(amount)}}]
-        records = [row for row in records if row["kind"] in datasets]
+        records = [row for row in records if row["kind"] in datasets or row["data"].get("report_unavailable")]
         return {
             "records": records, "next_cursor": json.dumps(next_state) if next_state else "",
             # Archive only accepted fields, never credentials or signed URLs.
@@ -306,6 +317,11 @@ class ShopeeAdvertisingAdapter(ProductionReadonlyAdapter):
             raise ValidationError("Shopee 广告店铺必须配置币种。")
         key = record["record_key"]
         previous = existing.get(key)
+        if previous and record["kind"] == "campaign" and values["data"].get("campaign_status") == "deleted":
+            evidence = previous.data.get("report_unavailable")
+            if evidence:
+                values["data"] = {**values["data"], "report_unavailable": {
+                    **evidence, **(values["data"].get("report_unavailable") or {})}}
         unchanged = previous and all(
             str(getattr(previous, key)) == str(value) if key == "report_date" else getattr(previous, key) == value
             for key, value in values.items()
