@@ -220,7 +220,13 @@ write_json_atomic() {
   local directory tmp
   directory=$(dirname -- "$target")
   mkdir -p "$directory"
-  chmod 700 "$directory"
+  # current.json lives beside the public forced entrypoint. Keep the existing
+  # root traversal permissions; its JSON file remains private mode 0600.
+  if [[ "$directory" = "$CONTROL_ROOT" ]]; then
+    [[ -d "$directory" && ! -L "$directory" ]] || die 'unsafe control metadata root.'
+  else
+    chmod 700 "$directory"
+  fi
   tmp=$(mktemp "$directory/.json.XXXXXX")
   chmod 600 "$tmp"
   if ! jq -n "$@" > "$tmp"; then
