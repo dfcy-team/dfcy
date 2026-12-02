@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  validateBatchSpecifications,
   SKU_VARIANT_MODES,
   buildSkuCombinations,
   buildSkuBatchPayload,
@@ -64,4 +65,11 @@ describe('商品主数据批量生成 SKU', () => {
     ]);
     expect(calculatePackageVolume(150, 200, 20)).toBe('0.600000');
   });
+});
+
+it('rejects unconfigured free text while retaining configured legacy and unit specifications', () => {
+  const dimensions = [{ code: 'spec', name: '规格', values: ['Large', '70X70CM'] }];
+  expect(validateBatchSpecifications(dimensions, { spec: ['pl'] })).toContain('pl');
+  expect(validateBatchSpecifications(dimensions, { spec: ['Large', '70X70CM', '70cm', '1.5KG'] })).toBe('');
+  expect(validateBatchSpecifications(dimensions, { spec: ['70'] })).toContain('70');
 });

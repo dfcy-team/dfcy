@@ -91,3 +91,16 @@ export function buildSkuBatchPayload(spu, colorCodes, specValues = {}) {
 
   return payload;
 }
+
+// Keep custom specification input aligned with build_specification on the API.
+export function validateBatchSpecifications(dimensions, selections) {
+  for (const dimension of dimensions) {
+    const configured = new Set((dimension.values || []).map((value) => String(value).trim()));
+    for (const value of normalizeBatchSelection(selections[dimension.code])) {
+      if (value !== '0' && !configured.has(value) && !/^[0-9]+(?:\.[0-9]+)?(?:cm|mm|kg|m|inch)$/i.test(value)) {
+        return `规格“${value}”未配置，请选择${dimension.name || dimension.code}字典中的值，或填写带单位的规格（如 70cm）；其他规格请先在分类设置中维护。`;
+      }
+    }
+  }
+  return '';
+}

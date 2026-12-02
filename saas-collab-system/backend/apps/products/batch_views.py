@@ -11,6 +11,7 @@ from itertools import product
 from math import prod as math_prod
 from decimal import Decimal, InvalidOperation
 
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
 from rest_framework import serializers
 from rest_framework.decorators import api_view, permission_classes
@@ -212,11 +213,14 @@ def _validate_color_codes(tenant, color_codes):
 
 def _predict_sku(category, spu, color_code, current_specs):
     if _category_dimensions(category):
-        return build_sku_code(
-            spu=spu,
-            color_code=color_code,
-            spec_values=current_specs,
-        )
+        try:
+            return build_sku_code(
+                spu=spu,
+                color_code=color_code,
+                spec_values=current_specs,
+            )
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError({"spec_values": exc.messages}) from exc
     segments = [str(spu.spu_code).strip()]
     if str(color_code or "").strip():
         segments.append(str(color_code).strip())

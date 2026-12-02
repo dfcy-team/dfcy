@@ -591,3 +591,14 @@ def test_batch_selected_items_create_only_missing_and_persist_preview_fields():
     assert str(created.purchase_price) == "35.8000"
     assert created.image_url == "https://example.com/product.jpg"
     assert ProductSKU.objects.get(tenant=tenant, sku_code="10101004-BLUE-18M").product_name == "已有手动名称"
+
+def test_preview_spec_error_preserves_actionable_detail():
+    from types import SimpleNamespace
+    from apps.products.batch_views import _predict_sku
+    category = SimpleNamespace(spec_dimensions=[{"code": "spec", "name": "规格", "values": ["70X70CM"]}])
+    spu = SimpleNamespace(category_node_id=1, category_node=category, spu_code="102030005")
+    with pytest.raises(serializers.ValidationError) as error:
+        _predict_sku(category, spu, "green", {"spec": "pl"})
+    assert "pl" in str(error.value.detail["spec_values"])
+    assert "分类设置" in str(error.value.detail["spec_values"])
+    assert _predict_sku(category, spu, "green", {"spec": "70X70CM"})[0] == "102030005-green-70X70CM"

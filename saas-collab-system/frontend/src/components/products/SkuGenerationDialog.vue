@@ -67,7 +67,7 @@
               collapse-tags-tooltip
               class="wide-control"
               :data-testid="`batch-spec-${dimension.code}`"
-              :placeholder="`请选择或填写${dimension.name || dimension.code}`"
+              :placeholder="`请选择${dimension.name || dimension.code}，自填值需带单位，如 70cm`"
             >
               <el-option v-for="value in dimension.values || []" :key="value" :label="value" :value="value" />
             </el-select>
@@ -222,6 +222,7 @@ import { ElMessage } from 'element-plus';
 import { bulkCacheProductImages, createProductSkuBatch, uploadProductSkuImage } from '../../api/products';
 import { downloadBigSellerProductWorkbook } from '../../utils/bigsellerWorkbook';
 import {
+  validateBatchSpecifications,
   SKU_VARIANT_MODES,
   buildSkuCombinations,
   calculatePackageVolume,
@@ -307,6 +308,8 @@ function goToMatrix() {
   if (usesSpec.value && (!props.dimensions.length || props.dimensions.some((item) => !(selectedSpecs[item.code] || []).length))) {
     return ElMessage.warning('请为每个规格维度至少选择一个值');
   }
+  const specificationError = usesSpec.value ? validateBatchSpecifications(props.dimensions, selectedSpecs) : '';
+  if (specificationError) return ElMessage.warning(specificationError);
   if (!allCombinations.value.length) return ElMessage.warning('没有可生成的组合');
   if (allCombinations.value.length > batchLimit) return ElMessage.warning(`单次最多生成 ${batchLimit} 个 SKU`);
   selectAllCombinations();
@@ -326,6 +329,8 @@ function requestBase(items, preview = false) {
 
 async function generatePreview() {
   if (!selectedKeys.value.length || busy.value) return;
+  const specificationError = usesSpec.value ? validateBatchSpecifications(props.dimensions, selectedSpecs) : '';
+  if (specificationError) { step.value = 1; return ElMessage.warning(specificationError); }
   busy.value = true;
   try {
     const response = await createProductSkuBatch(requestBase(selectedCombinations.value, true));

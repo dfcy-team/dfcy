@@ -121,7 +121,7 @@ def build_specification(category, spec_values):
             and not SPEC_VALUE_PATTERN.fullmatch(value)
         ):
             raise ValidationError(
-                f"Specification value for {code} must be a configured dictionary value or include a supported unit."
+                f"规格“{value}”未配置：请选择{dimension.get('name') or code}字典中的值，或填写带单位的规格（如 70cm）；其他规格请先在分类设置中维护。"
             )
         normalized[code] = value
         # ``0`` is the persisted sentinel for an optional, unselected
