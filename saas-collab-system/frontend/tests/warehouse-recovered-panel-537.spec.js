@@ -30,7 +30,7 @@ describe('warehouse recovered inventory panel', () => {
     const countrySelect = wrapper.findComponent({ name: 'ElSelect' });
     countrySelect.vm.$emit('change', '1');
     await flushPromises();
-    expect(wrapper.text()).toContain('商品分类');
+    expect(wrapper.text()).toContain('分类目录');
     expect(wrapper.text()).toContain('服装');
     expect(wrapper.text()).not.toContain('库存异常清单');
     expect(request).toHaveBeenCalledWith(expect.objectContaining({ url: '/api/internal/commerce/inventory/category-query/' }));
@@ -39,13 +39,13 @@ describe('warehouse recovered inventory panel', () => {
   it('preserves single-permission page branches', async () => {
     permissions.exceptions = false;
     const productsOnly = mount(WarehouseInventoryDetails);
-    expect(productsOnly.text()).toContain('商品分类');
+    expect(productsOnly.text()).toContain('分类目录');
     productsOnly.unmount();
     permissions.products = false;
     permissions.exceptions = true;
     const exceptionsOnly = mount(WarehouseInventoryDetails);
     expect(exceptionsOnly.find('[aria-label="整款库存"]').exists()).toBe(false);
-    expect(exceptionsOnly.text()).not.toContain('商品分类');
+    expect(exceptionsOnly.text()).not.toContain('分类目录');
     exceptionsOnly.unmount();
   });
   it('loads category data only from the country-scoped real response shape', async () => {
@@ -189,7 +189,7 @@ describe('warehouse recovered inventory panel', () => {
     expect(wrapper.text()).not.toContain('STALE-SKU');
     wrapper.unmount();
   });
-  it('supports category multi-select and applies the stock-only switch to list and SKU GETs', async () => {
+  it('supports registered category single-select and applies the stock-only switch to list and SKU GETs', async () => {
     request.mockResolvedValueOnce({ success: true, data: { countries: [{ id: 1, name: '中国', country_code: 'CN' }], results: [], count: 0 } });
     const listResponse = { success: true, data: { countries: [], results: [{ id: 44, name: '外套', code: 'A' }], count: 1, categories: [{ id: 9, name: '服装', parent_id: null }], warehouses: [] } };
     request.mockResolvedValueOnce(listResponse);
@@ -200,8 +200,7 @@ describe('warehouse recovered inventory panel', () => {
     await flushPromises();
     wrapper.findComponent({ name: 'ElSelect' }).vm.$emit('change', '1');
     await flushPromises();
-    const categoryToggle = wrapper.get('[aria-label="筛选类目：服装"]');
-    await categoryToggle.setValue(true);
+    wrapper.findComponent({name:'ElTree'}).vm.$emit('node-click',{id:9,name:'服装'});
     await flushPromises();
     expect(request.mock.calls.at(-1)[0].params).toMatchObject({ category_ids: '9', stocked_only: false });
     await wrapper.get('[aria-label="仅显示有库存"]').setValue(true);
@@ -210,7 +209,15 @@ describe('warehouse recovered inventory panel', () => {
     await wrapper.findAll('button').find(button => button.text().includes('外套')).trigger('click');
     await flushPromises();
     expect(request.mock.calls.at(-1)[0].params).toMatchObject({ level: 'sku', spu_id: 44, stocked_only: true });
+    await wrapper.findAll('button').find(button=>button.text()==='全部分类').trigger('click');
+    await flushPromises();
+    expect(request.mock.calls.at(-1)[0].params.category_ids).toBeUndefined();
+    expect(request.mock.calls.at(-1)[0].params.country_id).toBe(1);
     wrapper.unmount();
   });
 });
 
+
+vi.mock('element-plus/theme-chalk/el-tree.css',()=>({}));
+
+vi.mock('element-plus/es/components/tree/style/css',()=>({}));

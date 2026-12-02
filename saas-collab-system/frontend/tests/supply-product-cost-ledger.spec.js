@@ -11,7 +11,7 @@ import ProductCostLedgerV2 from '../src/components/supply-chain/ProductCostLedge
 const row={id:9,sku_id:41,sku:'SKU-41',product_name:'Widget',country_id:3,country_code:'US',warehouse_id:7,warehouse_name:'West',batch_id:12,batch_number:'B-12',shipment_number:'S-8',quantity:2,received_quantity:null,shipped_unit_cost:null,received_unit_cost:0,status:'recalculation_required',sequence:4,is_latest:true,goods_amount:null,collection_fee:0,freight_fee:null,clearance_fee:null,shipped_total:null,received_goods_amount:null,received_collection_fee:null,received_freight_fee:null,received_total:null,pending_total:null};
 const optionData={countries:[{id:3,name:'United States',country_code:'US'}],warehouses:[{id:7,name:'West',country_code:'US'}],batches:[{id:12,name:'Batch 12'}]};
 
-const stubs={
+const stubs={MonthlyCostLedger:true,
  'el-alert':{props:['title'],template:'<p role="alert">{{title}}</p>'},
  'el-form-item':{props:['label'],template:'<label>{{label}}<slot/></label>'},
  'el-input':{props:['modelValue','placeholder'],emits:['update:modelValue','input'],template:'<input :placeholder="placeholder" :value="modelValue" @input="$emit(\'update:modelValue\',$event.target.value);$emit(\'input\',$event.target.value)" />'},
@@ -49,11 +49,11 @@ describe('ProductCostLedgerV2 query ledger',()=>{
 
  it('keeps all selected filters when moving to the next result page',async()=>{
   const wrapper=mountLedger();await flushPromises();
-  await wrapper.find('input[placeholder="SKU 或商品名称"]').setValue('SKU-41');
-  const selects=wrapper.findAll('select');
+  await wrapper.find('input[placeholder="SKU 或商品名称（模糊查询）"]').setValue('SKU-41');
+  const selects=wrapper.findAll('select').slice(1);
   for (const select of selects.slice(0,3)) await select.trigger('focus');
   await flushPromises();
-  await selects[0].setValue('3');await selects[1].setValue('7');await selects[2].setValue('12');
+  await selects[0].setValue('3');await flushPromises();await selects[1].trigger('focus');await selects[2].trigger('focus');await flushPromises();await selects[1].setValue('7');await flushPromises();await selects[2].trigger('focus');await flushPromises();await selects[2].setValue('12');
   await selects[3].setValue('all');
   await wrapper.get('button').trigger('click');
   const first=mocks.requestApi.mock.calls.filter(([config])=>config.url.endsWith('/product-cost-ledger/')).at(-1)[0].params;

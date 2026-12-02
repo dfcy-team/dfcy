@@ -39,7 +39,7 @@ describe('cockpit replenishment reference', () => {
     const reference = wrapper.findComponent(OperatingReferenceV2); expect(reference.props('audience')).toBe('procurement');
     await reference.vm.generate(); await flushPromises();
     expect(api.daily).toHaveBeenCalledWith(expect.objectContaining({ country_id: 3, strategy_id: 8, source_kind: 'cycle' }));
-    expect(api.rows).toHaveBeenCalledWith('job-cockpit', expect.objectContaining({ quantity_filter: 'observed', limit: 20 } ), expect.any(Object));
+    expect(api.rows).toHaveBeenCalledWith('job-cockpit', expect.objectContaining({ quantity_filter: 'action', limit: 20 } ), expect.any(Object));
     expect(reference.vm.rows[0].submitted_demand).toBe(2); expect(reference.vm.rows[0].draft_reserved_demand).toBe(1); expect(reference.vm.etaDate(line.next_eta)).toBe('2026-11-02');
     await wrapper.findAll('button').find(button => button.text().includes('前往采购协同')).trigger('click');
     expect(wrapper.emitted('procurement')).toHaveLength(1); wrapper.unmount();

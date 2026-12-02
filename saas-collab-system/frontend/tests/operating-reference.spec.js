@@ -8,8 +8,8 @@ import Reference from '../src/components/supply-chain/OperatingReferenceV2.vue';
 import { useAuthStore } from '../src/stores/auth';
 
 const configured = (countryId = 3, extra = {}) => ({ id: countryId + 10, version: 2, country_id: countryId, name: '测试策略', cycle_days: 10, lead_days: 45, safety_days: 35, sales_model: 'weighted', sales_weights: { 7: 50, 15: 30, 30: 20 }, active: true, ...extra });
-const result = (rows = [], extra = {}) => ({ success: true, data: { rows, count: 40, total: 40, processed: 40, counts: {positive: 10, zero: 20, unknown: 10, awaiting_procurement: 3, arrival_gap: 2}, limit: 20, offset: 0, has_more: true, quantity_filter: 'positive', status: 'completed', ...extra } });
-const row = (id, qty) => ({ sku_id: id, sku: `SKU-${id}`, sku_code: `SKU-${id}`, suggested_quantity: qty, submitted_demand: 2, draft_reserved_demand: 3, next_eta: { expected_date: '2026-11-01', quantity: 4 } });
+const result = (rows = [], extra = {}) => ({ success: true, data: { rows, count: 40, total: 40, processed: 40, counts: {positive: 10, zero: 20, unknown: 10, awaiting_procurement: 3, arrival_gap: 2}, limit: 20, offset: 0, has_more: false, quantity_filter: 'positive', status: 'completed', ...extra } });
+const row = (id, qty) => ({ sku_id: id, sku: `SKU-${id}`, sku_code: `SKU-${id}`, suggested_quantity: qty, can_order: qty > 0, submitted_demand: 2, draft_reserved_demand: 3, next_eta: { expected_date: '2026-11-01', quantity: 4 } });
 const stubs = {
   'el-cascader': true, 'el-popover': true, 'el-checkbox-group': true,
   'el-select': { props: ['modelValue', 'disabled'], emits: ['update:modelValue', 'change'], template: '<select :value="modelValue" :disabled="disabled" @change="$emit(\'update:modelValue\',$event.target.value);$emit(\'change\',$event.target.value)"><slot/></select>' },
@@ -35,22 +35,22 @@ describe('country-scoped operating replenishment reference', () => {
   it('does no calculation on open, keeps selections across global pages, and emits strategy evidence', async () => {
     const wrapper = create(3); await flushPromises(); expect(api.references).not.toHaveBeenCalled();
     expect(wrapper.text()).toContain('订货间隔 10 天');
-    await wrapper.vm.generate(); wrapper.vm.selectPage();
+    await wrapper.vm.generate(); wrapper.vm.switchResultView(); await flushPromises(); await wrapper.vm.selectPage();
     expect(api.daily.mock.calls[0][0]).toMatchObject({ country_id: 3, strategy_id: 13, source_kind: 'cycle' });
     expect(api.rows.mock.calls[0][0]).toBe('job-1');
     expect(wrapper.vm.selectedRows.map(item => item.sku_id)).toEqual([1]);
-    api.rows.mockResolvedValueOnce(result([row(4, 8)],{offset:20})); await wrapper.vm.loadRows(1); wrapper.vm.selectPage();
+    api.rows.mockResolvedValueOnce(result([row(4, 8)],{offset:20})); await wrapper.vm.loadRows(1); await wrapper.vm.selectPage();
     expect(api.rows.mock.lastCall[1].offset).toBe(20); expect(wrapper.vm.selectedRows.map(item => item.sku_id)).toEqual([1, 4]);
     wrapper.vm.emitSelection(); expect(wrapper.emitted('select')[0][0]).toMatchObject({ parameters: { strategy_id: 13, source_kind: 'cycle' }, rows: [{ sku_id: 1 }, { sku_id: 4 }] });
     expect(wrapper.vm.rows[0].draft_reserved_demand).toBe(3); wrapper.unmount();
   });
 
   it('discards late results and clears selections when country or account changes', async () => {
-    const auth = useAuthStore(), wrapper = create(3); await flushPromises(); await wrapper.vm.generate(); wrapper.vm.selectPage();
+    const auth = useAuthStore(), wrapper = create(3); await flushPromises(); await wrapper.vm.generate(); wrapper.vm.switchResultView(); await flushPromises(); await wrapper.vm.selectPage();
     let finish; api.rows.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     const pending = wrapper.vm.loadRows(1); api.daily.mockResolvedValueOnce({success:false,status:404}); await wrapper.setProps({ parameters: parameters(4) }); await flushPromises();
     finish(result([row(99, 10)])); await pending; expect(wrapper.vm.rows).toEqual([]); expect(wrapper.vm.selectedRows).toEqual([]); expect(wrapper.vm.strategy.country_id).toBe(4);
-    await wrapper.vm.generate(); wrapper.vm.selectPage(); api.daily.mockResolvedValueOnce({success:false,status:404}); auth.setCurrentUser({ id: 99, user_type: 'internal', permissions: ['supply.v2.view'], action_permission_codes: ['supply.v2.view'] }); await flushPromises();
+    await wrapper.vm.generate(); wrapper.vm.switchResultView(); await flushPromises(); await wrapper.vm.selectPage(); api.daily.mockResolvedValueOnce({success:false,status:404}); auth.setCurrentUser({ id: 99, user_type: 'internal', permissions: ['supply.v2.view'], action_permission_codes: ['supply.v2.view'] }); await flushPromises();
     expect(wrapper.vm.rows).toEqual([]); expect(wrapper.vm.selectedRows).toEqual([]); wrapper.unmount();
   });
 
@@ -73,7 +73,7 @@ describe('country-scoped operating replenishment reference', () => {
 
   it('does not present unknown shortage as safe and substitutes the actual quantities', async () => {
     const wrapper=create(3); await flushPromises();
-    expect(wrapper.vm.shortageLabel({risk_level:'data_check',calculation_evidence:{first_shortage_date:null}})).toBe('数据待核对');
+    expect(wrapper.vm.shortageLabel({risk_level:'data_check',calculation_evidence:{first_shortage_date:null}})).toBe('—');
     expect(wrapper.vm.shortageLabel({risk_level:'new_or_zero_sales',calculation_evidence:{}})).toContain('近期无销量');
     const formula=wrapper.vm.substitutedFormula({calculation_evidence:{target_stock:1584,available_stock:400,valid_incoming:500,submitted_demand:200,draft_reserved_demand:50,suggested_quantity:434}});
     expect(formula).toContain('1,584－400－500－200－50'); expect(formula).toContain('434');

@@ -7,7 +7,7 @@ vi.mock('../src/api/replenishmentStrategyV2', () => ({ fetchReplenishmentStrateg
 import Reference from '../src/components/supply-chain/OperatingReferenceV2.vue';
 import { useAuthStore } from '../src/stores/auth';
 
-const success = (override = {}) => ({ success: true, data: { rows: [], count: 45, total: 120, processed: 120, counts: { positive: 12, zero: 30, unknown: 3, awaiting_procurement: 4, arrival_gap: 2 }, limit: 20, offset: 0, has_more: true, quantity_filter: 'positive', status: 'completed', ...override } });
+const success = (override = {}) => ({ success: true, data: { rows: [], count: 45, total: 120, processed: 120, counts: { purchase:12,expedite:4,no_sales:3,sufficient:30 }, limit: 20, offset: 0, has_more: true, quantity_filter: 'positive', status: 'completed', ...override } });
 const strategy = { id: 2, version: 1, country_id: 2, cycle_days: 10, lead_days: 45, safety_days: 35, active: true, sales_weights: { 7: 50, 15: 30, 30: 20 } };
 const stubs = {
   'el-cascader': true, 'el-popover': true, 'el-checkbox-group': true,
@@ -29,9 +29,9 @@ describe('nightly replenishment results and global pagination', () => {
     const wrapper = mountReference(); await flushPromises();
     expect(api.daily).toHaveBeenCalledTimes(1); expect(api.daily.mock.calls[0][0]).not.toHaveProperty('search');
     expect(api.create).not.toHaveBeenCalled();
-    expect(api.rows).toHaveBeenCalledWith('job-abc', expect.objectContaining({quantity_filter:'observed',limit:20,offset:0}), expect.any(Object));
-    expect(wrapper.vm.totalRows).toBe(45); expect(wrapper.vm.summary.positive_count).toBe(12);
-    expect(wrapper.vm.summary.awaiting_procurement_count).toBe(4);expect(wrapper.vm.summary.arrival_risk_count).toBe(2);
+    expect(api.rows).toHaveBeenCalledWith('job-abc', expect.objectContaining({quantity_filter:'action',limit:20,offset:0}), expect.any(Object));
+    expect(wrapper.vm.totalRows).toBe(45); expect(wrapper.vm.summary.purchase).toBe(12);
+    expect(wrapper.vm.summary.expedite).toBe(4);expect(wrapper.vm.summary.no_sales).toBe(3);
     wrapper.vm.filter='all'; await wrapper.vm.loadRows(0); expect(api.daily).toHaveBeenCalledTimes(1); expect(api.rows.mock.lastCall[1].quantity_filter).toBe('all');
     await wrapper.vm.loadRows(1); expect(api.rows.mock.lastCall[1].offset).toBe(20); wrapper.unmount();
   });
