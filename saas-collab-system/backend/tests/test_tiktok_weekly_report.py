@@ -57,6 +57,8 @@ def test_weekly_workbook_rolls_up_only_daily_data_and_preserves_unknowns():
     assert sh.cell(3, headers['前七天商品预估佣金']).value == 10.85
     assert sh.cell(3, headers['近七天商品预估佣金']).value is None
     assert sh.cell(3, headers['前七天商品广告花费']).value is None
+    assert sh.cell(3, headers['前七天商品预估固定佣金']).value == 5.25
+    assert sh.cell(3, headers['近七天商品预估固定佣金']).value is None
     assert book['数据覆盖']['F7'].value == 6
     assert book['数据覆盖']['G7'].value == 0
 
@@ -89,8 +91,10 @@ def test_weekly_commission_coverage_is_independent(ordinary_missing, fixed_missi
         book = load_workbook(BytesIO(report.build_weekly_export(actor, END)), data_only=True)
     shop = book[store.code]
     ordinary_col = next(cell.column for cell in shop[2] if cell.value == '前七天商品预估佣金')
+    fixed_col = next(cell.column for cell in shop[2] if cell.value == '前七天商品预估固定佣金')
     fixed_row = next(row for row in shop.values if row[0] == '预估固定佣金')
     assert shop.cell(3, ordinary_col).value == ordinary_total
+    assert shop.cell(3, fixed_col).value == fixed_total
     assert fixed_row[1] == fixed_total
     assert book['数据覆盖']['F6'].value == (6 if ordinary_missing else 7)
     assert book['数据覆盖']['I6'].value == (6 if fixed_missing or confirmed else 7)

@@ -240,7 +240,8 @@ def _shop_sheet(book, name, store, weeks, days, comm, ads, rates, products, titl
     sheet = book.create_sheet(name)
     _append(sheet, [store.code, '商品周报', '店铺币种', store.currency] + [str(v) for pair in weeks for v in (pair[0], pair[-1])])
     _header(sheet, 1, BLUE)
-    fields = ['商品 GMV', '销量', *(row[0] for row in CHANNELS), '商品预估佣金', '商品广告花费', 'ROI', '含佣金 ROI']
+    fields = ['商品 GMV', '销量', *(row[0] for row in CHANNELS), '商品预估佣金', '商品广告花费', 'ROI', '含佣金 ROI',
+              '商品预估固定佣金']
     _append(sheet, ['商品主图链接', '商品', '商品 ID',
                     *[name for label in fields for name in (f'前七天{label}', f'近七天{label}', '对比')]])
     _header(sheet, 2)
@@ -287,8 +288,9 @@ def _shop_sheet(book, name, store, weeks, days, comm, ads, rates, products, titl
                 _money((m.get(channel) or {}).get(key), store.currency)) for day in week))
         commission = _sum_complete(commission_value(day, product, 'product_commission') for day in week)
         ad_cost = _sum_complete(advertising_value(day, 'product_costs', product) for day in week)
+        fixed_commission = _sum_complete(commission_value(day, product, 'est_fixed_fee') for day in week)
         return [*measures, commission, ad_cost, _ratio(measures[0], ad_cost),
-                _ratio(measures[0], ad_cost, commission)]
+                _ratio(measures[0], ad_cost, commission), fixed_commission]
 
     for product in sorted(products):
         title, photo = titles.get((store.pk, product), ("", ""))
