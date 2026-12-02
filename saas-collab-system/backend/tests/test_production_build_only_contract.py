@@ -400,6 +400,9 @@ def test_archive_migrations_cannot_reuse_registered_release():
         # Forward pause provenance and snapshot metadata postdate the frozen archive.
         'apps/influencers/migrations/0054_outreach_pause_source.py',
         'apps/finance/migrations/0021_scheduled_summary_snapshots.py',
+        # V586/V590 forward nodes are not part of the frozen historical archive.
+        'apps/supply_chain/migrations/0088_dispatch_cancel_preserve_logistics.py',
+        'apps/supply_chain/migrations/0089_inbound_todo_recipients.py',
     }
     assert all((root / name).is_file() for name in unregistered_migrations)
     registered_digest = sha256()

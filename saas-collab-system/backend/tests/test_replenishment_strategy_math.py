@@ -1,4 +1,5 @@
 from datetime import date
+from copy import deepcopy
 from decimal import Decimal
 from fractions import Fraction
 from types import SimpleNamespace
@@ -82,7 +83,7 @@ def test_exact_ratio_ceiling_never_discards_a_small_real_fraction():
     assert quantity == 1001
 
 
-def test_unknown_warehouse_demand_does_not_become_a_known_zero():
+def test_unknown_warehouse_demand_is_defaulted_for_calculation_but_provenance_stays_unknown():
     row = _exact_row({30: 30})
     row['pipeline'].update(submitted_operating_demand=None, draft_reserved_demand=None,
         issues=['warehouse_supply_scope_incomplete'])
@@ -91,7 +92,8 @@ def test_unknown_warehouse_demand_does_not_become_a_known_zero():
     result = evaluate_replenishment_row(row, strategy, sales_end=date(2026, 1, 1), today=date(2026, 1, 2))
     assert result['submitted'] is None
     assert result['draft_reserved'] is None
-    assert result['suggested_quantity'] is None
+    assert result['suggested_quantity'] == 90
+    assert result['business_decision']['defaulted_inputs']
 
 
 @pytest.mark.parametrize('block', [
@@ -100,7 +102,7 @@ def test_unknown_warehouse_demand_does_not_become_a_known_zero():
     'dispatch_allocation_overallocated', 'shipment_receipt_overallocated',
     'wms_allocation_requires_review',
 ])
-def test_hard_supply_scope_blocks_positive_suggestion(block):
+def test_supply_scope_diagnostics_do_not_suppress_calculation_but_permissions_do(block):
     row = _exact_row({30: 30})
     if block == 'unauthorized':
         row['pipeline']['authorized'] = False
@@ -110,9 +112,17 @@ def test_hard_supply_scope_blocks_positive_suggestion(block):
         row['pipeline']['issues'] = [block]
     strategy = SimpleNamespace(sales_model='ordinary', sales_weights={}, lead_days=45,
                                cycle_days=10, safety_days=35)
+    original_evidence = deepcopy(row)
     result = evaluate_replenishment_row(row, strategy, sales_end=date(2026, 1, 1), today=date(2026, 1, 2))
-    assert result['suggested_quantity'] is None
-    assert result['source_blocked'] is True
+    assert row == original_evidence
+    if block == 'unauthorized':
+        assert result['suggested_quantity'] is None
+        assert result['source_blocked'] is True
+        assert result['business_decision']['can_order'] is False
+    else:
+        assert result['suggested_quantity'] == 90
+        assert result['source_blocked'] is False
+        assert row == original_evidence
 
 
 def test_collection_gap_and_missing_stock_keep_explicit_zero_estimate():
@@ -166,41 +176,48 @@ def test_ordinary_calculation_only_requires_the_weighted_window():
 
 
 def test_scope_gap_keeps_verified_observations_separate_from_order_quantity():
+    original = None
     row = _exact_row({30: 30})
     row['sales_windows'][2].update(recognized_units=30, coverage_complete=False)
     row.update(inventory_complete=False, available_stock=None,
         warehouses=[{'available_qty': '4'}, {'available_qty': None, 'last_synced_qty': '99'}],
         blocking_issues=['collection_coverage_unproven', 'unmapped_inventory', 'stale_inventory_snapshot'])
+    original = deepcopy(row)
     strategy = SimpleNamespace(sales_model='ordinary', lead_days=10, cycle_days=5, safety_days=5)
     today = date(2026, 1, 2)
     result = evaluate_replenishment_row(row, strategy, sales_end=date(2026, 1, 1), today=today)
-    reference = recognized_reference(row, strategy, calculated=result, today=today)
-    assert result['suggested_quantity'] is None
-    assert reference['has_observed_basis'] is True
+    assert result['suggested_quantity'] == 20
+    assert recognized_reference(row, strategy, calculated=result, today=today) is None
+    assert row == original
+
+    # Isolate the legacy fallback contract: it is a review reference only when
+    # calculation did not produce an order quantity.
+    fallback = {**result, 'suggested_quantity': None}
+    reference = recognized_reference(row, strategy, calculated=fallback, today=today)
     assert reference['observed_available_stock'] == '4'
     assert reference['scope_issues'] == ['collection_coverage_unproven', 'unmapped_inventory']
     assert reference['item_issues'] == ['stale_inventory_snapshot']
     assert reference['quantity_reference'] == 16
     assert reference['can_create_order'] is False
-
     row['sales_windows'][2]['recognized_units'] = 0
-    result = evaluate_replenishment_row(row, strategy, sales_end=date(2026, 1, 1), today=today)
-    reference = recognized_reference(row, strategy, calculated=result, today=today)
+    zero_result = evaluate_replenishment_row(row, strategy, sales_end=date(2026, 1, 1), today=today)
+    reference = recognized_reference(row, strategy,
+        calculated={**zero_result, 'suggested_quantity': None}, today=today)
     assert reference['quantity_reference'] is None
     assert reference['has_observed_basis'] is False
 
 
-@pytest.mark.parametrize('issue', ['unmapped_sales_lines', 'bundle_composition_unverified', 'no_authorized_sales_store'])
-def test_low_frequency_checks_its_actual_90_day_window(issue):
+@pytest.mark.parametrize('issue', ['unmapped_sales_lines', 'bundle_composition_unverified'])
+def test_low_frequency_calculates_from_available_window_and_preserves_source_issue(issue):
     row = _exact_row({30: 30, 90: 90})
     row['sku_id'] = 1
     row['sales_windows'].append({'days': 90, 'units': 90, 'recognized_units': 90, 'coverage_complete': True, 'issues': [issue]})
     strategy = SimpleNamespace(sales_model='ordinary', sales_weights={'7':50,'15':30,'30':20}, sku_policies={'1': {'mode': 'low_frequency'}}, lead_days=45, cycle_days=10, safety_days=35)
     result = evaluate_replenishment_row(row, strategy, sales_end=date(2026, 1, 1), today=date(2026, 1, 2))
-    assert result['source_blocked'] is True
-    assert result['suggested_quantity'] is None
-    assert result['business_decision']['suggested_quantity'] is None
-    assert result['business_decision']['can_order'] is False
+    assert result['source_blocked'] is False
+    assert result['suggested_quantity'] == 90
+    assert result['business_decision']['suggested_quantity'] == 90
+    assert issue in result['windows']['90']['issues']
     strategy.sku_policies = {}
     ordinary = evaluate_replenishment_row(row, strategy, sales_end=date(2026, 1, 1), today=date(2026, 1, 2))
     assert ordinary['source_blocked'] is False
@@ -211,6 +228,22 @@ def test_hard_inventory_in_general_issues_blocks_even_if_blocking_projection_omi
     row = _exact_row({30: 30})
     row['issues'] = ['unmapped_inventory']
     strategy = SimpleNamespace(sales_model='ordinary', sales_weights={}, lead_days=45, cycle_days=10, safety_days=35)
+    original_evidence = deepcopy(row)
     result = evaluate_replenishment_row(row, strategy, sales_end=date(2026, 1, 1), today=date(2026, 1, 2))
-    assert result['source_blocked'] and result['suggested_quantity'] is None
-    assert result['business_decision']['can_order'] is False
+    assert result['source_blocked'] is False
+    assert result['suggested_quantity'] == 90
+    assert row == original_evidence
+
+
+def test_no_authorized_sales_store_with_zero_coverage_cannot_create_order_quantity():
+    row = _exact_row({30: 0, 90: 0})
+    row['sku_id'] = 1
+    row['sales_windows'].append({'days': 90, 'units': 0, 'recognized_units': 0,
+        'coverage_complete': False, 'issues': ['no_authorized_sales_store']})
+    strategy = SimpleNamespace(sales_model='ordinary', sales_weights={'7': 50, '15': 30, '30': 20},
+        sku_policies={'1': {'mode': 'low_frequency'}}, lead_days=45, cycle_days=10, safety_days=35)
+    result = evaluate_replenishment_row(row, strategy, sales_end=date(2026, 1, 1), today=date(2026, 1, 2))
+    assert result['suggested_quantity'] == 0
+    assert result['windows']['90']['recognized_units'] == 0
+    assert result['windows']['90']['coverage_complete'] is False
+    assert result['windows']['90']['issues'] == ['no_authorized_sales_store']

@@ -91,8 +91,11 @@ def test_members_validation_competing_batches_versions_country_and_permissions(w
     departed = write(api, f"dispatch-batches/{batch['id']}/stage/", {'expected_version': batch['version'],
         'stage': 'departed', 'occurred_at': '2026-10-12T01:00:00Z'}, 'departure').data['data']
     assert write(api, path, members(departed, [one]), 'departed').status_code == 422
-    assert write(api, f"dispatch-batches/{batch['id']}/cancel/", {'expected_version': departed['version'], 'reason': 'late'}, 'late').status_code == 422
-    assert DispatchMembership.objects.filter(batch_id=batch['id'], active_guard=True).count() == 1
+    cancelled = write(api, f"dispatch-batches/{batch['id']}/cancel/", {'expected_version': departed['version'], 'reason': 'late'}, 'late')
+    assert cancelled.status_code == 200
+    assert cancelled.data['data']['status'] == 'cancelled'
+    assert cancelled.data['data']['logistics_dates'] == departed['logistics_dates']
+    assert DispatchMembership.objects.filter(batch_id=batch['id'], active_guard=True).count() == 0
 
 
 @pytest.mark.parametrize('command', ['members', 'cancel'])

@@ -271,7 +271,7 @@ def test_custom_scope_allows_actions_for_declared_rows_and_hides_other_rows():
 
 
 @pytest.mark.django_db
-def test_generated_legacy_detail_delete_is_protected_and_pending_detail_delete_works():
+def test_unreferenced_generated_legacy_and_sku_can_be_deleted_while_spu_is_preserved():
     tenant = Tenant.objects.create(name="Product action tenant", code="product-action-legacy")
     _user, client = _client_user(tenant, "product-action-legacy-user")
     spu = ProductSPU.objects.create(tenant=tenant, spu_code="SPU-LEGACY", product_name="Legacy")
@@ -285,9 +285,11 @@ def test_generated_legacy_detail_delete_is_protected_and_pending_detail_delete_w
         generated_sku=sku,
     )
     response = client.delete(f"/api/internal/products/legacy-items/{generated.id}/")
-    assert response.status_code == 409
-    assert response.json()["data"]["can_deactivate"] is True
-    assert ProductLegacyItem.objects.filter(pk=generated.pk).exists()
+    assert response.status_code == 200
+    assert response.json()["data"] == {"deleted": True, "id": generated.id}
+    assert not ProductLegacyItem.objects.filter(pk=generated.pk).exists()
+    assert not ProductSKU.objects.filter(pk=sku.pk).exists()
+    assert ProductSPU.objects.filter(pk=spu.pk).exists()
 
 
 @pytest.mark.django_db

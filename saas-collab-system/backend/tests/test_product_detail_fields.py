@@ -263,8 +263,8 @@ def test_legacy_item_extended_values_copy_to_generated_sku():
     assert sku.package_length_cm == 20
     assert sku.image_url == "https://cdn.example.test/item.png"
     assert sku.product_name == "完整商品名称 红色"
-    # Legacy generation must not rewrite the SPU name from a variant row.
-    assert sku.spu.product_name == "完整商品名称 红色"
+    # New SPU names omit the explicit color variant; the generated SKU keeps its full name.
+    assert sku.spu.product_name == "完整商品名称"
 
 
 @pytest.mark.django_db

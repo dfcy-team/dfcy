@@ -361,6 +361,9 @@ def test_controller_helper_imports_from_repo_root_and_fingerprints_business_tree
             # Forward pause provenance and snapshot metadata postdate the frozen archive.
             'apps/influencers/migrations/0054_outreach_pause_source.py',
             'apps/finance/migrations/0021_scheduled_summary_snapshots.py',
+            # V586/V590 forward nodes are not part of the frozen historical archive.
+            'apps/supply_chain/migrations/0088_dispatch_cancel_preserve_logistics.py',
+            'apps/supply_chain/migrations/0089_inbound_todo_recipients.py',
         }:
             continue
         historical_digest.update(relative.encode())

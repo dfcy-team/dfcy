@@ -1,4 +1,5 @@
 """HTTP/worker acceptance: full-country materialization, isolation and cancellation."""
+from copy import deepcopy
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -65,23 +66,68 @@ def create_job(api, world, strategy, callbacks, **parameters):
     return response.data['data']
 
 
-@pytest.mark.parametrize('source_evidence', [{'source_blocked': True}, {'pipeline': {'authorized': False}}, {'pipeline': {'issues': ['warehouse_supply_scope_incomplete']}}, {'formula_evidence': {'sales_model': 'low_frequency'}, 'business_decision': {}}])
-def test_snapshot_transfer_rejects_hard_source_marker_but_allows_estimated_scope(world, configured, source_evidence):
+@pytest.mark.parametrize('source_evidence', [{'source_blocked': True}, {'pipeline': {'issues': ['warehouse_supply_scope_incomplete']}}, {'formula_evidence': {'sales_model': 'low_frequency'}}])
+@pytest.mark.parametrize('versioned', [True, False], ids=['v1-snapshot', 'legacy-ordinary'])
+def test_snapshot_transfer_preserves_estimated_scope_and_provenance(world, configured, source_evidence, versioned):
     from django.core.exceptions import ValidationError
     from apps.sales_management.operating import _validate_daily_selection, _source_supply_blocked
     from apps.commerce.country_decisions import permission_signature
 
-    actor, _, _ = configured
+    actor, strategy, _ = configured
     assert _source_supply_blocked({'source_blocked': False,
         'blocking_issues': ['collection_coverage_unproven']}) is False
-    assert _source_supply_blocked({'source_blocked': True}) is True
+    assert _source_supply_blocked({'source_blocked': True}) is False
     sku_id = world['sku'].pk
+    decision = {'window_issue_version': 1} if versioned else {}
     snapshot = {'country_id': world['country'].pk, 'source_kind': 'cycle',
+        'strategy_id': strategy.pk, 'strategy_version': strategy.version,
         'permission_signature': permission_signature(actor),
-        'lines': [{'sku_id': sku_id, 'suggested_quantity': 10, **source_evidence}]}
+        'source_job_id': 'source-job-test',
+        'lines': [{'sku_id': sku_id, 'suggested_quantity': 10,
+                   'business_decision': decision, **source_evidence}]}
     payload = {'country_id': world['country'].pk, 'source_kind': 'cycle',
         'lines': [{'sku_id': sku_id, 'quantity': 10}]}
-    with pytest.raises(ValidationError):
+    # Diagnostic source markers remain in the immutable snapshot, while known
+    # quantities can still be selected under the existing permission signature.
+    snapshot_before = deepcopy(snapshot)
+    _validate_daily_selection(actor, snapshot, payload)
+    assert snapshot == snapshot_before
+
+
+def test_snapshot_transfer_still_rejects_unauthorized_supply(world, configured):
+    from django.core.exceptions import ValidationError
+    from apps.sales_management.operating import _validate_daily_selection
+    from apps.commerce.country_decisions import permission_signature
+
+    actor, strategy, _ = configured
+    snapshot = {'country_id': world['country'].pk, 'source_kind': 'cycle',
+        'strategy_id': strategy.pk, 'strategy_version': strategy.version,
+        'permission_signature': permission_signature(actor),
+        'source_job_id': 'source-job-test',
+        'lines': [{'sku_id': world['sku'].pk, 'suggested_quantity': 10,
+                   'pipeline': {'authorized': False}}]}
+    payload = {'country_id': world['country'].pk, 'source_kind': 'cycle',
+        'lines': [{'sku_id': world['sku'].pk, 'quantity': 10}]}
+    with pytest.raises(ValidationError, match='新增商品不在所选补货快照中'):
+        _validate_daily_selection(actor, snapshot, payload)
+
+
+def test_snapshot_transfer_rejects_sku_disabled_after_valid_positive_snapshot(world, configured):
+    from rest_framework.exceptions import PermissionDenied
+    from apps.sales_management.operating import _validate_daily_selection
+    from apps.commerce.country_decisions import permission_signature
+
+    actor, strategy, _ = configured
+    snapshot = {'country_id': world['country'].pk, 'source_kind': 'cycle',
+        'strategy_id': strategy.pk, 'strategy_version': strategy.version,
+        'permission_signature': permission_signature(actor), 'source_job_id': 'source-job-test',
+        'lines': [{'sku_id': world['sku'].pk, 'suggested_quantity': 10,
+                   'business_decision': {'window_issue_version': 1}}]}
+    payload = {'country_id': world['country'].pk, 'source_kind': 'cycle',
+        'lines': [{'sku_id': world['sku'].pk, 'quantity': 10}]}
+    world['sku'].is_active = False
+    world['sku'].save(update_fields=['is_active'])
+    with pytest.raises(PermissionDenied, match='部分商品已不可用'):
         _validate_daily_selection(actor, snapshot, payload)
 
 
