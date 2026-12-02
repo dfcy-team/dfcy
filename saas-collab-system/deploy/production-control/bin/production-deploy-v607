@@ -248,6 +248,10 @@ verify_protected_custody() {
 protected_redis_id=$("${COMPOSE[@]}" ps -q "$redis_service") || die 'cannot locate protected Redis service.'
 [[ "$protected_redis_id" =~ ^[a-f0-9]{64}$ ]] || die 'Redis must have exactly one existing container.'
 protected_redis_image=$(docker image inspect "$redis_image" --format '{{.Id}}') || die 'cannot inspect verified Redis image.'
+if [[ -f "$previous_file" ]]; then
+  previous_redis=$(json_field "$previous_file" '.redis_image')
+  [[ "$(docker image inspect "$previous_redis" --format '{{.Id}}')" = "$protected_redis_image" ]] || die 'previous Redis does not resolve to protected local image.'
+fi
 redis_snapshot() {
   docker inspect "$1" | jq -e -S -c --arg image "$protected_redis_image" '.[0] | select(.Image == $image and .State.Running == true and .State.OOMKilled == false and .State.Health.Status == "healthy") | {Id,Image,Config,HostConfig,Mounts:(.Mounts|sort_by(.Destination)),StartedAt:.State.StartedAt,Running:.State.Running,OOMKilled:.State.OOMKilled,Health:.State.Health.Status}'
 }
@@ -292,8 +296,7 @@ rollback_previous() {
   export PRODUCTION_REDIS_IMAGE="$old_redis"
   ensure_rollback_image backend "$old_backend" || return 1
   ensure_rollback_image frontend "$old_frontend" || return 1
-  [[ "$old_redis" = "$redis_image" ]] || return 1
-  docker image inspect "$old_redis" >/dev/null 2>&1 || return 1
+  [[ "$(docker image inspect "$old_redis" --format '{{.Id}}')" = "$protected_redis_image" ]] || return 1
   verify_protected_redis || return 1
   "${COMPOSE[@]}" up --no-build --no-deps -d --wait --wait-timeout 180 "${application_services[@]}" >/dev/null || return 1
   "$SCRIPT_DIR/production-health-check-v607" --quiet >/dev/null || return 1
