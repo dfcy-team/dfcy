@@ -978,7 +978,7 @@ def _integration_workspace(user, mode, params):
 
 def integration_workspace(user, mode, params):
     """Bound repeated runtime-setting reads to this workspace request."""
-    if mode == 'sync-runs' and params.get('record_source') in ('video', 'creator', 'gmv_max'):
+    if mode == 'sync-runs' and params.get('record_source') in ('video', 'creator', 'gmv_max', 'tiktok_weekly'):
         from .collection_records import collection_records
         return collection_records(user, params)
     with runtime_snapshot_scope():
