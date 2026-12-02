@@ -435,7 +435,7 @@ def integration_workspace_view(request):
     params = request.query_params
     if "projection" in params and (params.get("mode") != "sync-runs" or params["projection"] != "list"):
         raise ValidationError("Unknown integration workspace projection.")
-    if params.get('record_source', '') not in ('', 'video', 'creator', 'gmv_max'):
+    if params.get('record_source', '') not in ('', 'video', 'creator', 'gmv_max', 'tiktok_weekly'):
         raise ValidationError('Unknown collection record source.')
     if request.query_params.get("store_id"):
         store_id = positive_int(request.query_params.get("store_id"), default=None, maximum=2147483647)

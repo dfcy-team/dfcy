@@ -15,14 +15,27 @@
       <el-form-item label="平台" class="platform-filter"><IntegrationPlatformPicker v-model="filters.platform" :options="platformOptions" @change="search" /></el-form-item>
       <el-form-item label="主体"><el-select v-model="filters.subject_key" :disabled="Boolean(route.query.subject_key)" clearable filterable><el-option v-for="v in options.subjects || []" :key="v.value" :value="v.value" :label="v.label" /></el-select></el-form-item>
       <el-form-item label="同步内容"><el-select v-model="filters.resource_type" aria-label="同步内容" clearable><el-option v-for="v in resourceOptions" :key="v" :value="v" :label="contentLabels[v] || resources[v] || v" /></el-select></el-form-item>
-      <el-form-item label="结果"><el-select v-model="filters.status" clearable><el-option v-for="v in options.statuses || []" :key="v" :value="v" :label="runStates[v] || v" /></el-select></el-form-item>
-      <el-form-item label="触发方式"><el-select v-model="filters.trigger_type" clearable><el-option label="手动" value="manual" /><el-option label="调度" value="scheduled" /><el-option label="重试" value="retry" /></el-select></el-form-item>
+      <el-form-item label="结果"><el-select v-model="filters.status" clearable><el-option v-for="v in options.statuses || []" :key="v" :value="v" :label="(weeklyRecords ? weeklyStates[v] : runStates[v]) || v" /></el-select></el-form-item>
+      <el-form-item v-if="!weeklyRecords" label="触发方式"><el-select v-model="filters.trigger_type" clearable><el-option label="手动" value="manual" /><el-option label="调度" value="scheduled" /><el-option label="重试" value="retry" /></el-select></el-form-item>
       <el-form-item label="运行编号"><el-input v-model="filters.run_id" clearable placeholder="输入运行编号" /></el-form-item>
-      <el-form-item label="所属任务 ID"><el-input v-model="filters.sync_job_id" clearable placeholder="输入任务 ID" /></el-form-item>
+      <el-form-item v-if="!weeklyRecords" label="所属任务 ID"><el-input v-model="filters.sync_job_id" clearable placeholder="输入任务 ID" /></el-form-item>
       <div class="filter-actions"><el-button type="primary" native-type="submit" :loading="loading">查询</el-button></div>
     </el-form>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
-    <el-table v-loading="loading" :data="rows" border :empty-text="error ? '读取失败，记录未显示；请刷新重试' : '当前筛选下暂无运行记录'">
+    <template v-if="weeklyRecords">
+      <p>展示最近 90 天的定时采集回执。业务日期使用店铺或广告账户当地日期；历史试采不在此列表。</p>
+      <el-table v-loading="loading" :data="rows" border row-key="id" :empty-text="error ? '读取失败，记录未显示；请刷新重试' : '当前筛选下暂无周报采集记录'">
+        <el-table-column prop="run_id" label="批次编号" min-width="125" />
+        <el-table-column label="批次开始（UTC）" min-width="170"><template #default="{ row }">{{ syncTime(row.batch_started_at) }}</template></el-table-column>
+        <el-table-column prop="subject_name" label="店铺" min-width="165" />
+        <el-table-column prop="business_date" label="业务日期" width="122" />
+        <el-table-column label="采集内容" min-width="155"><template #default="{ row }">{{ weeklyKinds[row.kind] }}</template></el-table-column>
+        <el-table-column label="状态" width="100"><template #default="{ row }">{{ weeklyStates[row.status] }}</template></el-table-column>
+        <el-table-column label="原因" min-width="195"><template #default="{ row }">{{ weeklyReason(row) }}</template></el-table-column>
+        <el-table-column label="操作" width="110"><template #default="{ row }"><el-button link type="primary" @click="open(row)">查看详情</el-button></template></el-table-column>
+      </el-table>
+    </template>
+    <el-table v-else v-loading="loading" :data="rows" border :empty-text="error ? '读取失败，记录未显示；请刷新重试' : '当前筛选下暂无运行记录'">
       <el-table-column label="触发来源" width="100"><template #default="{ row }">{{ { manual: '手动', scheduled: '定时', retry: '失败重试' }[row.trigger_type] || '—' }}</template></el-table-column>
       <el-table-column label="计划时间（UTC）" min-width="180"><template #default="{ row }">{{ syncTime(row.scheduled_at) }}</template></el-table-column>
       <el-table-column label="开始时间（UTC）" min-width="180"><template #default="{ row }">{{ syncTime(row.started_at) }}</template></el-table-column>
@@ -44,7 +57,17 @@
     <el-pagination v-if="!error" v-model:current-page="page" :page-size="50" :total="total" layout="total, prev, pager, next" @current-change="load" />
     <el-drawer v-model="drawer" title="运行详情" size="min(650px, 95vw)">
       <el-alert v-if="detailError" :title="detailError" type="error" :closable="false" />
-      <el-descriptions v-if="detail" :column="1" border>
+      <el-descriptions v-if="detail?.record_source === 'tiktok_weekly'" :column="1" border>
+        <el-descriptions-item label="批次编号／明细编号">{{ detail.run_id }} / {{ detail.id }}</el-descriptions-item>
+        <el-descriptions-item label="批次开始／结束（UTC）">{{ syncTime(detail.batch_started_at) }} / {{ syncTime(detail.batch_finished_at) }}</el-descriptions-item>
+        <el-descriptions-item label="店铺／业务日期">{{ detail.subject_name }} / {{ detail.business_date }}</el-descriptions-item>
+        <el-descriptions-item label="采集内容">{{ weeklyKinds[detail.kind] }}</el-descriptions-item>
+        <el-descriptions-item label="执行方式">定时 · 真实采集</el-descriptions-item>
+        <el-descriptions-item label="执行结果">{{ weeklyStates[detail.status] }}</el-descriptions-item>
+        <el-descriptions-item v-if="detail.error_code" label="原因代码">{{ detail.error_code }}</el-descriptions-item>
+        <el-descriptions-item label="原因">{{ weeklyReason(detail) }}</el-descriptions-item>
+      </el-descriptions>
+      <el-descriptions v-else-if="detail" :column="1" border>
         <el-descriptions-item label="运行编号／诊断定位">{{ detail.run_id || '—' }}</el-descriptions-item>
         <el-descriptions-item label="结果">{{ runStates[detail.status] || '—' }} · {{ modeLabel(detail) }}</el-descriptions-item>
         <el-descriptions-item label="开始／结束（UTC）">{{ syncTime(detail.started_at) }} / {{ syncTime(detail.finished_at) }}</el-descriptions-item>
@@ -83,7 +106,7 @@
           <el-descriptions-item label="GMV 金额／币种">{{ candidate.gmv ? candidate.gmv.amount + ' ' + candidate.gmv.currency : '未返回' }}</el-descriptions-item>
         </el-descriptions>
       </section>
-      <div v-if="detail" class="detail-actions">
+      <div v-if="detail && detail.record_source !== 'tiktok_weekly'" class="detail-actions">
         <el-button @click="task(detail)">返回所属任务</el-button>
         <el-button @click="router.push({ path: '/integrations/incidents', query: { sync_job_id: String(detail.sync_job_id) } })">同步异常</el-button>
         <el-button @click="router.push({ path: '/integrations/sync-jobs', query: { sync_job_id: String(detail.sync_job_id) } })">查看任务及授权配置</el-button>
@@ -112,9 +135,23 @@ const canCleanup = computed(() => !recordSource.value && auth.hasPermission('int
 const platformOptions = computed(() => [...new Set([...(options.value.platforms || []), ...rows.value.map(row => row.platform).filter(Boolean)])]);
 let workspaceLoadSequence = 0;
 const filters = reactive({ platform: '', subject_key: String(route.query.subject_key || ''), resource_type: '', status: '', trigger_type: '', run_id: '', sync_job_id: String(route.query.sync_job_id || '') });
-const recordSources = { video_evidence: 'video', creator_profile: 'creator', gmv_max_report: 'gmv_max' };
-const contentLabels = { video_metrics: '视频采集', video_evidence: '视频历史批次（入库证据）', creator_profile: '达人档案', gmv_max_report: 'GMV Max 广告' };
+const recordSources = { video_evidence: 'video', creator_profile: 'creator', gmv_max_report: 'gmv_max', tiktok_weekly_capture: 'tiktok_weekly' };
+const contentLabels = { video_metrics: '视频采集', video_evidence: '视频历史批次（入库证据）', creator_profile: '达人档案', gmv_max_report: 'GMV Max 广告', tiktok_weekly_capture: 'TikTok 周报采集' };
 const recordSource = computed(() => recordSources[filters.resource_type] || '');
+const weeklyRecords = computed(() => recordSource.value === 'tiktok_weekly');
+const weeklyKinds = { products: '商品 GMV／销量', commission: '联盟／固定佣金', advertising: '广告创意／直播' };
+const weeklyStates = { running: '运行中', success: '成功', partial: '部分成功', failed: '失败', skipped: '已跳过', unknown: '未确认' };
+const weeklyReasons = {
+  source_day_not_ready: '平台日数据尚未就绪', other_collection_active: '日常广告采集正在运行，周报采集让行',
+  advertising_totals_mismatch: '广告汇总与明细金额未对上', advertising_report_page_limit: '单份报表超过分页上限',
+  request_budget_exceeded: '达到请求额度上限', pagination_incomplete: '分页未完成或数据发生变化',
+  authorization_failure: '授权或权限校验未通过', source_binding_changed: '店铺或广告账户绑定已变化',
+  rate_limited: '平台限流', time_budget_exceeded: '达到执行时限', collection_failed: '采集失败，未取得可展示的具体原因',
+};
+const weeklyReason = row => weeklyReasons[row.error_code] || ({
+  partial: row.kind === 'commission' ? '部分佣金金额不完整，缺项不算作零' : '对账有差额，未将差额分配给商品或直播',
+  skipped: '复用完整快照或保留已有结果', unknown: '没有可确认的最终结果',
+}[row.status] || '—');
 const resourceOptions = computed(() => [...new Set([
   ...(options.value.resource_types || []),
   ...(!filters.platform || filters.platform === 'tiktok' ? ['video_metrics', ...Object.keys(recordSources)] : []),
@@ -151,7 +188,7 @@ async function load() {
   loading.value = true; error.value = '';
   rows.value = []; options.value = {}; total.value = 0;
   try {
-    const response = await fetchIntegrationWorkspace('sync-runs', { ...filters, projection: 'list', resource_type: filters.resource_type === 'video_evidence' ? 'video_metrics' : filters.resource_type, record_source: recordSource.value, run_pk: recordSource.value ? '' : props.detailId || route.query.detail || '', started_from: dates.value?.[0] || '', started_to: dates.value?.[1] || '', page: page.value, page_size: 50 });
+    const response = await fetchIntegrationWorkspace('sync-runs', { ...filters, sync_job_id: weeklyRecords.value ? '' : filters.sync_job_id, projection: 'list', resource_type: filters.resource_type === 'video_evidence' ? 'video_metrics' : filters.resource_type, record_source: recordSource.value, run_pk: recordSource.value ? '' : props.detailId || route.query.detail || '', started_from: dates.value?.[0] || '', started_to: dates.value?.[1] || '', page: page.value, page_size: 50 });
     if (requestSequence !== workspaceLoadSequence) return;
     if (!response.success) throw new Error(response.message);
     rows.value = response.data.results || []; options.value = response.data.options || {};
@@ -210,6 +247,7 @@ async function confirmCleanup() {
   finally { cleaning.value = false; }
 }
 watch(cleanupDate, () => { cleanupPreview.value = null; });
+watch(weeklyRecords, () => { drawer.value = false; filters.status = ''; filters.trigger_type = ''; search(); });
 watch(() => [route.query.sync_job_id, route.query.subject_key, route.query.detail], ([job, subject]) => { drawer.value = false; filters.sync_job_id = String(job || ''); filters.subject_key = String(subject || ''); search(); });
 onMounted(load);
 </script>

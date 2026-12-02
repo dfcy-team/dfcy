@@ -6,6 +6,9 @@ from .models import MarketplaceStoreAuthorization
 
 
 def collection_records(user, params):
+    if params.get('record_source') == 'tiktok_weekly':
+        from .weekly_capture_records import weekly_capture_records
+        return weekly_capture_records(user, params)
     if params.get('record_source') == 'gmv_max':
         from .gmv_max_records import gmv_max_records
         return gmv_max_records(user, params)
