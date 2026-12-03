@@ -94,6 +94,11 @@ def warehouse_readonly_check(request, pk):
             environment=config.environment, regions=[record.external_warehouse_region], config_id=config.pk,
             resource_type="inventory_snapshot", warehouse_id=record.warehouse_id):
         raise PermissionDenied("该仓库超出只读连接校验的数据范围。")
+    if config.platform == "hualei_wms":
+        if record.provider != "hualei_wms":
+            raise ValidationError("仓库服务商与华磊配置不一致。")
+        from .hualei_access import check_connection_for_warehouse
+        return check_connection_for_warehouse(request, record.warehouse_id, authorization_id=record.pk)
     # Reuse existing shared configuration gates; no per-check approval is added.
     # Reject before constructing a client or accessing custody/platform APIs.
     blockers = warehouse_config_blockers(config)

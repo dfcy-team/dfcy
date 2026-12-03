@@ -5,7 +5,7 @@ from apps.commerce.quantity_presence import provided_quantities
 
 
 INVENTORY_SNAPSHOT_CONTRACT_VERSION = "inventory_snapshot.v1"
-ALLOWED_SITES = {"PH", "TH", "MY"}
+ALLOWED_SITES = {"PH", "TH", "MY", "RU"}
 FORBIDDEN_CREDENTIAL_KEYS = {
     "app_secret",
     "access_token",
@@ -43,7 +43,7 @@ def normalize_inventory_snapshot_record(record):
         raise ValidationError("Unsupported or missing inventory contract version.")
     site_code = str(_required(payload, "site_code")).upper()
     if site_code not in ALLOWED_SITES:
-        raise ValidationError("Inventory site must be PH, TH, or MY.")
+        raise ValidationError("Inventory site must be PH, TH, MY, or RU.")
     quantities = {}
     for field in (
         "on_hand_qty",

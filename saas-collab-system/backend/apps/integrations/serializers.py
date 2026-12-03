@@ -411,6 +411,11 @@ class PlatformIntegrationConfigSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({"environment": "Environment changes require a new configuration."})
         marketplace_platforms = {PlatformChoices.LAZADA, PlatformChoices.SHOPEE, PlatformChoices.TIKTOK}
         candidate_values = attrs.get("platform_config", getattr(self.instance, "platform_config", {})) or {}
+        if platform == "hualei_wms":
+            from .hualei_access import validate_public_config, CONTRACT
+            validate_public_config(candidate_values)
+            if attrs.get("contract_version", getattr(self.instance, "contract_version", "")) != CONTRACT:
+                raise serializers.ValidationError({"contract_version": "华磊协议版本必须为 hualei.v2.4。"})
         if platform == "best_ecapi":
             from .best_access import validate_gateway
             if not isinstance(candidate_values, dict) or set(candidate_values) - {"api_type", "partner_id", "customer_code", "api_host", "site_code", "business_time_zone"}:
@@ -638,10 +643,10 @@ class WarehouseAuthorizationSerializer(serializers.ModelSerializer):
     oauth_token_available = serializers.SerializerMethodField()
 
     def get_oauth_token_available(self, obj):
-        return bool(obj.integration_config.credential_id) if obj.provider == "best_ecapi" else bool(obj.token_id)
+        return bool(obj.integration_config.credential_id) if obj.provider in {"best_ecapi", "hualei_wms"} else bool(obj.token_id)
 
     def get_token_configured(self, obj):
-        return bool(obj.integration_config.credential_id) if obj.provider == "best_ecapi" else bool(obj.bootstrap_credential_id)
+        return bool(obj.integration_config.credential_id) if obj.provider in {"best_ecapi", "hualei_wms"} else bool(obj.bootstrap_credential_id)
 
     class Meta:
         model = WarehouseAuthorization

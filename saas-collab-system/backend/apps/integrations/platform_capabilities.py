@@ -11,6 +11,7 @@ class PlatformCapability:
 
 
 CAPABILITY_REGISTRY = {
+    "hualei_wms": PlatformCapability(api_types=("inventory",), authorization="warehouse_signature", resources={"inventory_snapshot": ("live_readonly",)}),
     "best_ecapi": PlatformCapability(
         api_types=("inventory",), authorization="warehouse_signature",
         resources={"inventory_snapshot": ("live_readonly",), "inbound": ("live_readonly",),

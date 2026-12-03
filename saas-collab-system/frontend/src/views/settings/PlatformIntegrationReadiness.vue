@@ -72,8 +72,8 @@
               <el-table :data="row.configs || []" size="small" empty-text="尚未创建接入配置">
                 <el-table-column label="配置名称" prop="account_alias" min-width="150" />
                 <el-table-column label="环境" min-width="90"><template #default="scope">{{ environmentLabel(scope.row.environment) }}</template></el-table-column>
-                <el-table-column v-if="!['jifeng_wms', 'best_ecapi'].includes(row.platform_code)" label="合同版本" prop="contract_version" min-width="110" />
-                <el-table-column v-if="!['jifeng_wms', 'best_ecapi'].includes(row.platform_code)" label="回调地址" min-width="260"><template #default="scope"><span class="callback">{{ scope.row.callback_url || '未填写' }}</span></template></el-table-column>
+                <el-table-column v-if="!['jifeng_wms', 'best_ecapi', 'hualei_wms'].includes(row.platform_code)" label="合同版本" prop="contract_version" min-width="110" />
+                <el-table-column v-if="!['jifeng_wms', 'best_ecapi', 'hualei_wms'].includes(row.platform_code)" label="回调地址" min-width="260"><template #default="scope"><span class="callback">{{ scope.row.callback_url || '未填写' }}</span></template></el-table-column>
                 <el-table-column v-else label="仓库接口合同" min-width="180"><template #default="scope">
                   <el-tag :type="scope.row.contract_approved ? 'success' : 'warning'">{{ scope.row.contract_approved ? '已审批' : '未审批' }}</el-tag>
                   <el-button link :disabled="!systemConfigAccess.allowed" @click="router.push({ path: '/integrations/production-settings', query: { platform: row.platform_code } })">管理合同</el-button>
@@ -95,17 +95,18 @@
                     <el-button v-if="scope.row.can_repair_contract" link type="warning" :loading="repairingId === scope.row.id" :disabled="!canRepair || saving" @click="repairContract(scope.row)">修复合同版本</el-button>
                     <el-button v-if="!scope.row.readonly_approved" link type="primary" :disabled="!canApprove || !scope.row.can_approve_readonly" @click="openApproval(scope.row, true)">审批生产只读</el-button>
                     <el-button v-else link type="danger" :disabled="!canApprove" @click="openApproval(scope.row, false)">撤销只读审批</el-button>
-                    <el-button v-if="!['jifeng_wms', 'best_ecapi'].includes(row.platform_code) && scope.row.callback_url" link @click="copyCallback(scope.row.callback_url)">复制回调地址</el-button>
+                    <el-button v-if="!['jifeng_wms', 'best_ecapi', 'hualei_wms'].includes(row.platform_code) && scope.row.callback_url" link @click="copyCallback(scope.row.callback_url)">复制回调地址</el-button>
                   </template>
                 </el-table-column>
               </el-table>
               <div class="next-actions">
                 <el-button link :disabled="!configViewAccess.allowed" :title="configViewAccess.allowed ? '维护凭据并执行检查' : configViewAccess.reason" @click="openConfigWorkspace(row, 'credentials')">维护凭据并执行检查</el-button>
-                <el-button v-if="['jifeng_wms', 'best_ecapi'].includes(row.platform_code)" link :disabled="!storeMasterViewAccess.allowed" :title="storeMasterViewAccess.reason" @click="openWarehouseApiAccess">到仓库档案维护授权 / 连接校验</el-button>
+                <el-button v-if="['jifeng_wms', 'best_ecapi', 'hualei_wms'].includes(row.platform_code)" link :disabled="!storeMasterViewAccess.allowed" :title="storeMasterViewAccess.reason" @click="openWarehouseApiAccess">到仓库档案维护授权 / 连接校验</el-button>
                 <el-button v-else link :disabled="!storeMasterViewAccess.allowed" :title="storeMasterViewAccess.allowed ? '进入店铺档案的 API 接入' : storeMasterViewAccess.reason" @click="openStoreApiAccess">到店铺档案授权 {{ row.platform || row.platform_code }}</el-button>
                 <el-button link :disabled="!syncViewAccess.allowed" :title="syncViewAccess.allowed ? '配置生产只读同步任务' : syncViewAccess.reason" @click="openSyncJobs(row)">配置生产只读同步任务</el-button>
               </div>
               <p v-if="row.platform_code === 'best_ecapi'" class="resource-gate-note">百世使用 GLINK 签名；客户编码和密钥在仓库档案维护，验证并绑定仓库后再审批读取。不使用极风一次性 Token。</p>
+              <p v-if="row.platform_code === 'hualei_wms'" class="resource-gate-note">华磊配置在仓库档案维护；仅支持 RU 仓库库存只读校验，不开放订单读取或仓库写入。</p>
               <p v-if="row.platform_code === 'jifeng_wms'" class="resource-gate-note">此处审批公共配置的网络与只读能力；Email、一次性 Token 和选填外部仓库编码在仓库档案 → API 接入维护。审批就绪不代表授权或连接校验通过；读取指定仓库库存前须补齐外部仓库编码。</p>
             </section>
           </template>
@@ -125,7 +126,7 @@
             <span v-else>无</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作提示" min-width="150"><template #default="{ row }">{{ row.production_status === 'production_readonly_ready' ? (['jifeng_wms', 'best_ecapi'].includes(row.platform_code) ? '可进入仓库授权/只读任务' : '可进入店铺授权/只读任务') : '展开后逐项处理' }}</template></el-table-column>
+        <el-table-column label="操作提示" min-width="150"><template #default="{ row }">{{ row.production_status === 'production_readonly_ready' ? (['jifeng_wms', 'best_ecapi', 'hualei_wms'].includes(row.platform_code) ? '可进入仓库授权/只读任务' : '可进入店铺授权/只读任务') : '展开后逐项处理' }}</template></el-table-column>
       </el-table>
     </section>
 
@@ -139,7 +140,7 @@
       <el-form label-position="top" class="approval-form">
         <el-form-item label="配置"><el-input :model-value="activeConfig?.account_alias || ''" disabled /></el-form-item>
         <el-form-item label="审批/撤销原因"><el-input v-model="approvalForm.reason" type="textarea" :rows="3" maxlength="240" show-word-limit /></el-form-item>
-        <el-checkbox v-model="approvalForm.confirmed">{{ ['jifeng_wms', 'best_ecapi'].includes(activeConfig?.platform_code) ? '我已核对安全门、托管凭据、仓库接口合同及出站域名，确认仅启用仓库授权和库存只读，不开放库存写入。' : '我已核对安全门、凭据、合同版本和回调地址，确认仅启用生产只读。' }}</el-checkbox>
+                <el-checkbox v-model="approvalForm.confirmed">{{ ['jifeng_wms', 'best_ecapi', 'hualei_wms'].includes(activeConfig?.platform_code) ? '我已核对安全门、托管凭据、仓库接口合同及出站域名，确认仅启用仓库授权和库存只读，不开放库存写入。' : '我已核对安全门、凭据、合同版本和回调地址，确认仅启用生产只读。' }}</el-checkbox>
       </el-form>
       <template #footer><el-button @click="approvalVisible = false">取消</el-button><el-button :type="approvalForm.approved ? 'primary' : 'danger'" :loading="saving" :disabled="!approvalReady" @click="submitApproval">确认</el-button></template>
     </el-dialog>

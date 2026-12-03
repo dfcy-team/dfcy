@@ -15,6 +15,9 @@ WAREHOUSE_BLOCKER_LABELS = {
     "debug_enabled": "当前后端启用了 DEBUG，不能进行真实授权",
     "warehouse_api_url_invalid": "极风 API Base URL 未填写或格式不正确",
     "warehouse_host_not_allowlisted": "仓库 API 域名未加入出站白名单",
+    "hualei_feature_disabled": "华磊真实调用未开启",
+    "hualei_http_disabled": "华磊 HTTP 接入尚未批准",
+    "hualei_config_invalid": "华磊公开参数或协议版本不正确",
     "best_feature_disabled": "百世真实调用未开启",
     "best_contract_invalid": "百世配置须使用 GLINK 协议",
     "best_identity_missing": "百世 partnerId 或客户编码未配置",
@@ -57,6 +60,22 @@ def warehouse_config_blockers(config):
         blockers.append("credential_not_configured")
     if not getattr(config, "credential_id", ""):
         blockers.append("credential_reference_missing")
+    if config.platform == "hualei_wms":
+        from .hualei_access import validate_public_config, CONTRACT
+        from .net_guard import get_allowed_hosts
+        if not getattr(settings, "HUALEI_WMS_ENABLED", False):
+            blockers.append("hualei_feature_disabled")
+        if not getattr(settings, "HUALEI_WMS_ALLOW_HTTP", False):
+            blockers.append("hualei_http_disabled")
+        try:
+            validate_public_config(values)
+            if config.contract_version != CONTRACT:
+                blockers.append("hualei_config_invalid")
+        except Exception:
+            blockers.append("hualei_config_invalid")
+        if "wms.xxl-express.net" not in get_allowed_hosts():
+            blockers.append("warehouse_host_not_allowlisted")
+        return blockers
     if config.platform == "best_ecapi":
         from .best_glink import GATEWAYS
         from .net_guard import get_allowed_hosts

@@ -412,6 +412,9 @@ class ProductionReadonlyAdapter(PlatformAdapter):
             self.client = TikTokReadonlyClient(self.config, self.authorization)
         elif self.config.platform == PlatformChoices.JIFENG_WMS:
             self.client = JifengWmsReadonlyClient(self.config, self.warehouse_authorization)
+        elif self.config.platform == PlatformChoices.HUALEI_WMS:
+            from .hualei_wms import HualeiWmsClient
+            self.client = HualeiWmsClient(self.config, self.warehouse_authorization)
         elif self.config.platform == PlatformChoices.BEST_ECAPI:
             from .best_glink import BestGlinkClient as BestEcapiClient
             self.client = BestEcapiClient(self.config, self.warehouse_authorization)
@@ -1402,6 +1405,9 @@ def get_adapter_for_config(config, resource_type=None):
     if config.platform == PlatformChoices.JIFENG_WMS and resource_type == SyncJob.ResourceType.INBOUND:
         from .jifeng_inbound import JifengInboundAdapter
         return JifengInboundAdapter(config)
+    if resource_type == SyncJob.ResourceType.INVENTORY_SNAPSHOT and config.platform == PlatformChoices.HUALEI_WMS:
+        from .hualei_inventory import HualeiInventoryAdapter
+        return HualeiInventoryAdapter(config)
     if resource_type == SyncJob.ResourceType.INVENTORY_SNAPSHOT and config.platform == PlatformChoices.BEST_ECAPI:
         return BestInventoryAdapter(config)
     if resource_type == SyncJob.ResourceType.INBOUND and config.platform == PlatformChoices.BEST_ECAPI:

@@ -112,7 +112,7 @@ const formFields = computed(() => [
     ] },
   { key: 'warehouse_connector_key', label: '库存连接器', type: 'select', required: true,
     visible: form => WAREHOUSE_TYPES.has(form.platform_type) && form.warehouse_connector_state === 'selected', options: [
-      { label: '百世仓配 API (2.0)', value: 'best_ecapi' }, { label: '极风 WMS', value: 'jifeng_wms' }
+      { label: '百世仓配 API (2.0)', value: 'best_ecapi' }, { label: '极风 WMS', value: 'jifeng_wms' }, { label: '华磊 WMS', value: 'hualei_wms' }
     ] },
   { key: 'status', label: '状态', type: 'select', required: true, default: 'active', options: [
     { label: '启用', value: 'active' }, { label: '停用', value: 'inactive' }

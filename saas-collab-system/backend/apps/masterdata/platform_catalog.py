@@ -25,6 +25,7 @@ WAREHOUSE_SERVICE = ("warehouse_owned", "warehouse_third_party", "warehouse_plat
 # treated as connected merely because its business type is known.
 WAREHOUSE_CONNECTOR_UNMAPPED = "UNMAPPED"
 WAREHOUSE_CONNECTOR_REGISTRY = {
+    "hualei_wms": {"name": "华磊 WMS", "status": "TESTING", "hint": "支持分仓库存只读接入，以仓库连接校验结果为准。"},
     "best_ecapi": {
         "name": "百世仓配 API (2.0)",
         "status": "TESTING",

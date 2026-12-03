@@ -67,6 +67,7 @@ class PlatformChoices(models.TextChoices):
     TIKTOK = "tiktok", "TikTok"
     JIFENG_WMS = "jifeng_wms", "Jifeng WMS"
     BEST_ECAPI = "best_ecapi", "百世仓配 API (2.0)"
+    HUALEI_WMS = "hualei_wms", "华磊 WMS"
     MOCK = "mock", "Mock"
     OTHER = "other", "Other"
 

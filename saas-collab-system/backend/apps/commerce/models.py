@@ -359,7 +359,7 @@ class InventorySnapshot(ValidatedWriteModel):
         super().clean()
         errors = _validate_tenant_relations(self, "warehouse", "internal_sku", "source_run")
         errors.update(_validate_source_run(self, "inventory_snapshot"))
-        if self.source_run_id and self.source_run.sync_job.integration_config.platform not in {"jifeng_wms", "best_ecapi"}:
+        if self.source_run_id and self.source_run.sync_job.integration_config.platform not in {"jifeng_wms", "best_ecapi", "hualei_wms"}:
             errors["source_run"] = "Inventory snapshots require a warehouse provider."
         errors.update(_validate_utc_fields(self, "snapshot_at_utc"))
         if self.warehouse_id and self.site_code.upper() != self.warehouse.country_code.upper():

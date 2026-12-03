@@ -91,7 +91,7 @@ def _api_type(config, raw_config):
     value = str(raw_config.get("api_type") or config.platform_config.get("api_type") or "").strip()
     if value:
         return value
-    return "inventory" if config.platform in {"jifeng_wms", "best_ecapi"} else "marketplace"
+    return "inventory" if config.platform in {"jifeng_wms", "best_ecapi", "hualei_wms"} else "marketplace"
 
 
 def _masked_fingerprint(value):
@@ -539,7 +539,7 @@ def _run_rows(runs, job_rows):
                 "store_id": job.get("store_id"),
                 "region": job.get("region", ""),
                 "platform": run.sync_job.integration_config.platform,
-                "api_type": job.get("api_type", "inventory" if run.sync_job.integration_config.platform in {"jifeng_wms", "best_ecapi"} else "marketplace"),
+                "api_type": job.get("api_type", "inventory" if run.sync_job.integration_config.platform in {"jifeng_wms", "best_ecapi", "hualei_wms"} else "marketplace"),
                 "resource_type": run.sync_job.resource_type,
                 "data_destination": destination[0],
                 "data_table": destination[1],

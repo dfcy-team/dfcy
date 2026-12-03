@@ -574,7 +574,7 @@ def _readiness_action_response(config, *, operation, replay=False, target_contra
 
 def _require_marketplace_readiness_config(config, *, allow_warehouse=False):
     platform = str(config.platform or "").lower()
-    if allow_warehouse and platform in {PlatformChoices.JIFENG_WMS, PlatformChoices.BEST_ECAPI}:
+    if allow_warehouse and platform in {PlatformChoices.JIFENG_WMS, PlatformChoices.BEST_ECAPI, PlatformChoices.HUALEI_WMS}:
         return ""
     if platform not in {PlatformChoices.LAZADA, PlatformChoices.SHOPEE, PlatformChoices.TIKTOK}:
         raise ValidationError({"platform": "当前页面动作仅适用于 Lazada、Shopee 或 TikTok Shop 接入配置。"})
@@ -857,11 +857,12 @@ def create_handoff_integration_config(request):
         PlatformChoices.TIKTOK,
         PlatformChoices.JIFENG_WMS,
         "best_ecapi",
+        "hualei_wms",
     }:
         raise ValidationError({"platform": "平台无效。"})
     if api_type not in {"marketplace", "advertising", "inventory"}:
         raise ValidationError({"api_type": "API 类型无效。"})
-    if (platform in {PlatformChoices.JIFENG_WMS, "best_ecapi"}) != (api_type == "inventory"):
+    if (platform in {PlatformChoices.JIFENG_WMS, "best_ecapi", "hualei_wms"}) != (api_type == "inventory"):
         raise ValidationError({"api_type": "仓配平台只支持库存 API，店铺平台不能使用库存 API。"})
     if platform == PlatformChoices.LAZADA and api_type != "marketplace":
         raise ValidationError({"api_type": "Lazada 当前只支持商城 API 授权。"})
@@ -869,6 +870,8 @@ def create_handoff_integration_config(request):
         raise ValidationError({"environment": "环境无效。"})
     if not regions or len(regions) != len(set(regions)) or any(len(region) > 8 for region in regions):
         raise ValidationError({"regions": "请选择一个或多个不重复的适用站点。"})
+    if platform == "hualei_wms":
+        raise ValidationError("请从仓库档案的华磊接入入口创建独立分仓配置。")
     config_values = {"api_type": api_type}
     if platform == "best_ecapi":
         from apps.masterdata.models import PlatformMaster
@@ -1101,6 +1104,8 @@ def _credential_update_parts(config, values):
             )
         if values.get("app_secret"):
             secret_values["app_secret"] = values["app_secret"]
+    elif config.platform == "hualei_wms":
+        raise ValidationError("请从仓库档案的华磊接入入口维护凭据和分仓绑定。")
     elif config.platform == "best_ecapi":
         from .best_access import validate_gateway
         if set(values) - {"partner_id", "partner_key", "customer_code", "api_host", "site_code"}:

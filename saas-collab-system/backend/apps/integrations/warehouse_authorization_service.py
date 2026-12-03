@@ -68,7 +68,7 @@ def _audit(*, record, actor, action, detail, result=IntegrationAuditLog.Result.S
 
 def _config_api_type(config):
     value = str((config.platform_config or {}).get("api_type") or "").strip().lower()
-    return value or ("inventory" if config.platform in {"jifeng_wms", "best_ecapi"} else "marketplace")
+    return value or ("inventory" if config.platform in {"jifeng_wms", "best_ecapi", "hualei_wms"} else "marketplace")
 
 
 def resolve_external_warehouse_identity(*, warehouse, integration_config, provider, external_warehouse_code=None):
@@ -118,7 +118,7 @@ def validate_warehouse_binding(*, actor, warehouse, integration_config, external
         PlatformIntegrationConfig.Environment.PRODUCTION,
     } and integration_config.sync_write_enabled:
         raise ValidationError("试运行和生产库存接入不允许开启写同步。")
-    if not integration_config.credential_id or (provider not in {"jifeng_wms", "best_ecapi"} and not integration_config.token_id):
+    if not integration_config.credential_id or (provider not in {"jifeng_wms", "best_ecapi", "hualei_wms"} and not integration_config.token_id):
         raise ValidationError("接入配置的受控凭据引用不完整，请先维护接入凭据。")
     if integration_config.credential_status in REVOKED_CREDENTIAL_STATUSES:
         raise ValidationError("接入配置的受控凭据不可用，请先维护接入凭据。")
@@ -184,6 +184,11 @@ def bind_warehouse_authorization(
         pk=warehouse.pk,
         tenant_id=actor.tenant_id,
     )
+    if integration_config.platform == "hualei_wms":
+        integration_config = PlatformIntegrationConfig.objects.select_for_update().get(
+            pk=integration_config.pk, tenant_id=actor.tenant_id)
+        if WarehouseAuthorization.objects.filter(integration_config=integration_config, status="active").exclude(warehouse=warehouse).exists():
+            raise ValidationError("华磊接入配置仅允许绑定一个本地仓库。")
     provider = validate_warehouse_binding(
         actor=actor,
         warehouse=warehouse,

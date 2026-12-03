@@ -79,7 +79,7 @@ def _api_type(config, raw_config):
     value = str(raw_config.get("api_type") or (config.platform_config or {}).get("api_type") or "").strip()
     if value:
         return value
-    return "inventory" if config.platform in {"jifeng_wms", "best_ecapi"} else "marketplace"
+    return "inventory" if config.platform in {"jifeng_wms", "best_ecapi", "hualei_wms"} else "marketplace"
 
 
 def _last_run_map(subject_field, authorization_ids):
