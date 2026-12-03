@@ -45,7 +45,7 @@ class ReportMenuPermission(BasePermission):
 
 
 NOTICE = ('库龄按先进先出假设估算，不代表真实批次追踪。2026年12月前按入库单编号生成规则中的日期，12月起按确认收货日期；无法可靠解析的历史日期计为未知，不使用系统创建时间。'
-          '历史周转使用已履约有效订单的创建日销量，减去申请日在窗口内的已完成退货数量；组合退货未能归属时不出值。'
+          '历史周转使用已履约有效订单的创建日销量，减去申请日在窗口内的已完成退货数量。两项日均销量均按已有销售与退货记录计算，不因采集覆盖、未映射或组合核验提示而置空；无对应记录按0，净退货保留负值，不补估未采集销量。'
           '预计可售使用7/15/30天有效净销量加权（50%/30%/20%），不随历史窗口切换。'
           '历史库存仅采用当天完成的完整批次，缺日或缺SKU不补零。国家指标不按仓库相加。')
 
@@ -193,11 +193,9 @@ def _daily_inventory(actor, countries, current, days, now):
     return totals
 
 
-def _sales_safe(value, sku):
-    return (value.get('coverage_complete',False) and not value.get('unmapped',False)
-            and not value.get('bundle_composition_unverified',False)
-            and not value.get('unmapped_refunds',False) and not value.get('bundle_refunds_unverified',False)
-            and not value.get('bundle_sales_by_sku',{}).get(sku,0))
+def _known_net_sales(value, sku):
+    """Use recorded, mapped units; collection-quality flags do not suppress sales."""
+    return value.get('units_by_sku',{}).get(sku,0)-value.get('refund_units',{}).get(sku,0)
 
 
 def _build(actor, days):
@@ -250,23 +248,15 @@ def _build(actor, days):
             key=(code,sku);h=historic[days];inventory=daily.get(key,{'average':None,'covered_days':0})
             authorized={s['id'] for s in h['stores']}==stores
             all_stock=sku_warehouses[key]==country_warehouses[code]
-            windows={str(n):(observed[n]['units_by_sku'].get(sku,0)-observed[n]['refund_units'].get(sku,0) if _sales_safe(observed[n],sku) else None) for n in (7,15,30)}
-            historical_safe=authorized and _sales_safe(h,sku)
-            net=(h['units_by_sku'].get(sku,0)-h['refund_units'].get(sku,0)) if _sales_safe(h,sku) else None
+            windows={str(n):_known_net_sales(observed[n],sku) for n in (7,15,30)}
+            historical_safe=authorized
+            net=_known_net_sales(h,sku)
             turn=turnover_metrics(inventory['average'],net,days,inventory['covered_days'],sales_complete=historical_safe)
-            forecast=forecast_metrics(country_available[key],windows,complete=authorized and all_stock and not country_stale[key] and all(_sales_safe(observed[n],sku) for n in (7,15,30)))
+            forecast=forecast_metrics(country_available[key],windows,complete=authorized and all_stock and not country_stale[key])
             turn['issues']=[];forecast['issues']=[]
             if inventory['covered_days']!=days:turn['issues'].append(f"历史完整库存仅覆盖{inventory['covered_days']}/{days}天")
-            if not h.get('coverage_complete'):turn['issues'].append('历史销量采集覆盖不完整')
-            if h.get('unmapped'):turn['issues'].append('期间仍有销售SKU未映射')
-            if h.get('unmapped_refunds'):turn['issues'].append('期间仍有退货SKU未映射')
-            if h.get('bundle_composition_unverified') or h.get('bundle_sales_by_sku',{}).get(sku,0) or h.get('bundle_refunds_unverified'):turn['issues'].append('组合商品或退货组成尚未核验')
             if not all_stock:forecast['issues'].append('当前国家仓库SKU覆盖不完整')
             if country_stale[key]:forecast['issues'].append('库存快照超过48小时')
-            if any(not observed[n].get('coverage_complete') for n in (7,15,30)):forecast['issues'].append('7/15/30天销量覆盖不完整')
-            if any(observed[n].get('unmapped') for n in (7,15,30)):forecast['issues'].append('期间仍有销售SKU未映射')
-            if any(observed[n].get('unmapped_refunds') for n in (7,15,30)):forecast['issues'].append('期间仍有退货SKU未映射')
-            if any(observed[n].get('bundle_composition_unverified') or observed[n].get('bundle_sales_by_sku',{}).get(sku,0) or observed[n].get('bundle_refunds_unverified') for n in (7,15,30)):forecast['issues'].append('组合商品或退货组成尚未核验')
             metrics[key]=(turn,forecast)
     for row in current:
         if row['on_hand']<=0:continue
@@ -470,7 +460,7 @@ def _start_build(actor, days, key, token):
 
 def _report_key(tenant_id, days):
     # Stable across midnight: a failed refresh must not hide yesterday's success.
-    return 'age-turnover:menu-v4-number-date:'+sha256(repr((tenant_id,int(days))).encode()).hexdigest()
+    return 'age-turnover:menu-v5-recorded-sales:'+sha256(repr((tenant_id,int(days))).encode()).hexdigest()
 
 
 def _is_stale(payload, max_age=_FRESH_SECONDS):

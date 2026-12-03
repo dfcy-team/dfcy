@@ -56,4 +56,17 @@ describe('库存指标穿透明细',()=>{
   fetchInventoryAgeTurnover.mockResolvedValueOnce({success:true,data:base});await dialog.get('[role=alert] button').trigger('click');await flushPromises();
   expect(fetchInventoryAgeTurnover.mock.calls.at(-1)[0].drilldown_metric).toBeUndefined();expect(w.find('.metric-dialog tbody').exists()).toBe(false);
  });
+ it('库存数据不足仍展示已有实际与加权日均销量',async()=>{
+  fetchInventoryAgeTurnover.mockReset();
+  fetchInventoryAgeTurnover.mockResolvedValueOnce({success:true,data:{...base,rows:[{...row('known',10),turnover:{status:'insufficient_data',days:null,daily_sales:3,average_inventory:null},forecast:{status:'insufficient_data',days:null,weighted_daily_sales:3.2,windows:{'7':21,'15':45,'30':120}}}]}});
+  const w=await start();await w.get('.report .disclosure').trigger('click');
+  const detail=w.get('.report .detail').text();expect(detail).toContain('实际平均日净销量 3件/天');expect(detail).toContain('加权日均销量 3.2件/天');expect(detail).toContain('按已有销售与退货记录计算');
+ });
+ it('净退货保留负日均值并说明无法计算周转天数',async()=>{
+  fetchInventoryAgeTurnover.mockReset();
+  fetchInventoryAgeTurnover.mockResolvedValueOnce({success:true,data:{...base,rows:[{...row('negative',10),turnover:{status:'no_sales',days:null,daily_sales:-0.4},forecast:{status:'no_sales',days:null,weighted_daily_sales:-0.2}}]}});
+  const w=await start();await w.get('.report .disclosure').trigger('click');
+  const detail=w.get('.report .detail').text();expect(detail).toContain('实际平均日净销量 -0.4件/天');expect(detail).toContain('加权日均销量 -0.2件/天');expect(detail).toContain('净销量≤0，暂不可计算天数');
+ });
+
 });

@@ -85,6 +85,10 @@ def turnover_metrics(average_inventory, net_sales_units, days, covered_days, sal
     sales = _number(net_sales_units)
     period = _number(days)
     coverage = _number(covered_days)
+    # Daily net sales are calculated from whatever mapped sales/refund data is
+    # available. Inventory and coverage gates apply only to the turnover ratio.
+    if sales is not None and period is not None and period > 0:
+        result["daily_sales"] = round(float(sales / period), 2)
     if (not sales_complete or avg is None or sales is None or period is None or coverage is None
             or period <= 0 or coverage != period or avg < 0):
         return result
@@ -92,7 +96,7 @@ def turnover_metrics(average_inventory, net_sales_units, days, covered_days, sal
         result["status"] = "no_sales"
         return result
     daily = sales / period
-    result.update(status="available", days=round(float(avg / daily), 2), daily_sales=round(float(daily), 2))
+    result.update(status="available", days=round(float(avg / daily), 2))
     return result
 
 
@@ -102,17 +106,19 @@ def forecast_metrics(available_inventory, windows, complete=True):
         "status": "insufficient_data", "days": None, "weighted_daily_sales": None,
         "available_inventory": available_inventory, "windows": normalized, "scope": "country",
     }
-    if not complete or any(key not in normalized for key in ("7", "15", "30")):
+    if any(key not in normalized for key in ("7", "15", "30")):
         return result
     weights = {"7": Decimal("0.5"), "15": Decimal("0.3"), "30": Decimal("0.2")}
     units = {key: _number(normalized[key]) for key in weights}
     inventory = _number(available_inventory)
-    if inventory is None or inventory < 0 or any(value is None or value < 0 for value in units.values()):
+    if any(value is None for value in units.values()):
         return result
     weighted = sum((units[key] / Decimal(key)) * weights[key] for key in weights)
+    result["weighted_daily_sales"] = round(float(weighted), 2)
+    if not complete or inventory is None or inventory < 0:
+        return result
     if weighted <= 0:
         result["status"] = "no_sales"
         return result
-    result.update(status="available", weighted_daily_sales=round(float(weighted), 2),
-                  days=round(float(inventory / weighted), 2))
+    result.update(status="available", days=round(float(inventory / weighted), 2))
     return result

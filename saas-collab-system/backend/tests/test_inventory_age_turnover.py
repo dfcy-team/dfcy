@@ -49,7 +49,7 @@ def test_current_snapshot_and_virtual_inventory_are_separated(monkeypatch, setti
     _snapshot(tenant, warehouse, run, real.sku_code, available=4, on_hand=6, internal_sku=real)
     _snapshot(tenant, warehouse, run, virtual.sku_code, available=9, on_hand=9, internal_sku=virtual)
     # Avoid constructing historical commerce facts; these explicit incomplete windows
-    # must produce unknown metrics rather than a fabricated zero-sales result.
+    # expose recorded daily sales as zero while missing historical inventory keeps turnover unknown.
     def no_sales(*args, **kwargs):
         windows = args[3]
         return {n: {"coverage_complete": False, "unmapped": False,
@@ -58,7 +58,7 @@ def test_current_snapshot_and_virtual_inventory_are_separated(monkeypatch, setti
                 for n in windows}
     monkeypatch.setattr(report, "sales_windows", no_sales)
     response = client_for(actor).get(URL)
-    assert response.status_code == 200
+    assert response.status_code == 200, response.json()
     data = response.json()["data"]
     assert [(row["sku_code"], row["on_hand"], row["available"]) for row in data["rows"]] == [(real.sku_code, 6, 4)]
     assert data["summary"]["on_hand"] == 6
@@ -229,10 +229,52 @@ def test_current_missing_sku_only_blocks_forecast_not_complete_history(monkeypat
     assert row['forecast']['status']=='insufficient_data'
 
 
-def test_unattributed_bundle_returns_prevent_false_net_metrics():
-    from apps.sales_management.inventory_age_turnover import _sales_safe
-    window={'coverage_complete':True,'unmapped':False,'bundle_composition_unverified':False,'bundle_sales_by_sku':{},'bundle_refunds_unverified':True}
-    assert not _sales_safe(window,123)
+def test_sales_quality_flags_do_not_suppress_known_net_units():
+    from apps.sales_management.inventory_age_turnover import _known_net_sales
+    window={'coverage_complete':False,'unmapped':True,'bundle_composition_unverified':True,
+            'bundle_sales_by_sku':{123:10},'bundle_refunds_unverified':True,
+            'units_by_sku':{123:40},'refund_units':{123:7}}
+    assert _known_net_sales(window,123)==33
+    assert _known_net_sales(window,456)==0
+
+
+@pytest.mark.parametrize('period',[30,90])
+@pytest.mark.parametrize('inventory_complete',[True,False])
+def test_recorded_daily_sales_ignore_noise_even_when_inventory_incomplete(monkeypatch,period,inventory_complete):
+    from apps.sales_management import inventory_age_turnover as report
+    tenant,_,store,warehouse=create_scope(f'age-recorded-{period}-{inventory_complete}')
+    actor=_reader(tenant,f'age-recorded-reader-{period}-{inventory_complete}')
+    CountrySiteMaster.objects.create(tenant=tenant,code='recorded-ph',name='PH',country_code='PH',timezone='Asia/Manila')
+    sku=_sku(tenant,'RECORDED-SALES')
+    run=_complete_run(tenant,warehouse,actor,'recorded-now',NOW)
+    _snapshot(tenant,warehouse,run,sku.sku_code,available=100,on_hand=100,internal_sku=sku)
+    monkeypatch.setattr(report.timezone,'now',lambda:NOW)
+    monkeypatch.setattr(report,'_daily_inventory',lambda *args:{('PH',sku.pk):{
+        'average':90 if inventory_complete else None,'covered_days':period if inventory_complete else 2}})
+    def observations(actor,country,ids,windows,**kwargs):
+        result={}
+        for n in windows:
+            raw={7:28,15:60,30:150,90:450}[n]
+            result[n]={'coverage_complete':False,'unmapped':True,'bundle_composition_unverified':True,
+                'unmapped_refunds':True,'bundle_refunds_unverified':True,'bundle_sales_by_sku':{sku.pk:5},
+                'units_by_sku':{sku.pk:raw},'fulfilled_units_by_sku':{sku.pk:n*4},
+                'fulfilled_bundle_sales_by_sku':{sku.pk:5},'unmapped_fulfilled':True,
+                'fulfilled_bundle_composition_unverified':True,'refund_units':{sku.pk:n},'stores':[{'id':store.pk}]}
+        return result
+    monkeypatch.setattr(report,'sales_windows',observations)
+    response=client_for(actor).get(URL,{'days':period})
+    assert response.status_code==200
+    data=response.json()['data'];row=data['rows'][0]
+    assert row['turnover']['daily_sales']==3
+    assert row['turnover']['net_sales_units']==3*period
+    assert row['turnover']['days']==(30 if inventory_complete else None)
+    assert row['forecast']['windows']=={'7':21,'15':45,'30':120}
+    assert row['forecast']['weighted_daily_sales']==3.2
+    assert row['forecast']['days']==31.25
+    assert row['forecast']['issues']==[]
+    assert '按已有销售与退货记录计算' in data['notice']
+    assert all('SKU未映射' not in issue for issue in row['turnover']['issues'])
+
 
 def test_report_lease_mutations_are_token_guarded(monkeypatch):
     from apps.sales_management import inventory_age_turnover as report
