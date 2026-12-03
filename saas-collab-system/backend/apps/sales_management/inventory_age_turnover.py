@@ -30,9 +30,9 @@ from apps.commerce.models import InventorySnapshot
 from apps.integrations.models import SyncRun
 from apps.masterdata.models import CountrySiteMaster, StoreMaster
 from apps.permissions.services import check_user_permission
-from apps.supply_chain.document_time import document_time
-from apps.supply_chain.models import InternalStockReceiptLine, InboundOrder
+from apps.supply_chain.models import InternalStockReceiptLine, InboundOrder, DocumentNumberRule
 from .inventory_age_math import estimate_age, turnover_metrics, forecast_metrics
+from .inventory_age_dates import receipt_age_time
 from .inventory_batches import published_inventory_filter
 
 MENU_PERMISSION = 'menu.sales_management.inventory_age_turnover.view'
@@ -44,7 +44,7 @@ class ReportMenuPermission(BasePermission):
         return bool(user and user.is_authenticated and user.is_active and user.tenant_id and user.user_type=='internal' and check_user_permission(user,MENU_PERMISSION))
 
 
-NOTICE = ('库龄按已确认采购收货日期与先进先出假设估算，不代表真实批次追踪；确认日期不等于实际入库日。'
+NOTICE = ('库龄按先进先出假设估算，不代表真实批次追踪。2026年12月前按入库单编号生成规则中的日期，12月起按确认收货日期；无法可靠解析的历史日期计为未知，不使用系统创建时间。'
           '历史周转使用已履约有效订单的创建日销量，减去申请日在窗口内的已完成退货数量；组合退货未能归属时不出值。'
           '预计可售使用7/15/30天有效净销量加权（50%/30%/20%），不随历史窗口切换。'
           '历史库存仅采用当天完成的完整批次，缺日或缺SKU不补零。国家指标不按仓库相加。')
@@ -64,6 +64,8 @@ class ReportQuery(serializers.Serializer):
     sort = serializers.ChoiceField(choices=['sku_code', 'on_hand', 'available', 'average_days', 'oldest_days', 'over180_units', 'unknown_units', 'turnover_days', 'forecast_days'], default='sku_code')
     direction = serializers.ChoiceField(choices=['asc', 'desc'], default='asc')
     export = serializers.ChoiceField(choices=['', 'csv'], default='')
+    drilldown_metric = serializers.ChoiceField(choices=['','on_hand','over180_units','slow_units','unknown_units'],default='')
+    expected_generated_at = serializers.CharField(required=False,allow_blank=True,max_length=64,default='')
 
     def validate(self, attrs):
         if attrs.get('age_min', 0) > attrs.get('age_max', 10**9):
@@ -92,12 +94,17 @@ def _receipt_batches(actor, stocks):
     result = defaultdict(list)
     warehouses = {r['warehouse_id'] for r in stocks}
     sku_ids = {r['sku_id'] for r in stocks if r['sku_id']}
+    rule=DocumentNumberRule.objects.filter(tenant_id=actor.tenant_id,kind='inbound_order').values(
+        'enabled','include_country','country_prefixes','prefix','date_format','separator','sequence_width','version').first()
     headers={o.pk:o for o in InboundOrder.objects.filter(
         tenant_id=actor.tenant_id,status='confirmed',batch__tenant_id=actor.tenant_id,
         batch__status='active',warehouse_id__in=warehouses,
     ).select_related('batch').only('id','number','warehouse_id','confirmed_at',
-        'batch__creation_key','batch__notes','batch__arrived_warehouse_at')}
-    dates={pk:document_time('inbound',o) for pk,o in headers.items()}
+        'batch__country_code_snapshot','batch__arrived_warehouse_at')}
+    dates={pk:receipt_age_time(number=o.number,rule=rule,country_code=o.batch.country_code_snapshot,
+        confirmed_at=o.confirmed_at,arrived_at=o.batch.arrived_warehouse_at,
+        business_timezone=getattr(settings,'SUPPLY_CHAIN_TIME_ZONE','Asia/Shanghai')) for pk,o in headers.items()}
+    invalid_dates={}
     lines=InternalStockReceiptLine.objects.filter(
         tenant_id=actor.tenant_id,sku__tenant_id=actor.tenant_id,
         receipt__tenant_id=actor.tenant_id,receipt__warehouse__tenant_id=actor.tenant_id,
@@ -108,14 +115,15 @@ def _receipt_batches(actor, stocks):
         inbound=headers[line['receipt__inbound_id']]
         warehouse=line['receipt__warehouse_id']
         if inbound.warehouse_id!=warehouse:continue
-        value=dates[inbound.pk]
+        policy=dates[inbound.pk];value=policy['value']
+        if policy['issue']:invalid_dates[inbound.pk]=policy['issue']
         result[(warehouse,line['sku_id'])].append({
             'inbound_id':inbound.pk,'inbound_number':inbound.number,
             'inbound_date':str(value)[:10] if value else None,
-            'date_source':'入库确认/历史来源日期（待核验）',
+            'date_source':policy['date_source'],
             'received_units':line['received_units'],'inbound_at':value,
         })
-    return result, []
+    return result, [{'code':code,'count':sum(issue==code for issue in invalid_dates.values())} for code in sorted(set(invalid_dates.values()))]
 
 
 def _complete_runs(tenant_id, lower, upper):
@@ -311,11 +319,22 @@ def _safe_csv(value):
     return "'"+text if text[:1] in {'=','+','-','@','\t','\r'} else text
 
 
-def _export(rows):
+def _metric_units(row,metric):
+    if metric=='on_hand':return row['on_hand']
+    if metric=='over180_units':return row['age']['over180_units']
+    if metric=='unknown_units':return row['age']['unknown_units']
+    if metric=='slow_units':
+        return row['on_hand'] if row['turnover']['status'] in {'available','no_sales'} and (row['turnover']['days'] or 0)>90 else 0
+    return 0
+
+
+def _export(rows,metric=''):
     output=io.StringIO();output.write('\ufeff');writer=csv.writer(output)
-    writer.writerow(['国家','仓库','商品','内部SKU','旧SKU','在手库存','可售库存','平均库龄_估算','最长库龄_估算','超180天数量','库龄未知数量','历史周转天数_国家','周转状态','预计可售天数_国家','可售状态','库存快照时间'])
+    columns=['国家','仓库','商品','内部SKU','旧SKU','在手库存','可售库存','平均库龄_估算','最长库龄_估算','超180天数量','库龄未知数量','历史周转天数_国家','周转状态','预计可售天数_国家','可售状态','库存快照时间']
+    writer.writerow((['穿透指标','本项数量'] if metric else [])+columns)
     for row in rows:
         values=[row['country_code'],row['warehouse_name'],row['product_name'],row['sku_code'],row['legacy_sku_code'],row['on_hand'],row['available'],row['age']['average_days'],row['age']['oldest_days'],row['age']['over180_units'],row['age']['unknown_units'],row['turnover']['days'],row['turnover']['status'],row['forecast']['days'],row['forecast']['status'],row['snapshot_at']]
+        if metric:values=[{'on_hand':'实物库存','over180_units':'库龄超180天','slow_units':'周转超90天','unknown_units':'库龄未知'}[metric],_metric_units(row,metric)]+values
         writer.writerow([_safe_csv(x) for x in values])
     response=HttpResponse(output.getvalue(),content_type='text/csv; charset=utf-8');response['Content-Disposition']='attachment; filename="inventory-age-turnover.csv"';return response
 
@@ -451,7 +470,7 @@ def _start_build(actor, days, key, token):
 
 def _report_key(tenant_id, days):
     # Stable across midnight: a failed refresh must not hide yesterday's success.
-    return 'age-turnover:menu-v3:'+sha256(repr((tenant_id,int(days))).encode()).hexdigest()
+    return 'age-turnover:menu-v4-number-date:'+sha256(repr((tenant_id,int(days))).encode()).hexdigest()
 
 
 def _is_stale(payload, max_age=_FRESH_SECONDS):
@@ -527,16 +546,27 @@ class InventoryAgeTurnoverView(APIView):
                     payload={**_build(request.user,p['days']),'generated_at':timezone.now().isoformat()}
                     cache.set(key,payload,timeout=None)
                 finally:_lease_delete(cache,key+':building',token)
+        if p['expected_generated_at'] and p['expected_generated_at']!=payload.get('generated_at'):
+            return Response({'success':False,'code':'REPORT_SNAPSHOT_CHANGED','message':'报表已更新，请刷新后重新查看明细。','data':None},status=409)
         try:refresh=_refresh_status(cache,key,payload)
         except Exception:refresh={'status':'stale','stale':True,'scheduled_every_minutes':60}
         rows=[r for r in payload['rows'] if _filtered(r,p)]
         present=[r for r in rows if _sort_value(r,p['sort']) is not None];missing=[r for r in rows if _sort_value(r,p['sort']) is None]
         rows=sorted(present,key=lambda r:(_sort_value(r,p['sort']),r['key']),reverse=p['direction']=='desc')+missing
-        if p['export']=='csv':return _export(rows)
         excluded=[r for r in payload['excluded'] if (not p['country_code'] or r['country_code']==p['country_code']) and (not p.get('warehouse_id') or r['warehouse_id']==p['warehouse_id'])]
         summary={'on_hand':sum(r['on_hand'] for r in rows),'over180_units':sum(r['age']['over180_units'] for r in rows),
-                 'slow_units':sum(r['on_hand'] for r in rows if (r['turnover']['days'] or 0)>90),
+                 'slow_units':sum(_metric_units(r,'slow_units') for r in rows),
                  'unknown_units':sum(r['age']['unknown_units'] for r in rows),'excluded_units':sum(r['units'] for r in excluded),'excluded_skus':excluded}
+        metric=p['drilldown_metric']
+        if metric:
+            contribution_rows=[r for r in rows if _metric_units(r,metric)>0]
+            unevaluated=sum(r['turnover']['status'] not in {'available','no_sales'} for r in rows) if metric=='slow_units' else 0
+            drilldown={'metric':metric,'total_units':sum(_metric_units(r,metric) for r in contribution_rows),
+                       'matched_rows':len(contribution_rows),'unevaluated_rows':unevaluated}
+            contribution_rows=[{**row,'contribution_units':_metric_units(row,metric)} for row in contribution_rows]
+            rows=contribution_rows
+        else:drilldown=None
+        if p['export']=='csv':return _export(rows,metric)
         start=(p['page']-1)*p['page_size']
         return Response({'success':True,'code':'OK','message':'success','data':{**{k:v for k,v in payload.items() if k not in {'rows','excluded'}},
-            'rows':rows[start:start+p['page_size']],'summary':summary,'total':len(rows),'page':p['page'],'page_size':p['page_size'],'refresh':refresh}})
+            'rows':rows[start:start+p['page_size']],'summary':summary,'total':len(rows),'page':p['page'],'page_size':p['page_size'],'refresh':refresh,'drilldown':drilldown}})

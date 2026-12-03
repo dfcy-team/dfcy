@@ -1,0 +1,59 @@
+import {beforeEach,afterEach,describe,it,expect,vi} from 'vitest';
+import {mount,flushPromises} from '@vue/test-utils';
+import InventoryAgeTurnover from '../src/views/inventory/InventoryAgeTurnover.vue';
+import {fetchInventoryAgeTurnover,exportInventoryAgeTurnover} from '../src/api/inventoryAgeTurnover';
+vi.mock('../src/api/inventoryAgeTurnover',()=>({fetchInventoryAgeTurnover:vi.fn(),exportInventoryAgeTurnover:vi.fn()}));
+const generation='2026-12-03T14:00:00+00:00';
+const row=(key,units)=>({key,sku_code:'SAME-SKU',legacy_sku_code:'OLD',product_name:'库存商品',warehouse_name:`仓库${key}`,country_code:'PH',on_hand:units,available:units,age:{average_days:30,oldest_days:200,over180_units:0,unknown_units:0,batches:[]},turnover:{status:'insufficient_data',days:null},forecast:{status:'insufficient_data'}});
+const base={rows:Array.from({length:20},(_,i)=>row(String(i),1)),summary:{on_hand:100,over180_units:12,unknown_units:3,slow_units:0},total:21,page:1,page_size:20,generated_at:generation,options:{countries:[{code:'PH',name:'菲律宾'}],warehouses:[]}};
+const result=(metric,units,rows=[],total=rows.length,unevaluated=0)=>({success:true,data:{...base,rows,total,drilldown:{metric,total_units:units,matched_rows:total,unevaluated_rows:unevaluated}}});
+let wrappers=[];
+beforeEach(()=>{vi.clearAllMocks();fetchInventoryAgeTurnover.mockResolvedValueOnce({success:true,data:base});});
+afterEach(()=>{wrappers.forEach(w=>w.unmount());wrappers=[];vi.restoreAllMocks();});
+async function start(){const w=mount(InventoryAgeTurnover,{attachTo:document.body});wrappers.push(w);await flushPromises();return w;}
+async function open(w,label){await w.get(`[aria-label="查看${label}明细"]`).trigger('click');await flushPromises();return w.get('.metric-dialog');}
+
+describe('库存指标穿透明细',()=>{
+ it('四张卡片均可点击，穿透使用已提交筛选及同一计算快照',async()=>{
+  const w=await start();expect(w.findAll('.kpi-card')).toHaveLength(4);
+  await w.get('.filters select').setValue('PH'); // Unsaved edits must not change the card's scope.
+  fetchInventoryAgeTurnover.mockResolvedValueOnce(result('over180_units',12,[{...row('old',80),contribution_units:12,age:{over180_units:12,batches:[{inbound_id:1,inbound_date:'2026-01-01',age_days:200,remaining_units:12},{inbound_id:2,inbound_date:'2026-11-01',age_days:32,remaining_units:68}]}}]));
+  const dialog=await open(w,'库龄超180天');const request=fetchInventoryAgeTurnover.mock.calls.at(-1)[0];
+  expect(request).toMatchObject({drilldown_metric:'over180_units',expected_generated_at:generation,days:30});expect(request.country_code).toBeUndefined();
+  expect(dialog.text()).toContain('明细合计 12 件');expect(dialog.text()).toContain('80件');
+  await dialog.get('.disclosure').trigger('click');expect(dialog.text()).toContain('2026-01-01');expect(dialog.text()).not.toContain('2026-11-01');
+ });
+ it('0件慢周转仍可穿透，说明未参与判断的记录',async()=>{
+  const w=await start();fetchInventoryAgeTurnover.mockResolvedValueOnce(result('slow_units',0,[],0,21));
+  const dialog=await open(w,'周转超90天');expect(dialog.text()).toContain('暂无符合该指标的明细');expect(dialog.text()).toContain('21 条记录因周转数据不足');expect(dialog.text()).toContain('0 件不代表全部库存周转正常');
+ });
+ it('分页保留贡献合计和原始快照',async()=>{
+  const w=await start();fetchInventoryAgeTurnover.mockResolvedValueOnce(result('on_hand',100,base.rows.map(r=>({...r,contribution_units:1})),21));
+  const dialog=await open(w,'实物库存');fetchInventoryAgeTurnover.mockResolvedValueOnce(result('on_hand',100,[{...row('last',80),contribution_units:80}],21));
+  await dialog.findAll('button').find(b=>b.text()==='下一页').trigger('click');await flushPromises();
+  expect(fetchInventoryAgeTurnover.mock.calls.at(-1)[0]).toMatchObject({page:2,page_size:20,drilldown_metric:'on_hand',expected_generated_at:generation});expect(dialog.text()).toContain('明细合计 100 件');expect(dialog.text()).toContain('仓库last');
+ });
+ it('快照更新不混入新明细，显示刷新提示',async()=>{
+  const w=await start();fetchInventoryAgeTurnover.mockResolvedValueOnce({success:false,code:'REPORT_SNAPSHOT_CHANGED',message:'数据已更新，请刷新主报表后重新查看。'});
+  const dialog=await open(w,'库龄未知');expect(dialog.get('[role=alert]').text()).toContain('刷新主报表');expect(dialog.find('tbody').exists()).toBe(false);
+ });
+ it('导出沿用全部指标结果、筛选和快照，关闭后忽略迟到响应',async()=>{
+  const w=await start();fetchInventoryAgeTurnover.mockResolvedValueOnce(result('unknown_units',3,[{...row('unknown',80),contribution_units:3,age:{unknown_units:3}}]));
+  const dialog=await open(w,'库龄未知');
+  vi.spyOn(URL,'createObjectURL').mockReturnValue('blob:report');vi.spyOn(URL,'revokeObjectURL').mockImplementation(()=>{});vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{});
+  exportInventoryAgeTurnover.mockResolvedValueOnce({success:true,blob:new Blob(['指标,本项数量\n未知,3'],{type:'text/csv'})});
+  await dialog.findAll('button').find(b=>b.text()==='导出明细').trigger('click');await flushPromises();
+  expect(exportInventoryAgeTurnover).toHaveBeenCalledWith(expect.objectContaining({drilldown_metric:'unknown_units',expected_generated_at:generation,export:'csv'}));
+  await dialog.get('[aria-label="关闭明细"]').trigger('click');
+  let resolve;fetchInventoryAgeTurnover.mockImplementationOnce(()=>new Promise(r=>{resolve=r;}));await open(w,'实物库存');await w.get('[aria-label="关闭明细"]').trigger('click');
+  resolve(result('on_hand',100,[{...row('late',100),contribution_units:100}]));await flushPromises();expect(w.find('.metric-dialog tbody').exists()).toBe(false);
+ });
+ it('下载层归一化的409提供中文提示并可刷新主报表',async()=>{
+  const w=await start();fetchInventoryAgeTurnover.mockResolvedValueOnce(result('on_hand',100,base.rows.map(r=>({...r,contribution_units:1})),21));
+  const dialog=await open(w,'实物库存');exportInventoryAgeTurnover.mockResolvedValueOnce({success:false,code:'HTTP_409',http_status:409,message:'Request failed with status code 409',data:null});
+  await dialog.findAll('button').find(b=>b.text()==='导出明细').trigger('click');await flushPromises();
+  expect(dialog.get('[role=alert]').text()).toContain('刷新主报表后重新导出');expect(dialog.text()).not.toContain('Request failed');
+  fetchInventoryAgeTurnover.mockResolvedValueOnce({success:true,data:base});await dialog.get('[role=alert] button').trigger('click');await flushPromises();
+  expect(fetchInventoryAgeTurnover.mock.calls.at(-1)[0].drilldown_metric).toBeUndefined();expect(w.find('.metric-dialog tbody').exists()).toBe(false);
+ });
+});
