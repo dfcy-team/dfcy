@@ -9,7 +9,7 @@
           <el-option v-for="item in warehouses" :key="item.value" :label="item.label" :value="item.value" />
         </el-select>
       </el-form-item>
-      <el-form-item label="SKU"><el-input v-model="query.search" placeholder="来源 SKU、内部新/旧 SKU" clearable /></el-form-item>
+      <el-form-item label="SKU"><el-input v-model="query.search" placeholder="来源/客户 SKU、内部新/旧 SKU" clearable /></el-form-item>
       <el-form-item label="关联状态">
         <el-select v-model="query.status" placeholder="全部" clearable>
           <el-option label="已关联" value="mapped" /><el-option label="未关联" value="unmapped" />
@@ -21,10 +21,11 @@
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <div v-if="error" role="status">查询未完成，结果数量未知。<el-button @click="load">重试</el-button></div>
     <el-table v-if="!error" v-loading="loading" :data="rows" border stripe :empty-text="loading ? '正在加载仓库 SKU…' : '当前范围暂无仓库库存 SKU'">
-      <el-table-column label="平台" width="110"><template #default="{ row }">{{ row.provider === 'best_ecapi' ? '百世海外仓' : row.provider === 'jifeng_wms' ? '极风 WMS' : '未提供' }}</template></el-table-column>
+      <el-table-column label="平台" width="110"><template #default="{ row }">{{ row.provider === 'hualei_wms' ? '华磊 WMS' : row.provider === 'best_ecapi' ? '百世海外仓' : row.provider === 'jifeng_wms' ? '极风 WMS' : '未提供' }}</template></el-table-column>
       <el-table-column prop="warehouse_name" label="店铺/仓库" min-width="160" show-overflow-tooltip />
       <el-table-column prop="warehouse_code" label="仓库编码" width="120" />
       <el-table-column prop="source_sku" label="来源 SKU" min-width="160" show-overflow-tooltip />
+      <el-table-column prop="seller_sku" label="客户/卖家 SKU" min-width="160" show-overflow-tooltip />
       <el-table-column prop="internal_legacy_sku_code" label="内部旧 SKU" min-width="160" show-overflow-tooltip />
       <el-table-column prop="internal_sku_code" label="内部新 SKU" min-width="180" show-overflow-tooltip />
       <el-table-column label="SKU 关联" width="110"><template #default="{ row }"><el-tag :type="row.internal_sku_id ? 'success' : 'warning'">{{ row.internal_sku_id ? '已关联' : '未关联' }}</el-tag></template></el-table-column>
@@ -83,7 +84,7 @@ const selected = ref(null), mappingVisible = ref(false), mappingReady = ref(fals
 const candidates = ref([]), skuId = ref(null), expectedIds = ref([]), confirmed = ref(false), saving = ref(false), candidateLoading = ref(false), rule = ref('');
 const ruleLabel = computed(() => ({ warehouse_history: '已存在仓库历史关联。', history_conflict: '历史关联冲突，请核对后确认。',
   exact_catalogue_code: '找到唯一精确匹配，可确认关联。', catalogue_conflict: '存在多个匹配，请人工确认。',
-  seller_sku_conflict: '来源编码与卖家编码不一致，请人工核对。', unmatched: '未找到精确匹配，请搜索内部 SKU。' }[rule.value] || '正在读取映射信息。'));
+  seller_sku_conflict: '仓库与客户/卖家编码不同，请核对并确认映射。', unmatched: '未找到精确匹配，请搜索内部 SKU。' }[rule.value] || '正在读取映射信息。'));
 let sequence = 0, candidateSequence = 0;
 function utcTime(value) { return value ? new Date(value).toISOString().slice(0, 19).replace('T', ' ') : '—'; }
 async function load() {

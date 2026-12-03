@@ -32,6 +32,12 @@ from .permissions import permission_class
 
 VIEW = 'integrations.product_mapping.view'
 CONFIRM = 'integrations.product_mapping.confirm'
+WAREHOUSE_SKU_PROVIDERS = ('jifeng_wms', 'best_ecapi', 'hualei_wms')
+WAREHOUSE_SKU_PROVIDER_LABELS = {
+    'jifeng_wms': '极风 WMS',
+    'best_ecapi': '百世海外仓',
+    'hualei_wms': '华磊 WMS',
+}
 WAREHOUSE_SKU_SCOPE_KEYS = INTEGRATION_SCOPE_KEYS | {'sku_ids', 'spu_ids'}
 WAREHOUSE_FACT_FIELDS = {
     'warehouse_ids': 'warehouse_id', 'sku_ids': 'internal_sku_id',
@@ -48,7 +54,7 @@ def _facts(user):
         tenant=user.tenant, warehouse__tenant=user.tenant,
         source_run__sync_job__tenant=user.tenant,
         source_run__sync_job__integration_config__tenant=user.tenant,
-        source_run__sync_job__integration_config__platform__in=['jifeng_wms', 'best_ecapi'],
+        source_run__sync_job__integration_config__platform__in=WAREHOUSE_SKU_PROVIDERS,
         source_run__sync_job__resource_type='inventory_snapshot',
     ).filter(Q(internal_sku__isnull=True) | Q(internal_sku__tenant=user.tenant))
 
@@ -127,13 +133,14 @@ def _history(user, row):
 class WarehouseRowSerializer(serializers.ModelSerializer):
     warehouse_name = serializers.CharField(source='warehouse.name')
     warehouse_code = serializers.CharField(source='warehouse.code')
+    provider = serializers.CharField(source='source_run.sync_job.integration_config.platform', read_only=True)
     internal_sku_code = serializers.CharField(source='internal_sku.sku_code', default='')
     internal_legacy_sku_code = serializers.CharField(source='internal_sku.legacy_sku_code', default='')
 
     class Meta:
         model = InventorySnapshot
-        fields = ['id', 'warehouse_id', 'warehouse_name', 'warehouse_code', 'site_code',
-                  'source_sku', 'internal_sku_id', 'internal_sku_code', 'internal_legacy_sku_code',
+        fields = ['id', 'warehouse_id', 'warehouse_name', 'warehouse_code', 'site_code', 'provider',
+                  'source_sku', 'seller_sku', 'internal_sku_id', 'internal_sku_code', 'internal_legacy_sku_code',
                   'snapshot_at_utc', 'on_hand_qty']
 
 
@@ -150,7 +157,7 @@ def _latest_fact_ids(user, warehouse=None):
     # MySQL flattening the small run/warehouse sets into repeated history joins.
     runs = SyncRun.objects.filter(
         sync_job__tenant=user.tenant, sync_job__integration_config__tenant=user.tenant,
-        sync_job__integration_config__platform__in=['jifeng_wms', 'best_ecapi'],
+        sync_job__integration_config__platform__in=WAREHOUSE_SKU_PROVIDERS,
         sync_job__resource_type='inventory_snapshot',
     ).order_by().values('pk').annotate(_present=Count('pk')).filter(_present__gt=0).values('pk')
     warehouses = WarehouseMaster.objects.filter(tenant=user.tenant).order_by().values('pk').annotate(
@@ -191,14 +198,17 @@ def _filtered_rows(user, params):
     search = params.get('search', '').strip()
     rows = rows.filter(pk__in=Subquery(_latest_fact_ids(user, warehouse)))
     if search:
-        rows = rows.filter(Q(source_sku__icontains=search) | Q(internal_sku__sku_code__icontains=search)
+        rows = rows.filter(Q(source_sku__icontains=search) | Q(seller_sku__icontains=search)
+                           | Q(internal_sku__sku_code__icontains=search)
                            | Q(internal_sku__legacy_sku_code__icontains=search))
     status = params.get('status', '')
     if status not in ('', 'mapped', 'unmapped'):
         raise ValidationError({'status': '请选择已关联或未关联。'})
     if status:
         rows = rows.filter(internal_sku__isnull=status == 'unmapped')
-    return rows.select_related('warehouse', 'internal_sku').order_by('warehouse_id', 'source_sku', 'id')
+    return rows.select_related('warehouse', 'internal_sku',
+                               'source_run__sync_job__integration_config').order_by(
+                                   'warehouse_id', 'source_sku', 'id')
 
 
 def _warehouse_options(user):
@@ -262,11 +272,14 @@ def export_warehouse_skus(request):
     response['Content-Disposition'] = f'attachment; filename="warehouse-skus-{timezone.now():%Y%m%d-%H%M%S}.csv"'
     response.write('\ufeff')
     writer = csv.writer(response)
-    writer.writerow(['平台', '店铺/仓库', '仓库编码', '来源 SKU', '内部旧 SKU', '内部新 SKU', 'SKU 关联', '在手（件）', '快照时间（UTC）'])
+    writer.writerow(['平台', '店铺/仓库', '仓库编码', '来源 SKU', '客户/卖家 SKU', '内部旧 SKU', '内部新 SKU', 'SKU 关联', '在手（件）', '快照时间（UTC）'])
     for row in _filtered_rows(request.user, request.query_params).iterator(chunk_size=1000):
         snapshot_at = row.snapshot_at_utc.astimezone(datetime_timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
-        writer.writerow(['百世海外仓' if row.source_run.sync_job.integration_config.platform == 'best_ecapi' else '极风 WMS', _csv_text(row.warehouse.name), _csv_text(row.warehouse.code),
-                         _csv_text(row.source_sku), _csv_text(getattr(row.internal_sku, 'legacy_sku_code', '')),
+        writer.writerow([WAREHOUSE_SKU_PROVIDER_LABELS.get(row.source_run.sync_job.integration_config.platform,
+                                                            row.source_run.sync_job.integration_config.platform),
+                         _csv_text(row.warehouse.name), _csv_text(row.warehouse.code),
+                         _csv_text(row.source_sku), _csv_text(row.seller_sku),
+                         _csv_text(getattr(row.internal_sku, 'legacy_sku_code', '')),
                          _csv_text(getattr(row.internal_sku, 'sku_code', '')), '已关联' if row.internal_sku_id else '未关联',
                          row.on_hand_qty, snapshot_at])
     return response

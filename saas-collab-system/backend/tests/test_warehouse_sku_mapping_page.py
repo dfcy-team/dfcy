@@ -22,6 +22,13 @@ URL = '/api/internal/listings/warehouse-skus/'
 EXPORT_URL = URL + 'export/'
 
 
+@pytest.fixture(autouse=True)
+def warehouse_mapping_permission_catalogue():
+    # Keep this suite runnable with --nomigrations as well as seeded migrations.
+    for code in ("integrations.product_mapping.view", "integrations.product_mapping.confirm", "listings.product_detail.view"):
+        Permission.objects.get_or_create(code=code, defaults={"name": code, "module": code.split(".")[0], "action": code.rsplit(".", 1)[-1]})
+
+
 def api_administrator(user):
     role, _ = Role.objects.get_or_create(tenant=user.tenant, code='integration_admin', defaults={'name': 'API administrator'})
     UserRole.objects.get_or_create(tenant=user.tenant, user=user, role=role)
@@ -196,6 +203,60 @@ def test_confirm_updates_links_only_and_future_sync_inherits(inventory_link):
     assert client.patch(url, payload, format='json').data['data']['updated_count'] == 0
     future = ingest('ALIAS', seller_sku='DIFFERENT', snapshot_at_utc=NOW + timedelta(days=1))
     assert future.internal_sku_id == sku.id
+
+
+def test_hualei_uses_shared_mapping_list_preview_export_and_confirmation(inventory_link):
+    from tests.test_sales_management import create_scope
+
+    tenant, warehouse, run, sku, ingest, history = inventory_link
+    config = run.sync_job.integration_config
+    config.platform = 'hualei_wms'
+    config.save(update_fields=['platform'])
+    row = ingest('KIT05-SKU', seller_sku='CUSTOM-SKU')
+    old = history('KIT05-SKU', target=None)
+    other_warehouse = WarehouseMaster.objects.create(
+        tenant=tenant, code='KIT07', name='FBO', country_code='RU', warehouse_type='third_party')
+    unrelated = InventorySnapshot.objects.create(
+        tenant=tenant, warehouse=other_warehouse, source_run=run, site_code='RU',
+        source_sku='KIT05-SKU', seller_sku='CUSTOM-SKU', snapshot_at_utc=NOW,
+        on_hand_qty=3, payload_hash='c' * 64)
+
+    client = viewer(tenant)
+    before_audits = IntegrationAuditLog.objects.count()
+    listed = client.get(URL, {'warehouse_id': warehouse.id}).data['data']
+    assert listed['count'] == 1
+    assert {option['value'] for option in listed['warehouse_options']} == {warehouse.id, other_warehouse.id}
+    result = listed['results'][0]
+    assert result['id'] == row.id
+    assert result['provider'] == 'hualei_wms'
+    assert result['source_sku'] == 'KIT05-SKU'
+    assert result['seller_sku'] == 'CUSTOM-SKU'
+
+    preview = client.get(f'{URL}{row.id}/mapping/').data['data']
+    assert preview['rule'] == 'seller_sku_conflict'
+    row.refresh_from_db()
+    assert row.internal_sku_id is None
+    assert IntegrationAuditLog.objects.count() == before_audits
+
+    csv_text = client.get(EXPORT_URL).content.decode('utf-8-sig')
+    assert '平台,店铺/仓库,仓库编码,来源 SKU,客户/卖家 SKU' in csv_text
+    assert '华磊 WMS' in csv_text and 'KIT05-SKU,CUSTOM-SKU' in csv_text
+
+    confirm_url = f'{URL}{row.id}/mapping/'
+    confirmed = client.patch(confirm_url, {
+        'sku_id': sku.id, 'expected_sku_ids': [], 'confirmed': True,
+    }, format='json')
+    assert confirmed.status_code == 200, confirmed.data
+    assert confirmed.data['data']['updated_count'] == 2
+    old.refresh_from_db(); row.refresh_from_db(); unrelated.refresh_from_db()
+    assert old.internal_sku_id == row.internal_sku_id == sku.id
+    assert unrelated.internal_sku_id is None
+    assert IntegrationAuditLog.objects.filter(action='inventory_manual_sku_link').count() == 1
+    future = ingest('KIT05-SKU', seller_sku='CUSTOM-SKU', snapshot_at_utc=NOW + timedelta(days=1))
+    assert future.internal_sku_id == sku.id
+
+    other_tenant, _, _, _ = create_scope('other-hualei-tenant')
+    assert viewer(other_tenant).get(URL).data['data']['count'] == 0
 
 
 def test_permissions_tenant_scope_and_confirmation(inventory_link):
