@@ -19,7 +19,6 @@
       show-icon
     />
 
-    <HualeiProductionSettings v-if="viewerAccess.allowed" :request-api="requestApi" />
 
     <section class="overview-grid" aria-label="生产环境配置状态">
       <article ref="writeOverview" class="overview-card">
@@ -244,6 +243,7 @@
               </div>
             </details>
           </article>
+          <HualeiProductionSettings v-if="viewerAccess.allowed" :request-api="requestApi" />
         </div>
       </fieldset>
 

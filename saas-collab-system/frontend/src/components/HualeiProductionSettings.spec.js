@@ -47,7 +47,7 @@ describe('HualeiProductionSettings', () => {
     expect(requestApi).toHaveBeenCalledTimes(1);
     expect(requestApi).toHaveBeenCalledWith(expect.objectContaining({ method: 'get', noMockFallback: true,
       url: '/api/internal/integrations/production-settings/hualei/' }));
-    expect(wrapper.text()).toContain('合同审批已生效');
+    expect(wrapper.text()).toContain('合同已批准');
     expect(wrapper.text()).toContain('仓库档案 · 维护各仓接入与连接校验');
     expect(wrapper.text()).toContain('生产准入 · 审批仓库只读网络');
     expect(requestApi.mock.calls.some(([call]) => call.method === 'post')).toBe(false);
@@ -162,10 +162,10 @@ describe('HualeiProductionSettings', () => {
     const wrapper = mountCard(requestApi);
     await wrapper.get('button.quiet').trigger('click');
     await flushPromises();
-    expect(wrapper.text()).toContain('合同审批未生效');
+    expect(wrapper.text()).toContain('合同未批准');
     resolveFirst({ success: true, data: snapshot({ contract_approved: true, latest_version: 8 }) });
     await flushPromises();
-    expect(wrapper.text()).toContain('合同审批未生效');
+    expect(wrapper.text()).toContain('合同未批准');
     wrapper.unmount();
   });
 });
