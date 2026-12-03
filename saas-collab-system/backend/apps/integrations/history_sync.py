@@ -67,6 +67,42 @@ def _append_history_segment(segments, segment):
     segments.append(segment)
 
 
+def _affiliate_history_window(job):
+    """Return a canonical, explicitly approved historical-only window, if any."""
+    policy = (job.sync_scope or {}).get("affiliate") or {}
+    window = policy.get("history_only_window")
+    if window is None:
+        return None
+    if not isinstance(window, dict) or set(window) != {"start_date", "end_date"}:
+        raise ValidationError("达人历史补采批准窗口格式无效。")
+    try:
+        start, end = date.fromisoformat(window["start_date"]), date.fromisoformat(window["end_date"])
+        floor = date.fromisoformat(policy["historical_start"])
+    except (TypeError, ValueError, KeyError):
+        raise ValidationError("达人历史补采批准窗口格式无效。") from None
+    if (window["start_date"] != start.isoformat() or window["end_date"] != end.isoformat()
+            or start > end or (end - start).days >= 31 or end >= floor):
+        raise ValidationError("达人历史补采批准窗口无效。")
+    return {"start_date": start.isoformat(), "end_date": end.isoformat()}
+
+
+def affiliate_history_day_groups(first_day, last_day, group_max=7, approved_window=None):
+    """Partition inclusive local dates, splitting groups at approved-window edges."""
+    if group_max < 1 or first_day > last_day:
+        raise ValidationError("达人历史补采日期范围无效。")
+    start = date.fromisoformat(approved_window["start_date"]) if approved_window else None
+    end = date.fromisoformat(approved_window["end_date"]) if approved_window else None
+    cursor = first_day
+    while cursor <= last_day:
+        boundary = min(last_day, cursor + timedelta(days=group_max - 1))
+        if start and cursor < start <= boundary:
+            boundary = start - timedelta(days=1)
+        elif end and cursor <= end < boundary:
+            boundary = end
+        yield [cursor + timedelta(days=i) for i in range((boundary - cursor).days + 1)]
+        cursor = boundary + timedelta(days=1)
+
+
 def validate_tiktok_history_plan(adapter, candidate):
     frozen = getattr(candidate, "_history_frozen", None)
     if not isinstance(frozen, dict):
@@ -110,12 +146,24 @@ def history_validation_job(job, segment):
             days = frozen.get("local_dates")
             if not isinstance(days, list) or not 1 <= len(days) <= 7:
                 raise ValidationError("达人补采分段须冻结 1～7 个完整店铺日期。")
+            approved = _affiliate_history_window(job)
+            segment_window = frozen.get("history_only_window")
+            parsed_days = [date.fromisoformat(value) for value in days]
+            wholly_approved = bool(approved and all(
+                date.fromisoformat(approved["start_date"]) <= day <= date.fromisoformat(approved["end_date"])
+                for day in parsed_days))
+            if (segment_window != (approved if wholly_approved else None)
+                    or (segment_window is not None and not wholly_approved)):
+                raise ValidationError("达人补采批准窗口已变更或分段超出批准范围。")
             candidate.sync_scope = dict(job.sync_scope or {})
             if hasattr(candidate, "_frozen_sync_scope"):
                 delattr(candidate, "_frozen_sync_scope")
             candidate.sync_scope["affiliate"] = {**dict(candidate.sync_scope.get("affiliate") or {}), "trial_days": list(days)}
+            if wholly_approved:
+                candidate.sync_scope["affiliate"]["historical_start"] = approved["start_date"]
             candidate._history_frozen = {"resource": job.resource_type, "local_dates": list(days), "store_id": store.pk,
-                "timezone": store.timezone, "provider_plan": frozen.get("_frozen_adapter_plan")}
+                "timezone": store.timezone, "provider_plan": frozen.get("_frozen_adapter_plan"),
+                **({"history_only_window": approved} if wholly_approved else {})}
         else:
             days = frozen.get("local_dates")
             if not isinstance(days, list) or len(days) != 1:
@@ -407,22 +455,30 @@ def create_history_batch(user, payload):
                 yesterday = now.astimezone(zone).date() - timedelta(days=1)
                 validate_tiktok_history_window(job.resource_type, first_day, last_day, yesterday)
                 group_size = 7 if job.resource_type == "affiliate_order" else 1
+                approved_window = _affiliate_history_window(job) if job.resource_type == "affiliate_order" else None
                 completed_video_days = (
                     _completed_video_history_days(job, store.pk, first_day, last_day)
                     if job.resource_type == "video_metrics" else set()
                 )
                 cursor_day, sequence = first_day, 1
+                affiliate_groups = (iter(affiliate_history_day_groups(first_day, last_day, group_size, approved_window))
+                                    if job.resource_type == "affiliate_order" else None)
                 while cursor_day <= last_day:
                     if job.resource_type == "video_metrics" and cursor_day in completed_video_days:
                         cursor_day += timedelta(days=1)
                         continue
-                    segment_days = [cursor_day + timedelta(days=i) for i in range(min(group_size, (last_day-cursor_day).days+1))]
+                    segment_days = (next(affiliate_groups) if affiliate_groups is not None else
+                                    [cursor_day])
                     local_start = datetime.combine(segment_days[0], time.min, zone).astimezone(UTC)
                     local_end = datetime.combine(segment_days[-1] + timedelta(days=1), time.min, zone).astimezone(UTC) - timedelta(seconds=1)
                     scope = {"time_from": int(local_start.timestamp()), "time_to": int(local_end.timestamp()),
                         "time_basis": "store_local_day", "page_size": 50,
                         "_tiktok_history_policy": "local_day_v1", "store_id": store.pk,
                         "store_timezone": store.timezone, "local_dates": [d.isoformat() for d in segment_days]}
+                    if job.resource_type == "affiliate_order" and approved_window and all(
+                        date.fromisoformat(approved_window["start_date"]) <= d <= date.fromisoformat(approved_window["end_date"])
+                        for d in segment_days):
+                        scope["history_only_window"] = approved_window
                     segment = HistorySyncSegment(batch=batch, sync_job=job, sequence=sequence, scope=scope)
                     candidate = history_validation_job(job, segment)
                     candidate._history_plan_initializing = True

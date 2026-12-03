@@ -1,10 +1,15 @@
 from datetime import UTC, date, datetime
+from io import StringIO
+import json
+from django.core.management import call_command
 from types import SimpleNamespace
 from unittest.mock import patch
 import pytest
 from rest_framework.exceptions import ValidationError
+from apps.integrations.affiliate_sync import build_plan
 from apps.integrations.history_sync import create_history_batch
-from apps.integrations.models import HistorySyncBatch, SyncJob, SyncRun, TikTokAdsAdvertiserMapping
+from apps.integrations.management.commands.plan_tiktok_affiliate_month import target_month
+from apps.integrations.models import HistorySyncBatch, HistorySyncSegment, SyncJob, SyncRun, TikTokAdsAdvertiserMapping
 from apps.permissions.models import Permission, Role, UserRole, DataScope
 from tests.test_shopee_tiktok_finance_ingestion import _finance_scope
 from tests.test_history_sync_batches import ctx, payload
@@ -13,6 +18,12 @@ from tests.test_sync_runtime_budget import empty_delivery_broker
 from tests.test_phase2_sync_framework import authenticated_client
 
 pytestmark = pytest.mark.django_db
+
+def _valid_affiliate_adapter(candidate, **kwargs):
+    frozen = getattr(candidate, "_history_frozen", None)
+    if not frozen or frozen.get("resource") != "affiliate_order":
+        return None
+    return SimpleNamespace(scope={"affiliate_plan": {"store_id": frozen["store_id"], "timezone": frozen["timezone"], "days": list(frozen["local_dates"])}})
 
 @pytest.fixture
 def tkctx():
@@ -23,6 +34,10 @@ def tkctx():
     user = config.created_by
     role = Role.objects.create(tenant=tenant, code="integration_admin", name="history-admin")
     role.permissions.add(*Permission.objects.filter(code__in=["integrations.history.view", "integrations.history.manage", "integrations.run_live_readonly"]))
+    manage, _ = Permission.objects.get_or_create(code="integrations.manage", defaults={"name": "Integration management", "module": "integrations", "action": "manage"})
+    role.permissions.add(manage)
+    manage, _ = Permission.objects.get_or_create(code="integrations.manage", defaults={"name": "Integration management", "module": "integrations", "action": "manage"})
+    role.permissions.add(manage)
     UserRole.objects.create(tenant=tenant, role=role, user=user)
     DataScope.objects.create(tenant=tenant, role=role, scope_type="all", config={})
     job.sync_scope = {"schedule": {"execution_budget_seconds": 480}, "query": {"mode": "incremental", "lookback_days": 1}}
@@ -62,12 +77,12 @@ def test_tiktok_affiliate_history_uses_store_local_days(tkctx):
     job.resource_type='affiliate_order';job.sync_scope={**job.sync_scope,'affiliate':{'snapshot_source':'orders','site':'PH'}}
     job.save(update_fields=['resource_type','sync_scope'])
     data=payload([job]);data.update(start_date='2026-09-01',end_date='2026-09-03')
-    with patch('apps.integrations.history_sync.validate_manual_sync_job'):
+    with patch('apps.integrations.history_sync.validate_manual_sync_job', side_effect=_valid_affiliate_adapter):
         batch=create_history_batch(user,data)
     segments=list(batch.segments.order_by('sequence'))
-    assert len(segments)==3
-    assert [s.scope['tiktok_day_history']['day'] for s in segments]==['2026-09-01','2026-09-02','2026-09-03']
-    assert all(s.scope['time_basis']=='created' and s.scope['time_to']-s.scope['time_from']<86400 for s in segments)
+    assert len(segments)==1
+    assert segments[0].scope["local_dates"]==["2026-09-01","2026-09-02","2026-09-03"]
+    assert segments[0].scope["time_basis"]=="store_local_day"
 
 
 def test_monthly_affiliate_calendar_uses_second_previous_full_month():
@@ -79,16 +94,18 @@ def test_monthly_affiliate_calendar_uses_second_previous_full_month():
 def test_monthly_affiliate_rechecks_covered_days_without_changing_daily_job(tkctx):
     user, job, _ = tkctx
     job.resource_type = 'affiliate_order'
-    job.sync_scope = {**job.sync_scope, 'affiliate': {'snapshot_source': 'orders', 'site': 'PH'}}
+    job.sync_scope = {**job.sync_scope, 'affiliate': {'snapshot_source': 'orders', 'site': 'PH', 'historical_start': '2026-11-01', 'history_only_window': {'start_date': '2026-10-01', 'end_date': '2026-10-31'}}}
     job.save(update_fields=['resource_type', 'sync_scope'])
     now = datetime(2026, 12, 2, 9, tzinfo=UTC)
     with patch('django.utils.timezone.now', return_value=now), \
-         patch('apps.integrations.history_sync.validate_manual_sync_job'), \
-         patch('apps.integrations.management.commands.plan_tiktok_affiliate_month.validate_manual_sync_job'):
+         patch('apps.integrations.history_sync.validate_manual_sync_job', side_effect=_valid_affiliate_adapter), \
+         patch('apps.integrations.management.commands.plan_tiktok_affiliate_month.validate_manual_sync_job', side_effect=_valid_affiliate_adapter):
         old = create_history_batch(user, {**payload([job]), 'start_date': '2026-10-01', 'end_date': '2026-10-02',
                                           'idempotency_key': f'tk-affiliate-month-v1:2026-10:{job.pk}'})
         old.segments.filter(sequence=1).update(status='success')
-        old.segments.filter(sequence=2).update(status='failed')
+        old.segments.filter(sequence=1).update(status='failed')
+        old.status = 'running'
+        old.save(update_fields=['status'])
         preview = StringIO()
         call_command('plan_tiktok_affiliate_month', tenant_id=user.tenant_id, actor_id=user.pk, stdout=preview)
         assert json.loads(preview.getvalue())['shops'][0]['status'] == 'existing_history_pending'
@@ -103,8 +120,8 @@ def test_monthly_affiliate_rechecks_covered_days_without_changing_daily_job(tkct
     assert result['status'] == 'scheduled' and result['pending_days'] == 31
     assert json.loads(repeat.getvalue())['shops'][0]['status'] == 'existing'
     monthly = HistorySyncBatch.objects.get(pk=result['batch_id'])
-    assert monthly.segments.filter(status='pending').count() == 31
-    assert monthly.segments.filter(status='pending').order_by('sequence').first().scope['tiktok_day_history']['day'] == '2026-10-01'
+    assert monthly.segments.filter(status='pending').count() == 5
+    assert monthly.segments.filter(status='pending').order_by('sequence').first().scope['local_dates'][0] == '2026-10-01'
     assert monthly.task_controls.get().execution_policy['start_time'] == '20:00'
     assert SyncJob.objects.get(pk=job.pk).sync_scope == job.sync_scope
 
@@ -271,7 +288,6 @@ def test_tiktok_ads_history_commit_stops_when_history_authority_missing(tkctx):
 
 
 def test_tiktok_actual_provider_plans_are_frozen_and_drift_rejected(tkctx):
-    from apps.integrations.affiliate_sync import build_plan
     from apps.integrations.collection_sync import collection_plan
     from apps.integrations.history_sync import validate_tiktok_history_plan
     now = datetime(2026, 11, 30, 12, tzinfo=UTC)

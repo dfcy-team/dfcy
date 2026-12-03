@@ -1,6 +1,7 @@
 """Recheck a full historical affiliate month without touching daily jobs."""
 import json
-from datetime import timedelta
+from datetime import UTC, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
@@ -9,8 +10,8 @@ from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.integrations.history_schedule import BEIJING
-from apps.integrations.history_sync import create_history_batch, history_validation_job, scoped_jobs
-from apps.integrations.history_tiktok_collection import tiktok_day_scopes
+from apps.integrations.history_sync import (affiliate_history_day_groups, _affiliate_history_window,
+    create_history_batch, history_validation_job, scoped_jobs)
 from apps.integrations.models import HistorySyncBatch, HistorySyncSegment, SyncJob
 from apps.integrations.sync_services import validate_manual_sync_job
 from apps.permissions.services import check_user_permission, get_permission_data_scopes
@@ -40,6 +41,29 @@ def _pending_history(job):
     ).exclude(status__in=("success", "superseded")).exists()
 
 
+def _monthly_scopes(job, start, end, now):
+    store = job.store_authorization.store
+    approved = _affiliate_history_window(job)
+    if not approved or approved["start_date"] > start.isoformat() or approved["end_date"] < end.isoformat():
+        raise ValidationError("Monthly refresh requires an explicit approved full-month history window.")
+    groups = affiliate_history_day_groups(start, end, 7, approved)
+    zone = ZoneInfo(store.timezone)
+    scopes = []
+    for days in groups:
+        lo = datetime.combine(days[0], time.min, zone).astimezone(UTC)
+        hi = datetime.combine(days[-1] + timedelta(days=1), time.min, zone).astimezone(UTC) - timedelta(seconds=1)
+        scope = {"time_from": int(lo.timestamp()), "time_to": int(hi.timestamp()), "time_basis": "store_local_day",
+                 "page_size": 50, "_tiktok_history_policy": "local_day_v1", "store_id": store.pk,
+                 "store_timezone": store.timezone, "local_dates": [d.isoformat() for d in days],
+                 "history_only_window": approved}
+        segment = HistorySyncSegment(scope=scope, sync_job=job)
+        candidate = history_validation_job(job, segment)
+        candidate._history_plan_initializing = True
+        validate_manual_sync_job(candidate, live_only=True)
+        scopes.append(scope)
+    return scopes
+
+
 @transaction.atomic
 def _schedule_one(actor, candidate, key, start, end, now):
     SyncJob.objects.select_for_update().get(pk=candidate.pk, tenant_id=actor.tenant_id)
@@ -54,12 +78,15 @@ def _schedule_one(actor, candidate, key, start, end, now):
         "idempotency_key": key, "start_date": str(start), "end_date": str(end), "execution_policy": POLICY,
     })
     segments = list(batch.segments.order_by("sequence"))
-    expected = list(tiktok_day_scopes(job, start, end, now))
-    if len(segments) != len(expected) or any(
-        s.sync_job_id != job.pk or s.status != "pending" or s.scope != scope for s, scope in zip(segments, expected)
-    ):
+    flattened = [day for segment in segments for day in (segment.scope or {}).get("local_dates", [])]
+    expected_days = [(start + timedelta(days=i)).isoformat() for i in range((end - start).days + 1)]
+    if (flattened != expected_days or any(s.sync_job_id != job.pk or s.status != "pending"
+            or not 1 <= len((s.scope or {}).get("local_dates", [])) <= 7
+            or (s.scope or {}).get("store_id") != job.store_authorization.store_id
+            or (s.scope or {}).get("store_timezone") != job.store_authorization.store.timezone
+            or not (s.scope or {}).get("_frozen_adapter_plan") for s in segments)):
         raise ValidationError("Monthly history scope did not match the registered day partition.")
-    return {"status": "scheduled", "batch_id": batch.pk, "pending_days": len(expected)}
+    return {"status": "scheduled", "batch_id": batch.pk, "pending_days": len(expected_days)}
 
 
 class Command(BaseCommand):
@@ -109,8 +136,7 @@ class Command(BaseCommand):
                     row["status"] = "existing_history_pending"
                     continue
                 if not opts["apply"]:
-                    for scope in tiktok_day_scopes(job, start, end, now):
-                        validate_manual_sync_job(history_validation_job(job, HistorySyncSegment(scope=scope)), live_only=True)
+                    _monthly_scopes(job, start, end, now)
                     row["status"] = "ready"
                     continue
                 row.update(_schedule_one(actor, job, key, start, end, now))
