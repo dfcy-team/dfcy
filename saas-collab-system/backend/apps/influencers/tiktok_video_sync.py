@@ -324,17 +324,32 @@ def video_page_limit(page_size):
 
 
 def run_day(actor, store_id, day, *, apply=False, refresh=False, client_factory=TikTokDatasetClient,
-            commit_receipt=None, page_size=50, page_delay_seconds=0):
+            commit_receipt=None, page_size=50, page_delay_seconds=0, history_day=None):
     page_limit = video_page_limit(page_size)
     require(type(page_delay_seconds) is int and 0 <= page_delay_seconds <= 10,
             'video_page_delay_invalid')
     auth = resolve(actor, store_id)
     frozen = fingerprint(auth)
     today = timezone.now().astimezone(ZoneInfo(auth.store.timezone)).date()
-    require(today-timedelta(days=30) <= day < today, 'video_day_outside_last_30_complete_days')
+    historical = history_day is not None
+    if historical:
+        require(history_day == day and day < today and not refresh, 'video_history_scope_invalid')
+    else:
+        require(today-timedelta(days=30) <= day < today, 'video_day_outside_last_30_complete_days')
     token, batch = secrets.token_hex(24), None
     if apply:
         with transaction.atomic():
+            if historical:
+                completed = TikTokVideoSyncBatch.objects.select_for_update().filter(
+                    tenant_id=actor.tenant_id, store_id=store_id, window_start=day,
+                    window_end=day+timedelta(days=1), status='completed',
+                ).order_by('pk').first()
+                if completed is not None:
+                    if commit_receipt is not None:
+                        commit_receipt({'created': 0, 'updated': 0, 'skipped': 0,
+                                        'batch_id': completed.pk, 'already_completed': True})
+                    return {'store_id': store_id, 'date': str(day), 'status': 'already_completed',
+                            'batch_id': completed.pk}
             # The unique store/window key serializes inserts; lock the existing batch for lease checks.
             batch, _ = TikTokVideoSyncBatch.objects.select_for_update().get_or_create(
                 tenant_id=actor.tenant_id,store_id=store_id,window_start=day,window_end=day+timedelta(days=1),

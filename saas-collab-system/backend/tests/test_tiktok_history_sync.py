@@ -272,8 +272,9 @@ def test_tiktok_video_window_and_resume_plan_drift():
     today = date(2026, 11, 30)
     yesterday = today - timedelta(days=1)
     validate_tiktok_history_window("video_metrics", yesterday - timedelta(days=29), yesterday, yesterday)
+    validate_tiktok_history_window("video_metrics", yesterday - timedelta(days=365), yesterday, yesterday)
     with pytest.raises(ValidationError):
-        validate_tiktok_history_window("video_metrics", yesterday - timedelta(days=30), yesterday, yesterday)
+        validate_tiktok_history_window("video_metrics", yesterday, yesterday + timedelta(days=1), yesterday)
     plan = {"actor_id": 10, "resource": "video_metrics", "units": ["2026-11-28"], "page_size": 10}
     segment = {"_frozen_adapter_plan": plan}
     _validate_tiktok_history_resume("video_metrics", segment,

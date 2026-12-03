@@ -48,8 +48,23 @@ def _tiktok_store_zone(store):
 def validate_tiktok_history_window(resource, first_day, last_day, yesterday):
     if first_day > last_day or last_day > yesterday:
         raise ValidationError("历史补采只能选择已完整结束的店铺日期。")
-    if resource == "video_metrics" and first_day < yesterday - timedelta(days=29):
-        raise ValidationError("视频历史补采仅支持最近30个完整店铺日期。")
+
+
+def _completed_video_history_days(job, store_id, first_day, last_day):
+    """Return exact completed one-day windows for this tenant and store."""
+    from apps.influencers.models import TikTokVideoSyncBatch
+
+    windows = TikTokVideoSyncBatch.objects.filter(
+        tenant_id=job.tenant_id, store_id=store_id, status="completed",
+        window_start__gte=first_day, window_start__lte=last_day,
+    ).values_list("window_start", "window_end")
+    return {start for start, end in windows if end == start + timedelta(days=1)}
+
+
+def _append_history_segment(segments, segment):
+    if len(segments) >= 3100:
+        raise ValidationError("单次历史补采最多生成3100个分段，请缩小日期范围或拆分店铺。")
+    segments.append(segment)
 
 
 def validate_tiktok_history_plan(adapter, candidate):
@@ -379,7 +394,7 @@ def create_history_batch(user, payload):
                 for sequence, scope in enumerate(scopes, 1):
                     segment = HistorySyncSegment(batch=batch, sync_job=job, sequence=sequence, scope=scope)
                     validate_manual_sync_job(history_validation_job(job, segment), live_only=True)
-                    segments.append(segment)
+                    _append_history_segment(segments, segment)
                 continue
             if platform == "tiktok" and job.resource_type in {"affiliate_order", "video_metrics"}:
                 if refund_policy_requested or "advertising_datasets" in payload:
@@ -392,8 +407,15 @@ def create_history_batch(user, payload):
                 yesterday = now.astimezone(zone).date() - timedelta(days=1)
                 validate_tiktok_history_window(job.resource_type, first_day, last_day, yesterday)
                 group_size = 7 if job.resource_type == "affiliate_order" else 1
+                completed_video_days = (
+                    _completed_video_history_days(job, store.pk, first_day, last_day)
+                    if job.resource_type == "video_metrics" else set()
+                )
                 cursor_day, sequence = first_day, 1
                 while cursor_day <= last_day:
+                    if job.resource_type == "video_metrics" and cursor_day in completed_video_days:
+                        cursor_day += timedelta(days=1)
+                        continue
                     segment_days = [cursor_day + timedelta(days=i) for i in range(min(group_size, (last_day-cursor_day).days+1))]
                     local_start = datetime.combine(segment_days[0], time.min, zone).astimezone(UTC)
                     local_end = datetime.combine(segment_days[-1] + timedelta(days=1), time.min, zone).astimezone(UTC) - timedelta(seconds=1)
@@ -419,7 +441,7 @@ def create_history_batch(user, payload):
                             raise ValidationError("视频适配器计划与冻结的单日范围不一致。")
                         scope["_frozen_adapter_plan"] = actual
                     segment.scope = scope
-                    segments.append(segment)
+                    _append_history_segment(segments, segment)
                     sequence += 1
                     cursor_day = segment_days[-1] + timedelta(days=1)
                 continue
@@ -438,8 +460,10 @@ def create_history_batch(user, payload):
                            **({"_tiktok_refund_history_policy": "page20_day1_v1"} if refund_policy_requested and platform == "tiktok" else {})})
                 if sequence == 1:
                     validate_manual_sync_job(history_validation_job(job, segment), live_only=True)
-                segments.append(segment)
+                _append_history_segment(segments, segment)
                 cursor, sequence = stop + 1, sequence + 1
+        if not segments:
+            raise ValidationError("所选范围已经补采完成，没有待补采分段。")
         HistorySyncSegment.objects.bulk_create(segments)
         HistorySyncTaskControl.objects.bulk_create([
             HistorySyncTaskControl(batch=batch, sync_job=job, execution_policy=policy,
