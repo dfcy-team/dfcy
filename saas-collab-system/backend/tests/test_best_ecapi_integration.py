@@ -174,6 +174,85 @@ class BestConfigurationTests(TestCase):
         self.custody.rotate_secrets.assert_not_called()
 
 
+    def revoke_saved(self):
+        from apps.integrations.warehouse_authorization_service import revoke_warehouse_authorization
+        self.invoke("post", self.payload)
+        old = WarehouseAuthorization.objects.get(warehouse=self.warehouse)
+        revoke_warehouse_authorization(actor=self.actor, authorization=old)
+        old.refresh_from_db()
+        return old
+
+    def test_revoked_reconnect_reuses_owned_config_and_preserves_history(self):
+        old = self.revoke_saved()
+        detail = self.invoke().data["data"]
+        self.assertEqual(detail["status"], "revoked")
+        self.assertIsNone(detail["authorization_id"])
+        self.assertTrue(detail["key_configured"])
+        self.assertEqual(detail["version"], old.integration_config.config_version)
+        response = self.invoke("post", {**self.payload, "partner_key": "", "version": detail["version"], "reconnect": True})
+        self.assertEqual(response.status_code, 200, response.data)
+        new = WarehouseAuthorization.objects.get(warehouse=self.warehouse, status="active")
+        self.assertNotEqual(new.pk, old.pk)
+        self.assertEqual(new.integration_config_id, old.integration_config_id)
+        self.assertEqual(new.validation_status, "pending")
+        old.refresh_from_db()
+        self.assertEqual(old.status, "revoked")
+        self.assertIsNotNone(old.revoked_at)
+        self.assertEqual(PlatformIntegrationConfig.objects.count(), 1)
+        self.assertFalse(new.integration_config.network_enabled or new.integration_config.sync_read_enabled or new.integration_config.sync_write_enabled)
+        self.custody.store_secrets.assert_called_once()
+        self.custody.rotate_secrets.assert_not_called()
+
+    def test_revoked_save_requires_explicit_reconnect_and_current_version(self):
+        old = self.revoke_saved()
+        for extra in ({"version": old.integration_config.config_version}, {"version": 0, "reconnect": True}):
+            response = self.invoke("post", {**self.payload, **extra})
+            self.assertEqual(response.status_code, 409, response.data)
+        self.assertFalse(WarehouseAuthorization.objects.filter(status="active").exists())
+        self.custody.rotate_secrets.assert_not_called()
+
+    def test_same_alias_without_warehouse_history_is_business_conflict(self):
+        PlatformIntegrationConfig.objects.create(tenant=self.tenant, platform="best_ecapi", environment="production",
+            account_alias=f"BEST-WH-{self.warehouse.pk}", created_by=self.actor)
+        response = self.invoke("post", self.payload)
+        self.assertEqual(response.status_code, 409)
+        self.custody.store_secrets.assert_not_called()
+
+    def test_reconnect_does_not_reuse_a_config_shared_with_another_warehouse(self):
+        from apps.integrations.models import authorization_service_write
+        old = self.revoke_saved()
+        other = WarehouseMaster.objects.create(tenant=self.tenant, code="shared", name="Shared", country_code="PH",
+            warehouse_type="third_party", service_platform=self.warehouse.service_platform)
+        with authorization_service_write():
+            WarehouseAuthorization.objects.create(tenant=self.tenant, warehouse=other, integration_config=old.integration_config,
+                provider="best_ecapi", external_warehouse_region="PH", status="revoked", created_by=self.actor, updated_by=self.actor)
+        response = self.invoke("post", {**self.payload, "version": old.integration_config.config_version, "reconnect": True})
+        self.assertEqual(response.status_code, 409)
+        self.custody.rotate_secrets.assert_not_called()
+
+    def test_reconnect_checks_config_scope_and_pending_review_before_custody(self):
+        old = self.revoke_saved()
+        request = APIRequestFactory().post("/", {**self.payload, "version": old.integration_config.config_version, "reconnect": True}, format="json")
+        force_authenticate(request, self.actor)
+        with patch.object(best_access,"check_user_permission",return_value=True), patch.object(best_access,"integration_values_allowed",side_effect=lambda *a,**kw:kw.get("config_id")!=old.integration_config_id):
+            response = best_access.access(request,pk=self.warehouse.pk)
+        self.assertEqual(response.status_code,403)
+        PlatformIntegrationConfig.objects.filter(pk=old.integration_config_id).update(status="pending_review")
+        self.assertEqual(self.invoke("post", {**self.payload, "version":old.integration_config.config_version,"reconnect":True}).status_code,409)
+        self.custody.rotate_secrets.assert_not_called()
+
+    def test_reconnect_with_revoked_credentials_requires_a_new_key(self):
+        from apps.integrations.models import authorization_service_write
+        old = self.revoke_saved()
+        with authorization_service_write():
+            PlatformIntegrationConfig.objects.filter(pk=old.integration_config_id).update(credential_status="revoked")
+        detail=self.invoke().data["data"]
+        self.assertFalse(detail["key_configured"])
+        response=self.invoke("post",{**self.payload,"partner_key":"","version":detail["version"],"reconnect":True})
+        self.assertEqual(response.status_code,400)
+        self.assertFalse(WarehouseAuthorization.objects.filter(status="active").exists())
+
+
 class BestProtocolTests(SimpleTestCase):
     def make_client(self):
         config = SimpleNamespace(pk=1, tenant_id=1, platform="best_ecapi", platform_config={"partner_id": "TEST-P",

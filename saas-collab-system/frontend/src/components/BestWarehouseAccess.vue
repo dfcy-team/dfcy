@@ -10,7 +10,7 @@
           :placeholder="state.key_configured ? '密钥已托管，留空保留；不回显原值' : '填写百世提供的密钥'" />
       </el-form-item>
       <el-form-item label="客户编码 customerCode" required><el-input v-model="form.customer_code" :disabled="busy || !canManage" /></el-form-item>
-      <el-button v-if="canManage" native-type="submit" type="primary" :loading="busy" :disabled="busy || !ready">保存接入配置</el-button>
+      <el-button v-if="canManage" native-type="submit" type="primary" :loading="busy" :disabled="busy || !ready">{{ state.status === 'revoked' ? '确认重新接入' : '保存接入配置' }}</el-button>
     </el-form>
     <p v-if="!state.execution_enabled">真实调用暂未开启，可先保存配置。不会拉取订单、库存或下发仓库单据。</p>
     <template v-if="state.authorization_id">
@@ -44,7 +44,7 @@ const confirmCountry = ref(false);
 const chosenWarehouse = computed(() => state.value.warehouses?.find(item => item.code === selectedWarehouse.value));
 watch(selectedWarehouse, () => { confirmCountry.value = false; });
 let generation = 0;
-const statusLabel = computed(() => ({ verified: '百世连接已验证', failed: '百世接入异常，请核对', pending: '百世已配置 · 待验证', legacy: '旧仓配配置，请重新保存并验证海外仓授权' }[state.value.status] || '百世尚未配置'));
+const statusLabel = computed(() => ({ verified: '百世连接已验证', failed: '百世接入异常，请核对', pending: '百世已配置 · 待验证', revoked: '百世授权已撤销；确认重新接入后需再次验证，不会自动恢复同步', legacy: '旧仓配配置，请重新保存并验证海外仓授权' }[state.value.status] || '百世尚未配置'));
 const ready = computed(() => ['partner_id', 'customer_code'].every(key => form[key].trim()) && (state.value.key_configured || form.partner_key.trim()));
 function saveError(response) {
   const labels = { partner_id: 'partnerId', partner_key: 'partnerKey', customer_code: '客户编码', version: '配置版本', idempotency_key: '请求标识', gateway: '后台网关', warehouse_code: '仓库编码', non_field_errors: '', detail: '' };
@@ -75,7 +75,7 @@ async function request(method, data, suffix = '') {
   finally { if (current === generation) { busy.value = false; form.partner_key = ''; } }
 }
 function save() {
-  if (!busy.value && props.canManage && ready.value) request('post', { ...form, version: state.value.version || 0, idempotency_key: crypto.randomUUID() });
+  if (!busy.value && props.canManage && ready.value) request('post', { ...form, version: state.value.version || 0, idempotency_key: crypto.randomUUID(), ...(state.value.status === 'revoked' ? { reconnect: true } : {}) });
 }
 function check() {
   if (state.value.country_confirmation_required && !confirmCountry.value) return;
