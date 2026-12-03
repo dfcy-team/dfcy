@@ -1390,8 +1390,8 @@ def _sku_identity_allowed_spu_ids(user, permission_codes):
 @permission_classes([IsProductMasterReadOrManage])
 def product_sku_image(request, pk):
     """Upload or remove a SKU image while preserving tenant isolation."""
-    require_create_scope(request.user, "products.master.manage")
-    item = get_object_or_404(ProductSKU, pk=pk, tenant=request.user.tenant)
+    queryset = ProductSKU.objects.filter(tenant=request.user.tenant)
+    item = get_object_or_404(filter_product_skus(request.user, queryset, "products.master.manage"), pk=pk)
     if request.method == "DELETE":
         old_image_url = item.image_url
         item.image_url = None

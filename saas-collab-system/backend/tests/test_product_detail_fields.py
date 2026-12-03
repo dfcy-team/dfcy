@@ -14,7 +14,9 @@ from apps.tenants.models import Tenant
 def _user(tenant, username):
     user = CustomUser.objects.create_user(username=username, tenant=tenant, user_type=CustomUser.UserType.INTERNAL)
     role = Role.objects.create(tenant=tenant, code=f"{username}-role", name="Product role")
-    role.permissions.add(*Permission.objects.filter(code__in=["products.master.view", "products.master.manage"]))
+    for code in ["products.master.view", "products.master.manage"]:
+        permission, _ = Permission.objects.get_or_create(code=code, defaults={"name": code})
+        role.permissions.add(permission)
     UserRole.objects.create(tenant=tenant, user=user, role=role)
     DataScope.objects.create(tenant=tenant, role=role, scope_type=DataScope.ScopeType.ALL, config={})
     return user
@@ -204,6 +206,8 @@ def test_sku_image_upload_validates_content_and_is_tenant_scoped(tmp_path):
     other_user = _user(other_tenant, "other-image-user")
     spu = ProductSPU.objects.create(tenant=tenant, spu_code="SPU-IMAGE", product_name="Image")
     sku = ProductSKU.objects.create(tenant=tenant, spu=spu, sku_code="SKU-IMAGE")
+    hidden = ProductSKU.objects.create(tenant=tenant, spu=spu, sku_code="SKU-HIDDEN")
+    DataScope.objects.filter(role_id__in=UserRole.objects.filter(user=user).values("role_id")).update(scope_type=DataScope.ScopeType.CUSTOM, config={"sku_ids": [sku.pk]})
     client = APIClient()
     client.force_authenticate(user=user)
     # Minimal valid PNG signature plus IHDR bytes is sufficient for the
@@ -225,6 +229,9 @@ def test_sku_image_upload_validates_content_and_is_tenant_scoped(tmp_path):
             format="multipart",
         )
         assert invalid.status_code == 400
+        assert client.delete(f"/api/internal/products/skus/{hidden.id}/image/").status_code == 404
+        assert client.patch(f"/api/internal/products/skus/{hidden.id}/", {"legacy_sku_code": "HIDDEN"}, format="json").status_code == 404
+        assert client.patch(f"/api/internal/products/skus/{sku.id}/", {"legacy_sku_code": "SCOPED-OLD"}, format="json").status_code == 200
         cross = APIClient()
         cross.force_authenticate(user=other_user)
         assert cross.delete(f"/api/internal/products/skus/{sku.id}/image/").status_code == 404
