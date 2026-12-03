@@ -592,3 +592,13 @@ def test_legacy_inventory_grant_does_not_grant_api_management(inventory_link):
     user = user_for(tenant, 'ordinary-inventory-mapping')
     grant(user, 'integrations.product_mapping.view')
     assert client_for(user).get(URL).status_code == 403
+
+
+def test_hualei_unreported_on_hand_is_unknown_in_mapping_ui(inventory_link):
+    from apps.listings.warehouse_sku_views import WarehouseRowSerializer
+    tenant, warehouse, run, sku, ingest, history = inventory_link
+    run.sync_job.integration_config.platform = "hualei_wms"
+    run.sync_job.integration_config.save(update_fields=["platform"])
+    row = ingest("HU-WAREHOUSE-CODE", seller_sku="HU-CUSTOM-CODE", provided_quantity_fields=["available_qty"])
+    assert WarehouseRowSerializer(row).data["on_hand_qty"] is None
+    assert row.on_hand_qty == 10

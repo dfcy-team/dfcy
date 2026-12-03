@@ -29,7 +29,7 @@
       <el-table-column prop="internal_legacy_sku_code" label="内部旧 SKU" min-width="160" show-overflow-tooltip />
       <el-table-column prop="internal_sku_code" label="内部新 SKU" min-width="180" show-overflow-tooltip />
       <el-table-column label="SKU 关联" width="110"><template #default="{ row }"><el-tag :type="row.internal_sku_id ? 'success' : 'warning'">{{ row.internal_sku_id ? '已关联' : '未关联' }}</el-tag></template></el-table-column>
-      <el-table-column prop="on_hand_qty" label="在手（件）" width="110" />
+      <el-table-column prop="on_hand_qty" label="在手（件）" width="110" :formatter="(_row, _column, value) => value ?? '未提供'" />
       <el-table-column label="快照时间（UTC）" min-width="180"><template #default="{ row }">{{ utcTime(row.snapshot_at_utc) }}</template></el-table-column>
       <el-table-column label="操作" width="120" fixed="right"><template #default="{ row }"><el-button link type="primary" @click="openMapping(row)">SKU 映射</el-button></template></el-table-column>
     </el-table>

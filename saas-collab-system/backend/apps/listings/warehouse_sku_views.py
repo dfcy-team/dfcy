@@ -130,7 +130,19 @@ def _history(user, row):
     ).only('id', 'source_sku', 'internal_sku_id') if item.source_sku == row.source_sku]
 
 
+def _visible_on_hand_qty(row):
+    if (row.source_run.sync_job.integration_config.platform == "hualei_wms"
+            and "on_hand_qty" not in (row.provided_quantity_fields or [])):
+        return None
+    return row.on_hand_qty
+
+
 class WarehouseRowSerializer(serializers.ModelSerializer):
+    on_hand_qty = serializers.SerializerMethodField()
+
+    def get_on_hand_qty(self, row):
+        return _visible_on_hand_qty(row)
+
     warehouse_name = serializers.CharField(source='warehouse.name')
     warehouse_code = serializers.CharField(source='warehouse.code')
     provider = serializers.CharField(source='source_run.sync_job.integration_config.platform', read_only=True)
@@ -281,7 +293,7 @@ def export_warehouse_skus(request):
                          _csv_text(row.source_sku), _csv_text(row.seller_sku),
                          _csv_text(getattr(row.internal_sku, 'legacy_sku_code', '')),
                          _csv_text(getattr(row.internal_sku, 'sku_code', '')), '已关联' if row.internal_sku_id else '未关联',
-                         row.on_hand_qty, snapshot_at])
+                         _visible_on_hand_qty(row), snapshot_at])
     return response
 
 
