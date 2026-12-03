@@ -30,6 +30,7 @@
 
       <el-form label-position="top" class="selection-form">
         <el-form-item v-if="usesColor" label="颜色" required>
+          <el-input v-model="colorSearch" clearable placeholder="输入颜色名称或英文编码筛选" />
           <el-select
             v-model="selectedColors"
             multiple
@@ -41,7 +42,7 @@
             placeholder="请选择本次需要生成的颜色"
           >
             <el-option
-              v-for="color in activeColors"
+              v-for="color in filteredColors"
               :key="color.id || color.code"
               :label="`${color.name}（${color.code}）`"
               :value="String(color.code)"
@@ -58,6 +59,7 @@
             :closable="false"
           />
           <el-form-item v-for="dimension in dimensions" :key="dimension.code" :label="dimension.name || dimension.code">
+            <el-input v-model="specSearch[dimension.code]" clearable placeholder="输入规格内容筛选" />
             <el-select
               v-model="selectedSpecs[dimension.code]"
               multiple
@@ -70,7 +72,7 @@
               :data-testid="`batch-spec-${dimension.code}`"
               :placeholder="`请选择${dimension.name || dimension.code}，自填值需带单位，如 70cm`"
             >
-              <el-option v-for="value in dimension.values || []" :key="value" :label="value" :value="value" />
+              <el-option v-for="value in filteredSpecValues(dimension)" :key="value" :label="value" :value="value" />
             </el-select>
           </el-form-item>
         </template>
@@ -250,6 +252,10 @@ const batchLimit = 200;
 const step = ref(1);
 const mode = ref(SKU_VARIANT_MODES.COLOR_SPEC);
 const selectedColors = ref([]);
+const colorSearch = ref('');
+const specSearch = reactive({});
+const filteredColors = computed(() => activeColors.value.filter(item => `${item.name} ${item.code}`.toLowerCase().includes(colorSearch.value.trim().toLowerCase()) || selectedColors.value.includes(String(item.code))));
+function filteredSpecValues(dimension) { return (dimension.values || []).filter(value => String(value).toLowerCase().includes(String(specSearch[dimension.code] || '').trim().toLowerCase()) || (selectedSpecs[dimension.code] || []).includes(value)); }
 const selectedSpecs = reactive({});
 const selectedKeys = ref([]);
 const previewRows = ref([]);

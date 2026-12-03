@@ -232,8 +232,9 @@
             <el-radio value="existing">选择已有 SPU 新增 SKU</el-radio>
           </el-radio-group>
         </el-form-item>
-        <el-form-item v-if="createForm.spu_mode === 'existing'" label="已有 SPU" required>
-          <el-select v-model="createForm.existing_spu" filterable style="width: 100%" placeholder="搜索新/旧 SPU 编码或商品名称">
+        <el-form-item v-if="createForm.spu_mode === 'existing'" label="已有普通 SPU" required>
+          <el-input v-model="existingSpuQuery" clearable placeholder="输入新/旧 SPU 编码或商品名称查询" @input="searchExistingSpus" />
+          <el-select v-model="createForm.existing_spu" @visible-change="(open) => { if (open) searchExistingSpus(existingSpuQuery); }" style="width: 100%" placeholder="搜索新/旧 SPU 编码或商品名称">
             <el-option
               v-for="item in standardSpuOptions"
               :key="item.id"
@@ -559,7 +560,18 @@ const activeAttributes = computed(() => attributes.value
   .filter((item) => item?.is_active !== false && /^[1-9A-Z]$/.test(String(item?.code ?? '').trim().toUpperCase()))
   .map((item) => ({ ...item, code: String(item.code).trim().toUpperCase() }))
   .sort((left, right) => left.code.localeCompare(right.code, 'en')));
-const standardSpuOptions = computed(() => rows.value.filter((item) => item.lifecycle_status !== 'archived'));
+const existingSpuQuery = ref('');
+const searchedSpus = ref([]);
+let spuSearchSequence = 0;
+async function searchExistingSpus(query = '') {
+  const sequence = ++spuSearchSequence;
+  const response = await fetchProductMasterList({search: String(query).trim(), page: 1, page_size: 100});
+  if (sequence !== spuSearchSequence || !response.success) return;
+  const selected = standardSpuOptions.value.find(item => String(item.id) === String(createForm.existing_spu));
+  searchedSpus.value = collectionRows(response.data);
+  if (selected && !searchedSpus.value.some(item => item.id === selected.id)) searchedSpus.value.unshift(selected);
+}
+const standardSpuOptions = computed(() => (searchedSpus.value.length || existingSpuQuery.value ? searchedSpus.value : rows.value).filter((item) => item.product_type !== 'bundle' && item.lifecycle_status !== 'archived'));
 const skuCategory = computed(() => {
   const categoryId = skuTarget.value?.category_node;
   return categories.value.find((item) => String(item.id) === String(categoryId)) || null;
