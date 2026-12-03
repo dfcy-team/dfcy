@@ -17,9 +17,25 @@ def _video_policy(job):
     return {key: policy.get(key, default) for key, default in (("actor_id", None), ("page_size", 10))}
 
 
-def _affiliate_policy(job):
+def _affiliate_policy(job, day):
     policy = (job.sync_scope or {}).get("affiliate") or {}
-    return {key: policy.get(key) for key in ("snapshot_source", "site")}
+    frozen = {key: policy.get(key) for key in ("snapshot_source", "site")}
+    window = policy.get("history_only_window")
+    if window is None:
+        return frozen
+    if not isinstance(window, dict) or set(window) != {"start_date", "end_date"}:
+        raise ValidationError("AFFILIATE_HISTORY_ONLY_WINDOW_INVALID")
+    try:
+        start, end = (date.fromisoformat(window[key]) for key in ("start_date", "end_date"))
+        floor = date.fromisoformat(policy["historical_start"])
+    except (TypeError, ValueError, KeyError):
+        raise ValidationError("AFFILIATE_HISTORY_ONLY_WINDOW_INVALID") from None
+    if (window["start_date"] != start.isoformat() or window["end_date"] != end.isoformat()
+            or not 0 <= (end - start).days < 31 or end >= floor):
+        raise ValidationError("AFFILIATE_HISTORY_ONLY_WINDOW_INVALID")
+    if start <= day <= end:
+        frozen["history_only_window"] = dict(window)
+    return frozen
 
 
 def tiktok_day_scopes(job, start, end, now):
@@ -30,9 +46,9 @@ def tiktok_day_scopes(job, start, end, now):
         raise ValidationError("补采须选择店铺当地已经结束的自然日。")
     if job.resource_type == "video_metrics" and start < today - timedelta(days=30):
         raise ValidationError("视频补采仅支持店铺当地最近 30 个完整自然日。")
-    policy = _video_policy(job) if job.resource_type == "video_metrics" else _affiliate_policy(job)
     for index in range((end - start).days + 1):
         day = start + timedelta(days=index)
+        policy = _video_policy(job) if job.resource_type == "video_metrics" else _affiliate_policy(job, day)
         yield {"time_from": int(datetime.combine(day, time.min, zone).timestamp()),
                "time_to": int(datetime.combine(day + timedelta(days=1), time.min, zone).timestamp()) - 1,
                "time_basis": "created", "tiktok_day_history": {**identity, "day": day.isoformat(), "policy": policy}}
@@ -45,9 +61,13 @@ def apply_tiktok_day_scope(candidate, scope):
     day = frozen["day"]
     effective = candidate.sync_scope or {}
     if candidate.resource_type == "affiliate_order":
-        if frozen.get("policy") != _affiliate_policy(candidate):
+        policy = _affiliate_policy(candidate, date.fromisoformat(day))
+        if frozen.get("policy") != policy:
             raise ValidationError("联盟订单的数据来源或站点已变更，请核对原补采范围。")
-        candidate.sync_scope = {"affiliate": {**(effective.get("affiliate") or {}), "trial_days": [day]}}
+        trial = {**(effective.get("affiliate") or {}), "trial_days": [day]}
+        if "history_only_window" in policy:
+            trial["historical_start"] = policy["history_only_window"]["start_date"]
+        candidate.sync_scope = {"affiliate": trial}
     else:
         if frozen.get("policy") != _video_policy(candidate):
             raise ValidationError("视频补采的执行账号或分页配置已变更，请核对原补采范围。")

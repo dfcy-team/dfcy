@@ -6,9 +6,12 @@ from unittest.mock import patch
 import pytest
 from django.core.management import call_command
 from rest_framework.exceptions import ValidationError
-from apps.integrations.history_sync import create_history_batch
+from apps.integrations.affiliate_sync import build_plan
+from apps.integrations.history_sync import create_history_batch, history_validation_job
+from apps.integrations.history_tiktok_collection import tiktok_day_scopes
 from apps.integrations.management.commands.plan_tiktok_affiliate_month import target_month
-from apps.integrations.models import HistorySyncBatch, SyncJob, TikTokAdsAdvertiserMapping
+from apps.integrations.models import HistorySyncBatch, HistorySyncSegment, SyncJob, TikTokAdsAdvertiserMapping
+from apps.integrations.readonly_clients import ReadonlyConfigurationError
 from apps.permissions.models import Permission, Role, UserRole, DataScope
 from tests.test_shopee_tiktok_finance_ingestion import _finance_scope
 from tests.test_history_sync_batches import ctx, payload
@@ -78,6 +81,38 @@ def test_monthly_affiliate_calendar_uses_second_previous_full_month():
     assert target_month(date(2026, 12, 2)) == (date(2026, 10, 1), date(2026, 10, 31))
     assert target_month(date(2027, 1, 1)) == (date(2026, 11, 1), date(2026, 11, 30))
     assert target_month(date(2028, 4, 1)) == (date(2028, 2, 1), date(2028, 2, 29))
+
+
+def test_affiliate_history_only_window_does_not_change_daily_floor(tkctx):
+    _, job, _ = tkctx
+    store = job.store_authorization.store
+    job.resource_type = "affiliate_order"
+    policy = {"snapshot_source": "orders", "site": "PH", "historical_start": "2026-11-12"}
+    job.sync_scope = {"affiliate": {**policy, "history_only_window": {
+        "start_date": "2026-10-01", "end_date": "2026-10-31",
+    }}}
+    now = datetime(2026, 12, 3, 9, tzinfo=UTC)
+
+    def segment(day):
+        d = date.fromisoformat(day)
+        return HistorySyncSegment(scope=next(tiktok_day_scopes(job, d, d, now)))
+
+    october = segment("2026-10-01")
+    candidate = history_validation_job(job, october)
+    assert build_plan(candidate, store, candidate.sync_scope["affiliate"], now)["days"] == ["2026-10-01"]
+    assert job.sync_scope["affiliate"]["historical_start"] == "2026-11-12"
+    assert min(build_plan(job, store, job.sync_scope["affiliate"], now)["days"]) >= "2026-11-12"
+
+    for day in ("2026-09-30", "2026-11-01"):
+        other = history_validation_job(job, segment(day))
+        with pytest.raises(ReadonlyConfigurationError, match="OUTSIDE_APPROVED_RANGE"):
+            build_plan(other, store, other.sync_scope["affiliate"], now)
+
+    normal = segment("2026-11-15")
+    job.sync_scope = {"affiliate": policy}
+    assert history_validation_job(job, normal).sync_scope["affiliate"]["historical_start"] == "2026-11-12"
+    with pytest.raises(ValidationError):
+        history_validation_job(job, october)
 
 
 def test_monthly_affiliate_rechecks_covered_days_without_changing_daily_job(tkctx):
