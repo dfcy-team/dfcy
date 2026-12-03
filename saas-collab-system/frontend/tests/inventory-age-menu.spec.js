@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { canAccessPath, filterSidebarMenuItems, flattenMenuItems, findMenuLabel } from '../src/router/menu';
+import { canAccessPath, filterSidebarMenuItems, flattenMenuItems, findMenuLabel, menuItems } from '../src/router/menu';
 const code='menu.sales_management.inventory_age_turnover.view';
 describe('库龄与周转菜单授权',()=>{
+ it('库龄菜单紧跟库存工作台',()=>{
+  const paths=flattenMenuItems(menuItems).map(m=>m.path);
+  expect(paths.indexOf('/inventory/age-turnover')).toBe(paths.indexOf('/inventory/workbench')+1);
+ });
  it('仅菜单权限即可显示并进入，无需库存销售采购权限',()=>{
   const user={user_type:'internal',permissions:[],menu_permission_codes:[code],action_permission_codes:[]};
   expect(canAccessPath(user,'/inventory/age-turnover')).toBe(true);
