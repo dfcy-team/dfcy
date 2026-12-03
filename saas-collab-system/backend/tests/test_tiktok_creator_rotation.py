@@ -1,5 +1,10 @@
+from datetime import timedelta
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
 from django.utils import timezone
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.accounts.models import CustomUser
 from apps.influencers.models import Influencer, InfluencerProfile, TikTokCreatorProfileSnapshot
@@ -7,6 +12,8 @@ from apps.masterdata.models import PlatformMaster, StoreMaster
 from apps.tenants.models import Tenant
 
 from apps.influencers.tiktok_creator_rotation import CreatorSearchEvidence, plan_market_rotation
+from apps.integrations import collection_sync
+from apps.integrations.models import CollectionUnitReceipt, PlatformIntegrationConfig, SyncCursor, SyncJob, SyncRun
 
 
 def page(token, *rows, key="seed"):
@@ -80,3 +87,69 @@ def test_rotation_is_tenant_scoped_and_skips_matches_and_conflicting_ids():
     )
     assert plan_market_rotation(tenant_id=tenant.pk, market="PH", limit=1) == [a.pk]
     assert plan_market_rotation(tenant_id=tenant.pk, market="PH", after=a.pk) == [b.pk]
+    shards = [set(plan_market_rotation(tenant_id=tenant.pk, market="PH", shard_count=2, shard_index=i))
+              for i in (0, 1)]
+    assert shards[0].isdisjoint(shards[1])
+    assert set.union(*shards) == {a.pk, b.pk}
+
+
+@pytest.mark.django_db
+def test_rotation_fences_each_receipt_and_next_run_selects_new_candidates(monkeypatch):
+    tenant = Tenant.objects.create(code="rotation-job", name="Rotation job")
+    actor = CustomUser.objects.create_user(username="rotation-job-actor", tenant=tenant, user_type="internal")
+    config = PlatformIntegrationConfig.objects.create(
+        tenant=tenant, platform="tiktok", account_alias="test", created_by=actor,
+    )
+    job = SyncJob.objects.create(
+        tenant=tenant, integration_config=config, resource_type="creator_profile", status="running",
+        lock_token="first", lock_expires_at=timezone.now() + timedelta(minutes=5),
+        sync_scope={"collection": {"actor_id": actor.pk,
+                                   "market_rotation": {"batch_size": 2, "shard_count": 1, "shard_index": 0}}},
+    )
+    run = SyncRun.objects.create(tenant=tenant, sync_job=job, run_id="first", idempotency_key="first")
+    ids = []
+    for i in range(4):
+        person = Influencer.objects.create(tenant=tenant, code=f"rotation-{i}", name=f"Creator {i}",
+                                           handle=f"rotation_{i}", platform="tiktok")
+        InfluencerProfile.objects.create(tenant=tenant, influencer=person, external_influencer_id=str(1230+i), market="PH")
+        ids.append(person.pk)
+    adapter = object.__new__(collection_sync.TikTokCollectionAdapter)
+    adapter.source_run = run
+    adapter.scope = {}
+    adapter.authorization = SimpleNamespace(store_id=7, region="PH",
+                                            store=SimpleNamespace(country_code="PH", timezone="Asia/Manila"))
+    monkeypatch.setattr(collection_sync.ProductionReadonlyAdapter, "validate_configuration", lambda *args: None)
+    monkeypatch.setattr("apps.integrations.creator_video_capability.require_collection_capability", lambda *args: None)
+    monkeypatch.setattr(collection_sync, "allowed_countries", lambda *args: {"PH"})
+    lookup = Mock(side_effect=[{"status": "candidate", "reason": "not_on_first_page"},
+                               RuntimeError("shared cooldown"),
+                               {"status": "candidate", "reason": "handle_only_unverified"}])
+    monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.lookup_tiktok_creator", lookup)
+
+    adapter.validate_configuration(job)
+    frozen = {"collection_plan": adapter.scope["collection_plan"]}
+    assert frozen["collection_plan"]["units"] == [str(pk) for pk in ids[:2]]
+    first = adapter.fetch_page(job)
+    assert adapter.fetch_page(job)["receipt_id"] == first["receipt_id"]
+    with pytest.raises(RuntimeError, match="shared cooldown"):
+        adapter.fetch_page(job, first["next_cursor"])
+    cursor = SyncCursor.objects.get(sync_job=job)
+    assert int(cursor.cursor_value) == ids[0]
+
+    job._frozen_sync_scope = frozen
+    adapter.validate_configuration(job)
+    assert not adapter.fetch_page(job, first["next_cursor"])["next_cursor"]
+    assert CollectionUnitReceipt.objects.filter(sync_run=run).count() == 2
+    cursor.refresh_from_db()
+    assert int(cursor.cursor_value) == ids[1]
+    assert [call.kwargs["influencer_id"] for call in lookup.call_args_list] == [ids[0], ids[1], ids[1]]
+
+    del job._frozen_sync_scope
+    adapter.validate_configuration(job)
+    assert adapter.scope["collection_plan"]["units"] == [str(pk) for pk in ids[2:]]
+    adapter.authorization.region = "MY"
+    with pytest.raises(ValidationError, match="COLLECTION_ROTATION_MARKET_INVALID"):
+        adapter.validate_configuration(job)
+    adapter.authorization.store.country_code = "MY"
+    with pytest.raises(PermissionDenied, match="COLLECTION_ROTATION_MARKET_SCOPE_REQUIRED"):
+        adapter.validate_configuration(job)

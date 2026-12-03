@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field
 
 from django.db.models import Exists, OuterRef
-from django.db.models.functions import Lower, Trim
+from django.db.models.functions import Lower, Mod, Trim
 
 from .models import InfluencerProfile, TikTokCreatorProfileSnapshot, normalize_tiktok_username
 
@@ -14,12 +14,15 @@ MARKETS = {
 }
 
 
-def plan_market_rotation(*, tenant_id, market, after=0, limit=10):
+def plan_market_rotation(*, tenant_id, market, after=0, limit=10, shard_count=1, shard_index=0):
     """Return a bounded batch; the caller advances the checkpoint after processing."""
     if type(tenant_id) is not int or tenant_id < 1 or market not in MARKETS:
         raise ValueError("invalid_creator_rotation_scope")
     if type(after) is not int or after < 0 or type(limit) is not int or not 1 <= limit <= 20:
         raise ValueError("invalid_creator_rotation_bounds")
+    if (type(shard_count) is not int or type(shard_index) is not int
+            or not 1 <= shard_count <= 10 or not 0 <= shard_index < shard_count):
+        raise ValueError("invalid_creator_rotation_shard")
     matched = TikTokCreatorProfileSnapshot.objects.filter(
         tenant_id=tenant_id, influencer_id=OuterRef("influencer_id"), identity_status="matched",
     )
@@ -35,6 +38,10 @@ def plan_market_rotation(*, tenant_id, market, after=0, limit=10):
     ).filter(
         ~Exists(matched), ~Exists(another_owner), rotation_market__in=MARKETS[market],
     ).exclude(rotation_handle__in=("", "@"))
+    if shard_count > 1:
+        candidates = candidates.annotate(rotation_shard=Mod("influencer_id", shard_count)).filter(
+            rotation_shard=shard_index,
+        )
     return list(candidates.order_by("influencer_id").values_list("influencer_id", flat=True)[:limit])
 
 
