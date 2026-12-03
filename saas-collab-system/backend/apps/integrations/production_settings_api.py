@@ -78,7 +78,10 @@ class ProductionRuntimeVersionCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError({"value": "Runtime configuration is required."})
         if contains_module_release_data(value):
             raise serializers.ValidationError({"value": "Module release data must use the module-release control endpoint."})
-        attrs["value"] = validate_runtime_config(value)
+        from .production_settings_extensions import split_hualei_runtime_value
+        runtime_value, hualei_value = split_hualei_runtime_value(value)
+        attrs["value"] = validate_runtime_config(runtime_value)
+        attrs["hualei_contract_approved"] = hualei_value
         return attrs
 
 
@@ -148,6 +151,16 @@ def _version_data(version, change_reason=None):
     if change_reason is None:
         change_reason = _change_reasons([version]).get(version.version, "")
     payload["change_reason"] = change_reason
+    if version.config_key == CONFIG_KEY and isinstance(payload.get("value"), dict):
+        from .production_settings_extensions import hualei_value_for_version
+        hualei_approved = hualei_value_for_version(version)
+        payload["value"] = {**payload["value"], "platforms": {
+            **payload["value"].get("platforms", {}),
+            "hualei_wms": {"contract_approved": hualei_approved},
+        }}
+        payload["change_summary"] = "华磊库存只读合同：" + ("批准" if hualei_approved else "撤销")
+        if payload.get("change_reason"):
+            payload["change_summary"] += "；" + payload["change_reason"]
     return payload
 
 
@@ -188,6 +201,11 @@ def _runtime_payload(user):
     snapshot = runtime_snapshot()
     heartbeat = SyncSchedulerHeartbeat.objects.filter(key="credential-refresh").first()
     versions = _visible_versions()
+    from .production_settings_extensions import hualei_value_for_version
+    def enrich_runtime(value, version):
+        return {**value, "platforms": {**value.get("platforms", {}), "hualei_wms": {
+            "contract_approved": hualei_value_for_version(version),
+        }}}
     change_reasons = _change_reasons(versions)
     # During migration a modules-only legacy row may be the database row with
     # ``effective`` status while the runtime deliberately resolves the latest
@@ -199,13 +217,15 @@ def _runtime_payload(user):
     pending = next((item for item in versions if item.status == TenantConfigVersion.Status.PENDING_APPROVAL), None)
     effective_data = _version_data(effective, change_reasons.get(effective.version, "")) if effective is not None else None
     pending_data = _version_data(pending, change_reasons.get(pending.version, "")) if pending is not None else None
+    api_config = enrich_runtime(snapshot["config"], effective)
     return {
         **snapshot,
         "auto_refresh_last_seen_at": heartbeat.last_seen_at.isoformat() if heartbeat else None,
         # Keep both explicit and compatibility names so the admin UI can
         # render the resolved document without knowing configcenter internals.
-        "effective_config": snapshot["config"],
-        "runtime": snapshot,
+        "config": api_config,
+        "effective_config": api_config,
+        "runtime": {**snapshot, "config": api_config},
         "current_version": effective_data,
         "pending_version": pending_data,
         "effective": effective_data,
@@ -352,6 +372,7 @@ def production_settings_collection(request):
                 value=value,
                 effective_at=serializer.validated_data["effective_at"],
                 change_reason=change_reason,
+                detail={"hualei_contract_approved": serializer.validated_data["hualei_contract_approved"]},
             )
     except DjangoValidationError as exc:
         raise BusinessRuleViolation(str(exc)) from exc

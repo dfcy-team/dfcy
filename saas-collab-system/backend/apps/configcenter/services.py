@@ -185,6 +185,23 @@ def _effective_versions(*, scope_key, config_key):
 def _create_version_locked(
     *, definition, actor, value, effective_at, action, source_version=None, change_reason=None, detail=None
 ):
+    runtime_hualei = None
+    if definition.config_key == "integrations.production.runtime":
+        from apps.integrations.production_settings_extensions import (
+            HU_DETAIL_KEY, hualei_value_for_version, split_hualei_runtime_value,
+        )
+        from apps.integrations.production_settings import get_effective_runtime_version
+        effective_runtime = get_effective_runtime_version()
+        current = TenantConfigVersion.objects.filter(
+            config_key=definition.config_key, scope_key="system", version=effective_runtime.version,
+        ).first() if effective_runtime else None
+        value, submitted_hualei = split_hualei_runtime_value(value, current_version=current)
+        runtime_hualei = submitted_hualei
+        if runtime_hualei is None and type((detail or {}).get(HU_DETAIL_KEY)) is bool:
+            runtime_hualei = detail[HU_DETAIL_KEY]
+        if runtime_hualei is None:
+            runtime_hualei = hualei_value_for_version(current)
+        detail = {**(detail or {}), HU_DETAIL_KEY: runtime_hualei}
     if definition.config_key == BD_EXCHANGE_RATES_CONFIG_KEY:
         # FX schedule dates control applicability; saving the schedule is immediate.
         effective_at = timezone.now()
@@ -389,6 +406,9 @@ def rollback_config_version(*, target_version, actor, effective_at=None, change_
     definition = SystemConfigDefinition.objects.select_for_update().get(pk=target_version.definition_id)
     target_version = TenantConfigVersion.objects.select_for_update().get(pk=target_version.pk)
     target_version.definition = definition
+    if definition.config_key == "integrations.production.runtime":
+        from apps.integrations.production_settings_extensions import HU_DETAIL_KEY, hualei_value_for_version
+        detail = {**(detail or {}), HU_DETAIL_KEY: hualei_value_for_version(target_version)}
     _assert_version_scope(actor, target_version)
     return _create_version_locked(
         definition=target_version.definition,

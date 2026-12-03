@@ -26,8 +26,8 @@ def _paginate(request, queryset, serializer_class, query):
 
 
 def _require_generic_mutation(config_key):
-    if config_key == "integrations.hualei.contract_approved":
-        raise BusinessRuleViolation("华磊合同配置请使用生产环境配置中的专用版本审批入口。")
+    if config_key in {"integrations.hualei.contract_approved", "integrations.production.runtime"}:
+        raise BusinessRuleViolation("平台生产 API 配置请使用生产环境配置中的统一提交、审批和回滚入口。")
 
 
 def _can_manage_system_config(user):

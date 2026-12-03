@@ -46,6 +46,15 @@ def get_contract_override():
     No value is added to integrations.production.runtime.
     """
     try:
+        from .production_settings_extensions import hualei_value_for_version
+        from .production_settings import runtime_snapshot
+        snapshot = runtime_snapshot()
+        runtime_version = TenantConfigVersion.objects.filter(
+            pk=snapshot.get("version_id"), config_key="integrations.production.runtime",
+            scope_key="system",
+        ).first()
+        if runtime_version is not None:
+            return hualei_value_for_version(runtime_version)
         definition = SystemConfigDefinition.objects.filter(config_key=CONFIG_KEY).first()
         if definition is None:
             return None
@@ -151,49 +160,19 @@ def _assert_expected(payload):
 @api_view(["GET", "POST"])
 @permission_classes([IsAuthenticated])
 def collection(request):
-    _require(request, IsProductionSettingsViewer if request.method == "GET" else IsProductionSettingsManager)
-    if request.method == "POST":
-        serializer = CreateVersion(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        payload = serializer.validated_data
-        with transaction.atomic():
-            definition = _locked_definition()
-            _assert_expected(payload)
-            _service(create_config_version, definition=definition, actor=request.user, value=payload["contract_approved"],
-                                  effective_at=timezone.now(), change_reason=payload["change_reason"])
-    return success_response(_snapshot(request.user), status=201 if request.method == "POST" else 200)
-
-
-@api_view(["POST"])
-@permission_classes([IsAuthenticated])
-def approve(request, pk):
-    _require(request, IsProductionSettingsApprover)
-    serializer = VersionAction(data=request.data)
-    serializer.is_valid(raise_exception=True)
-    payload = serializer.validated_data
-    with transaction.atomic():
-        _locked_definition()
-        _assert_expected(payload)
-        version = get_scoped_object_or_404(_versions().select_related("definition"), pk=pk)
-        if type(version.value) is not bool:
-            raise ValidationError("华磊审批版本内容无效。")
-        _service(approve_config_version, version=version, actor=request.user, change_reason=payload["change_reason"])
+    if request.method != "GET":
+        raise StateConflict("华磊合同审批已并入平台生产 API 配置，请使用统一提交与审批流程。")
+    _require(request, IsProductionSettingsViewer)
     return success_response(_snapshot(request.user))
 
 
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
+def approve(request, pk):
+    raise StateConflict("华磊合同审批已并入平台生产 API 配置，请审批对应的统一配置版本。")
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
 def rollback(request, pk):
-    _require(request, IsProductionSettingsRollbackManager)
-    serializer = VersionAction(data=request.data)
-    serializer.is_valid(raise_exception=True)
-    payload = serializer.validated_data
-    with transaction.atomic():
-        _locked_definition()
-        _assert_expected(payload)
-        version = get_scoped_object_or_404(_versions().select_related("definition"), pk=pk)
-        if type(version.value) is not bool or version.status not in {"effective", "superseded"}:
-            raise ValidationError("只能从已生效的有效华磊审批版本创建回滚申请。")
-        _service(rollback_config_version, target_version=version, actor=request.user,
-                                change_reason=payload["change_reason"], effective_at=timezone.now())
-    return success_response(_snapshot(request.user), status=201)
+    raise StateConflict("华磊合同回滚已并入平台生产 API 配置，请从统一配置版本创建回滚。")

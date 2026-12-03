@@ -42,9 +42,26 @@ describe('ProductionIntegrationSettings TikTok creator query bindings', () => {
     await submitButton(wrapper).trigger('click');
     await vi.waitFor(() => expect(createVersion).toHaveBeenCalled());
 
-    expect(createVersion.mock.calls[0][0].value.platforms).not.toHaveProperty('hualei_wms');
+    expect(createVersion.mock.calls[0][0].value.platforms.hualei_wms).toEqual({ contract_approved: false });
     expect(createVersion.mock.calls[0][0].value.platforms.tiktok.creator_query_bindings)
       .toEqual([{ tenant_id: 1, store_code: 'TK1PH', region: 'PH', platform_store_id: '123', integration_config_id: 1 }]);
+  });
+
+  it('submits Hualei with the same global reason and has one submission control', async () => {
+    fetchSettings.mockResolvedValueOnce({ success: true, data: { effective_config: { platforms: { hualei_wms: { contract_approved: true } } } } });
+    const wrapper = mount(ProductionIntegrationSettings, { global: { stubs: { transition: false } } });
+    await flushPromises();
+    expect(wrapper.findAll('.platform-card')).toHaveLength(6);
+    expect(wrapper.findAll('button').filter(button => button.text().includes('提交待审批版本'))).toHaveLength(1);
+    expect(wrapper.findAll('input[placeholder="填写本次配置变更原因（至少 5 个字符）"]')).toHaveLength(1);
+    expect(wrapper.findAll('.versions-card')).toHaveLength(1);
+    expect(wrapper.findAll('.hualei-settings')).toHaveLength(0);
+    await wrapper.get('input[placeholder="填写本次配置变更原因（至少 5 个字符）"]').setValue('统一提交所有平台合同');
+    await submitButton(wrapper).trigger('click');
+    await vi.waitFor(() => expect(createVersion).toHaveBeenCalledTimes(1));
+    expect(createVersion.mock.calls[0][0].value.platforms.hualei_wms).toEqual({ contract_approved: true });
+    expect(createVersion.mock.calls[0][0].change_reason).toBe('统一提交所有平台合同');
+    wrapper.unmount();
   });
 
   it('submits an empty binding list when older config has no bindings', async () => {

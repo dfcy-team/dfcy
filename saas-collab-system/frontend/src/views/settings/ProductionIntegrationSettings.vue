@@ -208,6 +208,12 @@
               <el-button link :disabled="!auth.hasPermission('integrations.view')" @click="router.push('/integrations/readiness')">前往生产准入审批仓库只读网络</el-button>
               <el-button link :disabled="!auth.hasPermission('masterdata.view')" @click="router.push('/master-data/warehouses')">仓库档案 · API 接入</el-button>
             </div>
+            <div v-else-if="platform === 'hualei_wms'" class="warehouse-settings">
+              <p class="section-note">华磊使用客户代码和 API 访问密钥签名，无需 OAuth 回调或令牌续期。客户代码、托管密钥和 KIT05/KIT07/KIT09 仓库绑定在仓库档案的 API 接入中维护。</p>
+              <p class="section-note">合同审批随页面底部统一提交，由另一位管理员审批后与本版本其他配置一起生效；审批和回滚记录统一显示在下方。</p>
+              <el-button link :disabled="!auth.hasPermission('masterdata.view')" @click="router.push('/master-data/warehouses')">仓库档案 · 华磊 API 接入</el-button>
+              <el-button link :disabled="!auth.hasPermission('integrations.view')" @click="router.push('/integrations/readiness')">审批仓库只读网络</el-button>
+            </div>
             <div v-else-if="platform === 'best_ecapi'" class="warehouse-settings">
               <p class="section-note">百世使用 GLINK 签名认证，无需 OAuth 回调或令牌续期。客户编码、partnerId、partnerKey 在仓库档案的 API 接入中维护，网关由后台按环境选择。</p>
               <el-button link :disabled="!auth.hasPermission('masterdata.view')" @click="router.push('/master-data/warehouses')">仓库档案 · 百世 API 接入</el-button>
@@ -243,7 +249,6 @@
               </div>
             </details>
           </article>
-          <HualeiProductionSettings v-if="viewerAccess.allowed" :request-api="requestApi" />
         </div>
       </fieldset>
 
@@ -341,7 +346,6 @@ import {
 } from '../../api/integrations';
 import { useAuthStore } from '../../stores/auth';
 import { requestApi } from '../../api/request';
-import HualeiProductionSettings from '../../components/HualeiProductionSettings.vue';
 
 const auth = useAuthStore();
 const route = useRoute();
@@ -387,7 +391,7 @@ const writeOverview = ref(null);
 const platformSectionRefs = ref({});
 const openEndpointPlatform = ref('');
 
-const platformKeys = ['lazada', 'shopee', 'tiktok', 'jifeng_wms', 'best_ecapi'];
+const platformKeys = ['lazada', 'shopee', 'tiktok', 'jifeng_wms', 'best_ecapi', 'hualei_wms'];
 const platformLabels = { lazada: 'Lazada', shopee: 'Shopee', tiktok: 'TikTok Shop', jifeng_wms: '极风 WMS · 仓库', best_ecapi: '百世海外仓 · 仓库', hualei_wms: '华磊 WMS · 仓库' };
 const platformDescriptions = { lazada: 'Lazada Open Platform', shopee: 'Shopee Partner API', tiktok: 'TikTok Shop Open API', jifeng_wms: '仓库独立授权与库存只读接入', best_ecapi: 'GLINK 签名认证与仓库只读接入', hualei_wms: '合同审批后绑定仓库并进行库存只读校验' };
 const platformEndpointFields = {
@@ -439,6 +443,7 @@ const platformEndpointFields = {
 };
 const platformPayloadKeys = {
   jifeng_wms: ['contract_approved', 'auto_refresh_enabled'],
+  hualei_wms: ['contract_approved'],
   best_ecapi: ['contract_approved'],
   lazada: ['contract_approved', 'auto_refresh_enabled', 'app_id', 'redirect_uri', 'auth_url', 'api_host', 'token_path', 'refresh_path', 'order_list_path', 'order_items_path', 'finance_transaction_path', 'market'],
   shopee: ['contract_approved', 'auto_refresh_enabled', 'product_contract_approved', 'app_id', 'redirect_uri', 'auth_url', 'api_host', 'token_path', 'refresh_path', 'revoke_path', 'shop_path', 'order_list_path', 'order_detail_path', 'return_list_path', 'return_detail_path', 'product_list_path', 'product_base_info_path', 'product_model_list_path', 'finance_list_path', 'finance_detail_path', 'market', 'region'],
