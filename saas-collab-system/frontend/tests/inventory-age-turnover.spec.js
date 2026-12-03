@@ -44,3 +44,17 @@ describe('库龄与周转分析', () => {
     expect(exportInventoryAgeTurnover).not.toHaveBeenCalled();
   });
 });
+
+it('首次202计算中自动轮询，离开页面停止轮询', async () => {
+  vi.useFakeTimers({toFake:['setTimeout','clearTimeout']});
+  try {
+    fetchInventoryAgeTurnover.mockResolvedValueOnce({success:true,code:'REPORT_BUILDING',data:{pending:true,retry_after:3}}).mockResolvedValue({success:true,data:payload});
+    const wrapper=mount(InventoryAgeTurnover);await flushPromises();
+    expect(wrapper.text()).toContain('报表首次计算中');
+    await vi.advanceTimersByTimeAsync(3000);await flushPromises();
+    expect(wrapper.text()).toContain('40天');
+    const count=fetchInventoryAgeTurnover.mock.calls.length;
+    wrapper.unmount();await vi.advanceTimersByTimeAsync(10000);
+    expect(fetchInventoryAgeTurnover.mock.calls.length).toBe(count);
+  } finally {vi.useRealTimers();}
+});

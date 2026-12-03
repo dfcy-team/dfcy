@@ -27,9 +27,10 @@ def _bundle_product_source(source):
 
 
 def sales_windows(actor, country, sku_ids, windows, *, end_date=None,
-                  platform_type=None, permission_cache=None, inventory_only=False, order_statuses=None, tenant_scope_permission=None):
+                  platform_type=None, permission_cache=None, inventory_only=False, order_statuses=None, tenant_scope_permission=None, include_fulfilled=False):
     from . import country_decisions as domain
 
+    quantity_only = bool(tenant_scope_permission and include_fulfilled)
     requested_skus = dict(ProductSKU.objects.filter(
         tenant_id=actor.tenant_id, pk__in=sku_ids).values_list('pk', 'product_type'))
     requested_ids = set(requested_skus)
@@ -64,7 +65,7 @@ def sales_windows(actor, country, sku_ids, windows, *, end_date=None,
             store_scope.append((store.pk, store.timezone, local_date))
         identity = (
             actor.tenant_id, actor.pk, country.country_code.upper(), platform_type,
-            end_date, sorted(store_scope), sorted(requested_skus.items()), tenant_scope_permission, order_statuses,
+            end_date, sorted(store_scope), sorted(requested_skus.items()), tenant_scope_permission, order_statuses, include_fulfilled,
         )
         digest = sha256(repr(identity).encode("utf-8")).hexdigest()
         cache_key = f"warehouse-inventory-sales:v1:{digest}"
@@ -78,6 +79,8 @@ def sales_windows(actor, country, sku_ids, windows, *, end_date=None,
         'days': days, 'start_date': None, 'end_date': None,
         'units_by_sku': defaultdict(int), 'direct_sales_by_sku': defaultdict(int),
         'bundle_sales_by_sku': defaultdict(int),
+        'fulfilled_units_by_sku': defaultdict(int), 'fulfilled_direct_sales_by_sku': defaultdict(int),
+        'fulfilled_bundle_sales_by_sku': defaultdict(int), 'unmapped_fulfilled': False, 'fulfilled_bundle_composition_unverified': False,
         'amounts': defaultdict(lambda: defaultdict(Decimal)),
         'refund_units': defaultdict(int), 'refund_amounts': defaultdict(lambda: defaultdict(Decimal)),
         'coverage_complete': True, 'source_run_ids': set(), 'unmapped': False, 'unmapped_refunds': False, 'bundle_refunds_unverified': False,
@@ -143,13 +146,18 @@ def sales_windows(actor, country, sku_ids, windows, *, end_date=None,
         with eligible_inventory_orders(orders) as eligible:
             source = SalesOrderItem.objects.filter(sales_order_id__in=eligible)
             conditions = {days: Q(sales_order__created_at_utc__gte=lower) for days, lower in lower_bounds.items()}
-            missing = source.filter(internal_sku_id__isnull=True).aggregate(
-                **{f'w{days}': Count('pk', filter=condition) for days, condition in conditions.items()})
+            fulfilled=Q(sales_order__normalized_status__in=['fulfilled','completed'])
+            missing_metrics={f'w{days}':Count('pk',filter=condition) for days,condition in conditions.items()}
+            if include_fulfilled:missing_metrics.update({f'fw{days}':Count('pk',filter=condition & fulfilled) for days,condition in conditions.items()})
+            missing=source.filter(internal_sku_id__isnull=True).aggregate(**missing_metrics)
             metrics = {}
             for days, condition in conditions.items():
                 aggregate[days]['unmapped'] |= bool(missing[f'w{days}'])
                 metrics[f'units_{days}'] = Sum('quantity', filter=condition)
-                if not inventory_only:
+                if include_fulfilled:
+                    aggregate[days]['unmapped_fulfilled'] |= bool(missing[f'fw{days}'])
+                    metrics[f'fulfilled_units_{days}'] = Sum('quantity', filter=condition & fulfilled)
+                if not inventory_only and not quantity_only:
                     metrics[f'amount_{days}'] = Sum('line_total_amount', filter=condition)
             direct_sources = []
             if ordinary_ids:
@@ -158,11 +166,12 @@ def sales_windows(actor, country, sku_ids, windows, *, end_date=None,
             if bundle_ids:
                 direct_sources.append(source.filter(internal_sku_id__in=bundle_ids))
             for direct in direct_sources:
-                for row in direct.order_by().values('internal_sku_id', 'currency').annotate(**metrics):
+                for row in direct.order_by().values('internal_sku_id', *([] if quantity_only else ['currency'])).annotate(**metrics):
                     for days, value in aggregate.items():
                         if row[f'units_{days}'] is not None:
                             value['direct_sales_by_sku'][row['internal_sku_id']] += row[f'units_{days}']
-                            if not inventory_only:
+                            if include_fulfilled:value['fulfilled_direct_sales_by_sku'][row['internal_sku_id']] += row[f'fulfilled_units_{days}'] or 0
+                            if not inventory_only and not quantity_only:
                                 value['amounts'][row['internal_sku_id']][row['currency']] += row[f'amount_{days}']
 
             # Resolve each of the two supported bundle representations through its
@@ -174,19 +183,21 @@ def sales_windows(actor, country, sku_ids, windows, *, end_date=None,
             pending_bundles = defaultdict(list)
             seen_bundle_items = set()
 
-            def merge_bundles(membership, members):
+            def merge_bundles(membership, members, fulfilled_member=False):
                 demand, unverified = domain._bundle_components_for_orders(actor, members, requested_ids)
                 for days in membership:
                     value = aggregate[days]
                     value['bundle_composition_unverified'] |= unverified
+                    if fulfilled_member:value['fulfilled_bundle_composition_unverified'] |= unverified
                     if unverified:
                         value['issues'].append('bundle_composition_unverified')
                     for sku_id, units in demand.items():
                         value['bundle_sales_by_sku'][sku_id] += units
+                        if fulfilled_member:value['fulfilled_bundle_sales_by_sku'][sku_id] += units
 
             for bundle_source in bundle_sources:
                 items = bundle_source.order_by().values(
-                    'id', 'sales_order__tenant_id', 'sales_order__created_at_utc', 'internal_sku_id', 'quantity'
+                    'id', 'sales_order__tenant_id', 'sales_order__created_at_utc', 'internal_sku_id', 'quantity', *(['sales_order__normalized_status'] if include_fulfilled else [])
                 ).iterator(chunk_size=1000)
                 for item in items:
                     if item['id'] in seen_bundle_items:
@@ -194,15 +205,16 @@ def sales_windows(actor, country, sku_ids, windows, *, end_date=None,
                     seen_bundle_items.add(item['id'])
                     membership = tuple(days for days, lower in lower_bounds.items()
                                        if item['sales_order__created_at_utc'] >= lower)
-                    pending = pending_bundles[membership]
+                    fulfilled_member=include_fulfilled and item.get('sales_order__normalized_status') in ('fulfilled','completed')
+                    pending = pending_bundles[(membership,fulfilled_member)]
                     pending.append(item)
                     if len(pending) == 500:
-                        merge_bundles(membership, pending)
+                        merge_bundles(membership, pending, fulfilled_member)
                         pending.clear()
-            for membership, members in pending_bundles.items():
+            for (membership,fulfilled_member), members in pending_bundles.items():
                 if members:
-                    merge_bundles(membership, members)
-            if not inventory_only:
+                    merge_bundles(membership, members, fulfilled_member)
+            if not inventory_only and not quantity_only:
                 for row in SalesOrder.objects.filter(pk__in=eligible).order_by().values('source_run_id').annotate(last_created=Max('created_at_utc')):
                     for days, lower in lower_bounds.items():
                         if row['last_created'] >= lower:
@@ -224,20 +236,22 @@ def sales_windows(actor, country, sku_ids, windows, *, end_date=None,
             for days, lower in lower_bounds.items():
                 condition = Q(refund_return__requested_at_utc__gte=lower)
                 refund_metrics[f'units_{days}'] = Sum('quantity', filter=condition)
-                refund_metrics[f'amount_{days}'] = Sum('refund_amount', filter=condition)
+                if not quantity_only:refund_metrics[f'amount_{days}'] = Sum('refund_amount', filter=condition)
             for row in RefundReturnItem.objects.filter(
                 refund_return_id__in=refunds.values('pk'), internal_sku_id__in=sku_ids
-            ).order_by().values('internal_sku_id', 'currency').annotate(**refund_metrics):
+            ).order_by().values('internal_sku_id', *([] if quantity_only else ['currency'])).annotate(**refund_metrics):
                 for days, value in aggregate.items():
                     if row[f'units_{days}'] is not None:
                         value['refund_units'][row['internal_sku_id']] += row[f'units_{days}']
-                        value['refund_amounts'][row['internal_sku_id']][row['currency']] += row[f'amount_{days}']
+                        if not quantity_only:value['refund_amounts'][row['internal_sku_id']][row['currency']] += row[f'amount_{days}']
 
     for value in aggregate.values():
         for sku_id in requested_ids if groups else ():
             value['units_by_sku'][sku_id] = value['direct_sales_by_sku'][sku_id]
+            if include_fulfilled:value['fulfilled_units_by_sku'][sku_id]=value['fulfilled_direct_sales_by_sku'][sku_id]
             if requested_skus[sku_id] != 'bundle':
                 value['units_by_sku'][sku_id] += value['bundle_sales_by_sku'][sku_id]
+                if include_fulfilled:value['fulfilled_units_by_sku'][sku_id]+=value['fulfilled_bundle_sales_by_sku'][sku_id]
         if not stores:
             value['coverage_complete'] = False
             value['issues'].append('no_authorized_sales_store')

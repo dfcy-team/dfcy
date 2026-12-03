@@ -16,7 +16,8 @@ URL = "/api/internal/commerce/inventory/age-turnover/"
 
 
 @pytest.fixture(autouse=True)
-def clear_report_cache():
+def clear_report_cache(settings):
+    settings.INVENTORY_AGE_ASYNC_BUILD = False
     cache.clear()
 
 
@@ -220,7 +221,7 @@ def test_current_missing_sku_only_blocks_forecast_not_complete_history(monkeypat
     monkeypatch.setattr(report.timezone,'now',lambda:NOW)
     monkeypatch.setattr(report,'_daily_inventory',lambda *args:{('PH',x.pk):{'average':30,'covered_days':30},('PH',y.pk):{'average':20,'covered_days':30}})
     def observations(actor,country,ids,windows,**kwargs):
-        return {n:{'coverage_complete':True,'unmapped':False,'bundle_composition_unverified':False,'bundle_refunds_unverified':False,'unmapped_refunds':False,'bundle_sales_by_sku':{},'units_by_sku':{x.pk:150,y.pk:30},'refund_units':{},'stores':[{'id':store.pk}]} for n in windows}
+        return {n:{'coverage_complete':True,'unmapped':False,'bundle_composition_unverified':False,'bundle_refunds_unverified':False,'unmapped_refunds':False,'bundle_sales_by_sku':{},'units_by_sku':{x.pk:150,y.pk:30},'fulfilled_units_by_sku':{x.pk:150,y.pk:30},'fulfilled_bundle_sales_by_sku':{},'unmapped_fulfilled':False,'fulfilled_bundle_composition_unverified':False,'refund_units':{},'stores':[{'id':store.pk}]} for n in windows}
     monkeypatch.setattr(report,'sales_windows',observations)
     data=client_for(actor).get(URL).json()['data']
     row=next(r for r in data['rows'] if r['sku_id']==x.pk)
@@ -232,3 +233,114 @@ def test_unattributed_bundle_returns_prevent_false_net_metrics():
     from apps.sales_management.inventory_age_turnover import _sales_safe
     window={'coverage_complete':True,'unmapped':False,'bundle_composition_unverified':False,'bundle_sales_by_sku':{},'bundle_refunds_unverified':True}
     assert not _sales_safe(window,123)
+
+def test_report_lease_mutations_are_token_guarded(monkeypatch):
+    from apps.sales_management import inventory_age_turnover as report
+    key='lease-regression';lock=key+':building'
+    cache.set(lock,'new-token',timeout=60)
+    assert report._lease_publish(cache,lock,key,key+':error','old-token',{'rows':['stale']}) is False
+    assert report._lease_delete(cache,lock,'old-token') is False
+    assert report._lease_renew(cache,lock,'old-token') is False
+    assert cache.get(lock)=='new-token' and cache.get(key) is None
+    assert report._lease_publish(cache,lock,key,key+':error','new-token',{'rows':['fresh']}) is True
+    assert report._lease_delete(cache,lock,'old-token') is False
+    assert cache.get(lock)=='new-token' and cache.get(key)=={'rows':['fresh']}
+
+
+def test_shared_report_redis_uses_short_socket_timeouts(monkeypatch,settings):
+    from apps.sales_management import inventory_age_turnover as report
+    captured={}
+    class FakeRedisCache:
+        def __init__(self,servers,params):captured.update(servers=servers,params=params)
+    settings.INVENTORY_AGE_ASYNC_BUILD=True
+    settings.CACHES={'default':{'BACKEND':'django.core.cache.backends.locmem.LocMemCache'}}
+    settings.CELERY_BROKER_URL='redis://cache.invalid:6379/0'
+    monkeypatch.setattr(report,'_shared_report_cache',None)
+    monkeypatch.setattr(report,'RedisCache',FakeRedisCache)
+    report._get_report_cache()
+    assert captured['params']['OPTIONS']=={'socket_connect_timeout':0.35,'socket_timeout':0.35}
+
+
+def test_report_executor_rejects_when_both_slots_are_busy(monkeypatch):
+    from apps.sales_management import inventory_age_turnover as report
+    class Full:
+        def acquire(self,blocking=False):return False
+    class MustNotSubmit:
+        def submit(self,*args):raise AssertionError('executor must not queue another report')
+    monkeypatch.setattr(report,'_REPORT_SLOTS',Full())
+    monkeypatch.setattr(report,'_REPORT_EXECUTOR',MustNotSubmit())
+    with pytest.raises(RuntimeError,match='report_build_slots_full'):
+        report._start_build(type('Actor',(),{'pk':1,'tenant_id':1})(),30,'k','t')
+
+
+def test_cold_report_returns_pending_and_reuses_one_build(monkeypatch,settings):
+    from apps.sales_management import inventory_age_turnover as report
+    tenant,_,_,_=create_scope('age-async');actor=_reader(tenant,'age-async-reader')
+    settings.INVENTORY_AGE_ASYNC_BUILD=True
+    monkeypatch.setattr(report,'_get_report_cache',lambda:cache)
+    calls=[]
+    monkeypatch.setattr(report,'_start_build',lambda *args:calls.append(args))
+    monkeypatch.setattr(report,'_build',lambda *_: (_ for _ in ()).throw(AssertionError('must not block request')))
+    client=client_for(actor)
+    first=client.get(URL);second=client.get(URL)
+    assert first.status_code==second.status_code==202
+    assert first.json()['data']['pending'] is True and len(calls)==1
+    key=calls[0][2]
+    cache.set(key,{'rows':[],'excluded':[],'options':{},'notice':'','as_of':str(NOW),'scope':{}},120)
+    ready=client.get(URL)
+    assert ready.status_code==200 and ready.json()['code']=='OK'
+
+
+def test_shared_cache_failure_does_not_start_blocking_fallback(monkeypatch,settings):
+    from apps.sales_management import inventory_age_turnover as report
+    tenant,_,_,_=create_scope('age-async-no-cache');actor=_reader(tenant,'age-async-cache-reader')
+    settings.INVENTORY_AGE_ASYNC_BUILD=True
+    monkeypatch.setattr(report,'_get_report_cache',lambda: (_ for _ in ()).throw(RuntimeError('unavailable')))
+    response=client_for(actor).get(URL)
+    assert response.status_code==503 and response.json()['code']=='REPORT_CACHE_UNAVAILABLE'
+
+from tests.test_bundle_replenishment import bundle_facts
+
+
+@pytest.mark.parametrize('days',[30,90])
+def test_one_scan_preserves_forecast_and_fulfilled_bundle_observations(bundle_facts,days):
+    from apps.commerce.inventory_sales import sales_windows
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+    f=bundle_facts
+    grant(f['actor'],'menu.sales_management.inventory_age_turnover.view')
+    f['bundle_sale']('age-fulfilled-bundle',quantity=2)
+    confirmed=f['bundle_sale']('age-confirmed-bundle',quantity=3,snapshot='invalid')
+    confirmed.normalized_status='confirmed';confirmed.save()
+    sku_ids=[f['sku'].pk,f['other'].pk,f['bundle'].pk]
+    kwargs={'tenant_scope_permission':'menu.sales_management.inventory_age_turnover.view'}
+    with CaptureQueriesContext(connection) as combined_queries:
+        combined=sales_windows(f['actor'],f['country'],sku_ids,tuple(sorted({7,15,30,days})),include_fulfilled=True,**kwargs)
+    with CaptureQueriesContext(connection) as separate_queries:
+        forecast=sales_windows(f['actor'],f['country'],sku_ids,(7,15,30),**kwargs)
+        historic=sales_windows(f['actor'],f['country'],sku_ids,(days,),order_statuses=('fulfilled','completed'),**kwargs)
+    assert len(combined_queries)<len(separate_queries)
+    for window_days in (7,15,30):
+        assert dict(combined[window_days]['units_by_sku'])==dict(forecast[window_days]['units_by_sku'])
+        assert dict(combined[window_days]['refund_units'])==dict(forecast[window_days]['refund_units'])
+    assert dict(combined[days]['fulfilled_units_by_sku'])==dict(historic[days]['units_by_sku'])
+    assert combined[days]['fulfilled_bundle_composition_unverified']==historic[days]['bundle_composition_unverified']
+    assert combined[days]['bundle_composition_unverified'] is True
+
+from tests.test_supply_chain_v2_foundation import world
+
+
+def test_receipt_projection_aggregates_same_sku_without_model_fanout(world):
+    from apps.supply_chain import logistics
+    from tests.test_supply_chain_v2_logistics import setup,client,create,arrive,generate,checked
+    from apps.sales_management.inventory_age_turnover import _receipt_batches
+    buyer,shipment,_,carrier,warehouse=setup(world)
+    api=client(buyer);batch,_=create(api,[shipment],carrier);batch=arrive(api,batch)
+    inbound=generate(api,batch,warehouse);ready,_=checked(api,inbound)
+    confirmed=logistics.confirm_inbound(buyer,inbound['id'],{'expected_version':ready['version']},'age-confirm-receipt')
+    result,issues=_receipt_batches(buyer,[{'warehouse_id':warehouse.pk,'sku_id':world['sku'].pk}])
+    assert not issues
+    batches=result[(warehouse.pk,world['sku'].pk)]
+    assert len(batches)==1 and batches[0]['inbound_id']==confirmed.pk
+    assert batches[0]['received_units']==sum(line['received_quantity'] for line in ready['lines'])
+    assert batches[0]['inbound_at'] and batches[0]['inbound_date']

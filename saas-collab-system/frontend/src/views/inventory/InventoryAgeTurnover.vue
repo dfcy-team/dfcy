@@ -1,12 +1,13 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, onBeforeUnmount, reactive, ref } from 'vue';
 import { fetchInventoryAgeTurnover, exportInventoryAgeTurnover } from '../../api/inventoryAgeTurnover';
 
 const filters = reactive({ country_code: '', warehouse_id: '', search: '', days: 30, risk: 'all', age_min: '', age_max: '', turnover_min: '', sort: 'sku_code', direction: 'asc' });
 const rows = ref([]), summary = ref({}), options = ref({ countries: [], warehouses: [] }), total = ref(0), page = ref(1), pageSize = ref(20);
 const asOf = ref(''), notice = ref(''), scope = ref({}), loading = ref(false), exporting = ref(false), error = ref(''), excludedOpen = ref(false), expanded = ref([]);
 const warehouses = computed(() => options.value.warehouses?.filter(w => !filters.country_code || w.country_code === filters.country_code) || []);
-let sequence = 0;
+let sequence = 0, pollTimer = null, disposed = false;
+const calculating = ref(false);
 const params = () => Object.fromEntries(Object.entries({ ...filters, page: page.value, page_size: pageSize.value }).filter(([, value]) => value !== '' && value != null));
 function value(v, suffix = '') { return v === null || v === undefined || v === '' ? '—' : `${Number(v).toLocaleString()}${suffix}`; }
 function status(row) {
@@ -18,17 +19,25 @@ function status(row) {
   if ((row.turnover?.days ?? 0) > 90) return '周转偏慢';
   return row.turnover?.status === 'insufficient_data' ? '数据不足' : '正常';
 }
-async function load(nextPage = 1) {
+async function load(nextPage = 1, attempt = 0) {
+  clearTimeout(pollTimer);
   const id = ++sequence; page.value = nextPage; loading.value = true; error.value = '';
   try {
     const response = await fetchInventoryAgeTurnover(params());
     if (id !== sequence) return;
     if (!response || response.success === false) throw new Error(response?.message || '库存分析读取失败');
     const data = response.data?.data ?? response.data ?? {};
+    if (data.pending) {
+      if (attempt >= 119) throw new Error('报表仍在计算，请稍后重试。');
+      calculating.value = true; rows.value = []; summary.value = {}; total.value = 0;
+      pollTimer = setTimeout(() => { if (!disposed) load(nextPage, attempt + 1); }, 3000);
+      return;
+    }
+    calculating.value = false;
     rows.value = data.rows || []; summary.value = data.summary || {}; total.value = data.total ?? 0;
     page.value = data.page ?? nextPage; pageSize.value = data.page_size ?? pageSize.value;
     options.value = data.options || options.value; asOf.value = data.as_of || ''; notice.value = data.notice || ''; scope.value = data.scope || {};
-  } catch (e) { if (id === sequence) { rows.value = []; total.value = 0; error.value = e.message || '库存分析读取失败'; } }
+  } catch (e) { if (id === sequence) { calculating.value = false; rows.value = []; total.value = 0; error.value = e.message || '库存分析读取失败'; } }
   finally { if (id === sequence) loading.value = false; }
 }
 function search() { load(1); }
@@ -36,10 +45,23 @@ function reset() { Object.assign(filters, { country_code: '', warehouse_id: '', 
 async function exportReport() {
   exporting.value = true; error.value = '';
   try {
-    const result = await exportInventoryAgeTurnover({ ...params(), export: 'csv' });
-    if (result?.success === false) throw new Error(result.message || '报表导出失败');
-    const blob = result instanceof Blob ? result : result?.blob instanceof Blob ? result.blob : result?.data instanceof Blob ? result.data : null;
-    if (!blob) throw new Error('导出响应未包含文件');
+    const exportParams = { ...params(), export: 'csv' };
+    let blob = null;
+    for (let attempt = 0; attempt < 120; attempt++) {
+      const result = await exportInventoryAgeTurnover(exportParams);
+      if (result?.success === false) throw new Error(result.message || '报表导出失败');
+      const candidate = result instanceof Blob ? result : result?.blob instanceof Blob ? result.blob : result?.data instanceof Blob ? result.data : null;
+      if (!candidate) throw new Error('导出响应未包含文件');
+      if (candidate.type.includes('json')) {
+        const response = JSON.parse(await candidate.text());
+        if (!response.data?.pending) throw new Error(response.message || '报表导出未完成');
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        if (disposed) return;
+        continue;
+      }
+      blob = candidate; break;
+    }
+    if (!blob) throw new Error('报表仍在计算，请稍后导出。');
     const url = URL.createObjectURL(blob), a = document.createElement('a'); a.href = url; a.download = '库龄与周转报表.csv'; a.click(); URL.revokeObjectURL(url);
   } catch (e) { error.value = e.message || '报表导出失败'; }
   finally { exporting.value = false; }
@@ -48,11 +70,12 @@ function toggle(key) { expanded.value = expanded.value.includes(key) ? expanded.
 function detail(row) { return expanded.value.includes(row.key); }
 function excluded(sku) { return sku?.sku_code || sku?.legacy_sku_code || sku?.product_name || '—'; }
 onMounted(() => load());
+onBeforeUnmount(() => { disposed = true; sequence++; clearTimeout(pollTimer); });
 </script>
 
 <template>
   <main class="age-turnover">
-    <header class="heading"><div><h1>库龄与周转分析</h1><p>一张报表，查看库存存放时间与销售周转效率。</p></div><button @click="exportReport" :disabled="exporting">{{ exporting ? '导出中…' : '导出报表' }}</button></header>
+    <header class="heading"><div><h1>库龄与周转分析</h1><p>一张报表，查看库存存放时间与销售周转效率。</p></div><button @click="exportReport" :disabled="exporting || calculating || loading">{{ exporting ? '导出中…' : '导出报表' }}</button></header>
     <div class="kpis">
       <article><span>实物库存</span><strong>{{ value(summary.on_hand, ' 件') }}</strong></article>
       <article class="red"><span>库龄超180天</span><strong>{{ value(summary.over180_units, ' 件') }}</strong></article>
@@ -73,7 +96,7 @@ onMounted(() => load());
     <nav class="controls"><div><button :class="{ active: filters.risk === 'all' }" @click="filters.risk='all'; search()">全部商品</button><button :class="{ active: filters.risk === 'slow_old' }" @click="filters.risk='slow_old'; search()">库龄长且周转慢</button><button :class="{ active: filters.risk === 'no_sales' }" @click="filters.risk='no_sales'; search()">有库存无销售</button><button :class="{ active: filters.risk === 'unknown' }" @click="filters.risk='unknown'; search()">库龄待核对</button></div><div>历史统计窗口 <button :class="{ active: filters.days===30 }" @click="filters.days=30; search()">近30天</button><button :class="{ active: filters.days===90 }" @click="filters.days=90; search()">近90天</button><small>（仅影响历史周转，不影响加权预计可售）</small></div></nav>
     <p v-if="error" role="alert" class="error">{{ error }} <button @click="load(page)">重试</button></p>
     <section class="report"><h2>库龄与周转明细 <small>库龄：仓库口径 · 周转：国家口径</small></h2>
-      <div v-if="loading" class="state">正在读取库存分析…</div><div v-else-if="!error && !rows.length" class="state">暂无符合条件的库存记录</div>
+      <div v-if="loading || calculating" class="state">{{ calculating ? '报表首次计算中，页面会自动更新…' : '正在读取库存分析…' }}</div><div v-else-if="!error && !rows.length" class="state">暂无符合条件的库存记录</div>
       <table v-else><thead><tr><th>商品 / SKU</th><th>国家 · 仓库</th><th>在手</th><th>可售</th><th>平均库龄</th><th>最长库龄</th><th>超180天</th><th>未知数量</th><th>历史周转（{{ filters.days }}天）</th><th>预计可售天数</th><th>状态</th></tr></thead><tbody><template v-for="r in rows" :key="r.key"><tr><td><button class="disclosure" @click="toggle(r.key)">{{ detail(r) ? '⌄' : '›' }}</button><img v-if="r.image_url" :src="r.image_url" alt="" /><b>{{ r.product_name || '—' }}</b><small>{{ r.legacy_sku_code || '—' }} / {{ r.sku_code || '—' }}</small></td><td>{{ r.country_code || '—' }} · {{ r.warehouse_name || '—' }}</td><td>{{ value(r.on_hand) }}</td><td>{{ value(r.available) }}</td><td>{{ r.age?.average_days == null ? '—' : `估算${value(r.age.average_days, '天')}` }}</td><td>{{ r.age?.oldest_days == null ? '—' : `估算${value(r.age.oldest_days, '天')}` }}</td><td>{{ value(r.age?.over180_units, '件') }}</td><td>{{ value(r.age?.unknown_units, '件') }}</td><td>{{ r.turnover?.status === 'no_sales' ? '期间无销售' : r.turnover?.status !== 'available' ? '数据不足' : value(r.turnover.days, '天') }}</td><td>{{ r.forecast?.status === 'available' ? value(r.forecast.days, '天') : r.forecast?.status === 'no_sales' ? '期间无销售' : '数据不足' }}</td><td><span class="badge">{{ status(r) }}</span></td></tr>
       <tr v-if="detail(r)" class="detail"><td colspan="11"><div class="detail-grid"><section><h3>入库批次（估算）</h3><table><thead><tr><th>入库日期</th><th>推算剩余</th><th>库龄</th></tr></thead><tbody><tr v-for="batch in r.age?.batches || []" :key="batch.inbound_id"><td>{{ batch.inbound_date || '—' }} {{ batch.date_source ? `(${batch.date_source})` : '' }}</td><td>{{ value(batch.remaining_units, '件') }}</td><td>{{ batch.age_days == null ? '—' : `估算${value(batch.age_days, '天')}` }}</td></tr><tr v-if="!r.age?.batches?.length"><td colspan="3">暂无可展示批次</td></tr></tbody></table><p>平均库龄 {{ r.age?.average_days == null ? '—' : `估算${value(r.age.average_days, '天')}` }}；入库日期待核验。</p></section><section><h3>销售与周转依据（国家口径）</h3><p v-if="r.turnover?.issues?.length" class="quality-warning">历史周转：{{ r.turnover.issues.join('；') }}</p><p v-if="r.forecast?.issues?.length" class="quality-warning">预计可售：{{ r.forecast.issues.join('；') }}</p><p>历史周转：期间平均库存 {{ value(r.turnover?.average_inventory, '件') }} ÷ 实际平均日净销量 {{ value(r.turnover?.daily_sales, '件/天') }} <b>→ {{ r.turnover?.days == null ? '数据不足' : `${value(r.turnover.days, '天')}` }}</b></p><p>预计可售：当前可售库存 {{ value(r.forecast?.available_inventory, '件') }} ÷ 加权日均销量 {{ value(r.forecast?.weighted_daily_sales, '件/天') }} = {{ r.forecast?.days == null ? '—' : value(r.forecast.days, '天') }} <b>；预计窗口销量 7/15/30天 {{ r.forecast?.windows ? `${value(r.forecast.windows['7'], ' / ')}${value(r.forecast.windows['15'], ' / ')}${value(r.forecast.windows['30'], '件')}` : '—' }}</b></p><p>加权日均销量 = 近7日净销量÷7×50% + 近15日净销量÷15×30% + 近30日净销量÷30×20%；多仓分子与分母均为国家口径。</p></section></div></td></tr></template></tbody></table>
       <footer><button @click="excludedOpen=!excludedOpen">排除清单（{{ value(summary.excluded_skus?.length ?? summary.excluded_units) }}）</button><span>已排除 {{ value(summary.excluded_units, '件') }}</span><span class="spacer"></span><span>共 {{ value(total) }} 条</span><select v-model.number="pageSize" @change="load(1)"><option :value="20">20条/页</option><option :value="50">50条/页</option><option :value="100">100条/页</option></select><button :disabled="page<=1 || loading" @click="load(page-1)">‹</button><span>{{ page }}</span><button :disabled="page*pageSize>=total || loading" @click="load(page+1)">›</button></footer>
