@@ -1,6 +1,7 @@
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
 from django.utils import timezone
@@ -100,13 +101,14 @@ def test_rotation_fences_each_receipt_and_next_run_selects_new_candidates(monkey
     config = PlatformIntegrationConfig.objects.create(
         tenant=tenant, platform="tiktok", account_alias="test", created_by=actor,
     )
+    run_id = uuid4().hex
     job = SyncJob.objects.create(
         tenant=tenant, integration_config=config, resource_type="creator_profile", status="running",
-        lock_token="first", lock_expires_at=timezone.now() + timedelta(minutes=5),
+        lock_token=run_id, lock_expires_at=timezone.now() + timedelta(minutes=5),
         sync_scope={"collection": {"actor_id": actor.pk,
                                    "market_rotation": {"batch_size": 2, "shard_count": 1, "shard_index": 0}}},
     )
-    run = SyncRun.objects.create(tenant=tenant, sync_job=job, run_id="first", idempotency_key="first")
+    run = SyncRun.objects.create(tenant=tenant, sync_job=job, run_id=run_id, idempotency_key="first")
     ids = []
     for i in range(4):
         person = Influencer.objects.create(tenant=tenant, code=f"rotation-{i}", name=f"Creator {i}",
