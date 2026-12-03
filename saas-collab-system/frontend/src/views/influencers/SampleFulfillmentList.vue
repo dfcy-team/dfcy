@@ -314,6 +314,7 @@ import { useDuplicateSampleWarning } from '../../composables/useDuplicateSampleW
 import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { formatTaskDateTime } from './taskDateTime';
 import { recordSourceLabel, publishedEvidenceNotice, matchedVideoCount } from './recordEvidence';
+import { sampleCompletionBadge } from './sampleCompletionBadge';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useRoute, useRouter } from 'vue-router';
 import { useAuthStore } from '../../stores/auth';
@@ -882,12 +883,7 @@ function matchTagType(status) {
 }
 
 function completionStatusTag(row) {
-  const label = statusLabel(FULFILLMENT_STATUS_LABELS, row.status);
-  if (row.status !== 'completed') return { label };
-  const kind = row.completion_evidence?.kind;
-  if (kind === 'manual') return { label: '人工标记完成', type: 'warning' };
-  if (kind === 'system' || kind === 'report_date') return { label: '系统匹配完成', type: 'success' };
-  return { label, type: 'info' };
+  return sampleCompletionBadge(row, statusLabel(FULFILLMENT_STATUS_LABELS, row.status));
 }
 
 function completionEvidenceLabel(evidence) {
