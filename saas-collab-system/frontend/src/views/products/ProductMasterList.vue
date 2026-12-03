@@ -233,8 +233,7 @@
           </el-radio-group>
         </el-form-item>
         <el-form-item v-if="createForm.spu_mode === 'existing'" label="已有普通 SPU" required>
-          <el-input v-model="existingSpuQuery" clearable placeholder="输入新/旧 SPU 编码或商品名称查询" @input="searchExistingSpus" />
-          <el-select v-model="createForm.existing_spu" @visible-change="(open) => { if (open) searchExistingSpus(existingSpuQuery); }" style="width: 100%" placeholder="搜索新/旧 SPU 编码或商品名称">
+          <el-select v-model="createForm.existing_spu" filterable remote :remote-method="searchExistingSpus" :loading="existingSpuLoading" :reserve-keyword="false" @visible-change="(open) => { if (open) searchExistingSpus(existingSpuQuery); }" style="width: 100%" placeholder="搜索新/旧 SPU 编码或商品名称">
             <el-option
               v-for="item in standardSpuOptions"
               :key="item.id"
@@ -561,21 +560,26 @@ const activeAttributes = computed(() => attributes.value
   .map((item) => ({ ...item, code: String(item.code).trim().toUpperCase() }))
   .sort((left, right) => left.code.localeCompare(right.code, 'en')));
 const existingSpuQuery = ref('');
-const searchedSpus = ref([]);
+const searchedSpus = ref(null);
+const existingSpuLoading = ref(false);
 let spuSearchSequence = 0;
 let spuSearchTimer;
 function searchExistingSpus(query = '') {
   const selected = standardSpuOptions.value.find(item => String(item.id) === String(createForm.existing_spu));
+  existingSpuQuery.value = String(query);
   const sequence = ++spuSearchSequence;
+  existingSpuLoading.value = true;
   clearTimeout(spuSearchTimer);
   spuSearchTimer = setTimeout(async () => {
     const response = await fetchProductMasterList({search: String(query).trim(), page: 1, page_size: 100});
-    if (sequence !== spuSearchSequence || !response.success) return;
+    if (sequence !== spuSearchSequence) return;
+    existingSpuLoading.value = false;
+    if (!response.success) { searchedSpus.value = selected ? [selected] : []; return; }
     searchedSpus.value = collectionRows(response.data);
     if (selected && !searchedSpus.value.some(item => String(item.id) === String(selected.id))) searchedSpus.value.unshift(selected);
   }, 250);
 }
-const standardSpuOptions = computed(() => (searchedSpus.value.length || existingSpuQuery.value ? searchedSpus.value : rows.value).filter((item) => item.product_type !== 'bundle' && item.lifecycle_status !== 'archived'));
+const standardSpuOptions = computed(() => (searchedSpus.value === null ? rows.value : searchedSpus.value).filter((item) => item.product_type !== 'bundle' && item.lifecycle_status !== 'archived'));
 const skuCategory = computed(() => {
   const categoryId = skuTarget.value?.category_node;
   return categories.value.find((item) => String(item.id) === String(categoryId)) || null;
