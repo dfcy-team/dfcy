@@ -93,7 +93,7 @@ def test_sku_api_exposes_product_type_and_filters_standard_from_bundles():
 
 
 @pytest.mark.django_db
-def test_only_platform_or_tenant_administrator_can_edit_legacy_product_codes():
+def test_authorized_regular_user_can_edit_legacy_sku_code():
     tenant = Tenant.objects.create(name="Legacy code tenant", code="legacy-code-admin")
     regular = _user(tenant, "legacy-code-regular")
     administrator = _user(tenant, "legacy-code-administrator")
@@ -130,11 +130,12 @@ def test_only_platform_or_tenant_administrator_can_edit_legacy_product_codes():
         format="json",
     )
     assert spu_denied.status_code == 403
-    assert sku_denied.status_code == 403
+    assert sku_denied.status_code == 200
     spu.refresh_from_db()
     sku.refresh_from_db()
     assert spu.legacy_spu_code == "OLD-SPU-1"
-    assert sku.legacy_sku_code == "OLD-SKU-1"
+    assert sku.legacy_sku_code == "OLD-SKU-2"
+    assert sku.sku_code == "SKU-LEGACY-ADMIN"
 
     client.force_authenticate(user=administrator)
     assert client.patch(

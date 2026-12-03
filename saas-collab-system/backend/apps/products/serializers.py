@@ -651,14 +651,6 @@ class ProductSKUSerializer(ProductDetailEditMixin, serializers.ModelSerializer):
     def validate(self, attrs):
         attrs = super().validate(attrs)
         instance = self.instance
-        if instance and "legacy_sku_code" in self.initial_data:
-            requested = str(self.initial_data.get("legacy_sku_code") or "").strip()
-            if requested != (instance.legacy_sku_code or ""):
-                from apps.permissions.role_catalog import user_is_tenant_administrator
-
-                user = self.context["request"].user
-                if not (user.is_superuser or user_is_tenant_administrator(user, instance.tenant)):
-                    raise PermissionDenied("只有平台超级管理员或租户管理员可以修改旧 SKU 编码。")
         requested_code = str(attrs.get("sku_code") or "").strip()
         tenant = instance.tenant if instance else getattr(self.context.get("request").user, "tenant", None)
         if requested_code and tenant:

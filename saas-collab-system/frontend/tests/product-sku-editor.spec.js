@@ -32,8 +32,8 @@ describe('single SKU editor', () => {
     expect(editor).toContain('is_active: Boolean(form.is_active)');
   });
 
-  it('preserves admin legacy-code editing while keeping alias history audit-backed', () => {
-    expect(editor).toContain("auth.currentUser?.roles?.includes('administrator')");
+  it('allows authorized legacy-code editing while keeping alias history audit-backed', () => {
+    expect(editor).toContain("auth.hasPermission?.('products.master.manage')");
     expect(editor).toContain('payload.legacy_sku_code');
     expect(editor).toContain(':disabled="!canEditLegacyCodes"');
     expect(masterList).toContain('payload.legacy_spu_code');

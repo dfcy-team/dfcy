@@ -12,7 +12,7 @@
       <div class="head-actions">
         <el-button @click="reload">取消修改</el-button>
         <el-button v-if="canManageAliases" @click="openIdentityEditor">修正商品身份</el-button>
-        <el-button type="primary" :loading="saving" @click="save">保存</el-button>
+        <el-button type="primary" :loading="saving" :disabled="imageUploading" @click="save">保存</el-button>
       </div>
     </header>
 
@@ -41,10 +41,10 @@
                   v-model="form.legacy_sku_code"
                   maxlength="160"
                   :disabled="!canEditLegacyCodes"
-                  :placeholder="canEditLegacyCodes ? '请输入旧 SKU 编码' : '仅管理员可编辑'"
+                  :placeholder="canEditLegacyCodes ? '请输入旧 SKU 编码' : '需要商品编辑权限'"
                   data-testid="legacy-sku-code-input"
                 />
-                <div class="field-hint">{{ canEditLegacyCodes ? '此处直接编辑旧 SKU 编码；编码、所属SPU、颜色和规格的受控变更请使用“修正商品身份”。' : '直接编辑旧 SKU 编码仅限平台超级管理员或租户管理员；受控身份修正请使用“修正商品身份”。' }}</div>
+                <div class="field-hint">{{ canEditLegacyCodes ? '此处直接编辑旧 SKU 编码；编码、所属SPU、颜色和规格的受控变更请使用“修正商品身份”。' : '需要商品编辑权限。' }}</div>
               </el-form-item>
               <el-form-item label="新 SPU 编码"><el-input :model-value="form.spu_code || '-'" disabled /></el-form-item>
               <el-form-item label="旧 SPU 编码"><el-input :model-value="form.legacy_spu_code || '未填写'" disabled /></el-form-item>
@@ -53,6 +53,7 @@
               <el-form-item label="计量单位"><el-input v-model="form.unit" placeholder="如：件" /></el-form-item>
               <el-form-item label="销售状态"><el-switch v-model="form.is_active" active-text="在售" inactive-text="停用" /></el-form-item>
               <el-form-item label="图片链接" class="span-2"><el-input v-model="form.image_url" placeholder="https://... 或 /media/product-images/..." /></el-form-item>
+              <el-form-item label="本地图片" class="span-2"><input type="file" accept="image/*" :disabled="imageUploading || saving" @change="uploadLocalImage" /><span v-if="imageUploading">正在上传…</span></el-form-item>
             </el-form>
           </div>
         </section>
@@ -181,7 +182,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { formatApiError } from '../../api/request';
-import { fetchProductSku, updateProductSku, updateProductSkuStatus, fetchProductSkuAliases, createProductSkuAlias, closeProductSkuAlias, fetchProductSkuIdentityOptions, previewProductSkuIdentity, confirmProductSkuIdentity } from '../../api/products';
+import { uploadProductSkuImage, fetchProductSku, updateProductSku, updateProductSkuStatus, fetchProductSkuAliases, createProductSkuAlias, closeProductSkuAlias, fetchProductSkuIdentityOptions, previewProductSkuIdentity, confirmProductSkuIdentity } from '../../api/products';
 import { fetchPlatformProductDetails, fetchWarehouseSkus } from '../../api/platformProductDetails';
 import { fetchOperationLogs } from '../../api/audit';
 import { apiBaseUrl } from '../../api/baseUrl';
@@ -214,7 +215,7 @@ const closeForm = reactive({ effective_to: '', reason: '' });
 const originalActive = ref(true);
 const canManageAliases = computed(() => Boolean(auth.currentUser?.is_superuser || auth.hasPermission?.('products.master.manage')));
 const canViewAliases = computed(() => Boolean(auth.currentUser?.is_superuser || auth.hasPermission?.('products.master.view') || canManageAliases.value));
-const canEditLegacyCodes = computed(() => Boolean(auth.currentUser?.is_superuser || auth.currentUser?.roles?.includes('administrator')));
+const canEditLegacyCodes = computed(() => Boolean(auth.currentUser?.is_superuser || auth.hasPermission?.('products.master.manage') || auth.hasPermission?.('products.bundle.manage')));
 const form = reactive({});
 const anchors = [
   { id: 'basic', label: '基本信息' }, { id: 'price', label: '价格信息' },
@@ -231,6 +232,21 @@ function aliasError(response) {
   return [response?.message || formatApiError(response), detail].filter(Boolean).join('（') + (detail ? '）' : '');
 }
 const goBack = () => router.push('/products/details');
+
+const imageUploading = ref(false);
+async function uploadLocalImage(event) {
+  const file = event.target.files?.[0];
+  if (!file) return;
+  imageUploading.value = true;
+  try {
+    const response = await uploadProductSkuImage(route.params.id, file);
+    const imageUrl = detailData(response.data)?.image_url;
+    if (!response.success || !imageUrl) throw new Error(response.message || '图片上传失败');
+    form.image_url = imageUrl;
+    ElMessage.success('图片已上传');
+  } catch (error) { ElMessage.error(error?.message || '图片上传失败'); }
+  finally { imageUploading.value = false; event.target.value = ''; }
+}
 
 async function reload() {
   loading.value = true;
