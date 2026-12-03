@@ -28,6 +28,9 @@ def _freeze_adapter_scope(adapter_scope):
         "advertiser_id", "advertiser_timezone", "report_scope", "collection_plan",
         "warehouse_order_limit", "warehouse_country_code", "_tiktok_history_policy", "store_id",
         "store_timezone", "local_dates", "_frozen_adapter_plan",
+        "sku_codes", "gmv_max_plan",
+        "tiktok_day_history",
+        "documents",
     )
     return {
         key: adapter_scope[key]
@@ -393,7 +396,9 @@ def run_sync_job(sync_job, adapter=None, idempotency_key=None, retry_wait=None, 
                     cursor_key=creator_cursor_key).exists()
                 and SyncCursor.objects.filter(tenant=locked_job.tenant, sync_job=locked_job, cursor_key="default").exists()):
             creator_cursor_key = "default"
-        checkpoint = None if history_segment or creator_job else SyncCheckpoint.objects.filter(tenant=locked_job.tenant, sync_job=locked_job).first()
+        document_job = locked_job.resource_type in {"warehouse_inbound_documents", "warehouse_platform_shipments"}
+        gmv_job = locked_job.resource_type == "gmv_max_report"
+        checkpoint = None if history_segment or creator_job or gmv_job or document_job else SyncCheckpoint.objects.filter(tenant=locked_job.tenant, sync_job=locked_job).first()
         checkpoint_cursor = (checkpoint.cursor_json or {}).get("default", "") if checkpoint else ""
         cursor, _created = SyncCursor.objects.get_or_create(
             tenant=locked_job.tenant,
@@ -706,7 +711,8 @@ def run_sync_job(sync_job, adapter=None, idempotency_key=None, retry_wait=None, 
                     if outside:
                         run.masked_error_message = "有效记录已提交；部分隔离日期早于批准起点，已保留，须重新批准后重采。"
                         run.masked_log = {**(run.masked_log or {}), "affiliate_pending_outside_approved_range_count": outside}
-                if not history_segment and not partial_identity and not warehouse_incomplete:
+                document_job = sync_job.resource_type in {"warehouse_inbound_documents", "warehouse_platform_shipments"}
+                if not history_segment and not partial_identity and not warehouse_incomplete and not gmv_job and not document_job:
                     checkpoint, _checkpoint_created = SyncCheckpoint.objects.select_for_update().get_or_create(
                         tenant=sync_job.tenant, sync_job=sync_job, defaults={"version": 0},
                     )
@@ -727,7 +733,7 @@ def run_sync_job(sync_job, adapter=None, idempotency_key=None, retry_wait=None, 
                         "last_page_record_keys": sorted(records[0]) if records and isinstance(records[0], dict) else [],
                         "retry_count": run.retry_count,
                         "last_retry_error": last_retry_error,
-                        "checkpoint": {"version": checkpoint.version if checkpoint else None, "advanced": not bool(history_segment) and not partial_identity and not warehouse_incomplete},
+                        "checkpoint": {"version": checkpoint.version if checkpoint else None, "advanced": not bool(history_segment) and not partial_identity and not warehouse_incomplete and not gmv_job and not document_job},
                         "raw_evidence": raw_evidence,
                         **({"decision_source": {
                             **decision_source,

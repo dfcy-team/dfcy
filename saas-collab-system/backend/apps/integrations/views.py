@@ -3009,6 +3009,9 @@ def _validated_job_policy(data, *, warehouse_order=False):
 def preview_sync_schedule(request, pk):
     from .scheduler import preview_schedule
     job = _scoped_sync_job(request, pk)
+    from .hualei_document_contract import DOCUMENT_RESOURCES
+    if job.resource_type in DOCUMENT_RESOURCES:
+        raise ValidationError("华磊单据当前仅支持手动只读查询，请在单据查询范围中配置；不支持通用定时策略。")
     values = _validated_job_policy(
         request.data, warehouse_order=job.resource_type == SyncJob.ResourceType.WAREHOUSE_ORDER_LOOKUP,
     )

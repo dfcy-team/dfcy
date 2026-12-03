@@ -1408,6 +1408,9 @@ def get_adapter_for_config(config, resource_type=None):
     if resource_type == SyncJob.ResourceType.INVENTORY_SNAPSHOT and config.platform == PlatformChoices.HUALEI_WMS:
         from .hualei_inventory import HualeiInventoryAdapter
         return HualeiInventoryAdapter(config)
+    if resource_type in {"warehouse_inbound_documents", "warehouse_platform_shipments"} and config.platform == PlatformChoices.HUALEI_WMS:
+        from .hualei_documents import HualeiDocumentAdapter
+        return HualeiDocumentAdapter(config)
     if resource_type == SyncJob.ResourceType.INVENTORY_SNAPSHOT and config.platform == PlatformChoices.BEST_ECAPI:
         return BestInventoryAdapter(config)
     if resource_type == SyncJob.ResourceType.INBOUND and config.platform == PlatformChoices.BEST_ECAPI:

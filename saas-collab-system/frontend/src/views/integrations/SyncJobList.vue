@@ -186,7 +186,8 @@
         <el-descriptions-item v-if="configRow.ads_mapping_id" label="广告户 / 数据时区">{{ configRow.advertiser_id }} · {{ configRow.advertiser_timezone || '未知' }}；仅竞价广告消耗</el-descriptions-item>
         <el-descriptions-item label="调度方式">{{ schedules[configRow.schedule_type] || '—' }}</el-descriptions-item>
         <el-descriptions-item label="采集范围">
-          <template v-if="configRow.resource_type === 'warehouse_order_lookup'">绑定 WMS 仓库授权作为国家边界；同国家多仓仍逐单核验唯一性，每次最多 {{ configRow.warehouse_order_limit ?? configRow.sync_scope?.warehouse_order_limit ?? 50 }} 单，不按更新时间回看、不做历史补采</template>
+          <template v-if="['warehouse_inbound_documents', 'warehouse_platform_shipments'].includes(configRow.resource_type)">手动读取已保存的单号或 WMS 原始时间范围；中转仅覆盖入库信息，平台发货待真实参考单号。</template>
+          <template v-else-if="configRow.resource_type === 'warehouse_order_lookup'">绑定 WMS 仓库授权作为国家边界；同国家多仓仍逐单核验唯一性，每次最多 {{ configRow.warehouse_order_limit ?? configRow.sync_scope?.warehouse_order_limit ?? 50 }} 单，不按更新时间回看、不做历史补采</template>
           <template v-else-if="configRow.resource_type === 'advertising_report' && configRow.platform === 'tiktok'">{{ configRow.query_mode === 'range' ? `${configRow.range_start_at} 至 ${configRow.range_end_at}` : `最近 ${configRow.lookback_days ?? 7} 个完整自然日，不含今天` }}（广告户时区）</template>
           <template v-else-if="configRow.resource_type === 'platform_product' && configRow.platform === 'shopee' && configRow.product_order_backfill === 'order_missing_only'">全部已落库订单的缺失商品 ID（不按月、不限制日期）</template>
           <template v-else-if="['sales_order', 'refund_return', 'settlement_bill', 'advertising_report'].includes(configRow.resource_type) || (configRow.resource_type === 'platform_product' && configRow.product_full_sync === false)">
@@ -206,11 +207,12 @@
         <el-descriptions-item v-if="configRow.resource_type !== 'advertising_report'" label="最大记录数">{{ configRow.max_records ?? '—' }}</el-descriptions-item>
         <el-descriptions-item v-else label="固定采集上限">每次最多 7 天；每天 100 页、每页 1000 条，完整窗口统一入库</el-descriptions-item>
       </el-descriptions>
+      <HualeiDocumentQuery v-if="['warehouse_inbound_documents', 'warehouse_platform_shipments'].includes(configRow.resource_type)" :job="configRow" :can-manage="auth.hasPermission('integrations.manage')" @saved="configOpen = false; load()" />
       <el-button @click="openSubjectConfig(configRow)">前往授权配置</el-button>
       <el-button @click="router.push('/integrations/capabilities')">能力矩阵</el-button>
       <el-button @click="router.push('/integrations/production-settings')">只读准入配置</el-button>
       <ProductOrderGaps :key="configRow.id" :job="configRow" :can-view="auth.hasPermission('integrations.view')" />
-      <SyncScheduleSettings :job="configRow" :can-manage="auth.hasPermission('integrations.manage')" @saved="configOpen = false; load()" />
+      <SyncScheduleSettings v-if="!['warehouse_inbound_documents', 'warehouse_platform_shipments'].includes(configRow.resource_type)" :job="configRow" :can-manage="auth.hasPermission('integrations.manage')" @saved="configOpen = false; load()" />
     </el-drawer>
   </AppPage>
 </template>
@@ -225,6 +227,7 @@ import AppPage from '../../components/AppPage.vue';
 import AppState from '../../components/AppState.vue';
 import CreateSyncJob from '../../components/CreateSyncJob.vue';
 import SyncScheduleSettings from '../../components/SyncScheduleSettings.vue';
+import HualeiDocumentQuery from '../../components/HualeiDocumentQuery.vue';
 import ProductOrderGaps from '../../components/ProductOrderGaps.vue';
 import { syncTime, syncBeijingTime, syncPlanSummary, syncError, syncWorkspaceError, runStates, schedules, resources } from '../../utils/syncPresentation';
 import { syncRequestId } from '../../utils/syncRequestId';

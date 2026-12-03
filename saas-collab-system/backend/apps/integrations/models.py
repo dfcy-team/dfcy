@@ -1384,6 +1384,8 @@ class SyncJob(models.Model):
         VIDEO_METRICS = "video_metrics", "TikTok video metrics"
         REFUND_RETURN = "refund_return", "Refund or return"
         INVENTORY_SNAPSHOT = "inventory_snapshot", "Inventory snapshot"
+        WAREHOUSE_INBOUND_DOCUMENTS = "warehouse_inbound_documents", "Warehouse inbound documents"
+        WAREHOUSE_PLATFORM_SHIPMENTS = "warehouse_platform_shipments", "Warehouse platform shipments"
         WAREHOUSE_ORDER_LOOKUP = "warehouse_order_lookup", "Order warehouse lookup"
         INBOUND = "inbound", "Inbound"
         SHIPMENT = "shipment", "Shipment"

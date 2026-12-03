@@ -78,7 +78,18 @@ def _successful_proof(job):
 
 
 def resolve_job_scope(job):
-    if getattr(job, 'resource_type', None) == 'warehouse_order_lookup':
+    if getattr(job, "resource_type", None) in {"warehouse_inbound_documents", "warehouse_platform_shipments"}:
+        from .hualei_document_contract import document_scope
+        resource = job.resource_type
+        frozen = getattr(job, "_frozen_sync_scope", None)
+        source = frozen if isinstance(frozen, dict) else (job.sync_scope or {})
+        return {"documents": document_scope(resource, source.get("documents") or {}, allow_incomplete=not job.is_enabled)}
+    if getattr(job, "resource_type", None) == "gmv_max_report":
+        from .gmv_max_job import TikTokGmvMaxAdapter
+        adapter = TikTokGmvMaxAdapter(job.integration_config)
+        adapter.validate_configuration(job)
+        return adapter.scope
+    if getattr(job, 'resource_type', None) in {'warehouse_order_lookup', 'warehouse_order_history_lookup'}:
         limit = (job.sync_scope or {}).get('warehouse_order_limit', 50)
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValidationError({'warehouse_order_limit': '单轮订单上限必须为1到100的整数。'})

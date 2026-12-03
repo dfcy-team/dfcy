@@ -32,6 +32,8 @@ from .sync_policy import recommended_policy
 
 
 RESOURCE_DESTINATIONS = {
+    "warehouse_inbound_documents": ("三方仓入库 / 中转入库单", "commerce_warehousedocument / commerce_warehousedocumentline"),
+    "warehouse_platform_shipments": ("三方仓平台发货单", "commerce_warehousedocument / commerce_warehousedocumentline"),
     "platform_product": ("平台商品档案", "listings_platformproductdetail / integrations_marketplaceproductmapping"),
     "sales_order": ("销售订单", "sales_order / sales_order_item"),
     "settlement_bill": ("财务流水", "platform_finance_transaction"),
@@ -268,6 +270,17 @@ def _job_row(job, raw_config, subject, latest_run, checkpoint=None, context=None
                                else get_runtime_platform_config(job.integration_config.platform))
             if not platform_config.get(contract):
                 blocked_reason = "平台只读准入未通过，请检查生产环境配置"
+    if job.resource_type in {"warehouse_inbound_documents", "warehouse_platform_shipments"}:
+        from django.conf import settings
+        from .hualei_document_contract import document_scope
+        from rest_framework.exceptions import ValidationError
+        if not getattr(settings, "HUALEI_WMS_DOCUMENTS_ENABLED", False):
+            blocked_reason = "华磊单据只读接入尚未发布开启"
+        else:
+            try:
+                document_scope(job.resource_type, (job.sync_scope or {}).get("documents") or {})
+            except ValidationError:
+                blocked_reason = "请配置真实单号或WMS原始时间范围；平台发货待平台单号"
     bound_authorization = job.store_authorization or job.warehouse_authorization
     if bound_authorization and context is not None:
         key = (type(bound_authorization), bound_authorization.pk)
@@ -329,6 +342,7 @@ def _job_row(job, raw_config, subject, latest_run, checkpoint=None, context=None
         "query_page_size": int(query_scope.get("page_size") or scope.get("query_page_size") or 50),
         "max_pages": int(query_scope.get("max_pages") or scope.get("max_pages") or 100),
         "max_records": int(query_scope.get("max_records") or scope.get("max_records") or 50000),
+        "document_query_scope": scope.get("documents"),
         "warehouse_order_limit": int(scope.get("warehouse_order_limit", 50)) if job.resource_type == "warehouse_order_lookup" else None,
         "range_start_at": query_scope.get("start_at") or scope.get("range_start_at"),
         "range_end_at": query_scope.get("end_at") or scope.get("range_end_at"),
@@ -374,7 +388,7 @@ def _job_row(job, raw_config, subject, latest_run, checkpoint=None, context=None
         )[:240],
         "checkpoint_version": (checkpoint or {}).get("version"),
         "checkpoint_watermark": _format_datetime((checkpoint or {}).get("watermark")),
-        "updated_at": _format_datetime(job.updated_at),
+        "updated_at": job.updated_at.isoformat() if job.resource_type in {"warehouse_inbound_documents", "warehouse_platform_shipments"} else _format_datetime(job.updated_at),
         **subject,
     }
     return row

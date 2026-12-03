@@ -16,7 +16,8 @@ from .net_guard import MAX_RESPONSE_BYTES, HttpResponse, get_allowed_hosts
 API_URL = "http://wms.xxl-express.net/wms-main/api"
 API_HOST = "wms.xxl-express.net"
 CONTRACT_VERSION = "hualei.v2.4"
-READ_METHODS = {"getWarehouse", "getShipway", "searchInventory"}
+DOCUMENT_READ_METHODS = {"searchInStorageOrder", "searchInStorageOrderNew", "searchFbaOrder"}
+READ_METHODS = {"getWarehouse", "getShipway", "searchInventory"} | DOCUMENT_READ_METHODS
 
 
 def _warehouse_code(value):
@@ -130,6 +131,8 @@ class HualeiWmsClient:
     def _request(self, method, req_body=""):
         if method not in READ_METHODS:
             raise PermissionDenied("华磊只读客户端拒绝执行非查询方法。")
+        if method in DOCUMENT_READ_METHODS and not getattr(settings, "HUALEI_WMS_DOCUMENTS_ENABLED", False):
+            raise PermissionDenied("华磊单据只读接入尚未开启。")
         self.preflight()
         req_time = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d %H:%M:%S")
         partner = self.config.platform_config["partner_code"]

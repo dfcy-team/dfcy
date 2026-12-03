@@ -966,6 +966,12 @@ class IntegrationAuditLogSerializer(serializers.ModelSerializer):
 
 
 class SyncJobSerializer(serializers.ModelSerializer):
+    document_query = serializers.JSONField(required=False, write_only=True)
+    document_query_scope = serializers.SerializerMethodField()
+
+    def get_document_query_scope(self, job):
+        return (job.sync_scope or {}).get("documents")
+
     is_enabled = serializers.BooleanField(default=False)
     warehouse_order_limit = serializers.IntegerField(min_value=1, max_value=100, required=False, write_only=True)
     include_logistics = serializers.SerializerMethodField()
@@ -1054,6 +1060,10 @@ class SyncJobSerializer(serializers.ModelSerializer):
                 "mode": policy.get("query_mode", "incremental"), "lookback_days": policy.get("lookback_days", 7),
                 **({"start_at": policy["range_start_at"]} if "range_start_at" in policy else {}),
                 **({"end_at": policy["range_end_at"]} if "range_end_at" in policy else {})}}
+        document_query = validated_data.pop("document_query", None)
+        if document_query is not None:
+            validated_data["sync_scope"] = {"execution_mode": "live_readonly", "documents": document_query}
+            validated_data["max_retry_count"] = 0
         sku_codes = validated_data.pop("sku_codes", None)
         if sku_codes is not None:
             validated_data["sync_scope"] = {"execution_mode": "live_readonly", "query": {"sku_codes": sku_codes}}
@@ -1085,6 +1095,7 @@ class SyncJobSerializer(serializers.ModelSerializer):
             "execution_mode", "query_mode", "lookback_days", "range_start_at", "range_end_at",
             "execution_budget_seconds",
             "warehouse_order_limit",
+            "document_query", "document_query_scope",
             "platform",
             "config_alias",
             "environment",
@@ -1136,7 +1147,22 @@ class SyncJobSerializer(serializers.ModelSerializer):
         if not config_id or not resource_type:
             return attrs
         config = PlatformIntegrationConfig.objects.get(id=config_id, tenant=request.user.tenant)
-        if resource_type == 'warehouse_order_lookup' and (
+        from .hualei_document_contract import DOCUMENT_RESOURCES, document_scope
+        if resource_type in DOCUMENT_RESOURCES:
+            if config.platform != "hualei_wms" or config.environment != "production":
+                raise serializers.ValidationError("单据只读接入仅支持华磊正式仓库。")
+            if self.instance is None and (attrs.get("is_enabled") or attrs.get("schedule_type", "manual") != "manual"):
+                raise serializers.ValidationError("新建单据任务须为停用的手动任务。")
+            if attrs.get("max_retry_count", 0) != 0 or attrs.get("execution_mode", "live_readonly") != "live_readonly":
+                raise serializers.ValidationError("单据任务仅支持无自动重试的只读模式。")
+            if not attrs.get("warehouse_authorization_id", getattr(self.instance, "warehouse_authorization_id", None)) or attrs.get("store_authorization_id", getattr(self.instance, "store_authorization_id", None)):
+                raise serializers.ValidationError("单据任务必须绑定具体仓库授权。")
+            if self.instance and "document_query" in attrs:
+                raise serializers.ValidationError("请通过单据查询范围入口修改已停用任务。")
+            attrs["document_query"] = document_scope(resource_type, attrs.get("document_query", {}), allow_incomplete=not attrs.get("is_enabled", False))
+        elif "document_query" in attrs:
+            raise serializers.ValidationError("单据查询范围不适用于该任务。")
+        if resource_type in {'warehouse_order_lookup', 'warehouse_order_history_lookup'} and (
                 config.environment != 'production' or config.platform not in {'jifeng_wms', 'best_ecapi'}):
             raise serializers.ValidationError('订单仓库查询仅支持正式WMS配置。')
         if resource_type == "advertising_report" and config.platform != "tiktok" and (

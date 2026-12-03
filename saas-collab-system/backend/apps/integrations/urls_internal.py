@@ -1,6 +1,7 @@
 from django.urls import path
 
 from . import views
+from . import warehouse_document_api
 from . import tiktok_ads_oauth_api as ads_oauth
 from . import tiktok_ads_views as ads_direct
 from . import ads_capability_api
@@ -22,6 +23,9 @@ from . import developer_apps
 
 
 urlpatterns = [
+    path("warehouse-documents/", warehouse_document_api.collection, name="warehouse-document-collection"),
+    path("warehouse-documents/<int:pk>/", warehouse_document_api.detail, name="warehouse-document-detail"),
+    path("sync-jobs/<int:pk>/document-query/", warehouse_document_api.query_scope, name="warehouse-document-query"),
     path("production-settings/hualei/", hualei_production_settings.collection),
     path("production-settings/hualei/versions/<int:pk>/approve/", hualei_production_settings.approve),
     path("production-settings/hualei/versions/<int:pk>/rollback/", hualei_production_settings.rollback),
