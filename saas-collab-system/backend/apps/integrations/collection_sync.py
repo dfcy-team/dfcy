@@ -51,8 +51,8 @@ class TikTokCollectionAdapter(ProductionReadonlyAdapter):
         history_day = getattr(job, "_history_video_day", None)
         if history_day is not None:
             today = timezone.now().astimezone(store_timezone).date()
-            if not today - timedelta(days=30) <= history_day < today:
-                raise ValidationError("VIDEO_HISTORY_DAY_OUTSIDE_LAST_30_COMPLETE_DAYS")
+            if history_day >= today:
+                raise ValidationError("VIDEO_HISTORY_DAY_NOT_COMPLETED")
             plan["units"] = [history_day.isoformat()]
         elif job.resource_type == "video_metrics" and "recovery_start" in policy:
             from apps.influencers.models import TikTokVideoSyncBatch
@@ -76,6 +76,9 @@ class TikTokCollectionAdapter(ProductionReadonlyAdapter):
             if frozen.get("actor_id") != plan["actor_id"] or frozen.get("resource") != job.resource_type:
                 raise ValidationError("COLLECTION_SOURCE_CHANGED")
             plan = frozen
+        if history_day is not None and plan.get("units") != [history_day.isoformat()]:
+            raise ValidationError("COLLECTION_SOURCE_CHANGED")
+        self.history_video_day = history_day
         self.scope["collection_plan"] = plan
         self.actor = get_user_model().objects.filter(
             pk=plan["actor_id"], tenant_id=job.tenant_id, is_active=True).first()
@@ -125,9 +128,11 @@ class TikTokCollectionAdapter(ProductionReadonlyAdapter):
             callback = lambda result: self._receipt(job, key, result)
             if job.resource_type == "video_metrics":
                 from apps.influencers.tiktok_video_sync import run_day
+                history_day = getattr(self, "history_video_day", None)
                 run_day(self.actor, self.authorization.store_id, date.fromisoformat(unit),
                         apply=True, refresh=False, commit_receipt=callback,
-                        page_size=plan.get("page_size", 10), page_delay_seconds=2)
+                        page_size=plan.get("page_size", 10), page_delay_seconds=2,
+                        **({"history_day": history_day} if history_day is not None else {}))
             else:
                 from apps.influencers.tiktok_creator_lookup import lookup_tiktok_creator
                 result = lookup_tiktok_creator(actor=self.actor, influencer_id=int(unit),

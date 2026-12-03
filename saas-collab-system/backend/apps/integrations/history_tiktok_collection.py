@@ -28,11 +28,21 @@ def tiktok_day_scopes(job, start, end, now):
     today = now.astimezone(zone).date()
     if end >= today:
         raise ValidationError("补采须选择店铺当地已经结束的自然日。")
-    if job.resource_type == "video_metrics" and start < today - timedelta(days=30):
-        raise ValidationError("视频补采仅支持店铺当地最近 30 个完整自然日。")
+    completed = set()
+    if job.resource_type == "video_metrics":
+        from apps.influencers.models import TikTokVideoSyncBatch
+
+        completed = {
+            day for day, stop in TikTokVideoSyncBatch.objects.filter(
+                tenant_id=job.tenant_id, store_id=identity["store"], status="completed",
+                window_start__range=(start, end),
+            ).values_list("window_start", "window_end") if stop == day + timedelta(days=1)
+        }
     policy = _video_policy(job) if job.resource_type == "video_metrics" else _affiliate_policy(job)
     for index in range((end - start).days + 1):
         day = start + timedelta(days=index)
+        if day in completed:
+            continue
         yield {"time_from": int(datetime.combine(day, time.min, zone).timestamp()),
                "time_to": int(datetime.combine(day + timedelta(days=1), time.min, zone).timestamp()) - 1,
                "time_basis": "created", "tiktok_day_history": {**identity, "day": day.isoformat(), "policy": policy}}
@@ -54,20 +64,3 @@ def apply_tiktok_day_scope(candidate, scope):
         candidate.sync_scope = {"collection": frozen["policy"]}
         candidate._history_video_day = date.fromisoformat(day)
     return candidate
-
-
-def video_history_day_expired(job, scope, now):
-    if job.resource_type != "video_metrics" or not job.store_authorization_id:
-        return False
-    frozen = scope.get("tiktok_day_history")
-    if not isinstance(frozen, dict) or not isinstance(frozen.get("day"), str):
-        return False
-    identity = _identity(job)
-    if any(frozen.get(key) != value for key, value in identity.items()):
-        return False
-    try:
-        day = date.fromisoformat(frozen["day"])
-        today = now.astimezone(ZoneInfo(identity["timezone"])).date()
-    except (ValueError, KeyError, TypeError):
-        return False
-    return day < today - timedelta(days=30)

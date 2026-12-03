@@ -17,7 +17,7 @@ from .models import HistorySyncBatch, HistorySyncSegment, HistorySyncTaskControl
 from .history_schedule import blocking_runs, history_task_gate, history_authorizer, pause_for_permission, validate_execution_policy
 from .security import sanitize_text
 from .sync_services import _run_id, validate_manual_sync_job
-from .history_tiktok_collection import TIKTOK_DAY_RESOURCES, video_history_day_expired
+from .history_tiktok_collection import TIKTOK_DAY_RESOURCES
 
 
 def scoped_jobs(user, permission_codes):
@@ -353,6 +353,8 @@ def create_history_batch(user, payload):
                     validate_manual_sync_job(history_validation_job(job, segment), live_only=True)
                 segments.append(segment)
                 cursor, sequence = stop + 1, sequence + 1
+        if not segments:
+            raise ValidationError("所选范围已经补采完成，没有待补采分段。")
         if len(segments) > 3100:
             raise ValidationError("单次历史补采最多生成3100个分段，请缩小日期范围或拆分店铺。")
         HistorySyncSegment.objects.bulk_create(segments)
@@ -373,27 +375,6 @@ def update_batch_status(batch_id):
         batch.status = "failed" if batch.segments.filter(status="failed").exists() else "completed"
         batch.finished_at = timezone.now()
         batch.save(update_fields=["status", "finished_at"])
-
-
-def _expire_unstarted_video_segment(job, segment, now):
-    """Record an expired video day as failed before any provider dispatch."""
-    if segment.status != "pending" or not video_history_day_expired(job, segment.scope, now):
-        return False
-    if segment.runs.filter(status__in=["queued", "running"]).exists() or not history_execution_allowed(segment):
-        return False
-    _, created = SyncRun.objects.get_or_create(
-        tenant_id=job.tenant_id, sync_job=job, idempotency_key=f"history:{segment.pk}:{segment.attempt}",
-        defaults={"history_segment": segment, "run_id": _run_id(), "status": "failed", "finished_at": now,
-                  "error_code": "VIDEO_HISTORY_DAY_EXPIRED",
-                  "masked_error_message": "目标日期已超出店铺当地最近30个完整自然日。",
-                  "masked_log": {"trigger_type": "history", "history_segment_id": segment.pk}},
-    )
-    if not created:
-        return False
-    segment.status = "failed"
-    segment.save(update_fields=["status"])
-    update_batch_status(segment.batch_id)
-    return True
 
 
 def batch_action(batch, user, action, payload=None):
@@ -536,8 +517,6 @@ def dispatch_history_segments(enqueue, now=None, limit=20, delivery_snapshot=Non
                 continue
             # This comes after every pause and active-lease gate: paused work
             # must never be rewritten as expired.
-            if _expire_unstarted_video_segment(job, segment, now):
-                continue
             if blocking_runs(job.runs.filter(status__in=["queued", "running"]).exclude(history_segment=segment)
                 .exclude(history_segment__batch__status="paused"), now).exists():
                 continue

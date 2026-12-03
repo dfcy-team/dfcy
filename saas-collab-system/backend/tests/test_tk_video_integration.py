@@ -43,7 +43,8 @@ def test_reconcile_links_only_unique_exact_registered_video_and_is_idempotent(la
     assert reconcile(actor, store.pk, apply=True).get("profiles_updated", 0) == 0
 
 
-def test_sync_quarantines_bad_rate_and_commits_degraded_readback(marketplace_callback, monkeypatch, django_capture_on_commit_callbacks):
+@pytest.mark.parametrize("historical", [False, True])
+def test_sync_quarantines_bad_rate_and_commits_degraded_readback(marketplace_callback, monkeypatch, django_capture_on_commit_callbacks, historical):
     from urllib.parse import urlencode
     from rest_framework.test import APIClient
     client, store, config, params, _ = marketplace_callback
@@ -58,7 +59,7 @@ def test_sync_quarantines_bad_rate_and_commits_degraded_readback(marketplace_cal
     auth.expires_at=timezone.now()+timedelta(days=1)
     from apps.integrations.models import authorization_service_write
     with authorization_service_write(): auth.save(update_fields=["scopes","expires_at","updated_at"])
-    day = timezone.now().date() - timedelta(days=1)
+    day = timezone.now().date() - timedelta(days=63 if historical else 1)
     monkeypatch.setattr(tiktok_video_sync, "resolve", lambda actor, store_id: auth)
     monkeypatch.setattr(tiktok_video_sync, "fingerprint", lambda auth: "fixed-test-binding")
     monkeypatch.setattr(tiktok_video_sync, "lock_sources", lambda auth: None)
@@ -82,8 +83,14 @@ def test_sync_quarantines_bad_rate_and_commits_degraded_readback(marketplace_cal
     from apps.influencers.tasks import reconcile_sample_videos_task
     dispatched = []
     monkeypatch.setattr(reconcile_sample_videos_task, "delay", lambda **kwargs: dispatched.append(kwargs))
+    if historical:
+        with pytest.raises(ValueError, match="video_day_outside_last_30_complete_days"):
+            tiktok_video_sync.run_day(actor, store.pk, day, apply=True, client_factory=Client)
+        with pytest.raises(ValueError, match="video_history_scope_invalid"):
+            tiktok_video_sync.run_day(actor, store.pk, day, apply=True, refresh=True, history_day=day, client_factory=Client)
     with django_capture_on_commit_callbacks(execute=True):
-        result = tiktok_video_sync.run_day(actor, store.pk, day, apply=True, client_factory=Client)
+        result = tiktok_video_sync.run_day(actor, store.pk, day, apply=True, client_factory=Client,
+                                          history_day=day if historical else None)
         assert dispatched == []
     assert dispatched == [{"tenant_id": store.tenant_id, "store_id": store.pk, "video_ids": [video.pk]}]
     metric = TikTokVideoDailyMetric.objects.get(store=store, metric_date=day)
@@ -94,3 +101,7 @@ def test_sync_quarantines_bad_rate_and_commits_degraded_readback(marketplace_cal
     assert metric.quality_status == "degraded"
     assert "previous known values retained" in metric.diagnosis
     assert evidence["database_verified"] is True and evidence["quarantined_rate_rows"] == 1
+    if historical:
+        never_call = lambda *_: pytest.fail("Completed history unexpectedly re-queried the platform")
+        receipt = tiktok_video_sync.run_day(actor, store.pk, day, apply=True, history_day=day, client_factory=never_call)
+        assert receipt["status"] == "already_completed"
