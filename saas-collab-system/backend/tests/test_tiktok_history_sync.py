@@ -80,7 +80,7 @@ def test_monthly_affiliate_calendar_uses_second_previous_full_month():
     assert target_month(date(2028, 4, 1)) == (date(2028, 2, 1), date(2028, 2, 29))
 
 
-def test_monthly_affiliate_only_plans_uncovered_days_and_does_not_change_daily_job(tkctx):
+def test_monthly_affiliate_rechecks_covered_days_without_changing_daily_job(tkctx):
     user, job, _ = tkctx
     job.resource_type = 'affiliate_order'
     job.sync_scope = {**job.sync_scope, 'affiliate': {'snapshot_source': 'orders', 'site': 'PH'}}
@@ -89,7 +89,8 @@ def test_monthly_affiliate_only_plans_uncovered_days_and_does_not_change_daily_j
     with patch('django.utils.timezone.now', return_value=now), \
          patch('apps.integrations.history_sync.validate_manual_sync_job'), \
          patch('apps.integrations.management.commands.plan_tiktok_affiliate_month.validate_manual_sync_job'):
-        old = create_history_batch(user, {**payload([job]), 'start_date': '2026-10-01', 'end_date': '2026-10-02'})
+        old = create_history_batch(user, {**payload([job]), 'start_date': '2026-10-01', 'end_date': '2026-10-02',
+                                          'idempotency_key': f'tk-affiliate-month-v1:2026-10:{job.pk}'})
         old.segments.filter(sequence=1).update(status='success')
         old.segments.filter(sequence=2).update(status='failed')
         preview = StringIO()
@@ -103,11 +104,11 @@ def test_monthly_affiliate_only_plans_uncovered_days_and_does_not_change_daily_j
             call_command('plan_tiktok_affiliate_month', tenant_id=user.tenant_id, actor_id=user.pk,
                          apply=True, stdout=out)
     result = json.loads(first.getvalue())['shops'][0]
-    assert result['status'] == 'scheduled' and result['covered_days'] == 1 and result['pending_days'] == 30
+    assert result['status'] == 'scheduled' and result['pending_days'] == 31
     assert json.loads(repeat.getvalue())['shops'][0]['status'] == 'existing'
     monthly = HistorySyncBatch.objects.get(pk=result['batch_id'])
-    assert monthly.segments.get(status='superseded').scope['tiktok_day_history']['day'] == '2026-10-01'
-    assert monthly.segments.filter(status='pending').order_by('sequence').first().scope['tiktok_day_history']['day'] == '2026-10-02'
+    assert monthly.segments.filter(status='pending').count() == 31
+    assert monthly.segments.filter(status='pending').order_by('sequence').first().scope['tiktok_day_history']['day'] == '2026-10-01'
     assert monthly.task_controls.get().execution_policy['start_time'] == '20:00'
     assert SyncJob.objects.get(pk=job.pk).sync_scope == job.sync_scope
 
