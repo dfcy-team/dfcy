@@ -1,7 +1,7 @@
 """Read-only building blocks for a market-scoped creator backfill."""
 from dataclasses import dataclass, field
 
-from django.db.models import Exists, OuterRef
+from django.db.models import Count, Exists, OuterRef
 from django.db.models.functions import Lower, Mod, Trim
 
 from .models import InfluencerProfile, TikTokCreatorProfileSnapshot, normalize_tiktok_username
@@ -26,9 +26,11 @@ def plan_market_rotation(*, tenant_id, market, after=0, limit=10, shard_count=1,
     matched = TikTokCreatorProfileSnapshot.objects.filter(
         tenant_id=tenant_id, influencer_id=OuterRef("influencer_id"), identity_status="matched",
     )
-    another_owner = InfluencerProfile.objects.filter(
-        tenant_id=tenant_id, external_influencer_id=OuterRef("external_influencer_id"),
-    ).exclude(influencer_id=OuterRef("influencer_id"))
+    duplicate_ids = InfluencerProfile.objects.filter(tenant_id=tenant_id).exclude(
+        external_influencer_id="",
+    ).order_by().values("external_influencer_id").annotate(owners=Count("pk")).filter(
+        owners__gt=1,
+    ).values("external_influencer_id")
     candidates = InfluencerProfile.objects.filter(
         tenant_id=tenant_id, is_active=True, influencer_id__gt=after, influencer__tenant_id=tenant_id,
         influencer__is_deleted=False, influencer__platform__iexact="tiktok",
@@ -36,8 +38,8 @@ def plan_market_rotation(*, tenant_id, market, after=0, limit=10, shard_count=1,
     ).annotate(
         rotation_market=Lower(Trim("market")), rotation_handle=Trim("influencer__handle"),
     ).filter(
-        ~Exists(matched), ~Exists(another_owner), rotation_market__in=MARKETS[market],
-    ).exclude(rotation_handle__in=("", "@"))
+        ~Exists(matched), rotation_market__in=MARKETS[market],
+    ).exclude(rotation_handle__in=("", "@")).exclude(external_influencer_id__in=duplicate_ids)
     if shard_count > 1:
         candidates = candidates.annotate(rotation_shard=Mod("influencer_id", shard_count)).filter(
             rotation_shard=shard_index,
