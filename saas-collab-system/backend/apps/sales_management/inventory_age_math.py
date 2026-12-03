@@ -1,0 +1,118 @@
+"""Pure calculations for estimated inventory age and sell-through metrics."""
+
+from datetime import date
+from decimal import Decimal, InvalidOperation
+
+
+def _business_date(value):
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        return date.fromisoformat(value)
+    raise ValueError("date must be a date or ISO date string")
+
+
+def _number(value):
+    try:
+        result = Decimal(str(value))
+        return result if result.is_finite() else None
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+
+
+def estimate_age(on_hand, receipts, as_of):
+    """Estimate ages by assigning stock to newest receipt batches first (FIFO)."""
+    as_of = _business_date(as_of)
+    issues = []
+    if isinstance(on_hand, bool) or not isinstance(on_hand, int) or on_hand < 0:
+        raise ValueError("on_hand must be a nonnegative integer")
+
+    eligible = []
+    for index, receipt in enumerate(receipts):
+        batch = dict(receipt)
+        units = batch.get("received_units")
+        if isinstance(units, bool) or not isinstance(units, int) or units <= 0:
+            issues.append({"inbound_id": batch.get("inbound_id"), "code": "invalid_received_units"})
+            continue
+        try:
+            inbound_date = _business_date(batch.get("inbound_date"))
+        except (TypeError, ValueError):
+            issues.append({"inbound_id": batch.get("inbound_id"), "code": "invalid_inbound_date"})
+            continue
+        if inbound_date > as_of:
+            issues.append({"inbound_id": batch.get("inbound_id"), "code": "future_inbound_date"})
+            continue
+        batch["age_days"] = (as_of - inbound_date).days
+        eligible.append((inbound_date, index, batch))
+
+    remaining_on_hand = on_hand
+    matched = []
+    # Newest receipts represent the most recently acquired units still on hand.
+    for _, _, batch in sorted(eligible, key=lambda item: (item[0], item[1]), reverse=True):
+        if remaining_on_hand <= 0:
+            break
+        if remaining_on_hand <= 0:
+            break
+        remaining = min(batch["received_units"], remaining_on_hand)
+        batch["remaining_units"] = remaining
+        matched.append(batch)
+        remaining_on_hand -= remaining
+
+    matched_units = on_hand - remaining_on_hand
+    age_units = sum(batch["age_days"] * batch["remaining_units"] for batch in matched)
+    average = round(age_units / matched_units, 2) if matched_units else None
+    oldest = max((b["age_days"] for b in matched if b["remaining_units"]), default=None)
+    over180 = sum(b["remaining_units"] for b in matched if b["age_days"] > 180)
+    return {
+        "status": "estimated" if remaining_on_hand == 0 else ("partial" if matched_units else "unknown"),
+        "average_days": average,
+        "oldest_days": oldest,
+        "over180_units": over180,
+        "unknown_units": remaining_on_hand,
+        "matched_units": matched_units,
+        "batches": matched,
+        "issues": issues,
+    }
+
+
+def turnover_metrics(average_inventory, net_sales_units, days, covered_days, sales_complete=True):
+    result = {
+        "status": "insufficient_data", "days": None, "average_inventory": average_inventory,
+        "net_sales_units": net_sales_units, "daily_sales": None,
+        "covered_days": covered_days, "expected_days": days,
+    }
+    avg = _number(average_inventory)
+    sales = _number(net_sales_units)
+    period = _number(days)
+    coverage = _number(covered_days)
+    if (not sales_complete or avg is None or sales is None or period is None or coverage is None
+            or period <= 0 or coverage != period or avg < 0):
+        return result
+    if sales <= 0:
+        result["status"] = "no_sales"
+        return result
+    daily = sales / period
+    result.update(status="available", days=round(float(avg / daily), 2), daily_sales=round(float(daily), 2))
+    return result
+
+
+def forecast_metrics(available_inventory, windows, complete=True):
+    normalized = dict(windows) if isinstance(windows, dict) else {}
+    result = {
+        "status": "insufficient_data", "days": None, "weighted_daily_sales": None,
+        "available_inventory": available_inventory, "windows": normalized, "scope": "country",
+    }
+    if not complete or any(key not in normalized for key in ("7", "15", "30")):
+        return result
+    weights = {"7": Decimal("0.5"), "15": Decimal("0.3"), "30": Decimal("0.2")}
+    units = {key: _number(normalized[key]) for key in weights}
+    inventory = _number(available_inventory)
+    if inventory is None or inventory < 0 or any(value is None or value < 0 for value in units.values()):
+        return result
+    weighted = sum((units[key] / Decimal(key)) * weights[key] for key in weights)
+    if weighted <= 0:
+        result["status"] = "no_sales"
+        return result
+    result.update(status="available", weighted_daily_sales=round(float(weighted), 2),
+                  days=round(float(inventory / weighted), 2))
+    return result

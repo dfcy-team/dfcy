@@ -1,3 +1,4 @@
+import InventoryAgeTurnover from '../views/inventory/InventoryAgeTurnover.vue';
 import { createRouter, createWebHistory } from 'vue-router';
 import '../utils/tiktokBrowserBridge';
 import '../utils/tiktokAdsDirect';
@@ -191,6 +192,7 @@ const routes = [
       { path: 'analytics/overview', component: BusinessOverview },
       { path: 'analytics/sales', component: SalesAnalysis },
       { path: 'analytics/inventory', component: InventoryAnalysis },
+      { path: 'inventory/age-turnover', component: InventoryAgeTurnover },
       { path: 'inventory/workbench', component: InventoryWorkbench },
       { path: 'inventory/warehouse-details', component: WarehouseInventoryDetails },
       { path: 'inventory/category-query', redirect: '/inventory/warehouse-details' },

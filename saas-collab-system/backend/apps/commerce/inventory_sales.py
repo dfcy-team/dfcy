@@ -27,7 +27,7 @@ def _bundle_product_source(source):
 
 
 def sales_windows(actor, country, sku_ids, windows, *, end_date=None,
-                  platform_type=None, permission_cache=None, inventory_only=False):
+                  platform_type=None, permission_cache=None, inventory_only=False, order_statuses=None, tenant_scope_permission=None):
     from . import country_decisions as domain
 
     requested_skus = dict(ProductSKU.objects.filter(
@@ -35,10 +35,20 @@ def sales_windows(actor, country, sku_ids, windows, *, end_date=None,
     requested_ids = set(requested_skus)
     ordinary_ids = [pk for pk, kind in requested_skus.items() if kind != 'bundle']
     bundle_ids = [pk for pk, kind in requested_skus.items() if kind == 'bundle']
-    stores = filter_sales_queryset(actor, domain.SALES, StoreMaster.objects.filter(
-        tenant_id=actor.tenant_id, country_code__iexact=country.country_code, status='active'),
-        {'store_ids': 'id', 'platforms': 'platform__platform_type', 'regions': 'country_code'},
-        permission_cache=permission_cache)
+    store_source = StoreMaster.objects.filter(tenant_id=actor.tenant_id, country_code__iexact=country.country_code, status='active')
+    if tenant_scope_permission is not None:
+        from apps.permissions.services import check_user_permission
+        from rest_framework.exceptions import PermissionDenied
+        if (tenant_scope_permission != 'menu.sales_management.inventory_age_turnover.view'
+                or not actor.is_active or actor.user_type != 'internal'
+                or not check_user_permission(actor, tenant_scope_permission)):
+            raise PermissionDenied('缺少库龄与周转分析菜单权限。')
+        stores = store_source
+    else:
+        stores = filter_sales_queryset(actor, domain.SALES, store_source,
+            {'store_ids': 'id', 'platforms': 'platform__platform_type', 'regions': 'country_code'},
+            permission_cache=permission_cache)
+
     if platform_type:
         stores = stores.filter(platform__platform_type__iexact=platform_type, platform__status='active')
     stores = list(stores)
@@ -54,7 +64,7 @@ def sales_windows(actor, country, sku_ids, windows, *, end_date=None,
             store_scope.append((store.pk, store.timezone, local_date))
         identity = (
             actor.tenant_id, actor.pk, country.country_code.upper(), platform_type,
-            end_date, sorted(store_scope), sorted(requested_skus.items()),
+            end_date, sorted(store_scope), sorted(requested_skus.items()), tenant_scope_permission, order_statuses,
         )
         digest = sha256(repr(identity).encode("utf-8")).hexdigest()
         cache_key = f"warehouse-inventory-sales:v1:{digest}"
@@ -70,7 +80,7 @@ def sales_windows(actor, country, sku_ids, windows, *, end_date=None,
         'bundle_sales_by_sku': defaultdict(int),
         'amounts': defaultdict(lambda: defaultdict(Decimal)),
         'refund_units': defaultdict(int), 'refund_amounts': defaultdict(lambda: defaultdict(Decimal)),
-        'coverage_complete': True, 'source_run_ids': set(), 'unmapped': False,
+        'coverage_complete': True, 'source_run_ids': set(), 'unmapped': False, 'unmapped_refunds': False, 'bundle_refunds_unverified': False,
         'bundle_composition_unverified': False, 'stores': [], 'issues': [],
     } for days in windows}
     if not aggregate:
@@ -128,7 +138,7 @@ def sales_windows(actor, country, sku_ids, windows, *, end_date=None,
             tenant_id=actor.tenant_id, store_id__in=store_ids,
             created_at_utc__gte=earliest, created_at_utc__lt=upper,
             paid_at_utc__isnull=False, paid_at_utc__lt=upper,
-            normalized_status__in=['confirmed', 'fulfilled', 'completed'],
+            normalized_status__in=(order_statuses if order_statuses is not None else ['confirmed', 'fulfilled', 'completed']),
             source_run__status='success', source_run__failed_count=0))
         with eligible_inventory_orders(orders) as eligible:
             source = SalesOrderItem.objects.filter(sales_order_id__in=eligible)
@@ -203,6 +213,13 @@ def sales_windows(actor, country, sku_ids, windows, *, end_date=None,
                 tenant_id=actor.tenant_id, store_id__in=store_ids,
                 requested_at_utc__gte=earliest, requested_at_utc__lt=upper,
                 normalized_status='completed', source_run__status='success', source_run__failed_count=0)
+            if tenant_scope_permission is not None:
+                refund_lines=RefundReturnItem.objects.filter(refund_return_id__in=refunds.values('pk'))
+                missing_refund_counts=refund_lines.filter(internal_sku_id__isnull=True).aggregate(**{f'w{days}': Count('pk',filter=Q(refund_return__requested_at_utc__gte=lower)) for days,lower in lower_bounds.items()})
+                bundle_refund_counts=refund_lines.filter(internal_sku__product_type='bundle').aggregate(**{f'w{days}': Count('pk',filter=Q(refund_return__requested_at_utc__gte=lower)) for days,lower in lower_bounds.items()})
+                for days,value in aggregate.items():
+                    value['unmapped_refunds'] |= bool(missing_refund_counts[f'w{days}'])
+                    value['bundle_refunds_unverified'] |= bool(bundle_refund_counts[f'w{days}'])
             refund_metrics = {}
             for days, lower in lower_bounds.items():
                 condition = Q(refund_return__requested_at_utc__gte=lower)

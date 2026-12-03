@@ -1,3 +1,4 @@
+from .inventory_age_turnover import InventoryAgeTurnoverView
 from django.urls import path
 from .abc_api import InventoryABCView
 from .registration_services import PREFIX
@@ -34,6 +35,7 @@ from .views import (
 from .warehouse_order_api import OrderWarehouseView
 
 urlpatterns = [
+    path("inventory/age-turnover/", InventoryAgeTurnoverView.as_view(), name="inventory-age-turnover"),
     path("inventory/abc/", InventoryABCView.as_view(), name="inventory-abc"),
     path('orders/<int:pk>/events/', OrderEventView.as_view(), name='sales-order-events'),
     path("orders/<int:pk>/warehouse/", OrderWarehouseView.as_view(), name="sales-order-warehouse"),

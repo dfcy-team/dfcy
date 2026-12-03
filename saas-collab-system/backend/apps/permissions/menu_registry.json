@@ -672,6 +672,23 @@
       }
     },
     {
+      "code": "menu.sales_management.inventory_age_turnover.view",
+      "name": "库龄与周转分析",
+      "module": "sales_management",
+      "action": "inventory_age_turnover.view",
+      "description": "显示库龄与周转分析入口",
+      "permission_type": "menu",
+      "metadata": {
+        "path": "/inventory/age-turnover",
+        "route": "/inventory/age-turnover",
+        "resource": "inventory_age_turnover",
+        "parent": "库存管理",
+        "action_codes": [],
+        "source": "frontend/src/router/menu.js",
+        "status": "active"
+      }
+    },
+    {
       "code": "menu.sales_management.inventory_workbench.view",
       "name": "库存工作台",
       "module": "sales_management",
@@ -2886,6 +2903,16 @@
       ],
       "menuPermissions": [
         "menu.products.inventory_cost_ledger.view"
+      ],
+      "userTypes": [
+        "internal"
+      ]
+    },
+    {
+      "path": "/inventory/age-turnover",
+      "permissions": [],
+      "menuPermissions": [
+        "menu.sales_management.inventory_age_turnover.view"
       ],
       "userTypes": [
         "internal"
