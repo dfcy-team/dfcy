@@ -30,9 +30,12 @@
 
       <el-form label-position="top" class="selection-form">
         <el-form-item v-if="usesColor" label="颜色" required>
-          <el-input v-model="colorSearch" clearable placeholder="输入颜色名称或英文编码筛选" />
           <el-select
             v-model="selectedColors"
+            :filter-method="(query) => { colorSearch = query; }"
+            :reserve-keyword="false"
+            @change="colorSearch = ''"
+            @visible-change="(open) => { if (!open) colorSearch = ''; }"
             multiple
             filterable
             collapse-tags
@@ -59,9 +62,12 @@
             :closable="false"
           />
           <el-form-item v-for="dimension in dimensions" :key="dimension.code" :label="dimension.name || dimension.code">
-            <el-input v-model="specSearch[dimension.code]" clearable placeholder="输入规格内容筛选" />
             <el-select
               v-model="selectedSpecs[dimension.code]"
+              :filter-method="(query) => { specSearch[dimension.code] = query; }"
+              :reserve-keyword="false"
+              @change="specSearch[dimension.code] = ''"
+              @visible-change="(open) => { if (!open) specSearch[dimension.code] = ''; }"
               multiple
               filterable
               allow-create
@@ -307,6 +313,8 @@ function reset() {
   step.value = 1;
   mode.value = props.dimensions.length ? SKU_VARIANT_MODES.COLOR_SPEC : SKU_VARIANT_MODES.COLOR_ONLY;
   selectedColors.value = [];
+  colorSearch.value = '';
+  Object.keys(specSearch).forEach(key => delete specSearch[key]);
   selectedKeys.value = [];
   previewRows.value = [];
   selectedPreviewRows.value = [];
