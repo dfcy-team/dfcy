@@ -47,7 +47,7 @@ function cartesianSpecValues(dimensions, selectedValues, index = 0, current = {}
   if (index >= dimensions.length) return [{ ...current }];
   const dimension = dimensions[index];
   const values = normalizeBatchSelection(selectedValues?.[dimension.code]);
-  if (!values.length) return [];
+  if (!values.length) return cartesianSpecValues(dimensions, selectedValues, index + 1, current);
   return values.flatMap((value) => cartesianSpecValues(
     dimensions,
     selectedValues,

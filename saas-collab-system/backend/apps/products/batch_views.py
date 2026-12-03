@@ -28,6 +28,7 @@ from .serializers import ProductSKUSerializer
 MAX_BATCH_COMBINATIONS = 200
 VARIANT_MODES = {"color_spec", "color_only", "spec_only", "single"}
 SKU_DETAIL_FIELDS = {
+    "legacy_sku_code",
     "product_name",
     "product_name_source",
     "image_url",
@@ -423,6 +424,13 @@ def product_sku_batch_create(request):
                 }
             )
 
+        requested_legacy = [str(details.get("legacy_sku_code") or "").strip() for _, _, code, _, details in combinations if code not in existing]
+        requested_legacy = [code for code in requested_legacy if code]
+        if len(requested_legacy) != len(set(requested_legacy)):
+            raise serializers.ValidationError({"legacy_sku_code": "本次新增的旧 SKU 编码重复，请逐条核对。"})
+        if ProductSKU.objects.filter(tenant=request.user.tenant, legacy_sku_code__in=requested_legacy).exists():
+            raise serializers.ValidationError({"legacy_sku_code": "旧 SKU 编码已被其他商品使用，请核对后提交。"})
+
         created_items = []
         skipped = 0
         for color_code, current_specs, predicted_code, specification, details in combinations:
@@ -467,7 +475,7 @@ def product_sku_batch_create(request):
 
             serializer = ProductSKUSerializer(
                 data=payload,
-                context={"request": request},
+                context={"request": request, "preserve_batch_sku_code": True},
             )
             serializer.is_valid(raise_exception=True)
             try:

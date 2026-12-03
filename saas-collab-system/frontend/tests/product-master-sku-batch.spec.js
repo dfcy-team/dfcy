@@ -73,3 +73,12 @@ it('rejects unconfigured free text while retaining configured legacy and unit sp
   expect(validateBatchSpecifications(dimensions, { spec: ['Large', '70X70CM', '70cm', '1.5KG'] })).toBe('');
   expect(validateBatchSpecifications(dimensions, { spec: ['70'] })).toContain('70');
 });
+
+it('allows either specification or historical style', () => {
+ const dimensions = [{code:'spec'}, {code:'source_style'}];
+ for (const selection of [{spec:['70cm']}, {source_style:['A']}]) {
+  const rows = buildSkuCombinations(SKU_VARIANT_MODES.COLOR_SPEC, ['green'], dimensions, selection);
+  expect(rows).toHaveLength(1);
+  expect(Object.keys(rows[0].spec_values)).toHaveLength(1);
+ }
+});

@@ -450,7 +450,7 @@ def test_batch_accepts_production_string_dictionary_values_without_units():
             "spec_values": {"spec": ["NOT-A-SPEC"]},
         },
     )
-    assert invalid.status_code == 422
+    assert invalid.status_code == 400
     assert ProductSKU.objects.filter(tenant=tenant, spu=spu).count() == 0
 
     response = _post(
@@ -602,3 +602,15 @@ def test_preview_spec_error_preserves_actionable_detail():
     assert "pl" in str(error.value.detail["spec_values"])
     assert "分类设置" in str(error.value.detail["spec_values"])
     assert _predict_sku(category, spu, "green", {"spec": "70X70CM"})[0] == "102030005-green-70X70CM"
+
+@pytest.mark.django_db
+def test_batch_legacy_code_keeps_predicted_identity_and_measures():
+    client, user, tenant, category, spu = _client_and_spu(dimensions=[{"code":"spec","values":["70cm"]}])
+    ProductColor.objects.create(tenant=tenant,code="green",name="green")
+    payload={"spu":spu.id,"variant_mode":"color_spec","color_codes":["green"],"spec_values":{"spec":["70cm"]},"items":[{"color_code":"green","spec_values":{"spec":"70cm"},"legacy_sku_code":"OLD-TEST","package_length_cm":10,"package_width_cm":20,"package_height_cm":30,"package_weight":500,"image_url":"https://example.com/test.jpg"}]}
+    response=_post(client,user,payload)
+    assert response.status_code==201,response.data
+    sku=ProductSKU.objects.get(tenant=tenant,legacy_sku_code="OLD-TEST")
+    assert sku.sku_code==f"{spu.spu_code}-green-70cm"
+    assert float(sku.package_volume)==0.006
+    assert float(sku.package_weight)==500

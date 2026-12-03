@@ -777,7 +777,7 @@ class ProductSKUSerializer(ProductDetailEditMixin, serializers.ModelSerializer):
                 spec_values=spec_values,
             )
             legacy_sku_code = str(validated_data.get("legacy_sku_code") or "").strip()
-            if legacy_sku_code:
+            if legacy_sku_code and not self.context.get("preserve_batch_sku_code"):
                 # Legacy imports may share the same colour/specification.  A
                 # deterministic suffix keeps the generated SKU unique while
                 # preserving retries and the old-code mapping.

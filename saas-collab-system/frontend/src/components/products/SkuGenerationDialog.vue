@@ -50,13 +50,14 @@
         </el-form-item>
 
         <template v-if="usesSpec">
+          <div class="muted">规格与历史款式至少选择一项；无需填写的项可留空。</div>
           <el-alert
             v-if="!dimensions.length"
             title="当前分类未配置规格维度，请先到分类设置中维护规格。"
             type="warning"
             :closable="false"
           />
-          <el-form-item v-for="dimension in dimensions" :key="dimension.code" :label="dimension.name || dimension.code" required>
+          <el-form-item v-for="dimension in dimensions" :key="dimension.code" :label="dimension.name || dimension.code">
             <el-select
               v-model="selectedSpecs[dimension.code]"
               multiple
@@ -123,6 +124,11 @@
     </section>
 
     <section v-else class="step-panel preview-panel">
+      <div class="matrix-toolbar">
+        <span>批量填写已勾选的新增 SKU</span>
+        <el-input-number v-for="(label, field) in {package_length_cm:'长(cm)',package_width_cm:'宽(cm)',package_height_cm:'高(cm)',package_weight:'重量(g)'}" :key="field" v-model="bulkMeasurements[field]" :placeholder="label" :min="0" :controls="false" />
+        <el-button :disabled="!selectedPreviewRows.length" @click="applyMeasurements">应用到勾选项</el-button>
+      </div>
       <div class="preview-summary">
         <span>已选择 <b>{{ previewRows.length }}</b> 个组合</span>
         <span class="new-count">新增 {{ newRows.length }}</span>
@@ -151,6 +157,9 @@
           </template>
         </el-table-column>
         <el-table-column prop="sku_code" label="SKU 编码" min-width="205" fixed show-overflow-tooltip />
+        <el-table-column label="旧 SKU 编码" min-width="200">
+          <template #default="{ row }"><el-input v-model="row.legacy_sku_code" :disabled="row.status !== 'new'" maxlength="160" placeholder="可选，填写对应旧 SKU" /></template>
+        </el-table-column>
         <el-table-column label="SKU商品名称" min-width="255">
           <template #default="{ row }">
             <div class="name-editor">
@@ -171,7 +180,7 @@
             <div class="image-cell">
               <img v-if="row.image_preview || row.image_url" :src="row.image_preview || row.image_url" alt="SKU图片预览" />
               <div>
-                <el-input v-model="row.image_url" :disabled="row.status !== 'new'" size="small" placeholder="粘贴图片URL" />
+                <el-input v-model="row.image_url" :disabled="row.status !== 'new'" size="small" placeholder="填写图片链接，生成后自动缓存" />
                 <el-upload
                   :auto-upload="false"
                   :show-file-list="false"
@@ -247,6 +256,13 @@ const previewRows = ref([]);
 const selectedPreviewRows = ref([]);
 const extraFieldsVisible = ref(false);
 const busy = ref(false);
+const bulkMeasurements = reactive({package_length_cm:null,package_width_cm:null,package_height_cm:null,package_weight:null});
+function applyMeasurements() {
+  selectedPreviewRows.value.filter(row => row.status === 'new').forEach(row => {
+    Object.entries(bulkMeasurements).forEach(([field,value]) => { if(value !== null && value !== undefined && value !== '') row[field]=value; });
+    updateVolume(row);
+  });
+}
 const modes = [
   { value: SKU_VARIANT_MODES.COLOR_SPEC, label: '有颜色有规格' },
   { value: SKU_VARIANT_MODES.COLOR_ONLY, label: '有颜色无规格' },
@@ -281,6 +297,7 @@ const existingRows = computed(() => visiblePreviewRows.value.filter((row) => row
 const submittableRows = computed(() => newRows.value);
 
 function reset() {
+  Object.keys(bulkMeasurements).forEach(key => { bulkMeasurements[key] = null; });
   step.value = 1;
   mode.value = props.dimensions.length ? SKU_VARIANT_MODES.COLOR_SPEC : SKU_VARIANT_MODES.COLOR_ONLY;
   selectedColors.value = [];
@@ -305,8 +322,8 @@ function toggleCombination(colorCode, specs, checked) {
 
 function goToMatrix() {
   if (usesColor.value && !selectedColors.value.length) return ElMessage.warning('请至少选择一个颜色');
-  if (usesSpec.value && (!props.dimensions.length || props.dimensions.some((item) => !(selectedSpecs[item.code] || []).length))) {
-    return ElMessage.warning('请为每个规格维度至少选择一个值');
+  if (usesSpec.value && (!props.dimensions.length || !props.dimensions.some((item) => (selectedSpecs[item.code] || []).length))) {
+    return ElMessage.warning('规格与历史款式至少选择一项');
   }
   const specificationError = usesSpec.value ? validateBatchSpecifications(props.dimensions, selectedSpecs) : '';
   if (specificationError) return ElMessage.warning(specificationError);
@@ -337,6 +354,7 @@ async function generatePreview() {
     if (!response.success) return ElMessage.error(response.message || 'SKU 预览生成失败');
     previewRows.value = (response.data?.results || []).map((row) => ({
       ...row,
+      legacy_sku_code: row.legacy_sku_code || '',
       auto_name: row.product_name,
       removed: false,
       image_url: row.image_url || '',
@@ -380,7 +398,7 @@ function removeSelectedRows() {
   selectedPreviewRows.value = [];
 }
 function detailPayload(row) {
-  const fields = ['product_name', 'product_name_source', 'image_url', 'package_weight', 'package_length_cm', 'package_width_cm', 'package_height_cm', 'package_volume', 'purchase_price', 'unit', 'origin_country', 'hs_code', 'product_description'];
+  const fields = ['legacy_sku_code', 'product_name', 'product_name_source', 'image_url', 'package_weight', 'package_length_cm', 'package_width_cm', 'package_height_cm', 'package_volume', 'purchase_price', 'unit', 'origin_country', 'hs_code', 'product_description'];
   const payload = { sku_code: row.sku_code, color_code: row.color_code, spec_values: row.spec_values };
   row.product_name_source = row.name_source || 'auto';
   fields.forEach((field) => {
@@ -409,17 +427,21 @@ async function commit() {
       );
     });
     const remoteImages = rowsToCreate.filter((row) => /^https?:\/\//i.test(row.image_url || ''));
-    if (remoteImages.length) uploads.push(
-      bulkCacheProductImages({ items: remoteImages.map((row) => ({ sku_code: row.sku_code, image_url: row.image_url })) }).then((result) => {
-        (result?.data?.results || []).forEach((item) => {
-          const createdItem = created.find((row) => row.sku_code === item.sku_code);
-          if (createdItem && (item.cached_url || item.image_url)) createdItem.image_url = item.cached_url || item.image_url;
+    for (let offset = 0; offset < remoteImages.length; offset += 20) {
+      const chunk = remoteImages.slice(offset, offset + 20);
+      try {
+        const result = await bulkCacheProductImages({ items: chunk.map(row => ({ sku_code: row.sku_code, image_url: row.image_url.trim() })) });
+        (result?.data?.results || []).forEach(item => {
+          const createdItem = created.find(row => row.sku_code === item.sku_code);
+          if (createdItem && item.status !== 'error' && (item.cached_url || item.image_url)) createdItem.image_url = item.cached_url || item.image_url;
         });
-        return result;
-      }),
-    );
+        uploads.push(Promise.resolve({ imageFailures: result?.success === false ? chunk.length : (result?.data?.error_count || 0) }));
+      } catch {
+        uploads.push(Promise.resolve({ imageFailures: chunk.length }));
+      }
+    }
     const uploadResults = await Promise.allSettled(uploads);
-    const imageFailures = uploadResults.filter((item) => item.status === 'rejected' || item.value?.success === false).length;
+    const imageFailures = uploadResults.reduce((count, item) => count + (item.status === 'rejected' ? 1 : (item.value?.imageFailures ?? (item.value?.success === false ? 1 : 0))), 0);
     let workbookCreated = false;
     try {
       const safeSpu = String(props.target?.spu_code || 'SKU').replace(/[\\/:*?"<>|]/g, '-');
