@@ -1,3 +1,4 @@
+from django.db.models import CASCADE
 import hashlib
 from .permissions import IsProductCategoryStyleReadOrManage
 import csv
@@ -1152,6 +1153,11 @@ def _sku_business_references(item, *, excluded_legacy_ids=()):
         # lightweight/runtime databases, so probing them can turn a valid
         # delete into an OperationalError/500.
         if not relation.related_model._meta.managed:
+            continue
+        # Inventory warning rows are regenerable analysis snapshots, not
+        # inventory movements or order evidence. Their FK cascades on delete.
+        if (relation.related_model._meta.label_lower == "alerts.inventorywarningrow"
+                and relation.field.remote_field.on_delete is CASCADE):
             continue
         accessor = relation.get_accessor_name()
         if not accessor:

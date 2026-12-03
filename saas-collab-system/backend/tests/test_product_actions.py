@@ -310,3 +310,13 @@ def test_generated_legacy_with_only_spu_reference_cannot_offer_sku_deactivation(
     assert response.status_code == 409
     assert response.json()["data"]["can_deactivate"] is False
     assert response.json()["data"]["sku_id"] is None
+
+def test_warning_snapshot_is_not_business_reference_but_orders_are():
+    from types import SimpleNamespace as NS
+    from django.db.models import CASCADE, PROTECT
+    from apps.products.views import _sku_business_references
+    def relation(label, on_delete):
+        return NS(related_model=NS(_meta=NS(managed=True,label_lower=label,verbose_name=label)),field=NS(remote_field=NS(on_delete=on_delete)),one_to_one=False,get_accessor_name=lambda:label)
+    item=NS(_meta=NS(related_objects=[relation("alerts.inventorywarningrow",CASCADE),relation("orders.orderline",PROTECT)]))
+    setattr(item,"orders.orderline",NS(exists=lambda:True))
+    assert _sku_business_references(item)==["orders.orderline"]
