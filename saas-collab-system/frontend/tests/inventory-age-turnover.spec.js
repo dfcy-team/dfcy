@@ -43,6 +43,25 @@ describe('库龄与周转分析', () => {
     expect(wrapper.text()).toContain('SKU');
     expect(exportInventoryAgeTurnover).not.toHaveBeenCalled();
   });
+
+  it('显示数据截止和计算时间；刷新失败时保留最近成功结果', async () => {
+    fetchInventoryAgeTurnover.mockResolvedValueOnce({success:true,data:{...payload,data_as_of:'2026-12-02T00:00:00Z',generated_at:'2026-12-03T01:00:00Z',refresh:{status:'fresh',stale:false,scheduled_every_minutes:60}}});
+    const wrapper=mount(InventoryAgeTurnover);await flushPromises();
+    expect(wrapper.text()).toContain('数据已更新');
+    expect(wrapper.text()).toContain('库存快照截至 2026/12/2');
+    expect(wrapper.text()).toContain('计算完成 2026/12/3');
+    fetchInventoryAgeTurnover.mockResolvedValueOnce({success:true,data:{...payload,rows:payload.rows,refresh:{status:'failed',stale:true,scheduled_every_minutes:60}}});
+    await wrapper.get('form').trigger('submit');await flushPromises();
+    expect(wrapper.text()).toContain('自动更新失败');
+    expect(wrapper.text()).toContain('测试商品');
+  });
+
+  it('首次加载失败但服务端提供最近成功快照时仍展示其数据', async () => {
+    fetchInventoryAgeTurnover.mockResolvedValueOnce({success:true,data:{...payload,refresh:{status:'failed',stale:true,scheduled_every_minutes:60}}});
+    const wrapper=mount(InventoryAgeTurnover);await flushPromises();
+    expect(wrapper.text()).toContain('自动更新失败');
+    expect(wrapper.text()).toContain('测试商品');
+  });
 });
 
 it('首次202计算中自动轮询，离开页面停止轮询', async () => {
@@ -56,5 +75,33 @@ it('首次202计算中自动轮询，离开页面停止轮询', async () => {
     const count=fetchInventoryAgeTurnover.mock.calls.length;
     wrapper.unmount();await vi.advanceTimersByTimeAsync(10000);
     expect(fetchInventoryAgeTurnover.mock.calls.length).toBe(count);
+  } finally {vi.useRealTimers();}
+});
+
+it('已展示快照在后台刷新时保留并轮询到新计算结果', async () => {
+  vi.useFakeTimers({toFake:['setTimeout','clearTimeout']});
+  try {
+    fetchInventoryAgeTurnover.mockResolvedValueOnce({success:true,data:{...payload,generated_at:'2026-12-03T01:00:00Z',refresh:{status:'refreshing',stale:true,scheduled_every_minutes:60}}}).mockResolvedValueOnce({success:true,data:{...payload,rows:[{...payload.rows[0],product_name:'刷新后商品'}],generated_at:'2026-12-03T02:00:00Z',refresh:{status:'fresh',stale:false,scheduled_every_minutes:60}}});
+    const wrapper=mount(InventoryAgeTurnover);await flushPromises();
+    expect(wrapper.text()).toContain('后台正在更新');expect(wrapper.text()).toContain('测试商品');
+    await vi.advanceTimersByTimeAsync(3000);await flushPromises();
+    expect(wrapper.text()).toContain('刷新后商品');expect(wrapper.text()).toContain('数据已更新');
+    wrapper.unmount();
+  } finally {vi.useRealTimers();}
+});
+
+it('切换窗口遇到冷202时清除其他窗口旧结果', async () => {
+  vi.useFakeTimers({toFake:['setTimeout','clearTimeout']});
+  try {
+    fetchInventoryAgeTurnover.mockResolvedValueOnce({success:true,data:{...payload,generated_at:'2026-12-03T01:00:00Z'}})
+      .mockResolvedValueOnce({success:true,code:'REPORT_BUILDING',data:{pending:true,retry_after:3}});
+    const wrapper=mount(InventoryAgeTurnover);await flushPromises();
+    expect(wrapper.text()).toContain('测试商品');
+    await wrapper.get('button').trigger('click');
+    const window90=wrapper.findAll('button').find(button=>button.text()==='近90天');
+    await window90.trigger('click');await flushPromises();
+    expect(wrapper.text()).not.toContain('测试商品');
+    expect(wrapper.text()).toContain('报表首次计算中');
+    wrapper.unmount();
   } finally {vi.useRealTimers();}
 });

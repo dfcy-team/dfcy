@@ -19,6 +19,7 @@ from django.db import connections, close_old_connections
 from django.db.models import Sum
 from django.http import HttpResponse
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from rest_framework import serializers
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -276,7 +277,9 @@ def _build(actor, days):
             turnover_metrics(None,None,days,0,False),forecast_metrics(None,{},False)))
         row['snapshot_at']=row['snapshot_at'].isoformat()
     return {'rows':[r for r in current if r['on_hand']>0], 'excluded':list(excluded.values()), 'issues':issues,
-            'as_of':now.isoformat(),'notice':NOTICE,'scope':{'age':'warehouse','turnover':'country'},
+            'as_of':now.isoformat(),
+            'data_as_of':min((r['snapshot_at'] for r in current if r['on_hand']>0),default=None),
+            'notice':NOTICE,'scope':{'age':'warehouse','turnover':'country'},
             'options':{'countries':[{'code':c,'name':countries[c].name} for c in sorted(countries)],
                        'warehouses':list({r['warehouse_id']:{'id':r['warehouse_id'],'name':r['warehouse_name'],'country_code':r['country_code']} for r in current}.values())}}
 
@@ -321,17 +324,17 @@ _shared_report_cache = None
 _LEASE_TTL = 60
 _LEASE_RENEW_SECONDS = 15
 _LEASE_MAX_SECONDS = 240
+_FRESH_SECONDS = 3600
 _LEASE_RENEW_SCRIPT = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('expire', KEYS[1], ARGV[2]) else return 0 end"
 _LEASE_DELETE_SCRIPT = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end"
-_LEASE_PUBLISH_SCRIPT = "if redis.call('get', KEYS[1]) == ARGV[1] then redis.call('set', KEYS[2], ARGV[2], 'EX', ARGV[3]); redis.call('del', KEYS[3]); return 1 else return 0 end"
-_LEASE_ERROR_SCRIPT = "if redis.call('get', KEYS[1]) == ARGV[1] then redis.call('set', KEYS[2], ARGV[2], 'EX', ARGV[3]); return 1 else return 0 end"
+_LEASE_PUBLISH_SCRIPT = "if redis.call('get', KEYS[1]) == ARGV[1] then redis.call('set', KEYS[2], ARGV[2]); redis.call('del', KEYS[3]); return 1 else return 0 end"
+_LEASE_ERROR_SCRIPT = "if redis.call('get', KEYS[1]) == ARGV[1] then redis.call('set', KEYS[2], ARGV[2]); return 1 else return 0 end"
 _LEASE_FALLBACK_LOCK = threading.RLock()
 
 
 def _get_report_cache():
     global _shared_report_cache
     if not getattr(settings,'INVENTORY_AGE_ASYNC_BUILD',True):return default_cache
-    if 'locmem' not in settings.CACHES['default']['BACKEND'].lower():return default_cache
     # Gunicorn workers must share pending state and completed results. Reuse the
     # already configured Redis broker, in a dedicated cache key namespace.
     if _shared_report_cache is None:
@@ -346,20 +349,20 @@ def _get_report_cache():
 def _lease_publish(cache, lock_key, result_key, error_key, token, payload):
     if isinstance(cache,RedisCache):
         client=cache._cache.get_client(lock_key,write=True)
-        return bool(client.eval(_LEASE_PUBLISH_SCRIPT,3,cache.make_key(lock_key),cache.make_key(result_key),cache.make_key(error_key),cache._cache._serializer.dumps(token),cache._cache._serializer.dumps(payload),120))
+        return bool(client.eval(_LEASE_PUBLISH_SCRIPT,3,cache.make_key(lock_key),cache.make_key(result_key),cache.make_key(error_key),cache._cache._serializer.dumps(token),cache._cache._serializer.dumps(payload)))
     with _LEASE_FALLBACK_LOCK:
         if cache.get(lock_key)!=token:return False
-        cache.set(result_key,payload,120);cache.delete(error_key);return True
+        cache.set(result_key,payload,timeout=None);cache.delete(error_key);return True
 
 
 def _lease_error(cache, lock_key, error_key, token, payload):
     if isinstance(cache,RedisCache):
         client=cache._cache.get_client(lock_key,write=True)
         encoded=cache._cache._serializer.dumps(payload)
-        return bool(client.eval(_LEASE_ERROR_SCRIPT,2,cache.make_key(lock_key),cache.make_key(error_key),cache._cache._serializer.dumps(token),encoded,15))
+        return bool(client.eval(_LEASE_ERROR_SCRIPT,2,cache.make_key(lock_key),cache.make_key(error_key),cache._cache._serializer.dumps(token),encoded))
     with _LEASE_FALLBACK_LOCK:
         if cache.get(lock_key)!=token:return False
-        cache.set(error_key,payload,15);return True
+        cache.set(error_key,payload,timeout=None);return True
 
 
 def _lease_delete(cache, lock_key, token):
@@ -417,17 +420,16 @@ def _build_in_background(user_id, tenant_id, days, key, token):
     try:
         actor=apps.get_model('accounts','CustomUser').objects.get(pk=user_id,tenant_id=tenant_id,is_active=True,user_type='internal')
         if not check_user_permission(actor,MENU_PERMISSION):raise ValueError('report_permission_revoked')
-        payload=cache.get(key)
-        if payload is None:
-            def check_deadline(execute,sql,params,many,context):
-                if time.monotonic()>=deadline:raise TimeoutError('inventory_age_report_deadline')
-                return execute(sql,params,many,context)
-            with db.execute_wrapper(check_deadline):payload=_build(actor,days)
+        def check_deadline(execute,sql,params,many,context):
+            if time.monotonic()>=deadline:raise TimeoutError('inventory_age_report_deadline')
+            return execute(sql,params,many,context)
+        with db.execute_wrapper(check_deadline):payload=_build(actor,days)
+        payload={**payload,'generated_at':timezone.now().isoformat()}
         if not lease_lost.is_set():_lease_publish(cache,lock_key,key,key+':error',token,payload)
     except Exception as exc:
         # Never return SQL, connection settings or business rows in build errors.
         try:
-            if not lease_lost.is_set():_lease_error(cache,lock_key,key+':error',token,{'type':type(exc).__name__})
+            if not lease_lost.is_set():_lease_error(cache,lock_key,key+':error',token,{'type':type(exc).__name__,'at':timezone.now().isoformat()})
         except Exception:pass
     finally:
         try:
@@ -447,6 +449,48 @@ def _start_build(actor, days, key, token):
     future.add_done_callback(lambda _: _REPORT_SLOTS.release())
 
 
+def _report_key(tenant_id, days):
+    # Stable across midnight: a failed refresh must not hide yesterday's success.
+    return 'age-turnover:menu-v3:'+sha256(repr((tenant_id,int(days))).encode()).hexdigest()
+
+
+def _is_stale(payload, max_age=_FRESH_SECONDS):
+    try:
+        completed=parse_datetime(payload.get('generated_at',''))
+        return completed is None or timezone.now()-completed>=timedelta(seconds=max_age)
+    except (ValueError,TypeError):return True
+
+
+def _register_scope(cache, actor):
+    cache.set(f'age-turnover:active-v3:{actor.tenant_id}:{actor.pk}',
+              {'tenant_id':actor.tenant_id,'actor_id':actor.pk},timeout=None)
+
+
+def _active_scopes(cache, tenant_id=None):
+    if not isinstance(cache,RedisCache):raise RuntimeError('shared_report_cache_required')
+    client=cache._cache.get_client(write=True)
+    pattern=f'age-turnover:active-v3:{tenant_id}:*' if tenant_id else 'age-turnover:active-v3:*'
+    for key in client.scan_iter(match=cache.make_key(pattern),count=50):
+        raw=client.get(key)
+        if raw:
+            yield cache._cache._serializer.loads(raw)
+
+
+def _refresh_status(cache, key, payload):
+    stale=_is_stale(payload)
+    error=cache.get(key+':error')
+    running=bool(cache.get(key+':building'))
+    return {'status':'refreshing' if running else 'failed' if error else 'stale' if stale else 'fresh',
+            'stale':stale,'scheduled_every_minutes':60,'last_failed_at':error.get('at') if error else None}
+
+
+def _retry_blocked(error):
+    try:
+        failed_at=parse_datetime(error.get('at','')) if error else None
+        return failed_at is not None and timezone.now()-failed_at<timedelta(minutes=5)
+    except (ValueError,TypeError):return False
+
+
 class InventoryAgeTurnoverView(APIView):
     permission_classes=[ReportMenuPermission]
     read_permission_code=MENU_PERMISSION
@@ -455,31 +499,36 @@ class InventoryAgeTurnoverView(APIView):
         try:cache=_get_report_cache()
         except Exception:return Response({'success':False,'code':'REPORT_CACHE_UNAVAILABLE','message':'报表共享缓存暂不可用，请稍后重试。','data':None},status=503)
         query=ReportQuery(data=request.query_params);query.is_valid(raise_exception=True);p=query.validated_data
-        key='age-turnover:menu-v2:'+sha256(repr((request.user.tenant_id,p['days'],timezone.now().date().isoformat())).encode()).hexdigest()
-        try:payload=cache.get(key)
-        except Exception:payload=None
-        if payload is None:
+        key=_report_key(request.user.tenant_id,p['days'])
+        try:
+            payload=cache.get(key)
+            if getattr(settings,'INVENTORY_AGE_ASYNC_BUILD',True):_register_scope(cache,request.user)
+        except Exception:
+            return Response({'success':False,'code':'REPORT_CACHE_UNAVAILABLE','message':'报表共享缓存暂不可用，请稍后重试。','data':None},status=503)
+        if payload is None or _is_stale(payload):
             token=uuid.uuid4().hex
             try:
-                if cache.get(key+':error'):
-                    return Response({'success':False,'code':'REPORT_FAILED','message':'报表计算未完成，请稍后重试。','data':None},status=503)
-                locked=cache.add(key+':building',token,timeout=_LEASE_TTL)
+                if _retry_blocked(cache.get(key+':error')):
+                    if payload is None:return Response({'success':False,'code':'REPORT_FAILED','message':'报表计算未完成，请稍后重试。','data':None},status=503)
+                    locked=False
+                else:locked=cache.add(key+':building',token,timeout=_LEASE_TTL)
             except Exception:
                 return Response({'success':False,'code':'REPORT_CACHE_UNAVAILABLE','message':'报表缓存暂不可用，请稍后重试。','data':None},status=503)
-            if not locked:return _pending_response()
-            if getattr(settings,'INVENTORY_AGE_ASYNC_BUILD',True):
+            if not locked and payload is None:return _pending_response()
+            if locked and getattr(settings,'INVENTORY_AGE_ASYNC_BUILD',True):
                 try:_start_build(request.user,p['days'],key,token)
                 except Exception:
                     try:_lease_delete(cache,key+':building',token)
                     except Exception:pass
-                    return Response({'success':False,'code':'REPORT_BUSY','message':'报表服务繁忙，请稍后重试。','data':None},status=503)
-                return _pending_response()
-            try:
-                payload=cache.get(key)
-                if payload is None:payload=_build(request.user,p['days'])
-                cache.set(key,payload,120)
-            finally:
-                _lease_delete(cache,key+':building',token)
+                    if payload is None:return Response({'success':False,'code':'REPORT_BUSY','message':'报表服务繁忙，请稍后重试。','data':None},status=503)
+                if payload is None:return _pending_response()
+            elif locked:
+                try:
+                    payload={**_build(request.user,p['days']),'generated_at':timezone.now().isoformat()}
+                    cache.set(key,payload,timeout=None)
+                finally:_lease_delete(cache,key+':building',token)
+        try:refresh=_refresh_status(cache,key,payload)
+        except Exception:refresh={'status':'stale','stale':True,'scheduled_every_minutes':60}
         rows=[r for r in payload['rows'] if _filtered(r,p)]
         present=[r for r in rows if _sort_value(r,p['sort']) is not None];missing=[r for r in rows if _sort_value(r,p['sort']) is None]
         rows=sorted(present,key=lambda r:(_sort_value(r,p['sort']),r['key']),reverse=p['direction']=='desc')+missing
@@ -490,4 +539,4 @@ class InventoryAgeTurnoverView(APIView):
                  'unknown_units':sum(r['age']['unknown_units'] for r in rows),'excluded_units':sum(r['units'] for r in excluded),'excluded_skus':excluded}
         start=(p['page']-1)*p['page_size']
         return Response({'success':True,'code':'OK','message':'success','data':{**{k:v for k,v in payload.items() if k not in {'rows','excluded'}},
-            'rows':rows[start:start+p['page_size']],'summary':summary,'total':len(rows),'page':p['page'],'page_size':p['page_size']}})
+            'rows':rows[start:start+p['page_size']],'summary':summary,'total':len(rows),'page':p['page'],'page_size':p['page_size'],'refresh':refresh}})

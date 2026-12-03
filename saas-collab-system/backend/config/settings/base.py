@@ -688,6 +688,14 @@ if FLASH_SALES_WORKERS_ENABLED:
 
 
 BOARD_PREWARM_ENABLED = env_bool("BOARD_PREWARM_ENABLED", False)
+INVENTORY_AGE_PRECOMPUTE_ENABLED = env_bool("INVENTORY_AGE_PRECOMPUTE_ENABLED", True)
+CELERY_TASK_ROUTES['sales.inventory_age.*'] = {'queue': 'inventory-reports'}
+if INVENTORY_AGE_PRECOMPUTE_ENABLED:
+    CELERY_BEAT_SCHEDULE['precompute-inventory-age-turnover'] = {
+        'task': 'sales.inventory_age.precompute',
+        'schedule': 3600.0,
+        'options': {'queue': 'inventory-reports', 'expires': 3300},
+    }
 if BOARD_PREWARM_ENABLED:
     CELERY_BEAT_SCHEDULE["prewarm-realtime-board"] = {
         "task": "sales.realtime_board.prewarm",

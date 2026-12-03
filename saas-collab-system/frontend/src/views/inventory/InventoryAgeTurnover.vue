@@ -4,11 +4,14 @@ import { fetchInventoryAgeTurnover, exportInventoryAgeTurnover } from '../../api
 
 const filters = reactive({ country_code: '', warehouse_id: '', search: '', days: 30, risk: 'all', age_min: '', age_max: '', turnover_min: '', sort: 'sku_code', direction: 'asc' });
 const rows = ref([]), summary = ref({}), options = ref({ countries: [], warehouses: [] }), total = ref(0), page = ref(1), pageSize = ref(20);
-const asOf = ref(''), notice = ref(''), scope = ref({}), loading = ref(false), exporting = ref(false), error = ref(''), excludedOpen = ref(false), expanded = ref([]);
+const asOf = ref(''), dataAsOf = ref(''), generatedAt = ref(''), refresh = ref({ status: 'stale', stale: true, scheduled_every_minutes: 60 }), notice = ref(''), scope = ref({}), loading = ref(false), exporting = ref(false), error = ref(''), excludedOpen = ref(false), expanded = ref([]);
 const warehouses = computed(() => options.value.warehouses?.filter(w => !filters.country_code || w.country_code === filters.country_code) || []);
-let sequence = 0, pollTimer = null, disposed = false;
+let sequence = 0, pollTimer = null, disposed = false, loadedFilterSignature = '';
 const calculating = ref(false);
 const params = () => Object.fromEntries(Object.entries({ ...filters, page: page.value, page_size: pageSize.value }).filter(([, value]) => value !== '' && value != null));
+const filterSignature = () => JSON.stringify({ country_code: filters.country_code, warehouse_id: filters.warehouse_id, search: filters.search, days: filters.days, risk: filters.risk, age_min: filters.age_min, age_max: filters.age_max, turnover_min: filters.turnover_min, sort: filters.sort, direction: filters.direction });
+const dateTime = value => value ? new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '未知';
+const refreshLabel = computed(() => ({ fresh: '数据已更新', refreshing: '后台正在更新，当前显示最近成功结果', stale: '等待自动更新', failed: '自动更新失败，当前显示最近成功结果' }[refresh.value.status] || '等待自动更新'));
 function value(v, suffix = '') { return v === null || v === undefined || v === '' ? '—' : `${Number(v).toLocaleString()}${suffix}`; }
 function status(row) {
   if (row.age?.status === 'unknown') return '库龄未知';
@@ -22,6 +25,7 @@ function status(row) {
 async function load(nextPage = 1, attempt = 0) {
   clearTimeout(pollTimer);
   const id = ++sequence; page.value = nextPage; loading.value = true; error.value = '';
+  const requestedSignature = filterSignature();
   try {
     const response = await fetchInventoryAgeTurnover(params());
     if (id !== sequence) return;
@@ -29,15 +33,19 @@ async function load(nextPage = 1, attempt = 0) {
     const data = response.data?.data ?? response.data ?? {};
     if (data.pending) {
       if (attempt >= 119) throw new Error('报表仍在计算，请稍后重试。');
-      calculating.value = true; rows.value = []; summary.value = {}; total.value = 0;
+      calculating.value = true;
+      if (loadedFilterSignature !== requestedSignature) { rows.value = []; summary.value = {}; total.value = 0; loadedFilterSignature = ''; }
       pollTimer = setTimeout(() => { if (!disposed) load(nextPage, attempt + 1); }, 3000);
       return;
     }
     calculating.value = false;
     rows.value = data.rows || []; summary.value = data.summary || {}; total.value = data.total ?? 0;
+    loadedFilterSignature = requestedSignature;
     page.value = data.page ?? nextPage; pageSize.value = data.page_size ?? pageSize.value;
-    options.value = data.options || options.value; asOf.value = data.as_of || ''; notice.value = data.notice || ''; scope.value = data.scope || {};
-  } catch (e) { if (id === sequence) { calculating.value = false; rows.value = []; total.value = 0; error.value = e.message || '库存分析读取失败'; } }
+    options.value = data.options || options.value; dataAsOf.value = data.data_as_of || ''; asOf.value = data.as_of || ''; generatedAt.value = data.generated_at || ''; refresh.value = data.refresh || { status: 'fresh', stale: false, scheduled_every_minutes: 60 }; notice.value = data.notice || notice.value; scope.value = data.scope || scope.value;
+    if (refresh.value.status === 'refreshing' && attempt < 119) pollTimer = setTimeout(() => { if (!disposed) load(nextPage, attempt + 1); }, 3000);
+    else if (refresh.value.status === 'refreshing') error.value = '报表仍在后台更新；当前显示最近成功结果。';
+  } catch (e) { if (id === sequence) { calculating.value = false; refresh.value = { ...refresh.value, stale: true }; error.value = `${e.message || '库存分析读取失败'}${rows.value.length ? (loadedFilterSignature === requestedSignature ? '；当前保留最近成功结果。' : '；当前显示的是其他筛选条件下的上次成功结果。') : ''}`; } }
   finally { if (id === sequence) loading.value = false; }
 }
 function search() { load(1); }
@@ -82,7 +90,8 @@ onBeforeUnmount(() => { disposed = true; sequence++; clearTimeout(pollTimer); })
       <article class="amber"><span>周转超90天</span><strong>{{ value(summary.slow_units, ' 件') }}</strong></article>
       <article class="muted"><span>库龄未知</span><strong>{{ value(summary.unknown_units, ' 件') }}</strong></article>
     </div>
-    <p class="note">ⓘ 库龄按采购入库日期估算，周转采用国家口径。<span v-if="asOf">统计截至 {{ new Date(asOf).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) }}</span></p><details v-if="notice" class="note"><summary>统计口径与数据说明</summary>{{ notice }}</details>
+    <p class="note" role="status"><span class="refresh-dot" :class="refresh.status"></span>{{ refreshLabel }} · 每{{ refresh.scheduled_every_minutes || 60 }}分钟自动计算 · 库存快照截至 {{ dateTime(dataAsOf) }} · 计算基准 {{ dateTime(asOf) }} · 计算完成 {{ dateTime(generatedAt) }}<span v-if="refresh.last_failed_at"> · 上次更新失败 {{ dateTime(refresh.last_failed_at) }}</span></p>
+    <p class="note">ⓘ 库龄按采购入库日期估算，周转采用国家口径。</p><details v-if="notice" class="note"><summary>统计口径与数据说明</summary>{{ notice }}</details>
     <form class="filters" @submit.prevent="search">
       <label>国家<select v-model="filters.country_code"><option value="">全部</option><option v-for="c in options.countries" :key="c.code" :value="c.code">{{ c.name }}</option></select></label>
       <label>仓库<select v-model="filters.warehouse_id"><option value="">全部</option><option v-for="w in warehouses" :key="w.id" :value="w.id">{{ w.name }}</option></select></label>
@@ -106,5 +115,5 @@ onBeforeUnmount(() => { disposed = true; sequence++; clearTimeout(pollTimer); })
 </template>
 
 <style scoped>
-.age-turnover{padding:18px;background:#f4f7fc;color:#17243a}.heading,.controls,.filters,.report footer{display:flex;align-items:center;justify-content:space-between;gap:10px}.heading h1{margin:0;font-size:25px}.heading p,.note{color:#58677d;margin:6px 0 12px}.heading button,.filters button,.controls button,.report footer button{border:1px solid #cbd6e6;border-radius:7px;background:white;padding:8px 14px;color:#185ee8;cursor:pointer}.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.kpis article{padding:14px 20px;background:#eaf3ff;border-radius:10px;display:grid;gap:8px}.kpis strong{font-size:25px;color:#155bdc}.kpis .red{background:#fff0ef}.kpis .red strong{color:#d92828}.kpis .amber{background:#fff5e6}.kpis .amber strong{color:#ae5e00}.kpis .muted{background:#edf1f6}.filters{flex-wrap:wrap;background:white;padding:12px;border-radius:8px}.filters label{display:flex;align-items:center;gap:6px}.filters input,.filters select,.report select{max-width:200px;padding:7px;border:1px solid #ccd5e2;border-radius:6px}.filters .numeric-filter{width:82px}.controls{margin:12px 0;flex-wrap:wrap}.controls div{display:flex;align-items:center;gap:5px}.controls .active{background:#1261ec;color:white}.controls small{color:#68778d}.report{background:white;padding:14px;border-radius:10px;overflow:auto}.report h2{font-size:19px}.report h2 small{font-size:13px;color:#62718a;margin-left:10px}table{width:100%;border-collapse:collapse;font-size:13px}th,td{border:1px solid #dce4ef;padding:8px;text-align:center}th{background:#edf2f9;white-space:nowrap}td:first-child{text-align:left;min-width:200px}td img{width:34px;height:34px;object-fit:cover;vertical-align:middle;margin:0 6px}td small{display:block;color:#66758b;margin-left:26px}.disclosure{border:0;background:transparent;font-size:20px;color:#1764ee;cursor:pointer}.quality-warning{color:#a65a00;background:#fff7e8;padding:8px;border-radius:6px}.badge{background:#fff0d4;color:#9c6000;padding:5px 8px;border-radius:16px;white-space:nowrap}.detail td{background:#f8faff}.detail-grid{display:grid;grid-template-columns:1fr 1.3fr;gap:20px;text-align:left}.detail-grid section{padding:8px}.detail-grid h3{margin:4px 0 10px;border-left:4px solid #1764ee;padding-left:8px}.detail-grid p{line-height:1.8}.report footer{justify-content:flex-start;padding:12px 0}.spacer{flex:1}.state{text-align:center;padding:32px;color:#6c788b}.error{color:#bb2424;padding:10px;background:#fff0ef}.excluded{padding:10px;background:#f7faff}.excluded li{padding:4px}.note{font-size:13px}
+.age-turnover{padding:18px;background:#f4f7fc;color:#17243a}.heading,.controls,.filters,.report footer{display:flex;align-items:center;justify-content:space-between;gap:10px}.heading h1{margin:0;font-size:25px}.heading p,.note{color:#58677d;margin:6px 0 12px}.heading button,.filters button,.controls button,.report footer button{border:1px solid #cbd6e6;border-radius:7px;background:white;padding:8px 14px;color:#185ee8;cursor:pointer}.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.kpis article{padding:14px 20px;background:#eaf3ff;border-radius:10px;display:grid;gap:8px}.kpis strong{font-size:25px;color:#155bdc}.kpis .red{background:#fff0ef}.kpis .red strong{color:#d92828}.kpis .amber{background:#fff5e6}.kpis .amber strong{color:#ae5e00}.kpis .muted{background:#edf1f6}.filters{flex-wrap:wrap;background:white;padding:12px;border-radius:8px}.filters label{display:flex;align-items:center;gap:6px}.filters input,.filters select,.report select{max-width:200px;padding:7px;border:1px solid #ccd5e2;border-radius:6px}.filters .numeric-filter{width:82px}.controls{margin:12px 0;flex-wrap:wrap}.controls div{display:flex;align-items:center;gap:5px}.controls .active{background:#1261ec;color:white}.controls small{color:#68778d}.report{background:white;padding:14px;border-radius:10px;overflow:auto}.report h2{font-size:19px}.report h2 small{font-size:13px;color:#62718a;margin-left:10px}table{width:100%;border-collapse:collapse;font-size:13px}th,td{border:1px solid #dce4ef;padding:8px;text-align:center}th{background:#edf2f9;white-space:nowrap}td:first-child{text-align:left;min-width:200px}td img{width:34px;height:34px;object-fit:cover;vertical-align:middle;margin:0 6px}td small{display:block;color:#66758b;margin-left:26px}.disclosure{border:0;background:transparent;font-size:20px;color:#1764ee;cursor:pointer}.quality-warning{color:#a65a00;background:#fff7e8;padding:8px;border-radius:6px}.badge{background:#fff0d4;color:#9c6000;padding:5px 8px;border-radius:16px;white-space:nowrap}.detail td{background:#f8faff}.detail-grid{display:grid;grid-template-columns:1fr 1.3fr;gap:20px;text-align:left}.detail-grid section{padding:8px}.detail-grid h3{margin:4px 0 10px;border-left:4px solid #1764ee;padding-left:8px}.detail-grid p{line-height:1.8}.report footer{justify-content:flex-start;padding:12px 0}.spacer{flex:1}.state{text-align:center;padding:32px;color:#6c788b}.error{color:#bb2424;padding:10px;background:#fff0ef}.excluded{padding:10px;background:#f7faff}.excluded li{padding:4px}.note{font-size:13px}.refresh-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#16864a;margin-right:7px}.refresh-dot.refreshing{background:#d58a12;animation:pulse 1.3s infinite}.refresh-dot.stale,.refresh-dot.failed{background:#bf3a31}@keyframes pulse{50%{opacity:.35}}
 </style>
