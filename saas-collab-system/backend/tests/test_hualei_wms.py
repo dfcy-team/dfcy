@@ -92,6 +92,8 @@ def test_bad_warehouse_rejected_even_verification_only(monkeypatch):
 
 @override_settings(HUALEI_WMS_ENABLED=True, DEBUG=False)
 def test_preflight_requires_runtime_contract_and_network_approvals(monkeypatch):
+    from apps.integrations import hualei_production_settings
+    monkeypatch.setattr(hualei_production_settings, "get_contract_override", lambda: None)
     from apps.integrations import capability, hualei_wms, production_settings
     from apps.common import module_gate
     c, _ = client()
@@ -107,3 +109,16 @@ def test_preflight_requires_runtime_contract_and_network_approvals(monkeypatch):
     monkeypatch.setattr(hualei_wms, "get_allowed_hosts", lambda: {"wms.xxl-express.net"})
     with pytest.raises(PermissionDenied):
         c.preflight()
+
+
+@override_settings(HUALEI_WMS_CONTRACT_APPROVED=True)
+def test_explicit_runtime_contract_revocation_overrides_hotfix_fallback(monkeypatch):
+    from apps.integrations import hualei_production_settings
+    monkeypatch.setattr(hualei_production_settings, "get_contract_override", lambda: None)
+    from apps.integrations import hualei_wms, production_settings
+    version = SimpleNamespace(value={"platforms": {"hualei_wms": {"contract_approved": False}}})
+    monkeypatch.setattr(production_settings, "get_effective_runtime_version", lambda: version)
+    monkeypatch.setattr(production_settings, "get_runtime_platform_config", lambda _: {"contract_approved": False})
+    assert hualei_wms.contract_approved() is False
+    monkeypatch.setattr(production_settings, "get_effective_runtime_version", lambda: SimpleNamespace(value={"platforms": {}}))
+    assert hualei_wms.contract_approved() is True

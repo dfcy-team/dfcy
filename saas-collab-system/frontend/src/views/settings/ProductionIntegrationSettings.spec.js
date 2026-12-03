@@ -36,19 +36,20 @@ describe('ProductionIntegrationSettings TikTok creator query bindings', () => {
   });
 
   it('preserves loaded bindings when submitting a configuration version', async () => {
-    const wrapper = mount(ProductionIntegrationSettings, { global: { stubs: { transition: false } } });
+    const wrapper = mount(ProductionIntegrationSettings, { global: { stubs: { transition: false, HualeiProductionSettings: true } } });
     await vi.waitFor(() => expect(fetchSettings).toHaveBeenCalled());
     await wrapper.get('input[placeholder="填写本次配置变更原因（至少 5 个字符）"]').setValue('保留达人查询绑定');
     await submitButton(wrapper).trigger('click');
     await vi.waitFor(() => expect(createVersion).toHaveBeenCalled());
 
+    expect(createVersion.mock.calls[0][0].value.platforms).not.toHaveProperty('hualei_wms');
     expect(createVersion.mock.calls[0][0].value.platforms.tiktok.creator_query_bindings)
       .toEqual([{ tenant_id: 1, store_code: 'TK1PH', region: 'PH', platform_store_id: '123', integration_config_id: 1 }]);
   });
 
   it('submits an empty binding list when older config has no bindings', async () => {
     fetchSettings.mockResolvedValueOnce({ success: true, data: { effective_config: { platforms: { tiktok: {} } } } });
-    const wrapper = mount(ProductionIntegrationSettings, { global: { stubs: { transition: false } } });
+    const wrapper = mount(ProductionIntegrationSettings, { global: { stubs: { transition: false, HualeiProductionSettings: true } } });
     await vi.waitFor(() => expect(fetchSettings).toHaveBeenCalled());
     await submitButton(wrapper).trigger('click');
     await vi.waitFor(() => expect(createVersion).toHaveBeenCalled());

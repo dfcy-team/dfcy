@@ -25,6 +25,11 @@ def _paginate(request, queryset, serializer_class, query):
     return paginated_data(request, queryset, serializer_class, page=query["page"], page_size=query["page_size"])
 
 
+def _require_generic_mutation(config_key):
+    if config_key == "integrations.hualei.contract_approved":
+        raise BusinessRuleViolation("华磊合同配置请使用生产环境配置中的专用版本审批入口。")
+
+
 def _can_manage_system_config(user):
     permission_code = "config.system.manage"
     return check_user_permission(user, permission_code) and any(
@@ -58,6 +63,7 @@ def config_values(request):
         serializer = ConfigVersionCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         definition = get_object_or_404(SystemConfigDefinition, config_key=serializer.validated_data["config_key"])
+        _require_generic_mutation(definition.config_key)
         try:
             version = create_config_version(
                 definition=definition,
@@ -84,6 +90,7 @@ def config_values(request):
 @permission_classes([IsConfigApprover])
 def approve_value(request, pk):
     version = get_object_or_404(TenantConfigVersion.objects.select_related("definition"), pk=pk)
+    _require_generic_mutation(version.config_key)
     try:
         version = approve_config_version(version=version, actor=request.user)
     except DjangoValidationError as exc:
@@ -97,6 +104,7 @@ def rollback_value(request, pk):
     serializer = ConfigRollbackSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
     version = get_object_or_404(TenantConfigVersion.objects.select_related("definition"), pk=pk)
+    _require_generic_mutation(version.config_key)
     rolled_back = rollback_config_version(
         target_version=version,
         actor=request.user,

@@ -13,6 +13,8 @@ from apps.integrations.readonly_clients import JifengWmsReadonlyClient
 
 @pytest.fixture
 def ready_warehouse_config(monkeypatch, settings):
+    # This fixture exercises Jifeng, with no independent Hualei policy version.
+    monkeypatch.setattr("apps.integrations.hualei_production_settings.get_contract_override", lambda: None)
     settings.DEBUG = False
     network = {"mode": "approved-live-test", "security_approved": True,
         "readonly_sync_enabled": True, "allowed_hosts": ["wms.example.test"]}

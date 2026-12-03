@@ -24,6 +24,25 @@ def _warehouse_code(value):
             and all(char.isalnum() or char in "-_" for char in value))
 
 
+def contract_approved():
+    """Use the separately approved policy before the legacy deployment fallback.
+
+    The separate boolean key leaves older workers' shared runtime schema intact.
+    Deployment approval remains valid until the first policy version takes over.
+    """
+    from .hualei_production_settings import get_contract_override
+    decision = get_contract_override()
+    if decision is not None:
+        return decision
+    from .production_settings import get_effective_runtime_version, get_runtime_platform_config
+    version = get_effective_runtime_version()
+    value = getattr(version, "value", None)
+    runtime = get_runtime_platform_config("hualei_wms")
+    if isinstance(value, dict) and "hualei_wms" in (value.get("platforms") or {}):
+        return runtime.get("contract_approved") is True
+    return runtime.get("contract_approved") is True or getattr(settings, "HUALEI_WMS_CONTRACT_APPROVED", False) is True
+
+
 class _HualeiTransport:
     """One fixed endpoint transport; HTTP is gated and HTTPS keeps normal TLS checks."""
     def request(self, method, url, *, form_body, connect_timeout, read_timeout, retry=False):

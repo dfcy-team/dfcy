@@ -87,6 +87,7 @@ def _resource_readiness(platform):
     """Expose resource-level gates without making order approval contagious."""
     resources = _supported_readonly_resources(platform)
     runtime_platform = get_runtime_platform_config(platform)
+    base_contract_approved = _contract_approved(platform) if resources else False
     result = {}
     for resource in resources:
         if resource == "platform_product":
@@ -98,7 +99,7 @@ def _resource_readiness(platform):
                 "blocker_summary": "；".join(BLOCKER_LABELS.get(code, code) for code in blockers),
             }
         else:
-            result[resource] = {"contract_approved": bool(runtime_platform.get("contract_approved", False)), "blocker_codes": []}
+            result[resource] = {"contract_approved": base_contract_approved, "blocker_codes": []}
     return result
 
 

@@ -9,6 +9,7 @@ from .manual_callback import manual_store_callback
 from .tiktok_browser_bridge import complete_browser_authorization
 from .tiktok_direct_callback import complete_direct_authorization, binding_status, binding_confirm, binding_cancel
 from . import production_settings_api
+from . import hualei_production_settings
 from . import module_release_api
 from . import warehouse_credential_views
 from . import warehouse_api_views
@@ -21,6 +22,9 @@ from . import developer_apps
 
 
 urlpatterns = [
+    path("production-settings/hualei/", hualei_production_settings.collection),
+    path("production-settings/hualei/versions/<int:pk>/approve/", hualei_production_settings.approve),
+    path("production-settings/hualei/versions/<int:pk>/rollback/", hualei_production_settings.rollback),
     path("warehouses/<int:pk>/hualei-access/", hualei_access.access),
     path("warehouses/<int:pk>/hualei-access/check/", hualei_access.check_connection),
     path("warehouses/<int:pk>/best-access/", best_access.access),
