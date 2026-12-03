@@ -563,13 +563,17 @@ const activeAttributes = computed(() => attributes.value
 const existingSpuQuery = ref('');
 const searchedSpus = ref([]);
 let spuSearchSequence = 0;
-async function searchExistingSpus(query = '') {
-  const sequence = ++spuSearchSequence;
-  const response = await fetchProductMasterList({search: String(query).trim(), page: 1, page_size: 100});
-  if (sequence !== spuSearchSequence || !response.success) return;
+let spuSearchTimer;
+function searchExistingSpus(query = '') {
   const selected = standardSpuOptions.value.find(item => String(item.id) === String(createForm.existing_spu));
-  searchedSpus.value = collectionRows(response.data);
-  if (selected && !searchedSpus.value.some(item => item.id === selected.id)) searchedSpus.value.unshift(selected);
+  const sequence = ++spuSearchSequence;
+  clearTimeout(spuSearchTimer);
+  spuSearchTimer = setTimeout(async () => {
+    const response = await fetchProductMasterList({search: String(query).trim(), page: 1, page_size: 100});
+    if (sequence !== spuSearchSequence || !response.success) return;
+    searchedSpus.value = collectionRows(response.data);
+    if (selected && !searchedSpus.value.some(item => String(item.id) === String(selected.id))) searchedSpus.value.unshift(selected);
+  }, 250);
 }
 const standardSpuOptions = computed(() => (searchedSpus.value.length || existingSpuQuery.value ? searchedSpus.value : rows.value).filter((item) => item.product_type !== 'bundle' && item.lifecycle_status !== 'archived'));
 const skuCategory = computed(() => {
