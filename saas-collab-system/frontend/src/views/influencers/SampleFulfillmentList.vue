@@ -357,7 +357,9 @@ const page = ref(1);
 const pageSize = ref(50);
 const loading = ref(false);
 const saving = ref(false);
-const influencerLoading = ref(false);
+const influencerSearching = ref(false);
+const influencerResolving = ref(false);
+const influencerLoading = computed(() => influencerSearching.value || influencerResolving.value);
 const visible = ref(false);
 const importOpened = ref(false);
 const importVisible = ref(false);
@@ -769,6 +771,7 @@ async function openCreate(selection = {}) {
   inheritedTask.value = null;
   items.value = [newItem()];
   draftKey.value = newKey();
+  influencerOptions.value = [];
   visible.value = true;
   const [optionResponse, taskOptionResponse] = await Promise.all([
     fetchSampleFulfillmentOptions(),
@@ -777,7 +780,6 @@ async function openCreate(selection = {}) {
   tasks.value = optionResponse.success ? (optionResponse.data?.tasks || []) : [];
   storeOptions.value = taskOptionResponse.success ? (taskOptionResponse.data?.stores || []) : [];
   warehouseOptions.value = optionResponse.success ? (optionResponse.data?.warehouses || []) : [];
-  influencerOptions.value = [];
   ownerOptions.value = optionResponse.success ? (optionResponse.data?.owners || []) : [];
   if (!optionResponse.success) ElMessage.error(formatInfluencerError(optionResponse, '送样选项加载失败，可稍后重试'));
   if (!taskOptionResponse.success) ElMessage.error(formatInfluencerError(taskOptionResponse, '店铺选项加载失败，可稍后重试'));
@@ -833,12 +835,20 @@ function influencerLabel(influencer) {
   return suffix ? `${account}（${suffix}）` : account;
 }
 
+let influencerSearchSequence = 0;
 async function searchInfluencers(search) {
-  influencerLoading.value = true;
+  const sequence = ++influencerSearchSequence;
+  const editor = editRequest;
+  influencerSearching.value = true;
   const response = await fetchInfluencerResolve(String(search || '').trim());
-  influencerLoading.value = false;
+  if (sequence !== influencerSearchSequence) return;
+  influencerSearching.value = false;
+  if (editor !== editRequest) return;
   if (!response.success) return ElMessage.error(formatInfluencerError(response, '达人信息查询失败'));
-  influencerOptions.value = response.data?.candidates || response.data?.results || [];
+  const rows = response.data?.candidates || response.data?.results || [];
+  const selected = selectedInfluencer.value;
+  influencerOptions.value = selected && !rows.some((row) => String(row.id) === String(selected.id))
+    ? [selected, ...rows] : rows;
 }
 
 async function resolveSelectedInfluencer(id) {
@@ -846,9 +856,18 @@ async function resolveSelectedInfluencer(id) {
   if (!selected) {
     const nickname = String(id || '').trim();
     if (!nickname) return;
-    influencerLoading.value = true;
+    if (typeof id === 'number' || /^[0-9]+$/.test(nickname)) {
+      form.influencer = null;
+      ElMessage.warning('找不到已选达人档案，请重新搜索并选择，不要在昵称中填写系统档案 ID。');
+      return;
+    }
+    const editor = editRequest;
+    const value = form.influencer;
+    if (influencerResolving.value) return;
+    influencerResolving.value = true;
     const created = await resolveOrCreateInfluencerNickname(nickname, draftKey.value, form.store);
-    influencerLoading.value = false;
+    influencerResolving.value = false;
+    if (editor !== editRequest || form.influencer !== value) return;
     if (!created.success) {
       form.influencer = null;
       return ElMessage.error(formatInfluencerError(created, '达人昵称保存失败'));
@@ -992,6 +1011,7 @@ async function restoreSample(row) {
 
 async function submit() {
   if (editingSample.value) return submitEdit();
+  if (influencerLoading.value) return ElMessage.warning('正在核对达人，请稍候再保存');
   if (productLookupTimer) await lookupProductById();
   if (productLookupPending.value) return ElMessage.warning('正在匹配商品，请稍候再保存');
   if (productLookupFailed.value) return ElMessage.warning('商品匹配失败，请重试或重新选择店铺后保存');

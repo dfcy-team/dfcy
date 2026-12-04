@@ -378,6 +378,35 @@ describe('editable task number and sample type', () => {
     wrapper.unmount();
   });
 
+  it.each([[OutreachTaskList, 'sampleForm'], [SampleFulfillmentList, 'form']])(
+    'does not submit an unresolved profile ID as a new nickname (%s)', async (component, key) => {
+      const wrapper = render(component);
+      await flushPromises();
+      request.mockClear();
+      wrapper.vm[key].influencer = '26413';
+      if (key === 'form') await wrapper.vm.resolveSelectedInfluencer('26413');
+      else await wrapper.vm.resolveSelectedSampleInfluencer();
+      expect(request).not.toHaveBeenCalled();
+      expect(wrapper.vm[key].influencer).toBeNull();
+      expect(messages.warning).toHaveBeenCalledWith(expect.stringContaining('档案 ID'));
+      wrapper.unmount();
+    }
+  );
+
+  it('keeps a newly resolved draft selected after a search drops it from the results', async () => {
+    const wrapper = render(SampleFulfillmentList);
+    await flushPromises();
+    wrapper.vm.form.influencer = 'Draft creator';
+    request.mockResolvedValueOnce({ success: true, data: { id: 26413, name: 'Draft creator', created: true } });
+    await wrapper.vm.resolveSelectedInfluencer('Draft creator');
+    request.mockResolvedValueOnce({ success: true, data: { candidates: [] } });
+    await wrapper.vm.searchInfluencers('another creator');
+    expect(wrapper.vm.form.influencer).toBe(26413);
+    expect(wrapper.vm.selectedInfluencer?.id).toBe(26413);
+    expect(request.mock.calls.filter(([config]) => config.method === 'post' && config.url.endsWith('/resolve/'))).toHaveLength(1);
+    wrapper.unmount();
+  });
+
   it('finds the unique authorized store from product ID without selecting a store first', async () => {
     const wrapper = render(SampleFulfillmentList);
     await flushPromises();
