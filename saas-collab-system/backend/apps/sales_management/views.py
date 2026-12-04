@@ -2012,7 +2012,7 @@ def commerce_inventory_payload(request, permission_code):
         queryset = queryset.filter(warehouse_id=warehouse_id)
     trend_source = queryset.filter(snapshot_at_utc__gte=datetime.combine(start, time.min, tzinfo=UTC)) if as_of and start else queryset
     identity_source = queryset
-    trend_queryset = _inventory_latest(trend_source, daily=True).annotate(date=TruncDate("snapshot_at_utc", tzinfo=UTC))
+    trend_queryset = _inventory_analysis_latest_daily(trend_source).annotate(date=TruncDate("snapshot_at_utc", tzinfo=UTC))
     queryset = _inventory_latest(queryset).order_by("site_code", "warehouse_id", "source_sku")
     product_type=request.query_params.get("inventory_type")
     if product_type not in (None, "", "physical", "virtual", "unknown"):

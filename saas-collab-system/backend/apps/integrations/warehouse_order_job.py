@@ -31,7 +31,7 @@ class WarehouseOrderLookupAdapter(PlatformAdapter):
                 or self.config.status not in {'verified', 'active'}
                 or not self.config.network_enabled or not self.config.sync_read_enabled):
             raise ValidationError('WAREHOUSE_LOOKUP_READONLY_APPROVAL_UNAVAILABLE')
-        if (job.resource_type != 'warehouse_order_lookup' or job.tenant_id != self.config.tenant_id
+        if (job.resource_type not in {'warehouse_order_lookup', 'warehouse_order_history_lookup'} or job.tenant_id != self.config.tenant_id
                 or job.integration_config_id != self.config.pk or job.store_authorization_id or job.ads_mapping_id
                 or not job.warehouse_authorization_id or self.config.platform not in {'jifeng_wms', 'best_ecapi'}
                 or self.config.environment != 'production' or self.config.sync_write_enabled):
@@ -42,6 +42,23 @@ class WarehouseOrderLookupAdapter(PlatformAdapter):
             warehouse__tenant_id=job.tenant_id, warehouse__status='active').first()
         if not auth or not auth.warehouse.country_code:
             raise ValidationError('WAREHOUSE_LOOKUP_AUTHORIZATION_UNAVAILABLE')
+        if job.resource_type == 'warehouse_order_history_lookup':
+            from django.contrib.auth import get_user_model
+            from apps.masterdata.models import StoreMaster
+            window = (job.sync_scope or {}).get('warehouse_window') or {}
+            stores = window.get('store_ids')
+            actor_id = window.get('actor_id')
+            if (window.get('mode') not in {'history_september_2026', 'history_november_2026'}
+                    or type(actor_id) is not int or actor_id <= 0
+                    or not isinstance(stores, list) or not stores
+                    or any(type(pk) is not int or pk <= 0 for pk in stores)):
+                raise ValidationError('WAREHOUSE_FROZEN_WINDOW_REQUIRED')
+            if not get_user_model().objects.filter(pk=actor_id, tenant_id=job.tenant_id,
+                    is_active=True, user_type='internal').exists():
+                raise ValidationError('WAREHOUSE_LOOKUP_ACTOR_UNAVAILABLE')
+            if StoreMaster.objects.filter(pk__in=set(stores), tenant_id=job.tenant_id,
+                    country_code__iexact=auth.warehouse.country_code).count() != len(set(stores)):
+                raise ValidationError('WAREHOUSE_FROZEN_STORES_INVALID')
         from .warehouse_credential_service import require_verified_warehouse
         require_verified_warehouse(auth)
         limit = (job.sync_scope or {}).get('warehouse_order_limit', 50)

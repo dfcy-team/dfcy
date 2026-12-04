@@ -1354,7 +1354,7 @@ class JifengInventoryAdapter(ProductionReadonlyAdapter):
 
 
 def get_adapter_for_config(config, resource_type=None):
-    if (resource_type == "warehouse_order_lookup" and config.platform in {"jifeng_wms", "best_ecapi"}
+    if (resource_type in {"warehouse_order_lookup", "warehouse_order_history_lookup"} and config.platform in {"jifeng_wms", "best_ecapi"}
             and config.environment in {"pilot", "production"}):
         from .warehouse_order_job import WarehouseOrderLookupAdapter
         return WarehouseOrderLookupAdapter(config)

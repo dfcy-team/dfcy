@@ -3,7 +3,7 @@ from apps.integrations.models import WarehouseAuthorization
 from apps.permissions.services import check_stored_business_read_permission, get_stored_business_read_scopes
 from apps.permissions.ui_p6_scopes import integration_values_allowed
 from .warehouse_order_models import OrderWarehouseLookup
-from .warehouse_orders import LABELS
+from .warehouse_orders import LABELS, _public_snapshot
 
 
 def attach_warehouse_summaries(user, rows):
@@ -29,7 +29,7 @@ def attach_warehouse_summaries(user, rows):
             summary = {'status': lookup.status, 'status_label': LABELS.get(lookup.status, lookup.status),
                        'checked_at': lookup.checked_at, 'snapshot_at': lookup.snapshot_at}
             if lookup.snapshot and lookup.snapshot.get('authorization_id') in visible:
-                summary['snapshot'] = lookup.snapshot
+                summary['snapshot'] = _public_snapshot(lookup.snapshot)
                 summary['stale'] = lookup.status != 'matched'
             elif lookup.snapshot:
                 summary = {'status': 'forbidden', 'status_label': '关联仓库不在查看范围内'}

@@ -11,13 +11,59 @@ from apps.integrations.models import PlatformIntegrationConfig, WarehouseAuthori
 from apps.masterdata.models import CountrySiteMaster, WarehouseMaster
 from apps.sales_management.warehouse_order_models import OrderWarehouseLookup
 from apps.sales_management.warehouse_orders import request_lookup, synchronize, fetch_packages, lookup_data
+from apps.sales_management.warehouse_order_api import _visible_progress
+from apps.sales_management.warehouse_orders import _public_snapshot
 from tests.test_sales_management import create_scope, create_order
 
 pytestmark = pytest.mark.django_db
 
 
+def test_historical_adapter_requires_frozen_same_tenant_country_scope(setup_order):
+    from types import SimpleNamespace
+    from apps.integrations.warehouse_order_job import WarehouseOrderLookupAdapter
+    order, actor, warehouse = setup_order
+    auth = binding(order, actor, warehouse)
+    config = auth.integration_config
+    config.status, config.network_enabled, config.sync_read_enabled = 'verified', True, True
+    config.sync_write_enabled, config.environment = False, 'production'
+    config.save()
+    window = {'mode':'history_november_2026','actor_id':actor.pk,'store_ids':[order.store_id]}
+    job = SimpleNamespace(resource_type='warehouse_order_history_lookup',tenant_id=order.tenant_id,
+        integration_config_id=config.pk,store_authorization_id=None,ads_mapping_id=None,
+        warehouse_authorization_id=auth.pk,sync_scope={'warehouse_window':window})
+    adapter = WarehouseOrderLookupAdapter(config)
+    adapter.validate_configuration(job)
+    assert adapter.scope['warehouse_country_code'] == warehouse.country_code.upper()
+    for bad in [{}, {**window,'mode':'daily'}, {**window,'actor_id':True},
+                {**window,'store_ids':[order.store_id+999999]}]:
+        job.sync_scope={'warehouse_window':bad}
+        with pytest.raises(ValidationError):
+            adapter.validate_configuration(job)
+
+
+def test_warehouse_serialization_hides_private_ledger_and_out_of_scope_progress():
+    snapshot = {
+        'authorization_id': 10,
+        'packages': [{'external_order': 'VISIBLE-A'}],
+        '_warehouse_progress_v1': {'items': {'b': {'package': 'HIDDEN-B-SECRET'}}},
+        '_warehouse_revalidate_all_v1': True,
+    }
+    public = _public_snapshot(snapshot)
+    assert 'HIDDEN-B-SECRET' not in repr(public)
+    assert '_warehouse_progress_v1' not in public
+    assert '_warehouse_revalidate_all_v1' not in public
+
+    progress = [
+        {'authorization_id': 10, 'status': 'matched', 'warehouse_code': 'A'},
+        {'authorization_id': 20, 'status': 'failed', 'warehouse_code': 'B', 'package': 'HIDDEN-B-SECRET'},
+    ]
+    visible = _visible_progress(progress, {10})
+    assert visible == [{'authorization_id': 10, 'status': 'matched', 'warehouse_code': 'A'}]
+    assert 'HIDDEN-B-SECRET' not in repr(visible)
+
+
 @pytest.fixture
-def setup_order(settings):
+def setup_order(settings, request):
     settings.SALES_ORDER_WAREHOUSE_SYNC_ENABLED = False
     tenant, _, store, warehouse = create_scope('warehouse-lookup')
     CountrySiteMaster.objects.create(tenant=tenant, code='ph', name='Philippines', country_code='PH')
@@ -25,7 +71,31 @@ def setup_order(settings):
     actor = order.authorization.created_by
     actor.is_superuser = True
     actor.save(update_fields=['is_superuser'])
+    from tests.test_sales_management import grant
+    grant(actor, 'integrations.warehouse.view')
+    grant(actor, 'integrations.run_live_readonly')
     settings.SALES_ORDER_WAREHOUSE_SYNC_ENABLED = True
+    settings.WAREHOUSE_BUSINESS_API_ENABLED = True
+    def local_execution_gate(*args, **kwargs):
+        if not settings.WAREHOUSE_BUSINESS_API_ENABLED:
+            raise PermissionDenied('Local fixture business gate is closed.')
+    class LocalSharedGuard:
+        def call(self, *, authorize, operation, **kwargs):
+            authorize()
+            return operation()
+
+    patchers = [
+        patch('apps.sales_management.warehouse_orders.shared_guard', return_value=LocalSharedGuard()),
+        patch('apps.integrations.warehouse_api_service.execution_gate', side_effect=local_execution_gate),
+        patch('apps.integrations.warehouse_credential_service.require_verified_warehouse'),
+        patch('apps.integrations.readonly_clients.JifengWmsReadonlyClient.preflight'),
+        patch('apps.integrations.readonly_clients.get_custody_backend', return_value=Mock()),
+    ]
+    for patcher in patchers:
+        patcher.start()
+        request.addfinalizer(patcher.stop)
+    # Keep the real business, tenant, authorization, country, token-expiry and scope checks.
+    # Only infrastructure readiness and provider transport preflight are local doubles.
     return order, actor, warehouse
 
 
@@ -280,7 +350,7 @@ def test_unique_match_preserves_all_packages_and_sales_facts(setup_order):
     rows = [package(order), package(order, erp='ERP-2')]
     with patch('apps.sales_management.warehouse_orders.execute_operation', return_value=response(rows)) as execute:
         state, row = run(order, actor)
-    assert state == 'matched' and row.warehouse_id == warehouse.pk
+    assert state == 'matched' and row.warehouse_id == warehouse.pk, row.checks
     assert len(row.snapshot['packages']) == 2
     assert row.snapshot['packages'][0]['shipped_at_utc'] == '2026-09-11T03:00:00+00:00'
     assert row.snapshot['packages'][0]['items'][0] == {'sku': 'SKU-A', 'quantity': 2}
@@ -319,7 +389,8 @@ def test_multiple_matches_or_partial_errors_never_associate(setup_order, second)
     with patch('apps.sales_management.warehouse_orders.execute_operation', side_effect=[response([package(order)]), value]):
         state, row = run(order, actor)
     assert state == ('conflict' if second == 'match' else 'partial')
-    assert row.warehouse_id is None and row.snapshot == {}
+    assert row.warehouse_id is None and _public_snapshot(row.snapshot) == {}
+    assert row.snapshot.get('_warehouse_progress_v1')
     assert 'MUST-NOT-PERSIST' not in str(row.checks)
 
 
@@ -344,8 +415,38 @@ def test_existing_association_only_queries_that_warehouse_and_keeps_old_snapshot
     snapshot = row.snapshot
     with patch('apps.sales_management.warehouse_orders.execute_operation', side_effect=TimeoutError):
         _, row = run(order, actor)
-    assert row.snapshot == snapshot and row.warehouse_id == warehouse.pk
+    assert _public_snapshot(row.snapshot) == _public_snapshot(snapshot) and row.warehouse_id == warehouse.pk
     assert lookup_data(order)['stale'] is True
+
+
+def test_retry_reuses_healthy_warehouse_and_retries_only_failed_peer(setup_order):
+    order, actor, warehouse_a = setup_order
+    binding(order, actor, warehouse_a, 'A')
+    warehouse_b = WarehouseMaster.objects.create(tenant=order.tenant, code='PH-B', name='PH-B',
+        country_code='PH', warehouse_type='third_party')
+    binding(order, actor, warehouse_b, 'B')
+    calls = []
+
+    def execute(**kwargs):
+        auth = kwargs['authorization']
+        calls.append(auth.warehouse_id)
+        if auth.warehouse_id == warehouse_b.pk and calls.count(warehouse_b.pk) == 1:
+            raise TimeoutError('B temporary failure')
+        return response([package(order, auth.external_warehouse_code)]) if auth.warehouse_id == warehouse_a.pk else response([])
+
+    with patch('apps.sales_management.warehouse_orders.execute_operation', side_effect=execute):
+        first_state, first_row = run(order, actor)
+        assert first_state == 'partial'
+        private_ledger = first_row.snapshot['_warehouse_progress_v1']
+        assert private_ledger['items'][str(WarehouseAuthorization.objects.get(warehouse=warehouse_b).pk)]['status'] == 'failed'
+        assert '_warehouse_progress_v1' not in lookup_data(order)['snapshot']
+        second_state, second_row = run(order, actor)
+
+    assert second_state == 'matched'
+    assert calls.count(warehouse_a.pk) == 1
+    assert calls.count(warehouse_b.pk) == 2
+    assert 'B temporary failure' not in repr(lookup_data(order))
+    assert '_warehouse_progress_v1' in second_row.snapshot
 
 
 def test_new_revision_fences_inflight_result(setup_order):

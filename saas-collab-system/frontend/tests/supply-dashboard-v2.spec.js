@@ -1,6 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks=vi.hoisted(()=>({fetchDashboard:vi.fn(),fetchDashboardQueue:vi.fn(),push:vi.fn()}));
+const supplierMocks=vi.hoisted(()=>({fetchSuppliers:vi.fn()}));
+vi.mock('../src/api/supplyChainV2',()=>supplierMocks);
 vi.mock('../src/api/supplyDashboardV2',()=>mocks);
 vi.mock('vue-router',()=>({useRouter:()=>({push:mocks.push}),useRoute:()=>({query:{}})}));
 vi.mock('../src/stores/auth',()=>({useAuthStore:()=>({authorizationStale:false,hasPermission:()=>false,hasMenuPermission:()=>false})}));
@@ -10,6 +12,21 @@ const response=d=>({success:true,data:d});
 const stubs={AppPage:{template:'<main><slot/></main>'},CountryFlagV2:true,'el-select':true,'el-option':true,'el-button':true,'el-alert':true,'el-tabs':{template:'<div><slot/></div>'},'el-tab-pane':{template:'<div><slot/></div>'},'el-table':true,'el-table-column':true,'el-drawer':true,'el-pagination':true};
 const create=()=>mount(Dashboard,{global:{stubs,directives:{loading:()=>{}}}});
 describe('supply dashboard',()=>{
+ it('routes detail rows by document identity and loads supplier search options',async()=>{
+  const w=create();await flushPromises();
+  const detail=w.findComponent({name:'DashboardDetailReport'});
+  expect(detail.exists()).toBe(true);
+  detail.vm.$emit('open-document',{order_id:13,report_stage:'purchase_unshipped'});
+  expect(mocks.push).toHaveBeenLastCalledWith({path:'/supply-chain/purchase-orders',query:{order_id:13}});
+  detail.vm.$emit('open-document',{pk:19,report_stage:'pending_inbound_orders'});
+  expect(mocks.push).toHaveBeenLastCalledWith({path:'/supply-chain/logistics',query:{inbound_id:19}});
+  detail.vm.$emit('open-document',{pk:23,report_stage:'in_transit'});
+  expect(mocks.push).toHaveBeenLastCalledWith({path:'/supply-chain/logistics',query:{batch_id:23}});
+  supplierMocks.fetchSuppliers.mockResolvedValue({success:true,data:{results:[{id:5,name:'Supplier A'}]}});
+  expect(await detail.props('supplierSearch')('Supplier')).toEqual([{id:5,name:'Supplier A'}]);
+  expect(supplierMocks.fetchSuppliers).toHaveBeenCalledWith({search:'Supplier',limit:50,offset:0});
+  w.unmount();
+ });
  beforeEach(()=>{mocks.fetchDashboard.mockReset().mockResolvedValue(response(data));mocks.fetchDashboardQueue.mockReset();});
  it('loads operations only, lazily loads costs and forwards country and bounded queue pagination',async()=>{
   const w=create();await flushPromises();expect(mocks.fetchDashboard).toHaveBeenCalledTimes(1);expect(mocks.fetchDashboard.mock.lastCall[0]).toEqual({section:'operations'});

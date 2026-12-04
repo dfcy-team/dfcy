@@ -11,6 +11,10 @@ from apps.integrations.models import WarehouseAuthorization
 from .warehouse_orders import lookup_data, request_lookup, require_access
 
 
+def _visible_progress(progress, visible_ids):
+    return [item for item in progress if item.get('authorization_id') in visible_ids]
+
+
 class OrderWarehouseView(APIView):
     permission_classes = [DeclaredApplicationPermission]
     read_permission_code = 'sales_management.orders.view'
@@ -28,6 +32,7 @@ class OrderWarehouseView(APIView):
         data = lookup_data(order)
         ids = {item.get('authorization_id') for item in data.get('checks', [])}
         ids.add(data.get('snapshot', {}).get('authorization_id'))
+        ids.update(item.get('authorization_id') for item in data.get('warehouse_progress', []))
         visible_ids = set()
         for auth in WarehouseAuthorization.objects.filter(pk__in=[pk for pk in ids if pk],
                 tenant_id=request.user.tenant_id).select_related('integration_config'):
@@ -40,6 +45,7 @@ class OrderWarehouseView(APIView):
             data['snapshot'] = {}
             data['message'] = '关联仓库不在当前账户的查看范围内。'
         data['checks'] = [item for item in data.get('checks', []) if item.get('authorization_id') in visible_ids]
+        data['warehouse_progress'] = _visible_progress(data.get('warehouse_progress', []), visible_ids)
         try:
             require_access(request.user, order)
             data['can_retry'] = bool(getattr(settings, 'SALES_ORDER_WAREHOUSE_SYNC_ENABLED', False))

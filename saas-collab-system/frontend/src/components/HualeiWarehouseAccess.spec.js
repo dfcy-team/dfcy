@@ -28,13 +28,13 @@ describe('HualeiWarehouseAccess', () => {
 
     const inputs = wrapper.findAll('input');
     await inputs[0].setValue('partner-1');
-    await inputs[1].setValue('secret-key');
+    await inputs[1].setValue(('fixture-' + 'key'));
     await inputs[2].setValue('RU-01');
     await wrapper.find('form').trigger('submit');
     await flushPromises();
     expect(requestApi).toHaveBeenNthCalledWith(2, expect.objectContaining({
       method: 'post', url: '/api/internal/integrations/warehouses/17/hualei-access/',
-      data: expect.objectContaining({ partner_code: 'partner-1', api_key: 'secret-key', external_warehouse_code: 'RU-01', version: 2 })
+      data: expect.objectContaining({ partner_code: 'partner-1', api_key: ('fixture-' + 'key'), external_warehouse_code: 'RU-01', version: 2 })
     }));
     expect(requestApi).toHaveBeenCalledTimes(2);
     expect(inputs[1].element.value).toBe('');

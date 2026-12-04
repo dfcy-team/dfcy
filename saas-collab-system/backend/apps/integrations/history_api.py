@@ -165,10 +165,10 @@ def warehouse_history_progress(job, user):
     from collections import Counter
     from .models import WarehouseAuthorization
     from apps.sales_management.warehouse_order_models import OrderWarehouseLookup
-    from apps.sales_management.warehouse_unified import lookup_window
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
     from apps.permissions.services import check_stored_business_read_permission, get_stored_business_read_scopes
     from apps.permissions.ui_p6_scopes import integration_values_allowed
-    from django.utils import timezone
     if user is None or not check_stored_business_read_permission(user, 'integrations.warehouse.view'):
         return {'warehouses': [], 'sampled_orders': 0, 'sample_limit': 5000, 'coverage_certified': False}
     auth = job.warehouse_authorization
@@ -183,7 +183,14 @@ def warehouse_history_progress(job, user):
                     scope_resolver=get_stored_business_read_scopes):
                 visible[a.pk] = a
     scope = job.sync_scope or {};window=scope.get('warehouse_window') or {}
-    start,end,_ = lookup_window(window, timezone.now())
+    dates = {'history_november_2026': ('2026-11-01', '2026-11-30'),
+             'history_september_2026': ('2026-09-01', '2026-09-30')}
+    if window.get('mode') not in dates:
+        raise ValidationError('不支持的历史出库冻结窗口。')
+    start_date, end_date = dates[window['mode']]
+    zone = ZoneInfo('Asia/Shanghai')
+    start = datetime.fromisoformat(start_date).replace(tzinfo=zone)
+    end = datetime.fromisoformat(end_date).replace(tzinfo=zone) + timedelta(days=1)
     rows = list(OrderWarehouseLookup.objects.filter(order__tenant_id=job.tenant_id,
         order__store_id__in=window.get('store_ids',[]),order__created_at_utc__gte=start,
         order__created_at_utc__lt=end).order_by('-checked_at','-id').values_list('checks',flat=True)[:5000])

@@ -40,7 +40,7 @@
     </el-tabs>
     <p v-if="loading&&!operations&&!costs&&!inventory" class="hint" role="status">正在读取驾驶舱…</p>
     <el-drawer v-model="queueOpen" :title="queueTitle" size="min(1000px,96vw)" class="sc2-ui"><el-alert v-if="queueError" :title="queueError" type="error" :closable="false"/><el-table :data="queueRows" border v-loading="queueLoading"><el-table-column prop="number" label="单号" min-width="170"/><el-table-column label="国家" min-width="130"><template #default="{row}"><CountryFlagV2 :code="row.country_code" :label="row.country_name"/></template></el-table-column><el-table-column prop="party_name" label="供应商 / 货运商" min-width="170"/><el-table-column v-if="['supplier','carrier'].includes(queueKind)" label="已知未结" min-width="130"><template #default="{row}">{{ row.unsettled==null?'待核对':amount(row.unsettled) }}</template></el-table-column><el-table-column label="操作" width="105"><template #default="{row}"><el-button link type="primary" @click="visit(row.href)">前往处理</el-button></template></el-table-column></el-table><el-pagination layout="total,prev,pager,next" :total="queueTotal" :current-page="queuePage" :page-size="20" @current-change="changeQueuePage"/></el-drawer>
-    <DashboardDetailReport ref="detailReport" :request="reportRequest" endpoint="/api/internal/supply-chain/v2/dashboard/report/" :countries="countryOptions" @open-document="visit" />
+    <DashboardDetailReport ref="detailReport" :request="reportRequest" endpoint="/api/internal/supply-chain/v2/dashboard/report/" :countries="countryOptions" :supplier-search="searchReportSuppliers" @open-document="openReportDocument" />
   </AppPage>
 </template>
 <script setup>
@@ -53,6 +53,7 @@ import CountryFlagV2 from '../../components/supply-chain/CountryFlagV2.vue';
 import DashboardDetailReport from './DashboardDetailReport.vue';
 import { requestApi, fetchApiFile } from '../../api/request';
 import { fetchDashboard, fetchDashboardQueue } from '../../api/supplyDashboardV2';
+import { fetchSuppliers } from '../../api/supplyChainV2';
 import { useAuthStore } from '../../stores/auth';
 import { cockpitActorKey } from '../../utils/cockpitDraft';
 const auth=useAuthStore();
@@ -83,6 +84,21 @@ function openQueue(kind,title){queueKind.value=kind;queueTitle.value=title;queue
 async function loadQueue(){const token=++queueGeneration;queueLoading.value=true;queueError.value='';queueRows.value=[];try{const response=await fetchDashboardQueue({queue:queueKind.value,limit:20,offset:(queuePage.value-1)*20,...(countryId.value?{country_id:countryId.value}:{})});if(token!==queueGeneration)return;if(!response?.success)throw new Error(response?.message||'待办读取失败');queueRows.value=response.data||[];queueTotal.value=Number(response.count||0);}catch(e){if(token===queueGeneration)queueError.value=e.message||'待办读取失败';}finally{if(token===queueGeneration)queueLoading.value=false;}}
 function changeQueuePage(page){if(page===queuePage.value)return;queuePage.value=page;return loadQueue();}
 function visit(href){if(typeof href==='string'&&href.startsWith('/supply-chain/'))router.push(href);}
+async function searchReportSuppliers(search='') {
+  const response=await fetchSuppliers({search,limit:50,offset:0});
+  if(response?.success===false)throw new Error(response.message||'供应商查询失败');
+  const data=response?.data;
+  return Array.isArray(data)?data:(data?.results||data?.rows||[]);
+}
+function openReportDocument(row) {
+  if(!row||typeof row!=='object')return;
+  if(Number.isSafeInteger(Number(row.order_id))&&Number(row.order_id)>0){
+    return router.push({path:'/supply-chain/purchase-orders',query:{order_id:Number(row.order_id)}});
+  }
+  const id=Number(row.pk);
+  if(!Number.isSafeInteger(id)||id<=0)return;
+  return router.push({path:'/supply-chain/logistics',query:row.report_stage==='pending_inbound_orders'?{inbound_id:id}:{batch_id:id}});
+}
 watch(()=>JSON.stringify([cockpitActorKey(auth.currentUser),auth.authorizationStale]),()=>{generation++;queueGeneration++;loading.value=false;queueLoading.value=false;queueOpen.value=false;queueRows.value=[];queueTotal.value=0;countryOptions.value=[];countryId.value='';operations.value=null;costs.value=null;inventory.value=null;generatedAt.value='';error.value='';section.value='operations';if(!auth.authorizationStale&&auth.hasPermission('supply.v2.view'))load();},{flush:'sync'});
 onMounted(load);onUnmounted(()=>{generation++;queueGeneration++;});
 defineExpose({load,changeCountry,changeSection,openQueue,loadQueue,countryId,section,operations,costs,inventory,queueRows,error});

@@ -4520,6 +4520,22 @@
       "owner": "sales_management"
     },
     {
+      "code": "menu.sales_management.inventory_age_turnover.view",
+      "name": "库龄与周转分析",
+      "module": "sales_management",
+      "action": "inventory_age_turnover.view",
+      "permission_type": "menu",
+      "description": "显示库龄与周转分析入口",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "/inventory/age-turnover",
+      "menu_code": "menu.sales_management.inventory_age_turnover.view",
+      "resource_code": "inventory_age_turnover",
+      "scope_adapter": "existing_business_adapter",
+      "allowed_dimensions": [],
+      "owner": "sales_management"
+    },
+    {
       "code": "menu.sales_management.inventory_movements.view",
       "name": "出入库明细",
       "module": "sales_management",
@@ -25712,6 +25728,41 @@
       "risk": "normal"
     },
     {
+      "route": "api/internal/commerce/inventory/age-turnover/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "ReportMenuPermission"
+      ],
+      "owner": "sales_management",
+      "guard_source_sha256": "ad1b3145be37ce182707be78c7c60e62d9564c54a64afdf5734ed0a7302d24e6"
+    },
+    {
+      "route": "api/internal/commerce/inventory/age-turnover/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "ReportMenuPermission"
+      ],
+      "owner": "sales_management",
+      "guard_source_sha256": "ad1b3145be37ce182707be78c7c60e62d9564c54a64afdf5734ed0a7302d24e6"
+    },
+    {
+      "route": "api/internal/commerce/inventory/age-turnover/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "ReportMenuPermission"
+      ],
+      "owner": "sales_management"
+    },
+    {
       "route": "api/internal/commerce/inventory/category-query/",
       "method": "GET",
       "action": "read",
@@ -34535,6 +34586,99 @@
       "guard_source_sha256": "af743125da6c9471a4a1f4ce5463898e282afcdf709345eb6174cc65ce4a58a9"
     },
     {
+      "route": "api/internal/integrations/production-settings/hualei/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "integrations",
+      "guard_source_sha256": "a58578289f86a2abb29b5f8076a8792c82710c1798f7cf7b92c7f80b8063f92c"
+    },
+    {
+      "route": "api/internal/integrations/production-settings/hualei/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "integrations",
+      "guard_source_sha256": "a58578289f86a2abb29b5f8076a8792c82710c1798f7cf7b92c7f80b8063f92c"
+    },
+    {
+      "route": "api/internal/integrations/production-settings/hualei/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "integrations"
+    },
+    {
+      "route": "api/internal/integrations/production-settings/hualei/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "integrations",
+      "guard_source_sha256": "a58578289f86a2abb29b5f8076a8792c82710c1798f7cf7b92c7f80b8063f92c"
+    },
+    {
+      "route": "api/internal/integrations/production-settings/hualei/versions/<int:pk>/approve/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "integrations"
+    },
+    {
+      "route": "api/internal/integrations/production-settings/hualei/versions/<int:pk>/approve/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "integrations",
+      "guard_source_sha256": "a58578289f86a2abb29b5f8076a8792c82710c1798f7cf7b92c7f80b8063f92c"
+    },
+    {
+      "route": "api/internal/integrations/production-settings/hualei/versions/<int:pk>/rollback/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "integrations"
+    },
+    {
+      "route": "api/internal/integrations/production-settings/hualei/versions/<int:pk>/rollback/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "integrations",
+      "guard_source_sha256": "a58578289f86a2abb29b5f8076a8792c82710c1798f7cf7b92c7f80b8063f92c"
+    },
+    {
       "route": "api/internal/integrations/production-settings/versions/",
       "method": "GET",
       "action": "read",
@@ -35814,6 +35958,31 @@
       "risk": "normal"
     },
     {
+      "route": "api/internal/integrations/sync-jobs/<int:pk>/document-query/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsIntegrationManager"
+      ],
+      "owner": "integrations"
+    },
+    {
+      "route": "api/internal/integrations/sync-jobs/<int:pk>/document-query/",
+      "method": "PUT",
+      "action": "update",
+      "permission_code": "integrations.manage",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsIntegrationManager"
+      ],
+      "owner": "integrations",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "f1b24dcedb4993576ab15f674dda9ecf927148e1a524f8512198958117d1cb00",
+      "risk": "normal"
+    },
+    {
       "route": "api/internal/integrations/sync-jobs/<int:pk>/product-gaps/",
       "method": "GET",
       "action": "read",
@@ -36783,6 +36952,84 @@
       "risk": "high"
     },
     {
+      "route": "api/internal/integrations/warehouse-documents/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "integrations.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsIntegrationViewer"
+      ],
+      "owner": "integrations",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "f1b24dcedb4993576ab15f674dda9ecf927148e1a524f8512198958117d1cb00",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/integrations/warehouse-documents/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "integrations.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsIntegrationViewer"
+      ],
+      "owner": "integrations",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "f1b24dcedb4993576ab15f674dda9ecf927148e1a524f8512198958117d1cb00",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/integrations/warehouse-documents/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsIntegrationViewer"
+      ],
+      "owner": "integrations"
+    },
+    {
+      "route": "api/internal/integrations/warehouse-documents/<int:pk>/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "integrations.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsIntegrationViewer"
+      ],
+      "owner": "integrations",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "f1b24dcedb4993576ab15f674dda9ecf927148e1a524f8512198958117d1cb00",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/integrations/warehouse-documents/<int:pk>/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "integrations.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsIntegrationViewer"
+      ],
+      "owner": "integrations",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "f1b24dcedb4993576ab15f674dda9ecf927148e1a524f8512198958117d1cb00",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/integrations/warehouse-documents/<int:pk>/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsIntegrationViewer"
+      ],
+      "owner": "integrations"
+    },
+    {
       "route": "api/internal/integrations/warehouses/<int:pk>/best-access/",
       "method": "GET",
       "action": "read",
@@ -36842,6 +37089,76 @@
     },
     {
       "route": "api/internal/integrations/warehouses/<int:pk>/best-access/check/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "integrations",
+      "guard_source_sha256": "a58578289f86a2abb29b5f8076a8792c82710c1798f7cf7b92c7f80b8063f92c"
+    },
+    {
+      "route": "api/internal/integrations/warehouses/<int:pk>/hualei-access/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "integrations",
+      "guard_source_sha256": "a58578289f86a2abb29b5f8076a8792c82710c1798f7cf7b92c7f80b8063f92c"
+    },
+    {
+      "route": "api/internal/integrations/warehouses/<int:pk>/hualei-access/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "integrations",
+      "guard_source_sha256": "a58578289f86a2abb29b5f8076a8792c82710c1798f7cf7b92c7f80b8063f92c"
+    },
+    {
+      "route": "api/internal/integrations/warehouses/<int:pk>/hualei-access/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "integrations"
+    },
+    {
+      "route": "api/internal/integrations/warehouses/<int:pk>/hualei-access/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "integrations",
+      "guard_source_sha256": "a58578289f86a2abb29b5f8076a8792c82710c1798f7cf7b92c7f80b8063f92c"
+    },
+    {
+      "route": "api/internal/integrations/warehouses/<int:pk>/hualei-access/check/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "integrations"
+    },
+    {
+      "route": "api/internal/integrations/warehouses/<int:pk>/hualei-access/check/",
       "method": "POST",
       "action": "create",
       "permission_code": null,
@@ -45721,6 +46038,41 @@
       "risk": "normal"
     },
     {
+      "route": "api/internal/sales-management/inventory/age-turnover/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "ReportMenuPermission"
+      ],
+      "owner": "sales_management",
+      "guard_source_sha256": "ad1b3145be37ce182707be78c7c60e62d9564c54a64afdf5734ed0a7302d24e6"
+    },
+    {
+      "route": "api/internal/sales-management/inventory/age-turnover/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "ReportMenuPermission"
+      ],
+      "owner": "sales_management",
+      "guard_source_sha256": "ad1b3145be37ce182707be78c7c60e62d9564c54a64afdf5734ed0a7302d24e6"
+    },
+    {
+      "route": "api/internal/sales-management/inventory/age-turnover/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "ReportMenuPermission"
+      ],
+      "owner": "sales_management"
+    },
+    {
       "route": "api/internal/sales-management/inventory/category-query/",
       "method": "GET",
       "action": "read",
@@ -50931,6 +51283,61 @@
       "risk": "normal"
     },
     {
+      "route": "api/internal/supply-chain/v2/costs/shipment/<int:pk>/historical-tax/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "supply.v2.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "IsNonMiniAppChannel",
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "supply_chain",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/supply-chain/v2/costs/shipment/<int:pk>/historical-tax/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "supply.v2.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "IsNonMiniAppChannel",
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "supply_chain",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/supply-chain/v2/costs/shipment/<int:pk>/historical-tax/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "IsNonMiniAppChannel",
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "supply_chain"
+    },
+    {
+      "route": "api/internal/supply-chain/v2/costs/shipment/<int:pk>/historical-tax/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "supply.v2.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "IsNonMiniAppChannel",
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "supply_chain",
+      "risk": "normal"
+    },
+    {
       "route": "api/internal/supply-chain/v2/costs/shipment/<int:pk>/prepayment-applications/",
       "method": "OPTIONS",
       "action": "exempt",
@@ -51151,6 +51558,47 @@
     },
     {
       "route": "api/internal/supply-chain/v2/dashboard/queue/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "IsNonMiniAppChannel",
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "supply_chain"
+    },
+    {
+      "route": "api/internal/supply-chain/v2/dashboard/report/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "supply.v2.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "IsNonMiniAppChannel",
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "supply_chain",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/supply-chain/v2/dashboard/report/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "supply.v2.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "IsNonMiniAppChannel",
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "supply_chain",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/supply-chain/v2/dashboard/report/",
       "method": "OPTIONS",
       "action": "exempt",
       "permission_code": null,
@@ -54502,7 +54950,7 @@
         "IsNonMiniAppChannel"
       ],
       "owner": "supply_chain",
-      "guard_source_sha256": "107e87b2b9b0e4d0a9f519fb21b73b5334cd62ea3d53de8aa08517405c3431bb"
+      "guard_source_sha256": "308f27b74aaac06e9b4a7b56696818d0c95d14f0973a75a88ee16501873416eb"
     },
     {
       "route": "api/internal/supply-chain/v2/replenishment-daily/<uuid:pk>/rows/",
@@ -54515,7 +54963,7 @@
         "IsNonMiniAppChannel"
       ],
       "owner": "supply_chain",
-      "guard_source_sha256": "107e87b2b9b0e4d0a9f519fb21b73b5334cd62ea3d53de8aa08517405c3431bb"
+      "guard_source_sha256": "308f27b74aaac06e9b4a7b56696818d0c95d14f0973a75a88ee16501873416eb"
     },
     {
       "route": "api/internal/supply-chain/v2/replenishment-daily/<uuid:pk>/rows/",
@@ -54629,7 +55077,7 @@
         "IsNonMiniAppChannel"
       ],
       "owner": "supply_chain",
-      "guard_source_sha256": "107e87b2b9b0e4d0a9f519fb21b73b5334cd62ea3d53de8aa08517405c3431bb"
+      "guard_source_sha256": "308f27b74aaac06e9b4a7b56696818d0c95d14f0973a75a88ee16501873416eb"
     },
     {
       "route": "api/internal/supply-chain/v2/replenishment-jobs/<uuid:pk>/rows/",
@@ -54642,7 +55090,7 @@
         "IsNonMiniAppChannel"
       ],
       "owner": "supply_chain",
-      "guard_source_sha256": "107e87b2b9b0e4d0a9f519fb21b73b5334cd62ea3d53de8aa08517405c3431bb"
+      "guard_source_sha256": "308f27b74aaac06e9b4a7b56696818d0c95d14f0973a75a88ee16501873416eb"
     },
     {
       "route": "api/internal/supply-chain/v2/replenishment-jobs/<uuid:pk>/rows/",
@@ -60671,5 +61119,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "d50d45aa5fada8ceac46aa3a5d318c08a4da85c2106cb92191be9be72d411ba6"
+  "catalog_hash": "e05c0aec731636a29c2b656dbbf5b0da27e3487cb88a41cd959434a4aae89920"
 }
