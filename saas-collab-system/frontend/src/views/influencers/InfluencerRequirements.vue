@@ -9,6 +9,8 @@
       <h2>提交需求</h2>
       <label>需求标题<input :value="title" @input="title = $event.target.value" required maxlength="120" placeholder="例如：送样列表希望支持按仓库筛选" /></label>
       <label>需求说明<textarea :value="description" @input="description = $event.target.value" required maxlength="3000" rows="5" /></label>
+      <label>能解决的问题（选填）<textarea v-model="problemSolved" maxlength="1000" rows="2" placeholder="例如：避免逐条查找并修改送样记录" /></label>
+      <label class="minutes-field">预计每次节省时间（分钟，选填）<input v-model="minutesSaved" type="number" min="0" max="10080" step="1" /></label>
       <label>补充图片<input ref="fileInput" type="file" accept="image/jpeg,image/png,image/webp" multiple :disabled="saving" @change="selectImages" /></label>
       <div class="paste-images" tabindex="0" role="group" aria-label="粘贴图片">点击此处，按 Ctrl+V 或 ⌘+V 粘贴截图</div>
       <small>最多 3 张，每张不超过 2 MB。请遮挡密码、令牌和客户隐私。</small>
@@ -29,6 +31,7 @@
         <div class="requirement-heading">
           <h3>{{ row.title }}</h3>
           <span class="progress-badge" :data-status="row.status">{{ progressLabels[row.status] || '待接收' }}</span>
+          <span class="rating-badge" :data-rating="row.rating">评分：{{ ratingLabels[row.rating] || '未评分' }}</span>
         </div>
         <dl class="requirement-meta">
           <div><dt>编号</dt><dd>#{{ row.id }}</dd></div>
@@ -36,14 +39,34 @@
           <div><dt>发布时间</dt><dd>{{ time(row.created_at) }}</dd></div>
           <div><dt>接收人</dt><dd>{{ row.accepted_by__full_name || row.accepted_by__username || '未接收' }}</dd></div>
           <div v-if="row.accepted_at"><dt>接收时间</dt><dd>{{ time(row.accepted_at) }}</dd></div>
+          <div><dt>预计每次节省</dt><dd>{{ row.estimated_minutes_saved != null ? `${row.estimated_minutes_saved} 分钟` : '未填写' }}</dd></div>
         </dl>
         <p>{{ row.description }}</p>
+        <p class="impact-text"><strong>能解决的问题：</strong>{{ row.problem_solved || '未填写' }}</p>
         <div v-if="canReview && row.available_statuses?.length" class="progress-actions">
           <button v-for="status in row.available_statuses" :key="status" type="button"
             :disabled="loading || saving || updatingId !== null" @click="updateProgress(row, status)">
-            {{ actionLabels[status] }}
+            {{ row.status === 'completed' && status === 'in_progress' ? '重新打开' : actionLabels[status] }}
           </button>
         </div>
+        <button v-if="canReview && editingId !== row.id" class="evaluation-toggle" type="button"
+          :disabled="saving || updatingId !== null" @click="editEvaluation(row)">编辑评分和预期收益</button>
+        <form v-if="canReview && editingId === row.id" class="evaluation-form" aria-label="编辑需求评估" @submit.prevent="saveEvaluation(row)">
+          <label>评分
+            <select v-model="evaluation.rating">
+              <option value="">未评分</option>
+              <option v-for="(label, key) in ratingLabels" :key="key" :value="key">{{ label }}</option>
+            </select>
+          </label>
+          <label>能解决的问题<textarea v-model="evaluation.problem_solved" maxlength="1000" rows="2" /></label>
+          <label class="minutes-field">预计每次节省时间（分钟）
+            <input v-model="evaluation.estimated_minutes_saved" type="number" min="0" max="10080" step="1" />
+          </label>
+          <div class="progress-actions">
+            <button type="submit" :disabled="loading || saving || updatingId !== null">保存评估</button>
+            <button type="button" :disabled="updatingId !== null" @click="editingId = null">取消</button>
+          </div>
+        </form>
         <button v-if="row.image_ids?.length" type="button" :disabled="imageLoading === row.id" @click="showImages(row)">查看图片（{{ row.image_ids.length }}）</button>
         <div class="images">
           <a v-for="image in displayedImages[row.id] || []" :key="image" :href="image" target="_blank" rel="noopener"><img :src="image" alt="需求反馈附件，点击查看大图" /></a>
@@ -65,6 +88,8 @@ import { requestApi, fetchApiFile } from '../../api/request';
 const url = '/api/internal/influencers/requirements/';
 const title = ref('');
 const description = ref('');
+const problemSolved = ref('');
+const minutesSaved = ref('');
 const allowed = ref(false);
 const canReview = ref(false);
 const rows = ref([]);
@@ -75,6 +100,9 @@ const notice = ref('');
 const loading = ref(false);
 const saving = ref(false);
 const updatingId = ref(null);
+const editingId = ref(null);
+const evaluation = ref({});
+const ratingLabels = { high: '高', medium: '中', low: '低' };
 const progressLabels = { pending: '待接收', accepted: '已接收', in_progress: '处理中', completed: '已完成' };
 const actionLabels = { accepted: '我来接收', in_progress: '开始处理', completed: '标记完成' };
 const selectedImages = ref([]);
@@ -173,6 +201,8 @@ async function submit(event) {
     const data = new FormData();
     data.append('title', title.value);
     data.append('description', description.value);
+    if (problemSolved.value.trim()) data.append('problem_solved', problemSolved.value.trim());
+    if (minutesSaved.value !== '') data.append('estimated_minutes_saved', String(minutesSaved.value));
     for (const image of selectedImages.value) data.append('images', image.file);
     const result = await requestApi({ method: 'post', url, data });
     if (!result.success) {
@@ -181,6 +211,8 @@ async function submit(event) {
     }
     title.value = '';
     description.value = '';
+    problemSolved.value = '';
+    minutesSaved.value = '';
     while (selectedImages.value.length) removeImage(0);
     notice.value = '需求已提交。';
     await load();
@@ -192,20 +224,45 @@ async function submit(event) {
 }
 
 async function updateProgress(row, status) {
-  if (!canReview.value || loading.value || saving.value || updatingId.value !== null || !row.available_statuses?.includes(status)) return;
+  if (!row.available_statuses?.includes(status)) return;
+  await updateRequirement(row, { status }, '需求进度已更新。');
+}
+
+function editEvaluation(row) {
+  evaluation.value = {
+    rating: row.rating || '',
+    problem_solved: row.problem_solved || '',
+    estimated_minutes_saved: row.estimated_minutes_saved ?? '',
+  };
+  editingId.value = row.id;
+}
+
+async function saveEvaluation(row) {
+  if (editingId.value !== row.id) return;
+  const minutes = evaluation.value.estimated_minutes_saved;
+  const saved = await updateRequirement(row, {
+    ...evaluation.value, estimated_minutes_saved: minutes === '' ? null : Number(minutes),
+  }, '需求评估已更新。');
+  if (saved) editingId.value = null;
+}
+
+async function updateRequirement(row, data, successNotice) {
+  if (!canReview.value || loading.value || saving.value || updatingId.value !== null) return false;
   updatingId.value = row.id;
   error.value = '';
   notice.value = '';
   try {
-    const result = await requestApi({ method: 'patch', url: `${url}${row.id}/progress/`, data: { status } });
+    const result = await requestApi({ method: 'patch', url: `${url}${row.id}/progress/`, data });
     await load(page.value);
     if (!result.success) {
-      error.value ||= '进度未更新，请核对当前接收人和状态。';
-      return;
+      error.value ||= '需求未更新，请核对权限和填写内容。';
+      return false;
     }
-    notice.value = '需求进度已更新。';
+    notice.value = successNotice;
+    return true;
   } catch {
     error.value = '未能确认更新结果，请刷新列表核对。';
+    return false;
   } finally {
     updatingId.value = null;
   }
@@ -219,7 +276,7 @@ header, form, section { padding: 20px; background: white; border: 1px solid #dce
 header { background: linear-gradient(115deg, #103d35, #176e5c); color: white; }
 h1, h2, h3 { margin: 0 0 8px; }
 form, label { display: grid; gap: 8px; }
-input, textarea { width: 100%; box-sizing: border-box; padding: 8px; border: 1px solid #cbd5e1; border-radius: 6px; font: inherit; }
+input, textarea, select { width: 100%; box-sizing: border-box; padding: 8px; border: 1px solid #cbd5e1; border-radius: 6px; font: inherit; }
 button { width: fit-content; padding: 6px 12px; color: white; background: #2459cf; border: 0; border-radius: 6px; cursor: pointer; }
 button:disabled { opacity: .55; cursor: default; }
 article { border-top: 1px solid #dce5ef; padding: 12px 0; overflow-wrap: anywhere; }
@@ -235,6 +292,14 @@ article p { white-space: pre-wrap; }
 .progress-badge[data-status="in_progress"] { color: #92400e; background: #fef3c7; }
 .progress-badge[data-status="completed"] { color: #166534; background: #dcfce7; }
 .progress-actions { margin: 0 0 10px; }
+.rating-badge { border-radius: 4px; padding: 2px 7px; color: #475569; background: #f1f5f9; font-size: 12px; }
+.rating-badge[data-rating="high"] { color: #9f1239; background: #ffe4e6; }
+.rating-badge[data-rating="medium"] { color: #92400e; background: #fef3c7; }
+.rating-badge[data-rating="low"] { color: #166534; background: #dcfce7; }
+.minutes-field { max-width: 360px; }
+.evaluation-form { padding: 12px; margin: 8px 0; background: #f8fafc; }
+.evaluation-toggle { margin: 0 8px 8px 0; }
+.impact-text { color: #334155; }
 nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .images { display: flex; flex-wrap: wrap; gap: 10px; }
 .paste-images { padding: 8px 12px; border: 1px dashed #94a3b8; border-radius: 6px; color: #334155; background: #f8fafc; }
