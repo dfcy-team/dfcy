@@ -26,7 +26,8 @@ def _reader(tenant, name="age-reader"):
     grant(actor, "menu.sales_management.inventory_age_turnover.view")
     # Match migration 0057 even when using the fast schema-only test database.
     from apps.permissions.models import Permission
-    Permission.objects.filter(code="menu.sales_management.inventory_age_turnover.view").update(permission_type="menu")
+    Permission.objects.filter(code="menu.sales_management.inventory_age_turnover.view").update(
+        permission_type=Permission.PermissionType.MENU)
     return actor
 
 

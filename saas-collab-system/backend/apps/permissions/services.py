@@ -151,6 +151,16 @@ def _check_role_grant_permission(user, permission_code, *, cache=None):
     def resolve():
         role_ids = _active_role_ids(user, cache)
 
+        # This read-only report explicitly authorizes the menu itself, including
+        # its background refresh and tenant-scoped quantity aggregation.
+        if permission_code == 'menu.sales_management.inventory_age_turnover.view':
+            if effective_permissions().filter(
+                code=permission_code,
+                permission_type=Permission.PermissionType.MENU,
+                roles__id__in=role_ids,
+            ).exists():
+                return True
+
         # Endpoint declarations represent API operations.  A menu grant can only
         # satisfy the corresponding read/view action; mutations remain explicit.
         if effective_permissions().filter(
