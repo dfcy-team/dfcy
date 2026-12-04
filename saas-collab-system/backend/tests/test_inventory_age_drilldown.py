@@ -68,7 +68,7 @@ def test_pagination_and_drilldown_csv_keep_kpi_total(monkeypatch):
     assert sum(int(r[1]) for r in records[1:])==60
     ordinary=client.get(URL,{'export':'csv'})
     columns=next(csv.reader(io.StringIO(ordinary.content.decode('utf-8-sig'))))
-    assert columns[0]=='国家' and len(columns)==16
+    assert columns[0]=='国家' and len(columns)==20
 
 
 def test_expected_snapshot_mismatch_returns_409_before_rows_or_csv(monkeypatch):
@@ -143,3 +143,14 @@ def test_settings_reader_uses_tenant_and_does_not_hide_schema_errors(monkeypatch
     def missing_schema():raise OperationalError('missing table')
     monkeypatch.setattr(Model.objects,'first',missing_schema)
     with pytest.raises(OperationalError):report._warning_config(123)
+
+
+def test_visible_export_columns_keep_contribution_and_omit_hidden_values(monkeypatch):
+    tenant,*_=create_scope('export-selected');actor=_reader(tenant);payload,_=setup_report(monkeypatch,tenant.pk)
+    response=client_for(actor).get(URL,{'drilldown_metric':'on_hand','export':'csv','visible_columns':'identity,on_hand'})
+    records=list(csv.reader(io.StringIO(response.content.decode('utf-8-sig'))))
+    assert len(records[0])==6
+    assert records[0][:2]==['穿透指标','本项数量']
+    assert '仓库' not in records[0]
+    assert '货值成本' not in records[0] and '货值币种' not in records[0]
+    assert client_for(actor).get(URL,{'visible_columns':'not_a_column'}).status_code==400

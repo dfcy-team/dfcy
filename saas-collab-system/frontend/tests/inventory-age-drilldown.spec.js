@@ -1,3 +1,4 @@
+import {createPinia,setActivePinia} from 'pinia';
 import {beforeEach,afterEach,describe,it,expect,vi} from 'vitest';
 import {mount,flushPromises} from '@vue/test-utils';
 import InventoryAgeTurnover from '../src/views/inventory/InventoryAgeTurnover.vue';
@@ -82,3 +83,17 @@ describe('库存指标穿透明细',()=>{
  });
 
 });
+
+ it('用户字段选择持久化且展开列数匹配，可恢复默认',async()=>{
+  const pinia=createPinia();setActivePinia(pinia);pinia.state.value.auth={currentUser:{id:10,tenant_id:1}};
+  localStorage.clear();const w=await start();await w.findAll('button').find(b=>b.text()==='显示字段').trigger('click');
+  await w.get('.column-settings').findAll('input')[3].setValue(false);
+  expect(w.findAll('.report>table>thead th').map(t=>t.text())).not.toContain('货值成本');
+  expect(JSON.parse(localStorage.getItem('inventory-age-columns:1:10'))).toContain('stock_cost');
+  await w.get('.column-settings').findAll('input')[4].setValue(false);await w.get('.column-settings').findAll('input')[5].setValue(false);
+  exportInventoryAgeTurnover.mockResolvedValueOnce({success:false,message:'test-download-skipped'});await w.findAll('button').find(b=>b.text()==='导出报表').trigger('click');await flushPromises();
+  const exported=exportInventoryAgeTurnover.mock.calls.at(-1)[0].visible_columns.split(',');expect(exported).not.toContain('stock_cost');expect(exported).not.toContain('purchase_transit_qty');expect(exported).not.toContain('purchase_production_qty');expect(exported).toContain('identity');
+  await w.get('.report .disclosure').trigger('click');expect(w.get('.report .detail>td').attributes('colspan')).toBe('11');
+  await w.findAll('button').find(b=>b.text()==='恢复默认').trigger('click');expect(w.findAll('.report>table>thead th').map(t=>t.text())).toContain('货值成本');
+  pinia.state.value.auth={currentUser:{id:11,tenant_id:1}};await flushPromises();expect(w.findAll('.report>table>thead th')).toHaveLength(14);setActivePinia(undefined);
+ });

@@ -74,12 +74,17 @@ class ReportQuery(serializers.Serializer):
     direction = serializers.ChoiceField(choices=['asc', 'desc'], default='asc')
     export = serializers.ChoiceField(choices=['', 'csv'], default='')
     drilldown_metric = serializers.ChoiceField(choices=['','on_hand','over180_units','slow_units','unknown_units'],default='')
+    visible_columns = serializers.CharField(required=False,allow_blank=True,max_length=400,default='')
     expected_config_signature = serializers.CharField(required=False,allow_blank=True,max_length=96,default='')
     expected_generated_at = serializers.CharField(required=False,allow_blank=True,max_length=64,default='')
 
     def validate(self, attrs):
         if attrs.get('age_min', 0) > attrs.get('age_max', 10**9):
             raise serializers.ValidationError('库龄下限不能超过上限。')
+        selected=attrs.get('visible_columns','')
+        allowed={'identity','warehouse','on_hand','available','stock_cost','purchase_transit_qty','purchase_production_qty','average_days','oldest_days','over180_units','unknown_units','turnover','forecast','status'}
+        if selected and (len(selected.split(','))!=len(set(selected.split(','))) or not set(selected.split(',')).issubset(allowed)):
+            raise serializers.ValidationError('无效的显示字段。')
         attrs['country_code'] = attrs['country_code'].upper()
         return attrs
 
@@ -284,6 +289,8 @@ def _build(actor, days):
         row['turnover'],row['forecast']=metrics.get((code,row['sku_id']),(
             turnover_metrics(None,None,days,0,False),forecast_metrics(None,{},False)))
         row['snapshot_at']=row['snapshot_at'].isoformat()
+    from .inventory_age_supply import enrich_inventory
+    enrich_inventory(actor,current,now)
     return {'rows':[r for r in current if r['on_hand']>0], 'excluded':list(excluded.values()), 'issues':issues,
             'as_of':now.isoformat(),
             'data_as_of':min((r['snapshot_at'] for r in current if r['on_hand']>0),default=None),
@@ -342,13 +349,19 @@ def _metric_units(row,metric):
     return 0
 
 
-def _export(rows,metric='',config=None):
+def _export(rows,metric='',config=None,visible_columns=''):
     config=config or {'age_warning_days':180,'turnover_warning_days':90}
     output=io.StringIO();output.write('\ufeff');writer=csv.writer(output)
     columns=['国家','仓库','商品','内部SKU','旧SKU','在手库存','可售库存','平均库龄_估算','最长库龄_估算',f"超{config['age_warning_days']}天数量",'库龄未知数量','历史周转天数_国家','周转状态','预计可售天数_国家','可售状态','库存快照时间']
+    columns[7:7]=['货值成本','货值币种','采购在途中数量','采购生产中数量（国家）']
+    groups={'identity':[2,3,4],'warehouse':[0,1],'on_hand':[5],'available':[6],'stock_cost':[7,8],'purchase_transit_qty':[9],'purchase_production_qty':[10],'average_days':[11],'oldest_days':[12],'over180_units':[13],'unknown_units':[14],'turnover':[15],'forecast':[17],'status':[16,18]}
+    selected=visible_columns.split(',') if visible_columns else None
+    indices=[i for key in (selected or []) for i in groups.get(key,[])] if selected is not None else list(range(len(columns)))
+    columns=[columns[i] for i in indices]
     writer.writerow((['穿透指标','本项数量'] if metric else [])+columns)
     for row in rows:
-        values=[row['country_code'],row['warehouse_name'],row['product_name'],row['sku_code'],row['legacy_sku_code'],row['on_hand'],row['available'],row['age']['average_days'],row['age']['oldest_days'],row['age']['over180_units'],row['age']['unknown_units'],row['turnover']['days'],row['turnover']['status'],row['forecast']['days'],row['forecast']['status'],row['snapshot_at']]
+        values=[row['country_code'],row['warehouse_name'],row['product_name'],row['sku_code'],row['legacy_sku_code'],row['on_hand'],row['available'],row.get('stock_cost',{}).get('amount'),row.get('stock_cost',{}).get('currency'),row.get('purchase_transit_qty'),(str(row['purchase_production_qty'])+'（国家）') if row.get('purchase_production_qty') is not None else None,row['age']['average_days'],row['age']['oldest_days'],row['age']['over180_units'],row['age']['unknown_units'],row['turnover']['days'],row['turnover']['status'],row['forecast']['days'],row['forecast']['status'],row['snapshot_at']]
+        values=[values[i] for i in indices]
         if metric:values=[{'on_hand':'实物库存','over180_units':f"库龄超{config['age_warning_days']}天",'slow_units':f"周转超{config['turnover_warning_days']}天",'unknown_units':'库龄未知'}[metric],_metric_units(row,metric)]+values
         writer.writerow([_safe_csv(x) for x in values])
     response=HttpResponse(output.getvalue(),content_type='text/csv; charset=utf-8');response['Content-Disposition']='attachment; filename="inventory-age-turnover.csv"';return response
@@ -485,7 +498,7 @@ def _start_build(actor, days, key, token):
 
 def _report_key(tenant_id, days):
     # Stable across midnight: a failed refresh must not hide yesterday's success.
-    return 'age-turnover:menu-v5-recorded-sales:'+sha256(repr((tenant_id,int(days))).encode()).hexdigest()
+    return 'age-turnover:menu-v6-cost-supply:'+sha256(repr((tenant_id,int(days))).encode()).hexdigest()
 
 
 def _is_stale(payload, max_age=_FRESH_SECONDS):
@@ -590,7 +603,7 @@ class InventoryAgeTurnoverView(APIView):
             contribution_rows=[{**row,'contribution_units':_metric_units(row,metric)} for row in contribution_rows]
             rows=contribution_rows
         else:drilldown=None
-        if p['export']=='csv':return _export(rows,metric,config)
+        if p['export']=='csv':return _export(rows,metric,config,p['visible_columns'])
         start=(p['page']-1)*p['page_size']
         return Response({'success':True,'code':'OK','message':'success','data':{**{k:v for k,v in payload.items() if k not in {'rows','excluded'}},
             'rows':rows[start:start+p['page_size']],'summary':summary,'total':len(rows),'page':p['page'],'page_size':p['page_size'],'refresh':refresh,'drilldown':drilldown,'warning_config':config}})
