@@ -145,3 +145,26 @@ describe('supply warehouse archive', () => {
     expect(mocks.requestApi.mock.calls.map(([config]) => config.headers['Idempotency-Key'])).toEqual(['same-write-key', 'same-write-key']);
   });
 });
+
+
+describe('warehouse required rules', () => {
+  it('requires identity on create and a service platform only for external warehouses', async () => {
+    mocks.options.mockResolvedValue({ success: true, data: {} });
+    mocks.fetch.mockResolvedValue({ success: true, data: rows, can_create: true });
+    const wrapper = mount(SupplyWarehouseArchiveV2, { global: { stubs, directives: { loading: () => {} } } });
+    await flushPromises();
+    const vm = wrapper.vm.$.setupState;
+    expect(vm.rules.name[0]).toMatchObject({ required: true, whitespace: true });
+    expect(vm.rules.code[0].required).toBe(true);
+    const callback = vi.fn();
+    vm.form.warehouse_type = 'third_party';
+    vm.rules.service_platform_id[0].validator(null, null, callback);
+    expect(callback.mock.calls[0][0]).toBeInstanceOf(Error);
+    vm.form.warehouse_type = 'owned';
+    vm.rules.service_platform_id[0].validator(null, null, callback);
+    expect(callback.mock.calls[1][0]).toBeUndefined();
+    vm.showSaveError({ data: { name: ['名称重复'] } });
+    expect(vm.fieldErrors.name).toBe('名称重复');
+    wrapper.unmount();
+  });
+});

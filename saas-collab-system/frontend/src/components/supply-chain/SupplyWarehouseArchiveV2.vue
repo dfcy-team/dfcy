@@ -33,19 +33,19 @@
     </el-table>
     <div class="pager"><el-pagination v-model:current-page="page" :disabled="saving" :page-size="20" :total="count" layout="total, prev, pager, next" @current-change="load" /></div>
     <el-dialog :model-value="dialogOpen" :title="editing ? '编辑仓库业务资料' : '新增仓库档案'" width="min(620px, 96vw)" top="4vh" class="sc2-scroll-dialog" append-to-body :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving" destroy-on-close @update:model-value="updateDialogOpen">
-      <el-form label-position="top">
+      <el-form ref="formRef" :model="form" :rules="rules" label-position="top">
         <template v-if="!editing">
-          <el-form-item label="系统编码"><el-input v-model="form.code" :disabled="saving || auth.authorizationStale" maxlength="80" /></el-form-item>
-          <el-form-item label="国家"><el-select v-model="form.country_code" :disabled="saving || auth.authorizationStale" filterable><el-option v-for="item in options.countries" :key="item.country_code" :label="`${item.name}（${item.country_code}）`" :value="item.country_code" /></el-select></el-form-item>
-          <el-form-item label="仓库类型"><el-select v-model="form.warehouse_type" :disabled="saving || auth.authorizationStale" @change="clearServicePlatform"><el-option v-for="item in warehouseTypes" :key="item.value" :label="item.label" :value="item.value" /></el-select></el-form-item>
-          <el-form-item label="仓储服务平台"><el-select v-model="form.service_platform_id" clearable :disabled="saving || auth.authorizationStale || form.warehouse_type === 'owned'"><el-option v-for="item in platformOptions" :key="item.id" :label="`${item.name}（${item.code}）`" :value="item.id" /></el-select></el-form-item>
+          <el-form-item label="系统编码" prop="code" :error="fieldErrors.code"><el-input v-model="form.code" :disabled="saving || auth.authorizationStale" maxlength="80" /></el-form-item>
+          <el-form-item label="国家" prop="country_code" :error="fieldErrors.country_code"><el-select v-model="form.country_code" :disabled="saving || auth.authorizationStale" filterable><el-option v-for="item in options.countries" :key="item.country_code" :label="`${item.name}（${item.country_code}）`" :value="item.country_code" /></el-select></el-form-item>
+          <el-form-item label="仓库类型" prop="warehouse_type" :error="fieldErrors.warehouse_type"><el-select v-model="form.warehouse_type" :disabled="saving || auth.authorizationStale" @change="clearServicePlatform"><el-option v-for="item in warehouseTypes" :key="item.value" :label="item.label" :value="item.value" /></el-select></el-form-item>
+          <el-form-item label="仓储服务平台" prop="service_platform_id" :error="fieldErrors.service_platform_id" :required="!editing && form.warehouse_type !== 'owned'"><el-select v-model="form.service_platform_id" clearable :disabled="saving || auth.authorizationStale || form.warehouse_type === 'owned'"><el-option v-for="item in platformOptions" :key="item.id" :label="`${item.name}（${item.code}）`" :value="item.id" /></el-select></el-form-item>
         </template>
-        <el-form-item label="仓库名称"><el-input v-model="form.name" :disabled="saving || auth.authorizationStale" maxlength="120" /></el-form-item>
-        <el-form-item label="地址"><el-input v-model="form.address" :disabled="saving || auth.authorizationStale" maxlength="500" /></el-form-item>
-        <el-form-item label="区域"><el-input v-model="form.region" :disabled="saving || auth.authorizationStale" maxlength="80" /></el-form-item>
-        <el-form-item label="飞书旧编码（每行一项）"><el-input v-model="aliasText" :disabled="saving || auth.authorizationStale" type="textarea" :rows="3" placeholder="用于展示和搜索，不参与 WMS 身份匹配" /></el-form-item>
-        <el-form-item label="备注"><el-input v-model="form.notes" :disabled="saving || auth.authorizationStale" type="textarea" :rows="3" /></el-form-item>
-        <el-form-item label="状态"><el-select v-model="form.status" :disabled="saving || auth.authorizationStale"><el-option label="启用" value="active" /><el-option label="停用" value="inactive" /></el-select></el-form-item>
+        <el-form-item label="仓库名称" prop="name" :error="fieldErrors.name"><el-input v-model="form.name" :disabled="saving || auth.authorizationStale" maxlength="120" /></el-form-item>
+        <el-form-item label="地址" prop="address" :error="fieldErrors.address"><el-input v-model="form.address" :disabled="saving || auth.authorizationStale" maxlength="500" /></el-form-item>
+        <el-form-item label="区域" prop="region" :error="fieldErrors.region"><el-input v-model="form.region" :disabled="saving || auth.authorizationStale" maxlength="80" /></el-form-item>
+        <el-form-item label="飞书旧编码（每行一项）" prop="legacy_codes" :error="fieldErrors.legacy_codes"><el-input v-model="aliasText" :disabled="saving || auth.authorizationStale" type="textarea" :rows="3" placeholder="用于展示和搜索，不参与 WMS 身份匹配" /></el-form-item>
+        <el-form-item label="备注" prop="notes" :error="fieldErrors.notes"><el-input v-model="form.notes" :disabled="saving || auth.authorizationStale" type="textarea" :rows="3" /></el-form-item>
+        <el-form-item label="状态" prop="status" :error="fieldErrors.status"><el-select v-model="form.status" :disabled="saving || auth.authorizationStale"><el-option label="启用" value="active" /><el-option label="停用" value="inactive" /></el-select></el-form-item>
         <el-alert v-if="editing" type="info" :closable="false" title="系统编码、国家、仓库类型、仓储服务平台及 WMS 身份只读；身份调整请使用现有高级管理入口。" />
       </el-form>
       <template #footer><el-button :disabled="saving" @click="dialogOpen = false">取消</el-button><el-button type="primary" :loading="saving" :disabled="saving || auth.authorizationStale" @click="save">保存</el-button></template>
@@ -65,6 +65,30 @@ const rows = ref([]); const count = ref(0); const loading = ref(false); const sa
 const search = ref(''); const country = ref(''); const status = ref(''); const page = ref(1);
 const dialogOpen = ref(false); const editing = ref(false); const selected = ref(null); const aliasText = ref('');
 const pendingWrite = ref(null);
+const formRef = ref(null);
+const fieldErrors = reactive({});
+const required = (message) => ({ required: true, whitespace: true, message, trigger: ['blur', 'change'] });
+const rules = computed(() => ({
+  name: [required('请输入仓库名称')],
+  ...(!editing.value ? {
+    code: [required('请输入系统编码'), { pattern: /^[-a-zA-Z0-9_]+$/, message: '系统编码仅支持字母、数字、下划线和连字符', trigger: 'blur' }],
+    country_code: [required('请选择国家')], warehouse_type: [required('请选择仓库类型')],
+    service_platform_id: [{ validator: (_, value, callback) => callback(form.warehouse_type !== 'owned' && !value ? new Error('三方仓和平台仓必须选择仓储服务平台') : undefined), trigger: 'change' }],
+  } : {}),
+}));
+function clearErrors() { Object.keys(fieldErrors).forEach((key) => delete fieldErrors[key]); }
+function showSaveError(response) {
+  clearErrors();
+  const data = response?.data;
+  if (data && typeof data === 'object' && !Array.isArray(data)) {
+    for (const [key, value] of Object.entries(data)) {
+      if (key in form) fieldErrors[key] = Array.isArray(value) ? value.join('；') : String(value);
+    }
+  }
+  const first = Object.keys(fieldErrors)[0];
+  if (first) formRef.value?.scrollToField?.(first);
+  ElMessage.error(first ? fieldErrors[first] : response?.message || '仓库档案保存失败，请重试');
+}
 const options = reactive({ countries: [], service_platforms: [] });
 const form = reactive({ code: '', name: '', country_code: '', warehouse_type: 'owned', service_platform_id: null, address: '', region: '', legacy_codes: [], notes: '', status: 'active', expected_version: undefined });
 const warehouseTypes = [{ label: '自营仓', value: 'owned' }, { label: '三方仓', value: 'third_party' }, { label: '平台仓', value: 'platform' }];
@@ -90,13 +114,15 @@ async function load() {
   } finally { if (token === listRequestToken) loading.value = false; }
 }
 function resetForm() { Object.assign(form, { code: '', name: '', country_code: '', warehouse_type: 'owned', service_platform_id: null, address: '', region: '', legacy_codes: [], notes: '', status: 'active', expected_version: undefined }); aliasText.value = ''; }
-function openCreate() { if (saving.value || auth.authorizationStale) return; editing.value = false; selected.value = null; resetForm(); dialogOpen.value = true; }
-function openEdit(row) { if (saving.value || auth.authorizationStale || !row.can_manage) return; editing.value = true; selected.value = row; Object.assign(form, { ...row, expected_version: row.version }); aliasText.value = (row.legacy_codes || []).join('\n'); dialogOpen.value = true; }
+function openCreate() { clearErrors(); if (saving.value || auth.authorizationStale) return; editing.value = false; selected.value = null; resetForm(); dialogOpen.value = true; }
+function openEdit(row) { clearErrors(); if (saving.value || auth.authorizationStale || !row.can_manage) return; editing.value = true; selected.value = row; Object.assign(form, { ...row, expected_version: row.version }); aliasText.value = (row.legacy_codes || []).join('\n'); dialogOpen.value = true; }
 function clearServicePlatform() { if (!saving.value) form.service_platform_id = null; }
 function updateDialogOpen(open) { if (!saving.value || open) dialogOpen.value = open; }
 async function save() {
   if (saving.value) return;
   if (auth.authorizationStale) { ElMessage.warning('权限状态已过期，请刷新授权后再试。'); return; }
+  clearErrors();
+  try { await formRef.value?.validate?.(); } catch (errors) { const first = Object.keys(errors || {})[0]; if (first) formRef.value?.scrollToField?.(first); ElMessage.warning('请补齐或修正标记的字段'); return; }
   const aliases = aliasText.value.split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
   const common = { name: form.name, address: form.address, region: form.region, legacy_codes: aliases, notes: form.notes, status: form.status };
   const payload = editing.value ? { ...common, expected_version: form.expected_version } : { ...common, code: form.code, country_code: form.country_code, warehouse_type: form.warehouse_type, service_platform_id: form.service_platform_id || null };
@@ -110,11 +136,11 @@ async function save() {
     const response = editing.value
       ? await updateSupplyWarehouse(id, payload, idempotencyKey)
       : await createSupplyWarehouse(payload, idempotencyKey);
-    if (!response?.success) { ElMessage.error(response?.message || '仓库档案保存失败'); return; }
+    if (!response?.success) { showSaveError(response); return; }
     pendingWrite.value = null;
     ElMessage.success('仓库档案已保存'); dialogOpen.value = false; await load();
   } catch (error) {
-    ElMessage.error(errorText(error, '仓库档案保存失败，请重试'));
+    showSaveError(error?.response?.data || { message: errorText(error, '仓库档案保存失败，请重试') });
   } finally { saving.value = false; }
 }
 async function initialize() {
