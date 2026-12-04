@@ -133,6 +133,47 @@ def test_feedback_evaluation_and_admin_reopen(sample_records):
     assert row.accepted_at == original_acceptance
 
 
+def test_requirement_dispatch_metadata_and_candidate_scope(sample_records):
+    author, reviewer, outsider = (sample_records[key] for key in ("executor", "user", "other_user"))
+    grant(author, "submit")
+    grant(reviewer, "review")
+    grant(outsider, "review")
+    people = get_user_model().objects
+    eligible = people.create_user(tenant=author.tenant, username="dispatch-active", user_type="internal")
+    inactive = people.create_user(tenant=author.tenant, username="dispatch-inactive", user_type="internal", is_active=False)
+    foreign = people.create_user(tenant=outsider.tenant, username="dispatch-outside", user_type="internal")
+    lookup = {"dispatcher_q": "dispatch-"}
+    assert call(author, payload=lookup).status_code == 403
+    assert [row["id"] for row in call(reviewer, payload=lookup).data["data"]["results"]] == [eligible.pk]
+
+    created = call(author, "post", {"title": "Dispatch", "description": "Initial scope",
+                                   "priority": "high", "dispatcher_id": eligible.pk})
+    pk = created.data["data"]["id"]
+    initial = InfluencerRequirement.objects.get(pk=pk)
+    assert initial.priority == "high" and initial.dispatcher_id is None
+
+    def edit(user, **data):
+        request = APIRequestFactory().patch(f"/requirements/{pk}/progress/", data, format="json")
+        force_authenticate(request, user)
+        return InfluencerRequirementProgressView.as_view()(request, pk=pk)
+
+    assert edit(author, dispatcher_id=eligible.pk).status_code == 403
+    assert edit(outsider, dispatcher_id=foreign.pk).status_code == 404
+    assert edit(reviewer, dispatcher_id=foreign.pk, priority="urgent").status_code == 400
+    assert edit(reviewer, dispatcher_id=inactive.pk).status_code == 400
+    assert edit(reviewer, priority="future").status_code == 400
+    initial.refresh_from_db()
+    assert initial.priority == "high" and initial.dispatcher_id is None
+    assert edit(reviewer, dispatcher_id=eligible.pk, priority="urgent",
+                description="Updated scope", problem_solved="Save time").status_code == 200
+    result = call(author).data["data"]["results"][0]
+    assert result["dispatcher_id"] == eligible.pk and result["priority"] == "urgent"
+    assert result["description"] == "Updated scope" and result["problem_solved"] == "Save time"
+    assert result["accepted_by__username"] is None and result["status"] == "pending"
+    assert edit(reviewer, dispatcher_id=None).status_code == 200
+    assert call(author).data["data"]["results"][0]["dispatcher_id"] is None
+
+
 @pytest.mark.django_db(transaction=True)
 def test_requirement_migrations_preserve_existing_feedback(sample_records):
     previous = ("influencers", "0053_tiktok_video_evidence_oss")
@@ -142,9 +183,12 @@ def test_requirement_migrations_preserve_existing_feedback(sample_records):
     state = loader.project_state([previous])
     migration = loader.get_migration(*target)
     evaluation = loader.get_migration("influencers", "0055_requirement_evaluation")
+    dispatch = loader.get_migration("influencers", "0056_requirement_dispatch")
     progress_state = migration.mutate_state(state)
+    evaluation_state = evaluation.mutate_state(progress_state)
     author = sample_records["executor"]
     with connection.schema_editor() as editor:
+        dispatch.unapply(evaluation_state.clone(), editor)
         evaluation.unapply(progress_state.clone(), editor)
         migration.unapply(state.clone(), editor)
     try:
@@ -156,6 +200,7 @@ def test_requirement_migrations_preserve_existing_feedback(sample_records):
         with connection.schema_editor() as editor:
             migration.apply(state.clone(), editor)
             evaluation.apply(progress_state.clone(), editor)
+            dispatch.apply(evaluation_state.clone(), editor)
     row = InfluencerRequirement.objects.get(pk=pk)
     assert row.title == "Before migration"
     assert row.description == "Existing text"
@@ -164,6 +209,7 @@ def test_requirement_migrations_preserve_existing_feedback(sample_records):
     assert row.accepted_by_id is None
     assert row.accepted_at is None
     assert row.rating == "" and row.problem_solved == "" and row.estimated_minutes_saved is None
+    assert row.priority == "normal" and row.dispatcher_id is None
 
 
 def upload(user, files):

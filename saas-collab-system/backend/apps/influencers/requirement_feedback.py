@@ -1,8 +1,10 @@
 from io import BytesIO
 import warnings
 
+from django.contrib.auth import get_user_model
 from django.core.paginator import Paginator
 from django.db import transaction
+from django.db.models import Q
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -43,6 +45,10 @@ def scoped_requirements(user):
     return rows
 
 
+def dispatcher_candidates(user):
+    return get_user_model().objects.filter(tenant_id=user.tenant_id, user_type="internal", is_active=True)
+
+
 def image_content(upload):
     if upload.size > MAX_IMAGE_BYTES:
         raise serializers.ValidationError("每张图片不能超过 2 MB。")
@@ -74,6 +80,7 @@ def image_content(upload):
 class RequirementImpactInput(serializers.Serializer):
     problem_solved = serializers.CharField(required=False, allow_blank=True, max_length=1000)
     estimated_minutes_saved = serializers.IntegerField(required=False, allow_null=True, min_value=0, max_value=10080)
+    priority = serializers.ChoiceField(choices=InfluencerRequirement.Priority.choices, required=False)
 
 
 class RequirementInput(RequirementImpactInput):
@@ -102,11 +109,22 @@ class InfluencerRequirementView(APIView):
 
     def get(self, request):
         can_review = check_user_permission(request.user, "influencers.requirements.review")
+        if "dispatcher_q" in request.query_params:
+            if not can_review:
+                raise PermissionDenied()
+            term = request.query_params["dispatcher_q"].strip()
+            if not 1 <= len(term) <= 80:
+                raise serializers.ValidationError({"dispatcher_q": "请输入 1 至 80 字的姓名或账号。"})
+            matches = dispatcher_candidates(request.user).filter(
+                Q(full_name__icontains=term) | Q(username__icontains=term)
+            ).order_by("username", "id").values("id", "full_name", "username")[:20]
+            return success_response({"results": list(matches)})
         rows = InfluencerRequirement.objects.filter(tenant_id=request.user.tenant_id)
         paginator = Paginator(rows.values(
             "id", "title", "description", "created_at", "author_id", "author__username", "author__full_name",
             "status", "accepted_at", "accepted_by_id", "accepted_by__username", "accepted_by__full_name",
             "rating", "problem_solved", "estimated_minutes_saved",
+            "priority", "dispatcher_id", "dispatcher__full_name", "dispatcher__username",
         ), 20)
         page = paginator.get_page(request.query_params.get("page", 1))
         results = list(page)
@@ -121,7 +139,7 @@ class InfluencerRequirementView(APIView):
             assignee_id = row.pop("accepted_by_id")
             row["available_statuses"] = available_statuses(request.user, row["status"], assignee_id, can_review)
         return success_response({"results": results, "count": paginator.count, "page": page.number,
-                                 "can_review": can_review})
+                                 "can_review": can_review, "task_dispatch_available": True})
 
     def post(self, request):
         form = RequirementInput(data=request.data)
@@ -143,6 +161,8 @@ class InfluencerRequirementView(APIView):
 class RequirementProgressInput(RequirementImpactInput):
     status = serializers.ChoiceField(choices=(Status.ACCEPTED, Status.IN_PROGRESS, Status.COMPLETED), required=False)
     rating = serializers.ChoiceField(choices=InfluencerRequirement.Rating.choices, allow_blank=True, required=False)
+    description = serializers.CharField(required=False, max_length=3000)
+    dispatcher_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
 
     def validate(self, attrs):
         if not attrs:
@@ -160,13 +180,19 @@ class InfluencerRequirementProgressView(APIView):
         changes = form.validated_data
         target = changes.get("status")
         row = get_object_or_404(scoped_requirements(request.user).select_for_update(), pk=pk)
+        if "dispatcher_id" in changes:
+            dispatcher_id = changes["dispatcher_id"]
+            if dispatcher_id is not None and dispatcher_id != row.dispatcher_id and not dispatcher_candidates(
+                request.user
+            ).filter(pk=dispatcher_id).exists():
+                raise serializers.ValidationError({"dispatcher_id": "请选择本租户已启用的内部账号。"})
         if target is not None:
             if row.accepted_by_id is not None and row.accepted_by_id != request.user.pk and not request.user.is_superuser:
                 raise PermissionDenied("该需求已由其他人员接收。")
             if target not in available_statuses(request.user, row.status, row.accepted_by_id, True):
                 raise serializers.ValidationError({"status": "当前进度已变化，请刷新列表后重试。"})
         fields = list(changes)
-        before = {field: getattr(row, field) for field in fields if field != "problem_solved"}
+        before = {field: getattr(row, field) for field in fields if field not in {"description", "problem_solved"}}
         for field, value in changes.items():
             setattr(row, field, value)
         if target == Status.ACCEPTED:
