@@ -1,0 +1,117 @@
+"""Read-only building blocks for a market-scoped creator backfill."""
+from dataclasses import dataclass, field
+from datetime import timedelta
+
+from django.db.models import Count, Exists, OuterRef
+from django.db.models.functions import Lower, Mod, Trim
+from django.utils import timezone
+
+from .models import InfluencerProfile, TikTokCreatorProfileSnapshot, TikTokShopVideo, normalize_tiktok_username
+
+
+MARKETS = {
+    "MY": ("my", "malaysia", "\u9a6c\u6765\u897f\u4e9a"),
+    "TH": ("th", "thailand", "\u6cf0\u56fd"),
+    "PH": ("ph", "philippines", "\u83f2\u5f8b\u5bbe"),
+}
+PAIRED_CREATOR_SOURCE = "/analytics/202605/shop_videos/performance"
+
+
+def plan_market_rotation(*, tenant_id, market, after=0, limit=10, shard_count=1, shard_index=0,
+                         verified_store_id=None):
+    """Return a bounded batch; the caller advances the checkpoint after processing."""
+    if type(tenant_id) is not int or tenant_id < 1 or market not in MARKETS:
+        raise ValueError("invalid_creator_rotation_scope")
+    if type(after) is not int or after < 0 or type(limit) is not int or not 1 <= limit <= 20:
+        raise ValueError("invalid_creator_rotation_bounds")
+    if (type(shard_count) is not int or type(shard_index) is not int
+            or not 1 <= shard_count <= 10 or not 0 <= shard_index < shard_count):
+        raise ValueError("invalid_creator_rotation_shard")
+    matched = TikTokCreatorProfileSnapshot.objects.filter(
+        tenant_id=tenant_id, influencer_id=OuterRef("influencer_id"), identity_status="matched",
+    )
+    if verified_store_id is not None:
+        matched = matched.filter(store_id=verified_store_id, fetched_at__gte=timezone.now() - timedelta(days=7))
+    duplicate_ids = InfluencerProfile.objects.filter(tenant_id=tenant_id).exclude(
+        external_influencer_id="",
+    ).order_by().values("external_influencer_id").annotate(owners=Count("pk")).filter(
+        owners__gt=1,
+    ).values("external_influencer_id")
+    candidates = InfluencerProfile.objects.filter(
+        tenant_id=tenant_id, is_active=True, influencer_id__gt=after, influencer__tenant_id=tenant_id,
+        influencer__is_deleted=False, influencer__platform__iexact="tiktok",
+        external_influencer_id__regex=r"^[1-9][0-9]{0,19}$",
+    ).annotate(
+        rotation_market=Lower(Trim("market")), rotation_handle=Trim("influencer__handle"),
+    ).filter(
+        ~Exists(matched), rotation_market__in=MARKETS[market],
+    ).exclude(rotation_handle__in=("", "@")).exclude(external_influencer_id__in=duplicate_ids)
+    if shard_count > 1:
+        candidates = candidates.annotate(rotation_shard=Mod("influencer_id", shard_count)).filter(
+            rotation_shard=shard_index,
+        )
+    if verified_store_id is not None:
+        if type(verified_store_id) is not int or verified_store_id <= 0:
+            raise ValueError("invalid_creator_rotation_store")
+        evidence = TikTokShopVideo.objects.filter(
+            tenant_id=tenant_id, store_id=verified_store_id, video_type=TikTokShopVideo.VideoType.CREATOR,
+            source_api=PAIRED_CREATOR_SOURCE,
+        ).exclude(creator_open_id="").exclude(creator_id="").order_by().values("creator_id")
+        candidates = candidates.filter(external_influencer_id__in=evidence)
+    return list(candidates.order_by("influencer_id").values_list("influencer_id", flat=True)[:limit])
+
+
+@dataclass
+class CreatorSearchEvidence:
+    """Accumulates exact account candidates, without authorizing a profile write."""
+    handle: str
+    token: str = ""
+    search_key: str = ""
+    done: bool = False
+    _seen_tokens: set = field(default_factory=set, init=False, repr=False)
+    _matches: dict = field(default_factory=dict, init=False, repr=False)
+
+    def accept(self, data):
+        if self.done or not isinstance(data, dict):
+            raise ValueError("invalid_creator_search_page")
+        rows = data.get("creators")
+        token = data.get("next_page_token")
+        key = data.get("search_key") or self.search_key
+        if (not isinstance(rows, list) or not isinstance(token, str) or len(token) > 4096
+                or not isinstance(key, str) or len(key) > 4096
+                or (self.search_key and key != self.search_key)
+                or (token and (not rows or token in self._seen_tokens))):
+            raise ValueError("incomplete_creator_search_page")
+        expected = normalize_tiktok_username(self.handle)
+        if not expected:
+            raise ValueError("invalid_creator_search_handle")
+        matches = self._matches.copy()
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError("invalid_creator_search_row")
+            if normalize_tiktok_username(row.get("username")) != expected:
+                continue
+            identifier = row.get("creator_open_id")
+            if not isinstance(identifier, str) or not identifier.strip() or len(identifier) > 255:
+                raise ValueError("creator_search_identity_missing")
+            region = row.get("selection_region")
+            if not isinstance(region, str) or not region.strip():
+                raise ValueError("creator_search_market_missing")
+            identity = (expected, region.strip().upper())
+            if identifier in matches and matches[identifier] != identity:
+                raise ValueError("creator_search_identity_changed")
+            matches[identifier] = identity
+        self._matches = matches
+        if token:
+            self._seen_tokens.add(token)
+        self.token = token
+        self.search_key = key
+        self.done = not token
+
+    @property
+    def status(self):
+        if not self.done:
+            return "incomplete"
+        if not self._matches:
+            return "not_found"
+        return "candidate" if len(self._matches) == 1 else "conflict"
