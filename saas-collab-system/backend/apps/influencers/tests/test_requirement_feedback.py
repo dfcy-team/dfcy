@@ -91,16 +91,58 @@ def test_requirement_progress_tracks_reviewer_and_keeps_tenant_scope(sample_reco
     assert visible["available_statuses"] == ()
 
 
+def test_feedback_evaluation_and_admin_reopen(sample_records):
+    author, reviewer, outsider = (sample_records[key] for key in ("executor", "user", "other_user"))
+    grant(author, "submit")
+    grant(reviewer, "review")
+    grant(outsider, "review")
+    admin = get_user_model().objects.create_user(
+        tenant=author.tenant, username="feedback-admin", user_type="internal", is_superuser=True,
+    )
+    response = call(author, "post", {
+        "title": "Evaluation", "description": "Details", "problem_solved": "Avoid repeated work",
+        "estimated_minutes_saved": 0, "rating": "high",
+    })
+    assert response.status_code == 201
+    pk = response.data["data"]["id"]
+
+    def edit(user, **data):
+        request = APIRequestFactory().patch(f"/requirements/{pk}/progress/", data, format="json")
+        force_authenticate(request, user)
+        return InfluencerRequirementProgressView.as_view()(request, pk=pk)
+
+    initial = call(author).data["data"]["results"][0]
+    assert initial["rating"] == "" and initial["estimated_minutes_saved"] == 0
+    assert initial["problem_solved"] == "Avoid repeated work"
+    assert edit(author, rating="high").status_code == 403
+    assert edit(outsider, rating="high").status_code == 404
+    assert edit(reviewer, estimated_minutes_saved=-1).status_code == 400
+    assert edit(reviewer, rating="invalid").status_code == 400
+    assert edit(reviewer, rating="high", estimated_minutes_saved=15).status_code == 200
+    assert edit(reviewer, status="accepted").status_code == 200
+    assert edit(reviewer, status="completed").status_code == 200
+    original_acceptance = InfluencerRequirement.objects.get(pk=pk).accepted_at
+    assert call(admin).data["data"]["results"][0]["available_statuses"] == ("in_progress",)
+    assert edit(admin, status="in_progress", problem_solved="Updated outcome").status_code == 200
+    row = InfluencerRequirement.objects.get(pk=pk)
+    assert (row.rating, row.estimated_minutes_saved, row.problem_solved) == ("high", 15, "Updated outcome")
+    assert row.status == "in_progress" and row.accepted_by_id == reviewer.pk
+    assert row.accepted_at == original_acceptance
+
+
 @pytest.mark.django_db(transaction=True)
-def test_requirement_progress_migration_preserves_existing_feedback(sample_records):
+def test_requirement_migrations_preserve_existing_feedback(sample_records):
     previous = ("influencers", "0053_tiktok_video_evidence_oss")
     target = ("influencers", "0054_requirement_progress")
     with override_settings(MIGRATION_MODULES={}):
         loader = MigrationLoader(connection)
     state = loader.project_state([previous])
     migration = loader.get_migration(*target)
+    evaluation = loader.get_migration("influencers", "0055_requirement_evaluation")
+    progress_state = migration.mutate_state(state)
     author = sample_records["executor"]
     with connection.schema_editor() as editor:
+        evaluation.unapply(progress_state.clone(), editor)
         migration.unapply(state.clone(), editor)
     try:
         OldRequirement = state.apps.get_model("influencers", "InfluencerRequirement")
@@ -110,6 +152,7 @@ def test_requirement_progress_migration_preserves_existing_feedback(sample_recor
     finally:
         with connection.schema_editor() as editor:
             migration.apply(state.clone(), editor)
+            evaluation.apply(progress_state.clone(), editor)
     row = InfluencerRequirement.objects.get(pk=pk)
     assert row.title == "Before migration"
     assert row.description == "Existing text"
@@ -117,6 +160,7 @@ def test_requirement_progress_migration_preserves_existing_feedback(sample_recor
     assert row.status == "pending"
     assert row.accepted_by_id is None
     assert row.accepted_at is None
+    assert row.rating == "" and row.problem_solved == "" and row.estimated_minutes_saved is None
 
 
 def upload(user, files):
