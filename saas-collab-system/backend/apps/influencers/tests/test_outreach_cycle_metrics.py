@@ -1,10 +1,11 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
 
 from apps.influencers.outreach_cycle_metrics import (
-    ApplicationEvidence, CycleScope, SampleCapture, capture_dates, collect_product_capture, summarize_cycle,
+    ApplicationEvidence, CycleScope, SampleCapture, capture_dates, collect_product_capture,
+    count_sample_creators, summarize_cycle,
 )
 
 
@@ -76,6 +77,46 @@ def test_product_capture_follows_cursor_and_preserves_unclear_approval():
 def test_empty_listing_without_explicit_total_is_incomplete():
     result = collect_product_capture(SCOPE, START, lambda *_: {"sample_applications": []})
     assert not result.complete
+
+
+def test_task_window_uses_create_time_and_counts_all_statuses_without_duplicate_creators():
+    start = datetime(2026, 12, 2, tzinfo=timezone.utc)
+    end = start + timedelta(days=1)
+
+    def row(i, creator, offset, status, order_id=""):
+        return {"id": str(i), "creator": {"creator_open_id": creator}, "product": {"id": "product"},
+                "create_time": int(start.timestamp()) + offset, "status": status, "order_id": order_id}
+
+    records = [
+        row(1, "too-early", 0, "COMPLETED"),
+        row(2, "a", 1, "PENDING", "0"),
+        row(3, "a", 2, "COMPLETED"),
+        row(4, "b", 3, "REJECT_CANCELLED"),
+        row(5, "c", 4, "WITHDRAW_CANCELLED"),
+        row(6, "d", 5, "PENDING", "586123456789012345"),
+        row(7, "e", 86400, "AWAITING_SHIPMENT"),
+        row(8, "too-late", 86401, "COMPLETED"),
+    ]
+    fetch = lambda *_: {"total_count": len(records), "sample_applications": records}
+    result = collect_product_capture(SCOPE, START, fetch, created_between=(start, end))
+    assert [row.application_id for row in result.applications] == ["2", "3", "4", "5", "6", "7"]
+    assert count_sample_creators(result) == (5, 2, 1)
+    records[0].pop("create_time")
+    with pytest.raises(ValueError, match="create_time"):
+        collect_product_capture(SCOPE, START, fetch, created_between=(start, end))
+
+
+def test_task_window_reports_no_partial_counts():
+    start = datetime(2026, 12, 2, tzinfo=timezone.utc)
+    row = {"id": "a", "creator": {"creator_open_id": "person"}, "product": {"id": "product"},
+           "create_time": int(start.timestamp()) + 1, "status": "PENDING"}
+    result = collect_product_capture(
+        SCOPE, START, lambda *_: {"total_count": 2, "sample_applications": [row], "next_page_token": "more"},
+        max_pages=1, created_between=(start, start + timedelta(days=1)),
+    )
+    assert not result.complete and not result.applications
+    with pytest.raises(ValueError, match="Incomplete"):
+        count_sample_creators(result)
 
 
 @pytest.mark.parametrize("payload", [

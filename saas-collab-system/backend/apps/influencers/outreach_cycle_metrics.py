@@ -28,12 +28,18 @@ class SampleCapture:
     applications: tuple[ApplicationEvidence, ...]
 
 
-def collect_product_capture(scope, business_date, fetch_page, *, max_pages=20):
+def collect_product_capture(scope, business_date, fetch_page, *, max_pages=20, created_between=None):
     """Read a bounded, complete product listing; never interpret an unknown total as zero."""
     token = ""
     cursors = set()
     rows = {}
+    in_window = set()
     totals = set()
+    if created_between is not None:
+        start, end = created_between
+        if start.utcoffset() is None or end.utcoffset() is None or start >= end:
+            raise ValueError("Invalid application time window")
+        start, end = start.timestamp(), end.timestamp()
     passed = {"AWAITING_SHIPMENT", "SHIPPED", "CONTENT_PENDING", "COMPLETED",
               "SELLER_NOT_SHIP_CANCELLED", "UNFULFILL_CANCELLED"}
     not_passed = {"PENDING", "REJECT_CANCELLED", "WITHDRAW_CANCELLED"}
@@ -65,14 +71,41 @@ def collect_product_capture(scope, business_date, fetch_page, *, max_pages=20):
             status = row.get("status")
             if status is not None and not isinstance(status, str):
                 raise ValueError("Invalid sample application status")
-            approved = True if row.get("order_id") or status in passed else False if status in not_passed else None
+            order_id = row.get("order_id")
+            has_order = (isinstance(order_id, str) and order_id.isascii()
+                         and order_id.isdecimal() and bool(order_id.lstrip("0")))
+            if status in passed:
+                approved = True
+            elif status in not_passed:
+                approved = None if has_order else False
+            else:
+                approved = True if has_order else None
             rows[key] = ApplicationEvidence(key, creator, approved)
+            if created_between is not None:
+                created = row.get("create_time")
+                if type(created) is not int or not 946684800 <= created < 4102444800:
+                    raise ValueError("Missing or invalid sample application create_time")
+                if start < created <= end:
+                    in_window.add(key)
         if not token:
-            return SampleCapture(scope, business_date, totals == {len(rows)}, tuple(rows.values()))
+            complete = totals == {len(rows)}
+            if created_between is not None:
+                return SampleCapture(scope, business_date, complete,
+                                     tuple(row for key, row in rows.items() if complete and key in in_window))
+            return SampleCapture(scope, business_date, complete, tuple(rows.values()))
         if token in cursors:
             break
         cursors.add(token)
-    return SampleCapture(scope, business_date, False, tuple(rows.values()))
+    return SampleCapture(scope, business_date, False, tuple(rows.values()) if created_between is None else ())
+
+
+def count_sample_creators(capture):
+    if not capture.complete:
+        raise ValueError("Incomplete product capture")
+    creators = {row.creator_open_id for row in capture.applications}
+    approved = {row.creator_open_id for row in capture.applications if row.approved is True}
+    unresolved = {row.creator_open_id for row in capture.applications if row.approved is None} - approved
+    return len(creators), len(approved), len(unresolved)
 
 
 def capture_dates(start: date, end: date | None, *, through: date) -> tuple[date, ...]:

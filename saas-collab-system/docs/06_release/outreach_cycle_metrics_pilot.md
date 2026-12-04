@@ -19,6 +19,15 @@ corresponding percentage blank.
 
 ## Run
 
+For a single-task, read-only pilot, pass `--preview-task-window` without
+`--commit`. The preview uses the first task start and the recorded completion
+time (or the preview cutoff for an in-progress task). It includes all application
+statuses with `start < create_time <= cutoff` and deduplicates by creator.
+The timestamp was observed in live responses but is not documented for every
+shop; a missing or invalid timestamp or incomplete pagination prevents a count.
+Preview approvals reflect the status at query time, not at the task cutoff.
+This command does not enable the scheduler or change the detail card.
+
 Use `python manage.py capture_outreach_cycle_samples --tenant-id TENANT --task-id TASK --actor-id ACTOR`
 to preview; append `--commit` only for a verified capture. The application must be
 completely paginated. Missing totals, repeated cursors and unknown identities are
