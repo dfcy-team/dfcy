@@ -59,6 +59,19 @@ def test_rotation_rejects_unsafe_plan_parameters_before_accessing_database(args)
         plan_market_rotation(**scope)
 
 
+def test_only_verified_batch_can_plan_twenty_and_uses_a_separate_cursor():
+    policy = {"actor_id": 1, "market_rotation": {"batch_size": 20, "shard_count": 1, "shard_index": 0}}
+    with pytest.raises(ValidationError):
+        collection_sync.collection_plan(policy, "creator_profile", timezone.now().date())
+    policy["market_rotation"]["verified_version"] = "202608"
+    plan = collection_sync.collection_plan(policy, "creator_profile", timezone.now().date())
+    assert plan["rotation"]["batch_size"] == 20
+    assert plan["units"] == []
+    profile = {**plan["rotation"], "store_id": 7, "market": "PH"}
+    job = SimpleNamespace(tenant_id=1, pk=7)
+    assert collection_sync._rotation_cursor(job, profile)[1].startswith("creator-verified-v1:")
+
+
 @pytest.mark.django_db
 def test_rotation_is_tenant_scoped_and_skips_matches_and_conflicting_ids():
     tenant = Tenant.objects.create(code="rotation", name="Rotation")

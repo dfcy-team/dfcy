@@ -1,10 +1,12 @@
 """Read-only building blocks for a market-scoped creator backfill."""
 from dataclasses import dataclass, field
+from datetime import timedelta
 
 from django.db.models import Count, Exists, OuterRef
 from django.db.models.functions import Lower, Mod, Trim
+from django.utils import timezone
 
-from .models import InfluencerProfile, TikTokCreatorProfileSnapshot, normalize_tiktok_username
+from .models import InfluencerProfile, TikTokCreatorProfileSnapshot, TikTokShopVideo, normalize_tiktok_username
 
 
 MARKETS = {
@@ -12,9 +14,11 @@ MARKETS = {
     "TH": ("th", "thailand", "\u6cf0\u56fd"),
     "PH": ("ph", "philippines", "\u83f2\u5f8b\u5bbe"),
 }
+PAIRED_CREATOR_SOURCE = "/analytics/202605/shop_videos/performance"
 
 
-def plan_market_rotation(*, tenant_id, market, after=0, limit=10, shard_count=1, shard_index=0):
+def plan_market_rotation(*, tenant_id, market, after=0, limit=10, shard_count=1, shard_index=0,
+                         verified_store_id=None):
     """Return a bounded batch; the caller advances the checkpoint after processing."""
     if type(tenant_id) is not int or tenant_id < 1 or market not in MARKETS:
         raise ValueError("invalid_creator_rotation_scope")
@@ -26,6 +30,8 @@ def plan_market_rotation(*, tenant_id, market, after=0, limit=10, shard_count=1,
     matched = TikTokCreatorProfileSnapshot.objects.filter(
         tenant_id=tenant_id, influencer_id=OuterRef("influencer_id"), identity_status="matched",
     )
+    if verified_store_id is not None:
+        matched = matched.filter(store_id=verified_store_id, fetched_at__gte=timezone.now() - timedelta(days=7))
     duplicate_ids = InfluencerProfile.objects.filter(tenant_id=tenant_id).exclude(
         external_influencer_id="",
     ).order_by().values("external_influencer_id").annotate(owners=Count("pk")).filter(
@@ -44,6 +50,14 @@ def plan_market_rotation(*, tenant_id, market, after=0, limit=10, shard_count=1,
         candidates = candidates.annotate(rotation_shard=Mod("influencer_id", shard_count)).filter(
             rotation_shard=shard_index,
         )
+    if verified_store_id is not None:
+        if type(verified_store_id) is not int or verified_store_id <= 0:
+            raise ValueError("invalid_creator_rotation_store")
+        evidence = TikTokShopVideo.objects.filter(
+            tenant_id=tenant_id, store_id=verified_store_id, video_type=TikTokShopVideo.VideoType.CREATOR,
+            source_api=PAIRED_CREATOR_SOURCE,
+        ).exclude(creator_open_id="").exclude(creator_id="").order_by().values("creator_id")
+        candidates = candidates.filter(external_influencer_id__in=evidence)
     return list(candidates.order_by("influencer_id").values_list("influencer_id", flat=True)[:limit])
 
 

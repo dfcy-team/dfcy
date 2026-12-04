@@ -22,7 +22,7 @@ from .custody import get_custody_backend
 from .credential_access import CredentialAccessError, require_token_validity, retrieve_marketplace_credentials
 from .live_providers import _lazada_sign
 from .net_guard import PlatformHttpClient
-from .oauth_errors import OAUTH_PROVIDER_UNAVAILABLE, OAuthFlowError
+from .oauth_errors import OAUTH_PROVIDER_UNAVAILABLE, OAUTH_RATE_LIMITED, OAuthFlowError
 from .production_settings import get_runtime_platform_config, get_runtime_setting, runtime_snapshot_scope
 from .product_images import shopee_image, lazada_image, tiktok_image
 
@@ -1428,7 +1428,7 @@ class TikTokReadonlyClient(ReadonlyClientBase):
         super().preflight()
         self._api_host()
 
-    def _request(self, path, *, query=None, body=None, method="GET"):
+    def _request(self, path, *, query=None, body=None, method="GET", creator_diagnostics=False):
         self.preflight()
         authorization = self.authorization
         if authorization is None or authorization.status != authorization.Status.ACTIVE:
@@ -1457,9 +1457,14 @@ class TikTokReadonlyClient(ReadonlyClientBase):
             json_body=body if method == "POST" else None,
             connect_timeout=self.config.connect_timeout_seconds,
             read_timeout=self.config.read_timeout_seconds,
+            **({"diagnostic_platform": "tiktok", "retry": False} if creator_diagnostics else {}),
         )
         payload = self._response_json(response)
+        if creator_diagnostics and str(payload.get("code")) == "36009002":
+            raise OAuthFlowError(OAUTH_RATE_LIMITED, "TikTok Creator shared rate limit reached.")
         if int(payload.get("code") or 0) != 0 or "data" not in payload:
+            if creator_diagnostics:
+                raise ReadonlyConfigurationError("CREATOR_DETAIL_PROVIDER_REJECTED")
             raise ValidationError("TikTok Shop rejected the readonly request.")
         return payload
 
@@ -1493,6 +1498,49 @@ class TikTokReadonlyClient(ReadonlyClientBase):
         if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
             raise ValidationError("Invalid TikTok creator search result.")
         return rows
+
+    def fetch_verified_marketplace_creator(self, creator_open_id, *, version):
+        self.resource_type = "affiliate_creator_profile"
+        runtime = get_runtime_platform_config("tiktok")
+        scope = runtime.get("affiliate_seller_creator_scope")
+        if (version not in ("202508", "202608") or not runtime.get("affiliate_seller_creator_read_approved")
+                or not scope or scope not in (self.authorization.scopes or [])):
+            raise ReadonlyConfigurationError("CREATOR_DETAIL_NOT_APPROVED")
+        open_id = str(creator_open_id or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{20,160}", open_id) or open_id.isdecimal():
+            raise ReadonlyConfigurationError("CREATOR_DETAIL_INVALID_OPEN_ID")
+        import redis
+        broker = redis.Redis.from_url(settings.CELERY_BROKER_URL, socket_timeout=2, socket_connect_timeout=2)
+        key = "tiktok:creator-search:shared-cooldown"
+        remaining = broker.ttl(key)
+        if remaining >= 0:
+            exc = OAuthFlowError(OAUTH_RATE_LIMITED, "Creator shared cooldown.")
+            exc.retry_after = max(1, remaining)
+            raise exc
+        try:
+            payload = self._request(f"/affiliate_seller/{version}/marketplace_creators/{open_id}",
+                                    query={"shop_cipher": self.authorization.shop_cipher,
+                                           "data_groups": "BASIC_CREATOR_INFORMATION"},
+                                    creator_diagnostics=True)
+        except OAuthFlowError as exc:
+            if exc.controlled_code == OAUTH_RATE_LIMITED or getattr(exc, "platform_error_code", None) == "36009002":
+                delay = max(300, int(getattr(exc, "retry_after", 0) or 0))
+                broker.eval("if redis.call('ttl',KEYS[1]) < tonumber(ARGV[1]) then redis.call('set',KEYS[1],1,'EX',ARGV[1]) end return 1", 1, key, delay)
+                wait = OAuthFlowError(OAUTH_RATE_LIMITED, "Creator shared cooldown.")
+                wait.retry_after = delay
+                raise wait from None
+            if getattr(exc, "category", None) in {"timeout_uncertain", "network_uncertain", "service_uncertain"}:
+                raise
+            code = getattr(exc, "platform_error_code", None)
+            if code == "36009004":
+                raise ReadonlyConfigurationError("CREATOR_DETAIL_REQUEST_INVALID_36009004") from None
+            if type(getattr(exc, "http_status", None)) is int:
+                raise ReadonlyConfigurationError(f"CREATOR_DETAIL_HTTP_{exc.http_status}") from None
+            raise ReadonlyConfigurationError(f"CREATOR_DETAIL_{exc.controlled_code}") from None
+        creator = (payload.get("data") or {}).get("creator")
+        if not isinstance(creator, dict):
+            raise ReadonlyConfigurationError("CREATOR_DETAIL_INVALID_RESPONSE")
+        return creator
 
     def fetch_marketplace_creator(self, creator_user_id):
         self.resource_type = "affiliate_creator_profile"
