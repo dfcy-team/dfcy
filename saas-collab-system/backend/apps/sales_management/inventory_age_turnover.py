@@ -34,6 +34,7 @@ from apps.supply_chain.models import InternalStockReceiptLine, InboundOrder, Doc
 from .inventory_age_math import estimate_age, turnover_metrics, forecast_metrics
 from .inventory_age_dates import receipt_age_time
 from .inventory_batches import published_inventory_filter
+from .inventory_report_permissions import has_age_report_access
 
 MENU_PERMISSION = 'menu.sales_management.inventory_age_turnover.view'
 
@@ -43,11 +44,7 @@ def check_user_permission(actor, code):
     # change the global action-permission evaluator or grant any new roles.
     if code != MENU_PERMISSION:
         return check_action_permission(actor, code)
-    if not actor or not actor.is_active or not actor.tenant_id or actor.user_type != 'internal':
-        return False
-    if actor.is_superuser:
-        return True
-    return code in get_user_permission_codes(actor, permission_type='menu')
+    return has_age_report_access(actor)
 
 
 class ReportMenuPermission(BasePermission):

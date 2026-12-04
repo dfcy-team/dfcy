@@ -4,7 +4,7 @@ import pytest
 from django.utils import timezone
 from apps.commerce.models import SalesOrder
 from apps.sales_management.warehouse_order_models import OrderWarehouseLookup
-from apps.sales_management.warehouse_orders import request_lookup, synchronize
+from apps.sales_management.warehouse_orders import request_lookup, synchronize, _public_snapshot
 from apps.sales_management.tasks import dispatch_order_warehouse
 from tests.test_order_warehouse_lookup import setup_order, binding, package, response, run
 
@@ -69,13 +69,15 @@ def test_not_found_backoff_is_bounded_and_keeps_old_binding(setup_order):
     binding(order, actor, warehouse)
     with patch('apps.sales_management.warehouse_orders.execute_operation', return_value=response([package(order)])):
         _, row = run(order, actor)
-    snapshot = row.snapshot
+    snapshot = _public_snapshot(row.snapshot)
+    snapshot_at = row.snapshot_at
     with patch('apps.sales_management.warehouse_orders.execute_operation', return_value=response([])):
         row = request_lookup(order.pk, actor, manual=True)
         for expected in (10, 30, 120, None):
             synchronize(row.pk, str(row.revision))
             row.refresh_from_db()
-            assert row.snapshot == snapshot and row.warehouse_id == warehouse.pk
+            assert _public_snapshot(row.snapshot) == snapshot and row.warehouse_id == warehouse.pk
+            assert row.snapshot_at == snapshot_at
             if expected is None:
                 assert row.next_query_at is None
             else:

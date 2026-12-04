@@ -354,6 +354,8 @@ def test_one_scan_preserves_forecast_and_fulfilled_bundle_observations(bundle_fa
     from django.test.utils import CaptureQueriesContext
     f=bundle_facts
     grant(f['actor'],'menu.sales_management.inventory_age_turnover.view')
+    from apps.permissions.models import Permission
+    Permission.objects.filter(code='menu.sales_management.inventory_age_turnover.view').update(permission_type='menu')
     f['bundle_sale']('age-fulfilled-bundle',quantity=2)
     confirmed=f['bundle_sale']('age-confirmed-bundle',quantity=3,snapshot='invalid')
     confirmed.normalized_status='confirmed';confirmed.save()

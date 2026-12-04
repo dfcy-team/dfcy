@@ -137,14 +137,17 @@ from rest_framework.exceptions import ValidationError
 
 @pytest.mark.parametrize('failure,expected',[(ValidationError('SECRET-UPSTREAM',code='warehouse_response_invalid'),'warehouse_response_invalid'),(RuntimeError('SECRET-UPSTREAM'),'warehouse_query_exception')])
 def test_warehouse_failure_code_persisted_without_replacing_good_snapshot(setup_order,failure,expected):
+    from apps.sales_management.warehouse_orders import _public_snapshot
     order,actor,warehouse=setup_order
     binding(order,actor,warehouse)
     with patch('apps.sales_management.warehouse_orders.execute_operation',return_value=response([package(order)])):
         state,row=run_warehouse(order,actor)
     assert state=='matched'
-    snapshot=row.snapshot
+    snapshot=_public_snapshot(row.snapshot)
+    snapshot_at=row.snapshot_at
     with patch('apps.sales_management.warehouse_orders.execute_operation',side_effect=failure):
         state,row=run_warehouse(order,actor)
-    assert state=='partial' and row.snapshot==snapshot
+    assert state=='partial' and _public_snapshot(row.snapshot)==snapshot
+    assert row.snapshot_at==snapshot_at
     assert row.checks[0]['error_code']==expected
     assert 'SECRET-UPSTREAM' not in str(row.checks)

@@ -113,11 +113,12 @@ def test_index_existing_metadata_and_reverse_preserve_index_sqlite():
 
 def test_cancelled_sync_result_is_not_reported_as_queried():
     eligible = Mock()
-    eligible.select_for_update.return_value.order_by.return_value.values_list.return_value.first.return_value = 55
-    row = SimpleNamespace(pk=55, revision=3, status="pending")
+    eligible.annotate.return_value.select_for_update.return_value.order_by.return_value.filter.return_value.values_list.return_value.first.return_value = 55
+    row = SimpleNamespace(pk=55, revision=3, status="pending", order=SimpleNamespace(paid_at_utc=True, raw_status='PAID'))
     scoped = Mock()
     scoped.filter.return_value = eligible
-    job = SimpleNamespace(resource_type="warehouse_order_lookup", tenant_id=7,
+    scoped.exclude.return_value = scoped
+    job = SimpleNamespace(resource_type="warehouse_order_lookup", tenant_id=7, sync_scope={},
                           warehouse_authorization=SimpleNamespace(tenant_id=7, warehouse=SimpleNamespace(tenant_id=7, country_code="MY")))
     with patch.object(warehouse_unified.OrderWarehouseLookup.objects, "filter", return_value=scoped), \
          patch.object(warehouse_unified.OrderWarehouseLookup.objects, "select_related") as select_related, \
@@ -125,7 +126,7 @@ def test_cancelled_sync_result_is_not_reported_as_queried():
          patch("apps.sales_management.warehouse_orders.synchronize", return_value="cancelled"):
         select_related.return_value.defer.return_value.get.return_value = row
         result = warehouse_unified.process_next_lookup(job)
-    assert result == {"lookup_id": 55, "status": "cancelled", "queried": False}
+    assert result == {"lookup_id": 55, "status": "cancelled", "queried": False, "age_bucket": "recent"}
 
 
 def test_disabled_refresh_without_manual_flag_still_requires_recovery():

@@ -38,11 +38,11 @@ def sales_windows(actor, country, sku_ids, windows, *, end_date=None,
     bundle_ids = [pk for pk, kind in requested_skus.items() if kind == 'bundle']
     store_source = StoreMaster.objects.filter(tenant_id=actor.tenant_id, country_code__iexact=country.country_code, status='active')
     if tenant_scope_permission is not None:
-        from apps.permissions.services import check_user_permission
+        from apps.sales_management.inventory_report_permissions import has_age_report_access
         from rest_framework.exceptions import PermissionDenied
         if (tenant_scope_permission != 'menu.sales_management.inventory_age_turnover.view'
                 or not actor.is_active or actor.user_type != 'internal'
-                or not check_user_permission(actor, tenant_scope_permission)):
+                or not has_age_report_access(actor)):
             raise PermissionDenied('缺少库龄与周转分析菜单权限。')
         stores = store_source
     else:

@@ -38,6 +38,10 @@ def next_refresh(row, order, state, checks, packages):
     if state == 'blocked' or any(check.get('status') == 'blocked' for check in checks):
         # The dispatcher checks local readiness only before resuming a blocked query.
         return min(now + timedelta(hours=1), row.polling_until), row.retry_count
+    if state == 'not_found' and any(check.get('status') == 'unshipped' for check in checks):
+        # Explicit pending packages are evidence, even though they do not yet
+        # qualify as a confirmed shipment. Preserve the hourly pending poll.
+        return min(now + timedelta(hours=1), row.polling_until), 0
     # Partial shipments already have usable data; give missing details time to arrive.
     delays = (30, 120, 360) if state == "partial" else (10, 30, 120)
     if row.retry_count >= len(delays):

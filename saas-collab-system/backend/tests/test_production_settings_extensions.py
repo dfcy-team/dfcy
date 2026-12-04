@@ -45,9 +45,11 @@ def test_pending_parent_inherits_last_approved_sidecar_and_malformed_value_fails
     tenant = Tenant.objects.create(code="runtime-ext-tests", name="Runtime extension tests")
     creator = CustomUser.objects.create_user(username="runtime-ext-creator", tenant=tenant, user_type="internal")
     approver = CustomUser.objects.create_user(username="runtime-ext-approver", tenant=tenant, user_type="internal")
-    definition = SystemConfigDefinition.objects.create(
-        config_key="integrations.production.runtime", scope_type="system", value_type="json",
-        requires_approval=True, default_value={},
+    definition, _ = SystemConfigDefinition.objects.update_or_create(
+        config_key="integrations.production.runtime", defaults={
+            "scope_type": "system", "value_type": "json",
+            "requires_approval": True, "default_value": {},
+        },
     )
     old = TenantConfigVersion(
         definition=definition, config_key=definition.config_key, scope_key="system", version=50,
@@ -90,9 +92,11 @@ def test_unified_parent_version_approval_delayed_activation_and_rollback(monkeyp
         client = APIClient(); client.force_authenticate(user=user); actors.append(client)
     creator_user, approver_user = actor_users
     creator, approver = actors
-    definition = SystemConfigDefinition.objects.create(
-        config_key="integrations.production.runtime", scope_type="system", value_type="json",
-        requires_approval=True, default_value={},
+    definition, _ = SystemConfigDefinition.objects.update_or_create(
+        config_key="integrations.production.runtime", defaults={
+            "scope_type": "system", "value_type": "json",
+            "requires_approval": True, "default_value": {},
+        },
     )
     base = {**SAFE_DEFAULTS, "platforms": {k: dict(v) for k, v in SAFE_DEFAULTS["platforms"].items()}}
     base.pop("modules", None)
