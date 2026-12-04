@@ -21,6 +21,8 @@ COUNTRY_NAMES = {
     "GB": ("英国", "United Kingdom"), "JP": ("日本", "Japan"),
 }
 SEPARATORS = r"[,，、;/；|\s]+"
+COUNTRY_ALIASES = {alias.casefold(): code for code, names in COUNTRY_NAMES.items()
+                   for alias in (code, *names)}
 
 
 def _scopes(user, code):
@@ -59,15 +61,13 @@ def require_scope(user, code):
 
 
 def market_countries(value):
-    aliases = {alias.casefold(): code for code, names in COUNTRY_NAMES.items()
-               for alias in (code, *names)}
     # Replace known multi-word country names before splitting.
     text = str(value or "").strip()
     for code, names in COUNTRY_NAMES.items():
         for alias in names:
             text = re.sub(re.escape(alias), code, text, flags=re.IGNORECASE)
     parts = [p for p in re.split(SEPARATORS, text) if p]
-    return frozenset(aliases.get(p.casefold(), p.upper()) for p in parts)
+    return frozenset(COUNTRY_ALIASES.get(p.casefold(), p.upper()) for p in parts)
 
 
 def market_filter(countries):
@@ -135,12 +135,17 @@ def filter_any_permission(user, queryset, codes):
 
 
 def validate_market(user, payload, code, *, instance=None):
+    profile = payload.get("profile")
+    platform = instance.platform if instance is not None else payload.get("platform")
+    if str(platform or "").strip().lower() == "tiktok" and isinstance(profile, dict) and "market" in profile:
+        market = profile["market"]
+        if not isinstance(market, str) or (market.strip() and market.strip().casefold() not in COUNTRY_ALIASES):
+            raise ValidationError({"profile": {"market": "TikTok 达人档案市场只能选择一个国家或地区。"}})
     countries = allowed_countries(user, code)
     if countries is None:
         return
     if instance is not None:
         require_object(user, instance, code)
-    profile = payload.get("profile")
     if instance is not None and (not isinstance(profile, dict) or "market" not in profile):
         return
     requested = market_countries(profile.get("market") if isinstance(profile, dict) else "")
