@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """V629 hook: invoked by unchanged production-deploy after its exclusive lock."""
-import hashlib,json,os,pathlib,subprocess,sys
+import hashlib,json,os,pathlib,subprocess,sys,datetime
 if __debug__ is False: raise RuntimeError('python -O is forbidden')
 P=pathlib.Path
 ORIGINAL='/opt/saas-collab/release-control/unified/ci-control/bin/production-backup'
@@ -78,6 +78,25 @@ def verify(c):
  verify_backup(c)
  readonly_database_probe(c['database_backend'],c['expected_tables'],c['expected_nodes'],c['expected_enabled_sync_jobs'])
  return fd,owner
+def capture_data_before(c):
+ verifier=P(__file__).with_name('v629_data_verify.py');assert sha(verifier)==c['data_verifier_sha256'],'live verifier source drift'
+ assert type(c['official_run_id'])is int and c['official_run_id']>0
+ assert __import__('re').fullmatch('[a-f0-9]{40}',c['control_sha'])
+ backend=c['database_backend'];assert backend=='application-backend-1'
+ inside='/tmp/v629-production-before-'+str(c['official_run_id'])+'.json'
+ subprocess.run(['docker','exec','-i',backend,'python','-B','-','snapshot',inside],input=verifier.read_bytes(),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True,timeout=600)
+ raw=subprocess.check_output(['docker','exec',backend,'cat',inside],timeout=60);data=json.loads(raw)
+ assert len(data['table_names'])==c['expected_tables'] and len(data['nodes'])==c['expected_nodes'],'actual production before state differs'
+ assert data['table_names_sha256']==c['baseline_table_names_sha256'] and data['applied_nodes_sha256']==c['baseline_applied_nodes_sha256'],'actual production before schema/graph identity drift'
+ target=P(c['audit_root'])/('production-data-before-'+str(c['official_run_id'])+'.json')
+ fd=os.open(target,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+ with os.fdopen(fd,'wb')as f:f.write(raw);f.flush();os.fsync(f.fileno())
+ receipt=target.with_suffix('.receipt.json');value={'status':'ACTUAL_PRODUCTION_BEFORE_CAPTURED_NOT_AFTER_ACCEPTANCE','official_run_id':c['official_run_id'],'control_sha':c['control_sha'],'candidate_source':c['candidate_source'],'formal_parent':c['formal_parent'],'manifest_sha256':c['manifest_sha256'],'database_backend_cid':c['roles'][backend]['cid'],'snapshot_path':str(target),'snapshot_sha256':hashlib.sha256(raw).hexdigest(),'verifier_sha256':c['data_verifier_sha256'],'tables':len(data['table_names']),'nodes':len(data['nodes']),'business_writes':0,'captured_at':datetime.datetime.now(datetime.timezone.utc).isoformat()}
+ fd=os.open(receipt,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+ with os.fdopen(fd,'w')as f:json.dump(value,f,sort_keys=True);f.flush();os.fsync(f.fileno())
+ dfd=os.open(target.parent,os.O_RDONLY|os.O_DIRECTORY);os.fsync(dfd);os.close(dfd)
+ return value
+
 def main():
  import argparse
  parser=argparse.ArgumentParser();parser.add_argument('--check-candidate',action='store_true');parser.add_argument('--release-sha',required=True);parser.add_argument('--backend-image',required=True);parser.add_argument('--frontend-image',required=True);parser.add_argument('--redis-image',required=True);parser.add_argument('--migration-sha256',required=True);parser.add_argument('--manifest-sha256',required=True);args=parser.parse_args()
@@ -91,6 +110,13 @@ def main():
  out=os.open(audit,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
  with os.fdopen(out,'w')as f:json.dump({'status':'LOCKED_GATE_PASS_BEFORE_REAL_BACKUP','lock_owner':owner,'candidate_source':args.release_sha,'binding_sha256':sha(binding)},f);f.flush();os.fsync(f.fileno())
  dfd=os.open(audit_root,os.O_RDONLY|os.O_DIRECTORY);os.fsync(dfd);os.close(dfd)
+ # Capture actual live before evidence while the same exclusive release lock is held.
+ capture_data_before(c)
  # Fixed original executable, unchanged arguments, inherited same lock; no hook recursion.
- return original_backup(['--release-sha',args.release_sha],fd)
+ status=original_backup(['--release-sha',args.release_sha],fd)
+ outcome=audit_root/('actual-backup-command-'+str(c['official_run_id'])+'.json')
+ out=os.open(outcome,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+ with os.fdopen(out,'w')as f:json.dump({'status':'BACKUP_COMMAND_EXIT_OBSERVED_ARTIFACT_VERIFICATION_STILL_REQUIRED','exit_code':status,'official_run_id':c['official_run_id'],'candidate_source':args.release_sha},f);f.flush();os.fsync(f.fileno())
+ dfd=os.open(audit_root,os.O_RDONLY|os.O_DIRECTORY);os.fsync(dfd);os.close(dfd)
+ return status
 if __name__=='__main__':sys.exit(main())

@@ -52,6 +52,7 @@ services:
     image: ${PRODUCTION_REDIS_IMAGE:?PRODUCTION_REDIS_IMAGE must be an immutable digest}
   migrate:
     image: ${PRODUCTION_BACKEND_IMAGE:?PRODUCTION_BACKEND_IMAGE must be an immutable digest}
+    restart: "no"
     command:
       - python
       - manage.py
@@ -313,21 +314,6 @@ verify_protected_redis() {
   [[ "$current_snapshot" = "$protected_redis_snapshot" ]]
 }
 
-# Validate interpolation before changing any running container.
-"${COMPOSE[@]}" config --quiet >/dev/null
-verify_protected_redis || die 'protected Redis changed before migration.'
-migration_container="production-migrate-${release_sha}"
-log_info "running database migrations with a ${migration_timeout_seconds}s timeout."
-migration_status=0
-timeout --foreground --signal=TERM --kill-after=30s "${migration_timeout_seconds}s" \
-  "${COMPOSE[@]}" run --no-deps --rm --name "$migration_container" "$migration_service" || migration_status=$?
-if (( migration_status != 0 )); then
-  docker rm -f "$migration_container" >/dev/null 2>&1 || true
-  if (( migration_status == 124 || migration_status == 137 )); then
-    die "database migration exceeded the ${migration_timeout_seconds}s timeout."
-  fi
-  die "database migration failed with status ${migration_status}."
-fi
 
 deployment_started=0
 rollback_attempted=0
@@ -402,16 +388,44 @@ trap on_exit EXIT
 
 # Durable recovery authority precedes the first service mutation. It remains
 # usable if current.json never reaches V629 or an audit append fails.
+migration_container="v629-migrate-$PRODUCTION_V629_ATTEMPT"
 attempt_file="$CONTROL_ROOT/releases/v629-attempt-$PRODUCTION_V629_ATTEMPT.json"
 [[ ! -e "$attempt_file" && ! -L "$attempt_file" ]] || die 'attempt recovery record already exists.'
 write_json_atomic "$attempt_file" \
   --arg source "$release_sha" --arg attempt "$PRODUCTION_V629_ATTEMPT" \
   --arg parent_snapshot "$release_snapshot" --arg parent_metadata_sha256 "$expected_parent_metadata_sha" \
+  --arg previous_snapshot "$previous_snapshot" --arg previous_sha256 "${previous_snapshot_sha:-}" --argjson previous_existed "$previous_existed" \
+  --arg migration_container "$migration_container" --arg migration_project "$inventory_project" --arg migration_image_id "$inventory_candidate_image_id" \
   --arg backend_image "$backend_image" --arg frontend_image "$frontend_image" \
   --arg redis_image "$redis_image" --arg migration_sha256 "$migration_sha" \
   --arg manifest_sha256 "$manifest_sha" \
-  '{schema_version:1,source:$source,attempt:$attempt,parent_snapshot:$parent_snapshot,parent_metadata_sha256:$parent_metadata_sha256,backend_image:$backend_image,frontend_image:$frontend_image,redis_image:$redis_image,migration_sha256:$migration_sha256,manifest_sha256:$manifest_sha256}'
+  '{schema_version:1,source:$source,attempt:$attempt,parent_snapshot:$parent_snapshot,parent_metadata_sha256:$parent_metadata_sha256,previous_snapshot:$previous_snapshot,previous_sha256:$previous_sha256,previous_existed:$previous_existed,migration_container:$migration_container,migration_project:$migration_project,migration_image_id:$migration_image_id,backend_image:$backend_image,frontend_image:$frontend_image,redis_image:$redis_image,migration_sha256:$migration_sha256,manifest_sha256:$manifest_sha256}'
 write_json_atomic "$CONTROL_ROOT/active-v629-attempt.json" --slurpfile attempt "$attempt_file" '$attempt[0]'
+
+
+# Intent and original pointers are durable before even a non-atomic MySQL DDL.
+[[ "$migration_service" = migrate ]] || die 'unexpected V629 migration service.'
+"${COMPOSE[@]}" config --quiet >/dev/null
+verify_protected_redis || die 'protected Redis changed before migration.'
+migration_args=(--project "$inventory_project" --name "$migration_container" --attempt "$PRODUCTION_V629_ATTEMPT" --image-id "$inventory_candidate_image_id")
+python3 -I -B "$SCRIPT_DIR/../ci/v629_migration_state.py" absent "${migration_args[@]}" >/dev/null || die 'migration name is occupied or unknown.'
+migration_terminal="${attempt_file%.json}.migration-terminal.json"
+write_json_atomic "${attempt_file%.json}.migration-start.json" --arg attempt "$PRODUCTION_V629_ATTEMPT" --arg name "$migration_container" '{status:"MIGRATION_START_INTENT",attempt:$attempt,name:$name}'
+log_info "running database migrations with a ${migration_timeout_seconds}s timeout."
+migration_status=0
+timeout --foreground --signal=TERM --kill-after=30s "${migration_timeout_seconds}s" \
+  "${COMPOSE[@]}" run --no-deps --name "$migration_container" --label "com.saas.production.v629-migration-attempt=$PRODUCTION_V629_ATTEMPT" "$migration_service" || migration_status=$?
+if (( migration_status != 0 )); then
+  migration_observation=$(python3 -I -B "$SCRIPT_DIR/../ci/v629_migration_state.py" stop "${migration_args[@]}") || migration_observation=null
+  write_json_atomic "$migration_terminal" --arg attempt "$PRODUCTION_V629_ATTEMPT" --argjson cli_exit "$migration_status" --argjson observation "$migration_observation" '{status:"FAILED_OR_UNKNOWN_MANUAL_DB_DISPOSITION_REQUIRED",attempt:$attempt,cli_exit:$cli_exit,observation:$observation}'
+  die 'migration failed or timed out; retained container/evidence require manual database disposition, never automatic rerun or reverse migration.'
+fi
+if ! migration_observation=$(python3 -I -B "$SCRIPT_DIR/../ci/v629_migration_state.py" success "${migration_args[@]}"); then
+  write_json_atomic "$migration_terminal" --arg attempt "$PRODUCTION_V629_ATTEMPT" '{status:"FAILED_OR_UNKNOWN_MANUAL_DB_DISPOSITION_REQUIRED",attempt:$attempt,cli_exit:0,observation:null}' || true
+  die 'migration outcome unknown; manual database disposition required.'
+fi
+jq -e '.running == false and .state_status == "exited" and .exit_code == 0 and .oom_killed == false and (.started_at | startswith("0001") | not)' <<< "$migration_observation" >/dev/null || die 'migration container terminal is not successful.'
+write_json_atomic "$migration_terminal" --arg attempt "$PRODUCTION_V629_ATTEMPT" --argjson observation "$migration_observation" '{status:"MIGRATION_EXIT0_OBSERVED",attempt:$attempt,cli_exit:0,observation:$observation}'
 
 deployment_started=1
 "${COMPOSE[@]}" up --no-build --no-deps -d --wait --wait-timeout 180 "${application_services[@]}" >/dev/null

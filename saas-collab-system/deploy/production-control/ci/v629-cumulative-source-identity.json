@@ -413,8 +413,10 @@
       }
     }
   },
-  "preflight_collector_sha256": "045e24a48653d4ca15a3494a9ab33500aa32fa6ad6ce1864afdb944f1ad69caf",
-  "preflight_protected_files_sha256": "defedd8a839e4ee7bd4b1df91ef3325789b5345284599a1cf9d8af42d72c6503",
+  "baseline_table_names_sha256": "9696590cae91a232db63b76e893d26e71bbe23cd687ad6b6f346d80e58db4b4f",
+  "baseline_applied_nodes_sha256": "0b59a6f7ce06e5131f483b707286d8be937ff8c6baef4027ce05f2f4de852310",
+  "preflight_collector_sha256": "b1e7e33de8a46f5f70de9e5a95c506c90dc59bcb598eb61c6d27c8963b593a16",
+  "preflight_protected_files_sha256": "51bceb7ff347feb016ab500f0fab2a57f76c0c96a4bbb8722b6980db8a617a27",
   "protection_receipt_sha256": "07fe64aeb37797988ad6bfbcbfa4845dc7e062a22b6ce603f5b195023b826850",
   "freeze_note": "Source and proof pins frozen; source CI must still pass live checks and final ≤600s preflight must execute after exact control installation. No production deploy performed."
 }

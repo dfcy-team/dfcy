@@ -67,6 +67,15 @@ case "$current_source" in
   *) die 'current source is outside this recovery attempt.' ;;
 esac
 
+
+# A retained exact one-off terminal is required. Never stop/retry/reverse an
+# unknown migration from the emergency app-recovery entrypoint.
+migration_terminal="${intent_archive%.json}.migration-terminal.json"
+secure_path "$migration_terminal" 'migration terminal observation'
+[[ "$(json_field "$migration_terminal" '.status')" = MIGRATION_EXIT0_OBSERVED && "$(json_field "$migration_terminal" '.attempt')" = "$attempt" ]] || die 'migration outcome requires manual database disposition.'
+migration_observation=$(python3 -I -B "$SCRIPT_DIR/../ci/v629_migration_state.py" success --project "$(json_field "$intent_file" '.migration_project')" --name "$(json_field "$intent_file" '.migration_container')" --attempt "$attempt" --image-id "$(json_field "$intent_file" '.migration_image_id')") || die 'migration terminal cannot be verified.'
+jq -e --argjson current "$migration_observation" '.cli_exit == 0 and .observation == $current' "$migration_terminal" >/dev/null || die 'migration terminal generation changed; manual database disposition required.'
+
 target_backend=$(json_field "$previous_file" '.backend_image')
 target_frontend=$(json_field "$previous_file" '.frontend_image')
 target_redis=$(json_field "$previous_file" '.redis_image')
@@ -141,6 +150,19 @@ fi
 verify_protected || die 'protected runtime changed during rollback.'
 failed_release="$CONTROL_ROOT/releases/$(date -u '+%Y%m%dT%H%M%SZ')-v629-emergency-failed.json"
 cp -p -- "$current_file" "$failed_release"; chmod 600 "$failed_release"
-write_json_atomic "$current_file" --arg release_sha dfcccd3bfb4e137da5488667e9dbd63f38e34edf --arg backend_image "$target_backend" --arg frontend_image "$target_frontend" --arg redis_image "$target_redis" --arg migration_sha256 "$(json_field "$intent_file" '.migration_sha256')" --arg actor "$actor" --arg completed_at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" --argjson epoch "$(date +%s)" '{schema_version:1,environment:"production",release_sha:$release_sha,backend_image:$backend_image,frontend_image:$frontend_image,redis_image:$redis_image,migration_sha256:$migration_sha256,manifest_sha256:"emergency-rollback",actor:$actor,action:"rollback",completed_at:$completed_at,completed_at_epoch:$epoch}' || die 'rollback metadata write failed.'
-append_audit 'rollback' 'success' dfcccd3bfb4e137da5488667e9dbd63f38e34edf "$actor" "$reason" || die 'rollback audit write failed.'
+copy_private_atomic "$previous_file" "$current_file" "$expected_parent_metadata_sha" || die 'exact V607 metadata restore failed.'
+[[ "$(sha256sum -- "$current_file" | cut -d' ' -f1)" = "$expected_parent_metadata_sha" ]] || die 'V607 metadata restore digest differs.'
+original_previous_existed=$(json_field "$intent_file" '.previous_existed')
+if [[ "$original_previous_existed" = 1 ]]; then
+  original_previous=$(json_field "$intent_file" '.previous_snapshot')
+  original_previous_sha=$(json_field "$intent_file" '.previous_sha256')
+  [[ "$original_previous" = "$CONTROL_ROOT/releases/"*.previous-before.json && "$original_previous_sha" =~ ^[a-f0-9]{64}$ ]] || die 'original previous snapshot binding invalid.'
+  secure_path "$original_previous" 'original previous snapshot'
+  copy_private_atomic "$original_previous" "${PRODUCTION_PREVIOUS_FILE:-$CONTROL_ROOT/previous.json}" "$original_previous_sha" || die 'original previous pointer restore failed.'
+elif [[ "$original_previous_existed" = 0 ]]; then
+  rm -f -- "${PRODUCTION_PREVIOUS_FILE:-$CONTROL_ROOT/previous.json}" || die 'previous absence restore failed.'
+else
+  die 'original previous presence is invalid.'
+fi
+append_audit 'rollback' 'success' dfcccd3bfb4e137da5488667e9dbd63f38e34edf "$actor" "$reason; attempt=$attempt; database reverse migrations not executed" || die 'rollback audit write failed.'
 printf 'PRODUCTION_ROLLBACK_V629=PASS\n'

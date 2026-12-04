@@ -98,6 +98,8 @@ def verify_preflight(identity, preflight, now):
  assert identity.get('runtime_binding') and preflight['runtime_binding']==identity['runtime_binding'],'runtime role binding mismatch'
  assert len(preflight['runtime_binding']['application'])==12 and len(preflight['runtime_binding']['protected'])==4
  assert preflight['runtime_images_match'] is True and preflight['baseline_runtime_exit']==0
+ assert preflight['baseline_tables']==identity['backup']['tables'] and preflight['baseline_migration_nodes']==identity['backup']['migration_nodes']
+ for key in ['baseline_table_names_sha256','baseline_applied_nodes_sha256']:assert preflight[key]==identity[key],key+' drift'
  observed=datetime.datetime.fromisoformat(preflight['observed_at'].replace('Z','+00:00'))
  assert observed.tzinfo and observed<=now,'future preflight'
  return observed
