@@ -17,6 +17,28 @@ corresponding percentage blank.
   at overlapping times, confirm that counting product-level organic applications
   in each task matches the reporting definition.
 
+## Aliyun single-task rollout
+
+1. Verify a fresh successful backup with the installed backup service. A waiting
+   or failed admission is not a backup. Keep the current application image,
+   unrelated frontend import-map entries, and active runtime hotfixes intact.
+2. Verify production's existing influencer, masterdata, and tenant migration
+   dependencies. The targeted plan must contain only influencers 0054 and 0055
+   and create only the two cycle evidence tables. Roll back the application
+   overlay if activation fails; do not delete the additive tables as rollback.
+3. For the first pilot, enroll only DRJL480492, and keep all other tasks off.
+   Capture through the approved read-only Affiliate API using the task's actual
+   scope. Verify the tenant and task before storing an observation. Check the
+   actual detail route after activation with an authorized session.
+4. The versioned frontend overlay is generated with
+   `frontend/scripts/prepare-outreach-cycle-live-overlay.mjs`. It preserves the
+   sample-sender asset, rejects unknown input bytes, and renders only the
+   verified window returned by the authenticated API. Nothing from a live task
+   is embedded in the public JavaScript.
+5. Verify the single enrolled task's review is scheduled, the drawer matches
+   the saved observation, and unrelated hotfixes still resolve to the same
+   assets. The formal release still needs all preserved hotfixes in its source.
+
 ## Run
 
 For a single-task, read-only pilot, pass `--preview-task-window` without
