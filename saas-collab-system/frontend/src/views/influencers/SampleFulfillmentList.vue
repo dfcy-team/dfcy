@@ -112,7 +112,7 @@
         </el-table-column>
         <el-table-column label="状态" width="110">
           <template #default="{ row }">
-            <el-tag>{{ statusLabel(FULFILLMENT_STATUS_LABELS, row.status) }}</el-tag>
+            <el-tag :type="completionStatusTag(row).type">{{ completionStatusTag(row).label }}</el-tag>
             <small v-if="completionEvidenceLabel(row.completion_evidence)">{{ completionEvidenceLabel(row.completion_evidence) }}</small>
             <small v-if="publishedEvidenceNotice(row)">视频证据待关联</small>
           </template>
@@ -283,7 +283,7 @@
           <el-button :disabled="!canManage || detailSample.is_deleted" @click="openEdit(detailSample)">编辑</el-button>
           <el-button v-if="!detailSample.is_deleted" type="danger" plain :disabled="!canManage" @click="removeSample(detailSample)">删除</el-button>
           <el-button v-else type="primary" :disabled="!canManage" @click="restoreSample(detailSample)">恢复</el-button>
-          <el-tag>{{ statusLabel(FULFILLMENT_STATUS_LABELS, detailSample.status) }}</el-tag>
+          <el-tag :type="completionStatusTag(detailSample).type">{{ completionStatusTag(detailSample).label }}</el-tag>
           <small v-if="completionEvidenceLabel(detailSample.completion_evidence)">{{ completionEvidenceLabel(detailSample.completion_evidence) }}</small>
         </div>
         <section class="detail-section"><h3>送样事实</h3><div class="detail-facts">
@@ -879,6 +879,15 @@ function matchTagType(status) {
   if (status === 'matched' || String(status || '').startsWith('matched_')) return 'success';
   if (['pending', 'not_imported'].includes(status)) return 'warning';
   return 'danger';
+}
+
+function completionStatusTag(row) {
+  const label = statusLabel(FULFILLMENT_STATUS_LABELS, row.status);
+  if (row.status !== 'completed') return { label };
+  const kind = row.completion_evidence?.kind;
+  if (kind === 'manual') return { label: '人工标记完成', type: 'warning' };
+  if (kind === 'system' || kind === 'report_date') return { label: '系统匹配完成', type: 'success' };
+  return { label, type: 'info' };
 }
 
 function completionEvidenceLabel(evidence) {
