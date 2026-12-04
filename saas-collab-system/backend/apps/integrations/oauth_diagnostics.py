@@ -23,7 +23,7 @@ PLATFORM_ERROR_CODES = {"shopee": frozenset({
     "error_limit", "error_network", "error_server", "error_inner",
 }), "tiktok": frozenset({
     # TikTok Shop common-errors and Partner Center token-refresh FAQ.
-    "106001", "106013", "36004001", "36004004", "36009004",
+    "106001", "106013", "36004001", "36004004", "36009002", "36009004",
 })}
 
 
