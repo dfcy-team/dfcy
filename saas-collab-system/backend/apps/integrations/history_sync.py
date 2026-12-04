@@ -43,10 +43,11 @@ def history_execution_allowed(segment):
 
 def history_validation_job(job, segment):
     candidate = copy(job)
-    if segment.batch.idempotency_key.startswith(AFFILIATE_MONTH_KEY):
-        day = segment.batch.start_date + timedelta(days=segment.sequence - 1)
+    batch = getattr(segment, "batch", None)
+    if batch is not None and batch.idempotency_key.startswith(AFFILIATE_MONTH_KEY):
+        day = batch.start_date + timedelta(days=segment.sequence - 1)
         if (job.resource_type != "affiliate_order" or not job.store_authorization_id
-                or segment.sequence < 1 or day > segment.batch.end_date
+                or segment.sequence < 1 or day > batch.end_date
                 or segment.scope.get("affiliate_day") != day.isoformat()
                 or job.store_authorization_id != segment.scope.get("authorization_id")):
             raise ValidationError("Invalid monthly affiliate history segment.")
