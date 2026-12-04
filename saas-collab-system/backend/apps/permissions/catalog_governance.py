@@ -24,6 +24,11 @@ def classify_endpoint(route, callback, catalog_by_code):
         if route.startswith("admin/"):
             return [_row(route, m, HTTP_ACTIONS[m], policy="django_admin_session_staff_csrf", owner="django_admin")
                     for m in ("GET", "HEAD", "POST")]
+        signed_guard = getattr(callback, "signed_webhook_guard", None)
+        if isinstance(signed_guard, dict):
+            methods = sorted(set(signed_guard.get("methods", ())) & set(HTTP_ACTIONS))
+            return [_row(route, method, HTTP_ACTIONS[method], policy="signed_webhook_guard",
+                         owner=signed_guard.get("owner", "unknown")) for method in methods]
         methods = sorted(set(getattr(callback, "allowed_methods", ())) & set(HTTP_ACTIONS)) or ["GET"]
         return [_row(route, m, "read" if m == "GET" else "exempt", policy="function_callback_default_get" if m == "GET" else "framework_exemption") for m in methods]
     route_actions = getattr(callback, "actions", None)

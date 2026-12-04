@@ -1210,9 +1210,6 @@ def filtered_order_records(request, queryset=None, *, ignore_status=False):
             internal_sku__tenant_id=request.user.tenant_id,
         )
         queryset = queryset.filter(pk__in=Subquery(items.values("sales_order_id")))
-    status = request.query_params.get("status") or request.query_params.get("order_status")
-    if status and not ignore_status:
-        queryset = queryset.filter(normalized_status=status)
     if _parse_boolean(request.query_params.get("exclude_cancelled"), "exclude_cancelled"):
         queryset = queryset.exclude(normalized_status="cancelled")
     if _parse_boolean(request.query_params.get("unmapped_only"), "unmapped_only"):
@@ -1246,7 +1243,22 @@ def filtered_order_records(request, queryset=None, *, ignore_status=False):
         from apps.integrations.feishu_reminders import apply_reminder_scope
         queryset = apply_reminder_scope(request, queryset, "orders")
     from .order_workspace_filters import filter_workspace
-    return filter_workspace(request, queryset)
+    queryset = filter_workspace(request, queryset)
+    status_values = (request.query_params.getlist("order_statuses") or
+                     request.query_params.getlist("status") or request.query_params.getlist("order_status"))
+    statuses = list(dict.fromkeys(value.strip() for values in status_values
+                                 for value in values.split(',') if value.strip()))
+    if len(statuses) > 30:
+        raise ValidationError({'status': '订单状态最多选择 30 项。'})
+    if statuses and not ignore_status:
+        if request.query_params.get('unified_status') == 'true':
+            from .order_status import ORDER_STATES, filter_order_state
+            if any(value not in ORDER_STATES for value in statuses):
+                raise ValidationError({'status': '无效的统一订单状态。'})
+            queryset = filter_order_state(queryset, statuses)
+        else:
+            queryset = queryset.filter(normalized_status__in=statuses)
+    return queryset
 
 
 def filtered_refund_records(request, queryset=None):
@@ -1285,6 +1297,9 @@ class SalesOrderCollectionView(APIView):
 
     def get(self, request):
         scoped_orders = _scoped_order_facts(request, self.read_permission_code)
+        if request.query_params.get('unified_status') == 'true':
+            from .order_status import annotate_order_states
+            scoped_orders = annotate_order_states(scoped_orders)
         summary_mode = request.query_params.get("workspace_summary", "true")
         if summary_mode not in {"true", "false", "only"}:
             raise ValidationError({"workspace_summary": "无效的汇总读取方式。"})
@@ -1342,8 +1357,15 @@ class SalesOrderCollectionView(APIView):
             current_page = filtered_order_records(request, queryset.filter(pk__in=ids))
             return serializer(current_page, **kwargs)
 
+        total_count = None
+        if (request.query_params.get('unified_status') == 'true'
+                and (request.query_params.get('order_statuses') or request.query_params.get('status') or request.query_params.get('order_status')) == 'completed'
+                and not request.query_params.get('search', '').strip()):
+            from .order_status import unified_state_counts
+            counts = unified_state_counts(filtered_order_records(request, scoped_orders, ignore_status=True))
+            total_count = next((row['count'] for row in counts if row['normalized_status'] == 'completed'), 0)
         data = paginated_data(request, selection, serialize_page,
-                              page=page, page_size=page_size)
+                              page=page, page_size=page_size, total_count=total_count)
         if workspace:
             from .order_workspace_filters import workspace_summary
             if summary_mode == 'true':
@@ -1385,6 +1407,9 @@ class SalesOrderDetailView(APIView):
                 ),
             )
         )
+        if request.query_params.get('unified_status') == 'true':
+            from .order_status import annotate_order_states
+            queryset = annotate_order_states(queryset)
         order = get_object_or_404(queryset, pk=pk)
         data = SalesOrderDetailSerializer(order).data
         from .order_warehouse_summary import attach_warehouse_summaries
@@ -2453,11 +2478,23 @@ class SalesExportCollectionView(APIView):
     write_permission_code = "sales_management.export"
 
     def get(self, request):
+        if request.query_params.get('job_id'):
+            try:
+                job_id = int(request.query_params['job_id'])
+                if job_id <= 0:
+                    raise ValueError
+            except (ValueError, TypeError):
+                raise ValidationError({'job_id': '无效的导出任务编号。'}) from None
+            from apps.reports.sales_archive_exports import get_job
+            return success_response(get_job(request.user, job_id))
         queryset = visible_export_requests(request.user, "sales_management.export")
         page, page_size = _pagination(request)
         return success_response(paginated_data(request, queryset, SalesExportRequestSerializer, page=page, page_size=page_size))
 
     def post(self, request):
+        if request.data.get('file_format') == 'zip':
+            from apps.reports.sales_archive_exports import create_job
+            return success_response(create_job(request.user, request.data.get('filters') or {}), status=202)
         export = create_export_request(
             user=request.user,
             report_type="sales_details",

@@ -563,8 +563,8 @@ class ReportExportRequest(models.Model):
             raise ValidationError("Report export requester must belong to the same tenant.")
         if self.masked_file_reference and not self.masked_file_reference.startswith(("placeholder://", "export://")):
             raise ValidationError("Export reference scheme is not allowed.")
-        if self.file_format not in {"csv", "txt"}:
-            raise ValidationError("Export format must be csv or txt.")
+        if self.file_format not in {"csv", "txt", "zip"}:
+            raise ValidationError("Export format must be csv, txt or zip.")
         if self.storage_key and (self.storage_key.startswith(("/", "\\")) or ".." in self.storage_key.split("/")):
             raise ValidationError("Export storage key must be a safe relative path.")
 

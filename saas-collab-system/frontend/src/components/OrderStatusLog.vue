@@ -1,12 +1,12 @@
 <template>
   <section v-if="auth.hasPermission('sales_management.orders.view')" class="order-log" aria-label="订单状态日志">
-    <header><h3>订单日志 <small>{{ data.count ?? data.events.length }} 条</small></h3><span>最新在前 · 北京时间</span></header>
+    <header><h3>订单日志 <small>{{ data.count ?? data.events.length }} 条</small></h3><span>有时间记录最新在前 · 北京时间</span></header>
     <p v-if="loading" role="status">正在读取订单日志…</p>
     <p v-else-if="error" role="alert">{{ error }} <button @click="load">重试</button></p>
     <template v-else>
       <p v-if="!data.events.length" class="empty">暂无已保存的状态推送，历史完成和取消时间暂无记录。</p>
       <ol v-else>
-        <li v-for="event in shown" :key="event.id"><time>{{ displayTime(event.event_at) }}</time><div><strong>{{ eventTitle(event) }}</strong><p>{{ event.source || '平台状态推送' }}<span v-if="event.status"> · {{ event.status }}</span></p><details v-if="plainTitle(event.title) && eventTitle(event) !== plainTitle(event.title)"><summary>查看平台原文</summary><p class="original">{{ plainTitle(event.title) }}</p></details></div></li>
+        <li v-for="event in shown" :key="event.id"><time>{{ event.time_note || displayTime(event.event_at) }}</time><div><strong>{{ eventTitle(event) }}</strong><p>{{ event.source || '平台状态推送' }}<span v-if="event.status"> · {{ event.status }}</span></p><details v-if="plainTitle(event.title) && eventTitle(event) !== plainTitle(event.title)"><summary>查看平台原文</summary><p class="original">{{ plainTitle(event.title) }}</p></details></div></li>
       </ol>
       <button v-if="data.events.length > 6" class="toggle" @click="expanded = !expanded">{{ expanded ? '收起较早记录 ↑' : `展开其余 ${data.events.length - 6} 条记录 ↓` }}</button>
       <button v-if="expanded && data.has_more" :disabled="loadingMore" @click="loadMore">{{ loadingMore ? '读取中…' : '加载更早日志' }}</button>

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "catalog_hash": "8c2c1fe51f195f1200bb2684dfd1cea9ad84c1193ef7c4b5138d5efd0ae22506",
+  "catalog_hash": "3bf8e3d35249092e0f4ead3bd5c0cb9c4d0e5805d0bc4ec4fe774aa2be712ff7",
   "references": [
     {
       "file": "src/components/HistorySyncBatches.vue",
@@ -1751,6 +1751,10 @@
       "permission_code": "sales_management.aftersales.manage"
     },
     {
+      "file": "src/views/sales-management/SalesWorkspace.vue",
+      "permission_code": "reports.download"
+    },
+    {
       "file": "src/views/sales-management/pageContracts.js",
       "permission_code": "sales_management.data_quality.view"
     },
@@ -1931,5 +1935,5 @@
       "permission_code": "workflow.exceptions.view"
     }
   ],
-  "surface_hash": "2b724ccf5a165e76c78fd0f83e95fc15da4404cf7f3d0d801e0bea4f2630611b"
+  "surface_hash": "fe7fdb1433c84ff3ee2de53f50995d6fe833165c0779b4c129dd45aebfd13dcc"
 }

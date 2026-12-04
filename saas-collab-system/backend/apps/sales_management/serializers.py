@@ -240,6 +240,12 @@ class SalesOrderSerializer(serializers.ModelSerializer):
                 data[field] = None
         if 'raw_status' not in (instance.source_details or {}):
             data['raw_status'] = None
+        if hasattr(instance, 'order_state'):
+            from .order_status import state_label
+            data['source_normalized_status'] = data['normalized_status']
+            data['normalized_status'] = instance.order_state
+            data['order_state'] = instance.order_state
+            data['order_state_label'] = state_label(instance)
         return data
 
 

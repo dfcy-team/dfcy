@@ -15,7 +15,7 @@ let wrapper;
 const stubs = {
   ElForm: { template: '<form><slot /></form>' }, ElFormItem: { template: '<label><slot /></label>' },
   ElButton: { template: '<button><slot /></button>' }, ElSelect: true, ElOption: true,
-  ElDatePicker: true, ElInput: true, ElPagination: true, ElDialog: { props: ['modelValue'], template: '<aside v-if="modelValue"><slot /></aside>' },
+  ElDatePicker: true, ElInput: true, ElPagination: true, ElDialog: { name: 'ElDialog', props: ['modelValue'], template: '<aside v-if="modelValue"><slot /></aside>' },
   ElAlert: { props: ['title'], template: '<p>{{ title }}</p>' }, ElTag: { template: '<span><slot /></span>' },
   ElTable: { props: ['data'], provide() { return { rows: computed(() => this.data) }; }, template: '<div><slot /></div>' },
   ElTableColumn: { props: ['label'], inject: ['rows'], template: '<section>{{ label }}<slot v-for="row in rows" :row="row" /></section>' },
@@ -26,7 +26,7 @@ beforeEach(() => {
   api.fetchSalesFilters.mockResolvedValue({ success: true, data: {} });
   api.fetchSalesPage.mockResolvedValue({ success: true, data: { results: [] } });
 });
-afterEach(() => { wrapper?.unmount(); vi.unstubAllEnvs(); });
+afterEach(() => { wrapper?.unmount(); vi.useRealTimers(); vi.unstubAllEnvs(); });
 
 it('propagates warehouse completion to detail and list without reloading orders', async () => {
   vi.stubEnv('VITE_USE_MOCK', 'false');
@@ -48,6 +48,59 @@ async function openDetail(data) {
 }
 
 describe('sales order field details', () => {
+  it('ignores a stale dialog closed event after another order has reopened', async () => {
+    await openDetail({ id: 1, external_order_id: 'INITIAL' });
+    wrapper.vm.detailOpen = false;
+    await flushPromises();
+    let resolve;
+    api.fetchSalesOrderDetail.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    const pending = wrapper.vm.selectRow({ id: 2, external_order_id: 'REOPENED' });
+    await flushPromises();
+    wrapper.findComponent({ name: 'ElDialog' }).vm.$emit('closed');
+    await flushPromises();
+    expect(wrapper.vm.selectedRow?.id).toBe(2);
+    expect(wrapper.vm.detailLoading).toBe(true);
+    resolve({ success: true, data: { id: 2, external_order_id: 'REOPENED' } });
+    await pending;
+    await flushPromises();
+    expect(wrapper.text()).toContain('REOPENED');
+  });
+  it('ends loading even when the request layer never settles', async () => {
+    await openDetail({ id: 1, external_order_id: 'INITIAL' });
+    api.fetchSalesOrderDetail.mockImplementationOnce(() => new Promise(() => {}));
+    vi.useFakeTimers();
+    const pending = wrapper.vm.selectRow({ id: 2 });
+    const signal = api.fetchSalesOrderDetail.mock.lastCall[2].signal;
+    expect(wrapper.vm.detailLoading).toBe(true);
+    await vi.advanceTimersByTimeAsync(12000);
+    await pending;
+    expect(wrapper.vm.detailLoading).toBe(false);
+    expect(signal.aborted).toBe(true);
+    expect(wrapper.text()).toContain('超时');
+  });
+  it('cancels the old request when closed and when another order is selected', async () => {
+    await openDetail({ id: 1, external_order_id: 'INITIAL' });
+    api.fetchSalesOrderDetail.mockImplementationOnce(() => new Promise(() => {}));
+    const old = wrapper.vm.selectRow({ id: 2 });
+    const oldSignal = api.fetchSalesOrderDetail.mock.lastCall[2].signal;
+    api.fetchSalesOrderDetail.mockResolvedValueOnce({ success: true, data: { id: 3, external_order_id: 'LATEST' } });
+    await wrapper.vm.selectRow({ id: 3 }); await old; await flushPromises();
+    expect(oldSignal.aborted).toBe(true);
+    expect(wrapper.text()).toContain('LATEST');
+    api.fetchSalesOrderDetail.mockImplementationOnce(() => new Promise(() => {}));
+    const pending = wrapper.vm.selectRow({ id: 4 });
+    const signal = api.fetchSalesOrderDetail.mock.lastCall[2].signal;
+    wrapper.vm.detailOpen = false;
+    await flushPromises(); await pending;
+    expect(signal.aborted).toBe(true);
+    expect(wrapper.vm.detailLoading).toBe(false);
+    expect(wrapper.vm.selectedRow).toBe(null);
+  });
+  it('offers return/refund states in the single order status filter', async () => {
+    await openDetail({ id: 1, normalized_status: 'refunding', order_state_label: '退款中' });
+    expect(wrapper.vm.optionsFor('order_statuses').map(row => row.label)).toEqual(expect.arrayContaining(['待付款','待揽收','退货中','已退货','退款中','部分退款','已退款']));
+    expect(wrapper.text()).not.toContain('是否有退款退货');
+  });
   it.each(['mock', 'degraded'])('rejects %s detail data in production mode and permits a real retry', async (api_status) => {
     vi.stubEnv('VITE_USE_MOCK', 'false');
     await openDetail({ id: 1, api_status, external_order_id: 'FAKE-DETAIL', order_total_amount: '999999',

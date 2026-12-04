@@ -35,7 +35,7 @@ export function primaryOrderTime(order) {
   const status = String(order.normalized_status || '').toLowerCase();
   if (['cancelled', 'canceled'].includes(status)) return ['取消', order.cancelled_at_utc];
   if (status === 'completed') return ['完成', order.completed_at_utc];
-  if (status === 'in_cancel' || String(order.raw_status || '').toUpperCase() === 'IN_CANCEL') return ['申请取消', order.cancel_requested_at_utc];
+  if (['in_cancel','cancellation_pending'].includes(status) || String(order.raw_status || '').toUpperCase() === 'IN_CANCEL') return ['申请取消', order.cancel_requested_at_utc];
   if (order.order_observations?.platform_pickup_at_utc) return ['平台揽收', order.order_observations.platform_pickup_at_utc];
   const packages = order.order_observations?.platform_logistics?.packages || [];
   const pickup = packages.length === 1 ? logisticsEventTime(packages[0], 'pickup') : null;

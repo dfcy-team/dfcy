@@ -1,10 +1,12 @@
 const missing = value => value === null || value === undefined || value === '';
+export const orderStatusOptions = [{"value": "unpaid", "label": "待付款"}, {"value": "pending", "label": "待处理"}, {"value": "awaiting_shipment", "label": "待发货"}, {"value": "awaiting_collection", "label": "待揽收"}, {"value": "partially_shipped", "label": "部分发货"}, {"value": "in_transit", "label": "运输中"}, {"value": "delivered", "label": "已送达"}, {"value": "completed", "label": "已完成"}, {"value": "cancellation_pending", "label": "取消中"}, {"value": "cancelled", "label": "已取消"}, {"value": "shipping_exception", "label": "发货异常"}, {"value": "returning", "label": "退货中"}, {"value": "returned", "label": "已退货"}, {"value": "refunding", "label": "退款中"}, {"value": "partially_refunded", "label": "部分退款"}, {"value": "refunded", "label": "已退款"}, {"value": "needs_review", "label": "待核实"}];
 const labels = {
+  ...Object.fromEntries(orderStatusOptions.map(row => [row.value,row.label])),
   pending: '待处理', processing: '处理中', running: '运行中', queued: '排队中',
   completed: '已完成', success: '成功', partial: '部分成功', failed: '失败',
   open: '待处理', resolved: '已解决', high: '高', medium: '中', low: '低',
   healthy: '正常', warning: '需关注', none: '无', confirmed: '已确认', accepted: '已接受',
-  fulfilled: '已履约', cancellation_pending: '取消处理中', cancelled: '已取消', canceled: '已取消', rejected: '已拒绝',
+  fulfilled: '已履约', cancellation_pending: '取消中', cancelled: '已取消', canceled: '已取消', rejected: '已拒绝',
   approved: '已通过', closed: '已关闭', mapped: '已关联', unmapped: '未关联',
   active: '已启用', disabled: '已停用', idle: '尚未运行', expired: '已过期',
   refund: '退款', refund_only: '仅退款', return: '退货', return_refund: '退货退款',
@@ -21,8 +23,8 @@ export function statusLabel(value) {
 
 export function statusType(value) {
   if (['completed', 'success', 'resolved', 'healthy', 'mapped', 'approved', 'active'].includes(value)) return 'success';
-  if (['failed', 'high', 'rejected'].includes(value)) return 'danger';
-  if (['partial', 'warning', 'pending', 'cancellation_pending', 'medium', 'unmapped', 'expired'].includes(value)) return 'warning';
+  if (['failed', 'high', 'rejected', 'shipping_exception'].includes(value)) return 'danger';
+  if (['partial', 'warning', 'pending', 'cancellation_pending', 'medium', 'unmapped', 'expired', 'unpaid', 'needs_review', 'returning', 'refunding', 'partially_refunded'].includes(value)) return 'warning';
   return 'info';
 }
 

@@ -1,0 +1,20 @@
+# V656 additive VM worker; preserve the historical Compose chain.
+services:
+  celery-sales-export:
+    image: ${PRODUCTION_BACKEND_IMAGE:?immutable backend digest required}
+    env_file:
+      - ${PRODUCTION_RUNTIME_ENV_FILE:?runtime environment required}
+    command: celery -A config worker --queues=sales-exports --pool=solo --concurrency=1 --prefetch-multiplier=1 --hostname=sales-export@%h --loglevel=info
+    restart: unless-stopped
+    cpus: '0.5'
+    mem_limit: 384m
+    memswap_limit: 384m
+    networks:
+      - pilot-internal
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    depends_on:
+      redis:
+        condition: service_healthy
+    volumes:
+      - production-report-exports:/app/media/report_exports

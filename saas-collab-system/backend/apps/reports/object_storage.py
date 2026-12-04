@@ -34,7 +34,7 @@ def _key(record):
     suffix = re.escape(record.file_format)
     pattern = (rf"reports/[A-Za-z0-9][A-Za-z0-9._-]{{0,63}}/tenant-{tenant}/[0-9a-f]{{32}}\.{suffix}"
                if record.storage_alias else rf"{tenant}/[0-9a-f]{{32}}\.{suffix}")
-    if record.file_format not in {"csv", "txt"} or not re.fullmatch(pattern, record.storage_key):
+    if record.file_format not in {"csv", "txt", "zip"} or not re.fullmatch(pattern, record.storage_key):
         raise ValidationError("报表文件标识无效。")
     return record.storage_key
 
@@ -88,7 +88,7 @@ def write_export(record, content):
     record.storage_alias, record.storage_key = alias, key
     record.file_size = len(content)
     record.file_sha256 = reference.file_sha256
-    record.content_type = "text/csv; charset=utf-8" if record.file_format == "csv" else "text/plain; charset=utf-8"
+    record.content_type = {"csv": "text/csv; charset=utf-8", "txt": "text/plain; charset=utf-8", "zip": "application/zip"}[record.file_format]
 
 
 def open_verified_export(record):

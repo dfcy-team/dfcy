@@ -60047,6 +60047,33 @@
       "owner": "integrations"
     },
     {
+      "route": "api/platform/lazada/order-status/<int:config_id>/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "signed_webhook_guard",
+      "permission_classes": [],
+      "owner": "integrations"
+    },
+    {
+      "route": "api/platform/shopee/order-status/<int:config_id>/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "signed_webhook_guard",
+      "permission_classes": [],
+      "owner": "integrations"
+    },
+    {
+      "route": "api/platform/tiktok/order-status/<int:config_id>/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "signed_webhook_guard",
+      "permission_classes": [],
+      "owner": "integrations"
+    },
+    {
       "route": "api/report/analysis-jobs/",
       "method": "OPTIONS",
       "action": "exempt",
@@ -61146,5 +61173,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "8c2c1fe51f195f1200bb2684dfd1cea9ad84c1193ef7c4b5138d5efd0ae22506"
+  "catalog_hash": "3bf8e3d35249092e0f4ead3bd5c0cb9c4d0e5805d0bc4ec4fe774aa2be712ff7"
 }

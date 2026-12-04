@@ -45,3 +45,18 @@ it('localizes known logistics descriptions and shows markup only as plain origin
  expect(wrapper.text()).not.toContain('alert(1)');
  expect(wrapper.findAll('.original')[2].text()).toBe('Unknown provider event');
 });
+
+it('labels unknown refund completion time without using the last update timestamp', async () => {
+  api.fetchOrderEvents.mockResolvedValue({ success: true, data: { events: [
+    { id: 'refund-confirmed', event_at: null, updated_at: '2026-12-02T03:16:09Z',
+      time_note: '准确退款完成时间未提供', title: '平台确认退款', source: '平台售后 · CASE-1', status: 'ACCEPTED' },
+    { id: 'refund-request', event_at: '2026-11-30T22:55:55Z', title: '退款申请', source: '平台售后 · CASE-1' },
+  ], message: '缺时节点不参与时间排序；不使用更新时间推算。' } });
+  await open();
+  const times = wrapper.findAll('time').map(node => node.text());
+  expect(times[0]).toBe('准确退款完成时间未提供');
+  expect(times[1]).toContain('06:55:55');
+  expect(wrapper.text()).not.toContain('11:16:09');
+  expect(wrapper.get('header').text()).toContain('有时间记录最新在前');
+  expect(wrapper.findAll('li strong').map(node => node.text())).toEqual(['平台确认退款', '退款申请']);
+});
