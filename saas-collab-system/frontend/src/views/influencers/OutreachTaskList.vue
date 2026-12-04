@@ -1124,9 +1124,19 @@ async function resolveSelectedSampleInfluencer() {
   }
   const nickname = String(sampleForm.influencer || '').trim();
   if (!nickname) return null;
+  if (typeof sampleForm.influencer === 'number' || /^[0-9]+$/.test(nickname)) {
+    sampleForm.influencer = null;
+    sampleInfluencerQuery.value = '';
+    ElMessage.warning('找不到已选达人档案，请重新搜索并选择，不要在昵称中填写系统档案 ID。');
+    return null;
+  }
+  const requestKey = sampleRequestKey.value;
+  const value = sampleForm.influencer;
+  if (sampleInfluencerLoading.value) return null;
   sampleInfluencerLoading.value = true;
   const response = await resolveOrCreateInfluencerNickname(nickname, sampleRequestKey.value, sampleForm.store);
   sampleInfluencerLoading.value = false;
+  if (sampleRequestKey.value !== requestKey || sampleForm.influencer !== value) return null;
   if (!response.success) {
     ElMessage.error(formatInfluencerError(response, '达人昵称保存失败'));
     return null;
@@ -1194,6 +1204,7 @@ function createSampleFromDetail() {
 
 async function submitSample() {
   if (!canCreateFulfillment.value) return;
+  if (sampleInfluencerLoading.value) return ElMessage.warning('正在核对达人，请稍候再创建送样');
   if (!sampleForm.outreach_task || !sampleForm.store) {
     return ElMessage.warning('当前建联任务缺少店铺，不能创建送样');
   }

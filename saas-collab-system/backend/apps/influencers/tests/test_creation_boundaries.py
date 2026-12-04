@@ -2775,6 +2775,15 @@ def test_fulfillment_can_create_nickname_only_profile_without_platform_id():
     assert repeated.json()["data"]["created"] is False
     assert Influencer.objects.filter(tenant=tenant, code__startswith="draft-").count() == 1
 
+    mistaken_id = client.post(
+        "/api/internal/influencers/resolve/",
+        {"nickname": str(influencer.pk), "request_key": "nickname-draft-1"},
+        format="json",
+    )
+    assert mistaken_id.status_code == 400
+    assert not Influencer.objects.filter(tenant=tenant, name=str(influencer.pk)).exists()
+    assert Influencer.objects.filter(tenant=tenant, code__startswith="draft-").count() == 1
+
     same_name_new_dialog = client.post(
         "/api/internal/influencers/resolve/",
         {"nickname": "New Creator", "request_key": "nickname-draft-2"},
