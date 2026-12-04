@@ -7,9 +7,11 @@ const generation='2026-12-03T14:00:00+00:00';
 const row=(key,units)=>({key,sku_code:'SAME-SKU',legacy_sku_code:'OLD',product_name:'库存商品',warehouse_name:`仓库${key}`,country_code:'PH',on_hand:units,available:units,age:{average_days:30,oldest_days:200,over180_units:0,unknown_units:0,batches:[]},turnover:{status:'insufficient_data',days:null},forecast:{status:'insufficient_data'}});
 const base={rows:Array.from({length:20},(_,i)=>row(String(i),1)),summary:{on_hand:100,over180_units:12,unknown_units:3,slow_units:0},total:21,page:1,page_size:20,generated_at:generation,options:{countries:[{code:'PH',name:'菲律宾'}],warehouses:[]}};
 const result=(metric,units,rows=[],total=rows.length,unevaluated=0)=>({success:true,data:{...base,rows,total,drilldown:{metric,total_units:units,matched_rows:total,unevaluated_rows:unevaluated}}});
+// jsdom omits the browser Blob URL API; provide test-only spies.
+const urlApiOriginal = {create: URL.createObjectURL, revoke: URL.revokeObjectURL};
 let wrappers=[];
-beforeEach(()=>{vi.clearAllMocks();fetchInventoryAgeTurnover.mockResolvedValueOnce({success:true,data:base});});
-afterEach(()=>{wrappers.forEach(w=>w.unmount());wrappers=[];vi.restoreAllMocks();});
+beforeEach(()=>{if (!URL.createObjectURL) URL.createObjectURL=vi.fn();if (!URL.revokeObjectURL) URL.revokeObjectURL=vi.fn();vi.clearAllMocks();fetchInventoryAgeTurnover.mockResolvedValueOnce({success:true,data:base});});
+afterEach(()=>{wrappers.forEach(w=>w.unmount());wrappers=[];vi.restoreAllMocks();if (!urlApiOriginal.create) delete URL.createObjectURL;if (!urlApiOriginal.revoke) delete URL.revokeObjectURL;});
 async function start(){const w=mount(InventoryAgeTurnover,{attachTo:document.body});wrappers.push(w);await flushPromises();return w;}
 async function open(w,label){await w.get(`[aria-label="查看${label}明细"]`).trigger('click');await flushPromises();return w.get('.metric-dialog');}
 
