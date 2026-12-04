@@ -54950,7 +54950,7 @@
         "IsNonMiniAppChannel"
       ],
       "owner": "supply_chain",
-      "guard_source_sha256": "308f27b74aaac06e9b4a7b56696818d0c95d14f0973a75a88ee16501873416eb"
+      "guard_source_sha256": "65c6b6d15261e947ab16f88c19b5924e26b6140026b13b1a122e34d01386263e"
     },
     {
       "route": "api/internal/supply-chain/v2/replenishment-daily/<uuid:pk>/rows/",
@@ -54963,7 +54963,7 @@
         "IsNonMiniAppChannel"
       ],
       "owner": "supply_chain",
-      "guard_source_sha256": "308f27b74aaac06e9b4a7b56696818d0c95d14f0973a75a88ee16501873416eb"
+      "guard_source_sha256": "65c6b6d15261e947ab16f88c19b5924e26b6140026b13b1a122e34d01386263e"
     },
     {
       "route": "api/internal/supply-chain/v2/replenishment-daily/<uuid:pk>/rows/",
@@ -55077,7 +55077,7 @@
         "IsNonMiniAppChannel"
       ],
       "owner": "supply_chain",
-      "guard_source_sha256": "308f27b74aaac06e9b4a7b56696818d0c95d14f0973a75a88ee16501873416eb"
+      "guard_source_sha256": "65c6b6d15261e947ab16f88c19b5924e26b6140026b13b1a122e34d01386263e"
     },
     {
       "route": "api/internal/supply-chain/v2/replenishment-jobs/<uuid:pk>/rows/",
@@ -55090,7 +55090,7 @@
         "IsNonMiniAppChannel"
       ],
       "owner": "supply_chain",
-      "guard_source_sha256": "308f27b74aaac06e9b4a7b56696818d0c95d14f0973a75a88ee16501873416eb"
+      "guard_source_sha256": "65c6b6d15261e947ab16f88c19b5924e26b6140026b13b1a122e34d01386263e"
     },
     {
       "route": "api/internal/supply-chain/v2/replenishment-jobs/<uuid:pk>/rows/",
@@ -61119,5 +61119,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "e05c0aec731636a29c2b656dbbf5b0da27e3487cb88a41cd959434a4aae89920"
+  "catalog_hash": "3f40ed51ea84b29e12f5d4c4a9199a2a64d856a8de457655d8d1fe5e6f59b405"
 }
