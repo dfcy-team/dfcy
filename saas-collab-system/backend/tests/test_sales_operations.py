@@ -339,8 +339,10 @@ def test_exact_thirty_percent_and_historical_day_do_not_trigger_yesterday_diagno
 @pytest.mark.django_db
 def test_sales_operations_rejects_uncompleted_ranges_and_bad_pagination():
     *_, client = _fixture("ops-validation")
-    today = timezone.localdate(timezone=ZoneInfo(settings.SUPPLY_CHAIN_TIME_ZONE)).isoformat()
-    assert client.get(URL, {"date_from": today, "date_to": today}).status_code == 400
+    # The current business day is never a completed reporting period. A fixed
+    # future date silently becomes valid when CI runs after that date.
+    current_day = timezone.localdate(timezone=ZoneInfo(settings.SUPPLY_CHAIN_TIME_ZONE)).isoformat()
+    assert client.get(URL, {"date_from": current_day, "date_to": current_day}).status_code == 400
     assert client.get(URL, {"date_from": DAY, "date_to": DAY, "page_size": 51}).status_code == 400
     assert client.get(URL, {"date_from": DAY, "date_to": DAY, "page": 10001}).status_code == 400
     assert client.get(URL, {"date_from": DAY, "date_to": DAY, "page": "١"}).status_code == 400

@@ -1,0 +1,276 @@
+{
+  "version": "2.44.597",
+  "source_sha": "58e664e40c75c1c4be209cf7f01ed8df4842b98f",
+  "source_tree": "f167349459d16ed359e9e7a880afbacf14b4096b",
+  "parent_sha": "6de6e41c25cb1218a047896946b904098a133f7e",
+  "source_pr": 691,
+  "branch": "codex/v597-vm-20261202-r4",
+  "control_base": "83195203",
+  "files": {
+    "saas-collab-system/backend/apps/accounts/automation.py": "1d01b22c8764aea7a6aa06eb2992b77077a893055f368f3c978e2877c4f3b3d0",
+    "saas-collab-system/backend/apps/integrations/adapters.py": "801a783aa64fb5ef94adf8e01b904a92500c835ed76e2293606d9eb030dafbb6",
+    "saas-collab-system/backend/apps/integrations/best_glink.py": "e7d0a9382de13441534bbac67df5902089f3e3d210e52fe3b695db246fe00649",
+    "saas-collab-system/backend/apps/issue_tracking/business_todos.py": "eec471bc9d0fae97ba0cadecb90a56042c78e7f428cfe5745d4b917866264677",
+    "saas-collab-system/backend/apps/permissions/frontend_permission_surface.json": "8047227e0b845ebed055c82454c0e71dea31ea29942e1e86294fb03985651886",
+    "saas-collab-system/backend/apps/permissions/permission_manifest.json": "0c996268a2ce3a827b3e9d96d91235cfb87a4824fc4ba9fa832e9094a65a3196",
+    "saas-collab-system/backend/apps/products/coding_services.py": "31d67eee86c923c620e2478024f8c97af183a3178d006ea608055336e31261c0",
+    "saas-collab-system/backend/apps/products/monthly_cost_views.py": "61e2f05423916abf3b5c91f452658d04cc604475aed46030b8eb9e63fb22a2c8",
+    "saas-collab-system/backend/apps/products/serializers.py": "aaf6da8c7b36b25aafe648ecb2abc4c91730b7d4dd328e8e39409db267f024d0",
+    "saas-collab-system/backend/apps/products/views.py": "63543432704f38b8d8d7f61a442088f7bdede3109600a2a50e0ea673bce4f2c3",
+    "saas-collab-system/backend/apps/sales_management/category_inventory.py": "0759d63b66379f9446a19c366b1256123cc2805d91289fa9463cea3cdcb1d40a",
+    "saas-collab-system/backend/apps/supply_chain/cost_ledger.py": "c0c4e7c8591be0995f436215d22fb47b7e3f5fa550ce54f73d09fab14685d16f",
+    "saas-collab-system/backend/apps/supply_chain/inbound_notifications.py": "fd53d9505c5f12db3408ed45165ac6bca58f50cb1615edad14bb7c339322c39d",
+    "saas-collab-system/backend/apps/supply_chain/inbound_notify_models.py": "73caa0dc94cd59b3eb45757bfe64c7462d185c7dc1f82d359908c72cf88f5c98",
+    "saas-collab-system/backend/apps/supply_chain/logistics.py": "b391f68e669480a5af088feaeda4c69b50c4671d3f59b167d91a2666d4e6e68e",
+    "saas-collab-system/backend/apps/supply_chain/migrations/0088_dispatch_cancel_preserve_logistics.py": "1a22e2fc668b71c6f86fcdc2b33736e39174737470b0751640d9359246bb4820",
+    "saas-collab-system/backend/apps/supply_chain/migrations/0089_inbound_todo_recipients.py": "c44cabbebe7c4b1285877bdbd64f165810d7297229d5a4c84a98d1bad2011f3b",
+    "saas-collab-system/backend/apps/supply_chain/models.py": "0b53d670b66a272da5e3e7654917c188552c35499e4f75250c1f8b7471a64db9",
+    "saas-collab-system/backend/apps/supply_chain/notification_api.py": "1763b50b074a59036d92f1fba0f618784d70ac2bd8884454637cf1cc6a90383f",
+    "saas-collab-system/backend/apps/supply_chain/notification_config.py": "8386e81cd5cf6b8ce5dab202199ffbda1f6a388fb7fd4d019cb04b18ec2bc99f",
+    "saas-collab-system/backend/apps/supply_chain/notifications.py": "9bb1ff9ba79133b034e181b3d7ce3280553724d8024da00b3c0d603efa84d6ce",
+    "saas-collab-system/backend/apps/supply_chain/urls_internal.py": "932e2c4937e46d59249d1df12694734745b96a79ca6b73f77f0e567b4c64115a",
+    "saas-collab-system/backend/config/settings/base.py": "e086458d787a2df0832138fdbe0b19379885ac7e6ce9b603e1714d62515317a6",
+    "saas-collab-system/backend/tests/test_cost_projection_cache.py": "93f926b427652d4fad7acf92a14afc8f0a2272263c0dd036eace96a7121f34ac",
+    "saas-collab-system/backend/tests/test_monthly_cost_api.py": "8bc2f0c5aa794d4ecb8c0a8e369cd062afb917613c62213d220d34e3ecd56da9",
+    "saas-collab-system/backend/tests/test_product_actions.py": "9aed8fe3878d54c31c58db0f8feb7f77f99627261c6da60d2c7daa550a3ce2fe",
+    "saas-collab-system/backend/tests/test_product_detail_fields.py": "e7e4fb60a9a5ec347521b931fe98e9dbaad54e7ef5cc38a549de78bd8c30c375",
+    "saas-collab-system/backend/tests/test_production_build_only_contract.py": "344dbca11bf16d68d7f121301dd03a83a3af7a6236e02c629b2bb1851f5fd227",
+    "saas-collab-system/backend/tests/test_production_build_only_history.py": "a8cd91ba3f90dc02b8e302ab2d587be31b9d6c522b19cc656da182b824a0033d",
+    "saas-collab-system/backend/tests/test_replenishment_jobs_acceptance.py": "7d06ac5066e0b3e204a2e38d14b5df12f692113b15b322ef14e4ecfe730bb928",
+    "saas-collab-system/backend/tests/test_replenishment_strategy_math.py": "a2af37fe18bcb9f48a2852335a977809ae397a85d66889ccbc186483dc2d5c51",
+    "saas-collab-system/backend/tests/test_sales_operations.py": "0c240eb5243dd8f6f30adcda6300dd57adb043234a353209eb3490c4b83dcf37",
+    "saas-collab-system/backend/tests/test_supply_chain_v2_completion.py": "01e96f0fec791c91c7db11e8a73edf471949a2d5aa40ee9c545464b2a26748ba",
+    "saas-collab-system/backend/tests/test_supply_chain_v2_notifications.py": "19cf257bcff472ae7983fc42580d00ec6b0114e8a5d6e6b4126b427559dabe6f",
+    "saas-collab-system/backend/tests/test_v584_dispatch_switch.py": "e54be59e3d67d48b874a6a008623056aee26f429365079372878bc378da1a935",
+    "saas-collab-system/backend/tests/test_v586_cancel_guard.py": "1232dcc44553b56912d4bad6e7099c432ebd46246c9c6468001b818529e9650b",
+    "saas-collab-system/backend/tests/test_v596_product_actions.py": "91758efc05777014ebdaa5bf4c621eb8cc73fc47bf501e19dd159a82f95cc7d9",
+    "saas-collab-system/backend/tests/test_v596_product_legacy_sku_generation.py": "2e6565be8bff33145321df7dcbc50c5388e9c92002d1c22665aee15142c2143e",
+    "saas-collab-system/backend/tests/test_v597_category_fields.py": "e6a94c23e6d9e1ca92c0080b765e2d4fe547a702abdda7c1f95575a8c954b10b",
+    "saas-collab-system/backend/tests/test_v597_notification_scope.py": "0ac9e4ac69f90bccae7ffbdf42940ea07a4765de642a395bdb5466d582621742",
+    "saas-collab-system/backend/tests/test_vm537_regressions.py": "0a0556765abdc0c295ffbf621842455706ccd182c145190158d33ca8cbeb3017",
+    "saas-collab-system/deploy/v585-vm-operations-candidate/README.md": "873baf89ffa802c634d529562bd5d1bc04d4fe0d10ab026bc10e16db36de3827",
+    "saas-collab-system/deploy/v585-vm-operations-candidate/cron/saas-inventory-warnings": "bf7a98e79a28ab6e2c4b28621ec2cf7a76a3ba095c151f7122fb0d6cc64f3e39",
+    "saas-collab-system/deploy/v585-vm-operations-candidate/operations/collect.py": "cfddf4e626be5da10699e34f59c5edd44274e719eeb56a91773a073ddbee2f1a",
+    "saas-collab-system/deploy/v585-vm-operations-candidate/operations/dispatch_daily.py": "19f09f4a5de729dd9a8d2e418838f477182569938b0bc34affcdc607b3ea2b1b",
+    "saas-collab-system/deploy/v585-vm-operations-candidate/operations/maintain_inventory_abc.py": "34ba992bb4995deac5cb008c230c6be77fa33a11b72e395b6ff0868f5cf4d2a7",
+    "saas-collab-system/deploy/v585-vm-operations-candidate/operations/maintain_inventory_warnings.py": "43fc06679910dcc8e8ce61c042caf96af4304ddbbaaa45f011e85127c1c83178",
+    "saas-collab-system/deploy/v585-vm-operations-candidate/operations/run_night_worker.py": "cd7536ea639ea2b833f54a18ce50775e94aa174728f7eb96ccc03d236dedc64c",
+    "saas-collab-system/deploy/v585-vm-operations-candidate/units/saas-replenishment-daily.service": "d42dab66f2a14cacc8ae0944d696405f70eb50811ddc7f6a0e9f8960ceb09d6a",
+    "saas-collab-system/deploy/v585-vm-operations-candidate/units/saas-replenishment-worker.service": "9d706631af048a8d97522d62b4472efd88e12126a386d1c101ba84caad705f92",
+    "saas-collab-system/frontend/src/api/supplyNotificationsV2.js": "6648e0ca6da2192684b958b7df8aa537999d9a94f8f3514fba5d8499c1fe9dce",
+    "saas-collab-system/frontend/src/components/inventory/RecoveredWarehousePanel537.js": "bd7f04d1f6aafb009e3faf3b2f776d6ec01a03927a92d98ad413abf0102787cd",
+    "saas-collab-system/frontend/src/components/issueTracking/CaptureFlow.vue": "ed7d02fa97f6e36ecb8f8b108e954d29cfd68d3848077dec46b2f6cc85929711",
+    "saas-collab-system/frontend/src/components/issueTracking/IssueForm.vue": "394d78053fd048bf077e7ce85c257b63c0390bd9d2664889d629029b61cd4fb7",
+    "saas-collab-system/frontend/src/components/issueTracking/PageRegionCapture.vue": "3ded4826e1d3cc09e46d5bb49bbb6a4e0a1495338c0d00c41965634506e584d0",
+    "saas-collab-system/frontend/src/components/issueTracking/TrackingFloat.vue": "c3e7f34a4f2a6e1a95752d8922a646b41271d712b65b6a71d999172905c5cdd3",
+    "saas-collab-system/frontend/src/components/issueTracking/capture.js": "4ddf4606141bde5bfc0dadd4e562789ef38b04e29298fb50a7c7ba6771215bce",
+    "saas-collab-system/frontend/src/components/issueTracking/pageRegion.js": "756c0c1ceba182f56f4fa7b5c8dc231efaf325dd66c2237407cca383513043d4",
+    "saas-collab-system/frontend/src/components/supply-chain/FreightChannelsV2.vue": "a75a831424b6d0e76b7a8f733c1b723deae9d6337f03433c28a1171547faa0ef",
+    "saas-collab-system/frontend/src/components/supply-chain/InboundNotificationSettings.vue": "09354ae17478092f6ad5db0f7e479d04a8b9bdd7ba688773d8c0057af5566d75",
+    "saas-collab-system/frontend/src/components/supply-chain/OperatingNotificationSettings.vue": "106d5c54aa42e88fd1ffe01562734e3eb0fb474e774bd859bdbfb4e14a3e922b",
+    "saas-collab-system/frontend/src/components/supply-chain/ProductCostLedgerV2.vue": "dd4e7cdc5994da6d43f0e5f62846f21cd42ccad1cfbb7805841e593e23925c6a",
+    "saas-collab-system/frontend/src/components/supply-chain/SupplierDispatchSwitch.vue": "4971daf6f22098d77b17ed5a44eae6ce71b73dcd96acca64fda36f1f128030ce",
+    "saas-collab-system/frontend/src/data/releaseNotes.json": "8f8d5c3ae4fc92b6899bfe395009f016b59536bdeea19914f648bba4340a400a",
+    "saas-collab-system/frontend/src/utils/costOptionRequests.mjs": "e4051cf1826c2d04b94c78142820973130c60144e07e2d75d12972b5830f014d",
+    "saas-collab-system/frontend/src/utils/quoteFeedback.js": "b324d7d607fe4b7a8f83755cc84c5336b646228c0261c583461958c0f93b1d87",
+    "saas-collab-system/frontend/src/views/products/MonthlyCostLedger.vue": "0782208177a7f4ec7e9c5c1a056769b8354377b846c29802ad8f14fb7a526ae7",
+    "saas-collab-system/frontend/tests/cockpit-replenishment-v2.spec.js": "5a15b396715dfcdb9b80416dc7d5f86da379b684ef68291f5b89d2219d18d449",
+    "saas-collab-system/frontend/tests/issueTrackingCaptureFlow.test.js": "4e9d9a49a0589f02a3cbfb8439657458fd37e5b15bcfc283934b43d9f31ae67c",
+    "saas-collab-system/frontend/tests/issueTrackingInteraction.test.js": "053614cc85fd33adfd54314979e1b4828399f69db03ca33e51079b2b65f95c9e",
+    "saas-collab-system/frontend/tests/issueTrackingPageRegion.test.js": "fb22baaa267d6d5184842798eccafcbd1ab51474669110496ed493b845db243f",
+    "saas-collab-system/frontend/tests/issueTrackingRegionPrivacy.test.js": "fe820ed770a945db7b9300da1217d1dc8bac6310a5c1f73b89610c144e2a011a",
+    "saas-collab-system/frontend/tests/monthly-cost-ledger-runtime.spec.js": "784d57f34b697dd20157e631b4bca9c35f821083bb8549d289c94370e900aacb",
+    "saas-collab-system/frontend/tests/operating-reference-filter.spec.js": "2ee2236e097fef0284946b727c47b53fec06617b5adf973117c7bcfd85da0dc1",
+    "saas-collab-system/frontend/tests/operating-reference.spec.js": "944edd4e3ad0ab23977620413af0a314571d6323a921761ab1b1d99aba2018cd",
+    "saas-collab-system/frontend/tests/quoteFeedback.test.js": "24dee296fc81eed329351d2c97f0d753456a36e3f208691ad0f907223a194bc9",
+    "saas-collab-system/frontend/tests/supply-product-cost-ledger.spec.js": "cd3ed893fbbd27f8a7d0aaa621b104de89e638b5a3215ec61447c3d68ff8dc68",
+    "saas-collab-system/frontend/tests/warehouse-recovered-panel-537.spec.js": "d120c04d0b7ea85a9252fa6932d6543fd4c74b854c72d76477dc034fab90d5a4"
+  },
+  "source_runs": [
+    46803838211,
+    46803842832
+  ],
+  "required_migrations": [
+    "0088_dispatch_cancel_preserve_logistics",
+    "0089_inbound_todo_recipients"
+  ],
+  "production_proofs": {
+    "restore": "be611e38008dd7fc40e36d49b1294488fb03f7ccb403330f5a9a8ae6c3761fdd"
+  },
+  "status": "REAL_PROOFS_BOUND_PENDING_CONTROL_REVIEW_AND_CI",
+  "backup_receipt_sha256": "b04c4d416fcbd96fd771632ae3b5375a115acc5fdf618337b92dbc0ba19693fe",
+  "backup": {
+    "business_writes": 0,
+    "bytes": 566321213,
+    "candidate_commit": "58df356154f1c0d7b8d733d22d1175457b008c80",
+    "config_sha256": "1a428ce307592fd77553629169519c2f2067493c7835fad3acad52f5e067de27",
+    "formal_parent": "933f2ef30f20d94c40806bfcb7a0dabcc880a7bf",
+    "gzip_integrity": "PASS",
+    "migration_nodes": 560,
+    "overlay_commit": "6de6e41c25cb1218a047896946b904098a133f7e",
+    "path": "/home/dfcy01/backups/production-control/v597-1a428ce307592fd7-933f2ef30f20d94c40806bfcb7a0dabcc880a7bf.sql.gz",
+    "private_stage_retained": true,
+    "sha256": "8ecb3ec7f2cf479650aa68826dd350a370b0b2c4450d58715c66a83e56455ad9",
+    "status": "PASS",
+    "tables": 441
+  },
+  "preflight_collector_sha256": "cb3994f30d4240b7aeb67514113d074c9ed96994b187ca9ec31d3484a087eb06",
+  "rehearsal_source_sha": "19e5527ba8160026ea54a52c0c40e227cbc766ca",
+  "rehearsal_source_tree": "062092c03a3403d3eb4e8723f5ee6cb4a28525be",
+  "protection_receipt_sha256": "07fe64aeb37797988ad6bfbcbfa4845dc7e062a22b6ce603f5b195023b826850",
+  "source_run_contracts": [
+    {
+      "id": 46803838211,
+      "path": ".github/workflows/phase2-ci.yml",
+      "jobs": [
+        "Repository safety and file guard",
+        "RPA samples and required documents",
+        "Frontend build observation gate",
+        "Docker Compose configuration",
+        "Django and pytest"
+      ]
+    },
+    {
+      "id": 46803842832,
+      "path": ".github/workflows/phase3-ci.yml",
+      "jobs": [
+        "Phase 3 Django, data quality, and pytest",
+        "Docker Compose placeholder configuration",
+        "RPA samples and Phase 3 documents",
+        "Repository safety and forbidden file guard",
+        "Frontend build without dependency lifecycle scripts"
+      ]
+    }
+  ],
+  "supplemental_restore_binding": {
+    "source_commit": "19e5527ba8160026ea54a52c0c40e227cbc766ca",
+    "source_archive_sha256": "ecc937e53255cfa742d7751971179cb656ce9eb6d357a84fa2b8b9bf7fde1b41",
+    "original_terminal_sha256": "2adb273078a96e178b5f9474e1f395c27969a6603b9156b960c61ada64c7b947",
+    "original_runner_sha256": "49a95f26aaca600d09a57cc42fe3c3efeca43e293e7f9c16c65328e03eaf953a",
+    "original_intent_sha256": "d6cab00096be3407217bfb37029fdc828ceca00a1835328fe8a4277aea52f964",
+    "before_sha256": "f6ca2086f3f28c2925d938cd0ffdf520839ac2be426a81d576d2e3a371e8918d",
+    "after_sha256": "7e0e66de9b04b4bb9624c78e1c3fef5a28048fd66d8bb7de25bd5e6699c3c889",
+    "new_verifier_sha256": "66cd5c22c4e9c81fba534d11fcc749337d7ee38bc7286131b2e5ee7ac57c7576",
+    "material_pins_sha256": "2e9d962af424be0e5eb0aa7c349bbc30630a0b56d281695689e8aed4d2e6c505"
+  },
+  "runtime_binding": {
+    "application": {
+      "application-backend-1": {
+        "cid": "9d209b40e28aa1e7a1eaa6665ededdc747d9bc04715c8de328e46fc331ab9043",
+        "config": "ea100b9d277b49a81ef67764d4b9a9fd2643214591f3127a27b963523148380f",
+        "host": "6267b6fffb0763e4642ac131b7c810ca58dfceed36d520fb1121e01766312c2a",
+        "image": "sha256:3f4ed6bf5cf72637f94f41a14900fc748be3500843d6e0fdf7156fb5c1774609",
+        "mounts": "01efbb262f60c4a31572953fecb65cbe58bfe5db2d6d2f26fabf219b48cd04d9",
+        "started_at": "2026-11-30T11:46:59.845932091Z"
+      },
+      "application-celery-1": {
+        "cid": "bcd35f0e93043ae4cfb89d3bdd0deff5082e65d60067a22a00c3e7ade682c788",
+        "config": "ca304adf2fe80ee97e95ed52299a27132527e38ca67274763b2d541eceea8695",
+        "host": "37457566aaabdb83e4ba105ee35fa4f62d0748d7e7b56556bf4afd71a13a078d",
+        "image": "sha256:3f4ed6bf5cf72637f94f41a14900fc748be3500843d6e0fdf7156fb5c1774609",
+        "mounts": "072a122c7fe3a9c017b0ad4f28b96af1fcf449e49040c327b1b511859a89c388",
+        "started_at": "2026-11-30T11:47:15.824455179Z"
+      },
+      "application-celery-background-1": {
+        "cid": "dc3597d61816e0f65e463711677e33cea0c73ddcee510a9ba76fb94f6d7dc4fe",
+        "config": "ad41355203b17b3501c35e714cbdb13d8e4c18206132cd461d1b16494dda4026",
+        "host": "37457566aaabdb83e4ba105ee35fa4f62d0748d7e7b56556bf4afd71a13a078d",
+        "image": "sha256:3f4ed6bf5cf72637f94f41a14900fc748be3500843d6e0fdf7156fb5c1774609",
+        "mounts": "072a122c7fe3a9c017b0ad4f28b96af1fcf449e49040c327b1b511859a89c388",
+        "started_at": "2026-11-30T11:47:44.912076165Z"
+      },
+      "application-celery-beat-1": {
+        "cid": "70b536b5fdf21740ac3ce7f4e266c50298c5b1a3121d9c98d73521da77fb29bb",
+        "config": "3cd046f4c2e27533ba744700b844e8fe99df5f53d7f2e43193f6e50a402dc59c",
+        "host": "7eb9aa5b2924bfa272078955d63538bc115aaf5c78da47e1864ffb665a671585",
+        "image": "sha256:3f4ed6bf5cf72637f94f41a14900fc748be3500843d6e0fdf7156fb5c1774609",
+        "mounts": "c3c22487d40d4df6282717b978d384e4412c712b66c602fb0d189b4873e1f592",
+        "started_at": "2026-11-30T11:48:42.483120481Z"
+      },
+      "application-celery-control-1": {
+        "cid": "dd45dc01776a939834ea278dedf41f43d32f87dd5a51cd4fb05bfbf91c53084a",
+        "config": "6a5e1cdc8f8b44d5c334a3f91a9503d070007acb9e4c9652f7e46ed9dfd5de57",
+        "host": "09830315aa0c59caa2123f77d6ad8b095d43ae108f8ab7fbd4b5b63dad5d5cbe",
+        "image": "sha256:3f4ed6bf5cf72637f94f41a14900fc748be3500843d6e0fdf7156fb5c1774609",
+        "mounts": "4f5db3bfceb739671b6ea36c2dd2c673f3535a45bdeafdd630dfb3eefc3e4b4c",
+        "started_at": "2026-11-30T11:47:26.263221772Z"
+      },
+      "application-celery-credentials-1": {
+        "cid": "ceba7620f3f2a4a1cb86337732c0cde14e9de18bab714db51b76e83bee4d9af2",
+        "config": "21b2f214db1c1023065683d45484dfa81ee90b933d015443335970ef283664eb",
+        "host": "74c236967e97769f9ebf77590df2e30f61928c12ce23d15352683d1be6ebf08b",
+        "image": "sha256:3f4ed6bf5cf72637f94f41a14900fc748be3500843d6e0fdf7156fb5c1774609",
+        "mounts": "4f5db3bfceb739671b6ea36c2dd2c673f3535a45bdeafdd630dfb3eefc3e4b4c",
+        "started_at": "2026-11-30T11:47:34.825102909Z"
+      },
+      "application-celery-finance-summary-1": {
+        "cid": "ac4c4d315425cc6e78b4f16e54c9589a445308c5a76dbfb56c37659b20a52044",
+        "config": "19587c2b968a319c8833d5ac79ae56b9c1206c367b0cbca2a89370cae23cde5f",
+        "host": "739c2c42ef426e3ea8fe6bfa80f3bf3cfbcf15b40e86f9defa9345f892308726",
+        "image": "sha256:3f4ed6bf5cf72637f94f41a14900fc748be3500843d6e0fdf7156fb5c1774609",
+        "mounts": "a91677c5835cefe699f5057d4e5a30c29bac31d5a1ede3f21f39b7d34ab5e58c",
+        "started_at": "2026-11-30T11:48:30.009794642Z"
+      },
+      "application-celery-history-1": {
+        "cid": "a1b708c8cd305b3cc4331c38cb74564c6bf9f982c9d76dc6ee6bc49a5ea47f62",
+        "config": "cc64d06652719593b7d544a8bfaa3b383ef2de06030121ad6d07654902d50b42",
+        "host": "09830315aa0c59caa2123f77d6ad8b095d43ae108f8ab7fbd4b5b63dad5d5cbe",
+        "image": "sha256:3f4ed6bf5cf72637f94f41a14900fc748be3500843d6e0fdf7156fb5c1774609",
+        "mounts": "4f5db3bfceb739671b6ea36c2dd2c673f3535a45bdeafdd630dfb3eefc3e4b4c",
+        "started_at": "2026-11-30T11:47:54.903526374Z"
+      },
+      "application-celery-realtime-board-1": {
+        "cid": "f016351e4a7037238790bf92fc50e398cd4e77e72d3d30fcdfb52cc07213e1f2",
+        "config": "682ec745c4f94190ae49073c6d50dd9b903dba16f05d5514671a7f41ba264230",
+        "host": "a1e5e5b4315e9a7c7bd65aca62b89d61bbc6f9ad463caedfcedcb8fba2da16b6",
+        "image": "sha256:3f4ed6bf5cf72637f94f41a14900fc748be3500843d6e0fdf7156fb5c1774609",
+        "mounts": "4f5db3bfceb739671b6ea36c2dd2c673f3535a45bdeafdd630dfb3eefc3e4b4c",
+        "started_at": "2026-11-30T11:48:18.821007048Z"
+      },
+      "application-celery-video-1": {
+        "cid": "1a736ac0d70e4c5ee755c89ddd3c8a13fb2775401236fa63ce2969776b6edb02",
+        "config": "5e312292e8f8467541bbacd3b17eb24d9b991fae0465701dd0bf0b50f3bc9b5a",
+        "host": "a1e5e5b4315e9a7c7bd65aca62b89d61bbc6f9ad463caedfcedcb8fba2da16b6",
+        "image": "sha256:3f4ed6bf5cf72637f94f41a14900fc748be3500843d6e0fdf7156fb5c1774609",
+        "mounts": "4f5db3bfceb739671b6ea36c2dd2c673f3535a45bdeafdd630dfb3eefc3e4b4c",
+        "started_at": "2026-11-30T11:48:06.12508354Z"
+      },
+      "application-celery-warehouse-fees-1": {
+        "cid": "76d8a9a83601423a871471cffaec37f717ff8e9d560500d600d071d6e9095d00",
+        "config": "e6adb846e5bc45c57aec5237065e96bb6875b84225d0d7113ae06dbde03e6c43",
+        "host": "dca50d9a725c87c9b6870ef25307886ab067963b4374aa5431d4dad88dcef4cf",
+        "image": "sha256:3f4ed6bf5cf72637f94f41a14900fc748be3500843d6e0fdf7156fb5c1774609",
+        "mounts": "5c6831301e038635251ae13341c91aa501e8330166f8dc675bc7b0f5fa29d07c",
+        "started_at": "2026-11-30T11:48:41.713943287Z"
+      },
+      "application-frontend-1": {
+        "cid": "f23e73a46af695cb14f96b03a0ccf178cc0ec45fcb1266dd90f9be5afb37ed6e",
+        "config": "7dfdac7d8e53dee32d6d28beb324f583f5a595dc044c795c7a866e7fb5a6869b",
+        "host": "9daf87f1304d16e8f9609559217acc93142e68bc67a078f504fa170e0592fa5d",
+        "image": "sha256:333bc214183cfad91bc06cfdf9a905e4b9a95faf9b6031ec9d00ab4fe40981c1",
+        "mounts": "9d19b6cf55bedef6baabac0d2ca492dd7db70c23b402d939d455b4686164bca7",
+        "started_at": "2026-11-30T13:29:49.25242286Z"
+      }
+    },
+    "protected": {
+      "application-custody-sidecar-1": {
+        "cid": "072a0f3b2af02e5d9da2b93e6ba98515571a4ac50c0aac70968cda6ac2df17d9",
+        "config": "97c1fe252d85e23ccfdbd601e0b76738d4061eff2e0a14d3b68c2b2bc6cb00e9",
+        "host": "c2891a9089b45f6936915dd5ff07079d8f47e53d512a7f5415f5b2fb03bfb3e0",
+        "image": "sha256:8584091f52b7dbcfbedf58bfa35ee6df5003fed9f1887a9bd75f73a01f8ea642",
+        "mounts": "8122c0e0bd376ac0d60790c2bb2fbfe1b94ec20ebda2eccb51bbb608aa69d20f",
+        "started_at": "2026-11-28T23:51:04.8845846Z"
+      },
+      "application-redis-1": {
+        "cid": "e6e134a57cb94195e76488819db5e2c6ad59bf89e17a9e509487000d708cb57e",
+        "config": "bad4becb6b8373a632abefc3e9a0268a8b9cefbd43af073dca8272b16bd09f49",
+        "host": "8afeb78d461c48c068bb6c5f47ea27abc8495b9caf6cca80821cd90c017a0449",
+        "image": "sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99",
+        "mounts": "9ceff8fd4f2e7ff0bf30deec436cd52333f4e78cd496cca1fd7496c4922e3474",
+        "started_at": "2026-11-13T15:08:03.752578466Z"
+      }
+    }
+  },
+  "locked_backup_gate_sha256": "5f51e01e6b0f3151cb204021a043dcdb6c8f76c0861c6faadf1eb708ff8947a6",
+  "locked_backup_binding_sha256": "d380beb432e12f1ef831eec0d690f38bb983144cdab7dd4fa1c4462585f8b71c"
+}
