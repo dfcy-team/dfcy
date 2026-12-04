@@ -10,7 +10,7 @@ from apps.permissions.services import check_user_permission
 from apps.permissions.ui_p6_scopes import integration_values_allowed
 
 from ...models import OutreachCycleSnapshot, OutreachTask
-from ...outreach_cycle_metrics import collect_product_capture
+from ...outreach_cycle_metrics import collect_product_capture, count_sample_creators
 from ...outreach_cycle_storage import _expected_kind, _local_date, _scope, _start, store_capture
 from ...scopes import filter_queryset
 
@@ -23,8 +23,12 @@ class Command(BaseCommand):
         parser.add_argument("--task-id", type=int, required=True)
         parser.add_argument("--actor-id", type=int, required=True)
         parser.add_argument("--commit", action="store_true", help="Persist complete evidence; otherwise preview counts only.")
+        parser.add_argument("--preview-task-window", action="store_true",
+                            help="Read only: count creators by application create_time in the task window.")
 
-    def handle(self, *, tenant_id, task_id, actor_id, commit, **options):
+    def handle(self, *, tenant_id, task_id, actor_id, commit, preview_task_window=False, **options):
+        if commit and preview_task_window:
+            raise CommandError("A task-window preview cannot be persisted")
         actor = get_user_model().objects.filter(pk=actor_id, tenant_id=tenant_id, is_active=True).first()
         if actor is None or not check_user_permission(actor, "integrations.run_live_readonly"):
             raise CommandError("Actor is not authorized for live readonly collection")
@@ -35,7 +39,12 @@ class Command(BaseCommand):
         if task is None or not task.external_product_id:
             raise CommandError("Task not found in scope or has no product ID")
         moment = timezone.now()
-        kind = _expected_kind(task, moment)
+        window = None
+        if preview_task_window:
+            window = (task.started_at, task.finalized_at or moment)
+            if window[0] is None or not window[0] < window[1] <= moment:
+                raise CommandError("Task has no valid started-at and cutoff timestamps")
+        kind = "window_preview" if preview_task_window else _expected_kind(task, moment)
         if kind is None:
             raise CommandError("No baseline, weekly, or final capture is due today")
         day, start, scope = _local_date(moment), _start(task), _scope(task)
@@ -89,7 +98,7 @@ class Command(BaseCommand):
         try:
             client = TikTokReadonlyClient(auth.integration_config, auth,
                                           http_client=PlatformHttpClient(max_retries=0, transport=transport))
-            capture = collect_product_capture(scope, day, fetch_page)
+            capture = collect_product_capture(scope, day, fetch_page, created_between=window)
             if _local_date(timezone.now()) != day:
                 raise ValueError("Capture crossed a business-day boundary")
             if not capture.complete:
@@ -106,7 +115,12 @@ class Command(BaseCommand):
                 raise OutreachCycleRateLimited(delay) from None
             reason = type(exc).__name__
             raise CommandError(f"Capture failed without storing a snapshot: {reason}") from None
-        self.stdout.write(f"{kind} {day}: {len(capture.applications)} sample applications; snapshot_created={created}")
+        if preview_task_window:
+            applicants, approved, unverified = count_sample_creators(capture)
+            self.stdout.write(f"window_preview {window[0].isoformat()} to {window[1].isoformat()}: "
+                              f"applicants={applicants} confirmed_approved={approved} unverified_approval={unverified}")
+        else:
+            self.stdout.write(f"{kind} {day}: {len(capture.applications)} sample applications; snapshot_created={created}")
 
 
 class OutreachCycleRateLimited(CommandError):

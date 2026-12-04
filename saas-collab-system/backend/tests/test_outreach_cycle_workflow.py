@@ -115,3 +115,18 @@ def test_outreach_cycle_workflow_from_baseline_to_final_card(monkeypatch):
     assert (data["creator_response_rate"], data["sample_approval_rate"], data["outreach_conversion_rate"]) == (
         "15.00%", "50.00%", "7.50%",
     )
+
+    start = int(task.started_at.timestamp())
+    end = int(task.finalized_at.timestamp())
+    returns([
+        {**item(1000, "SHIPPED"), "create_time": start - 1},
+        {**item(1001, "WITHDRAW_CANCELLED"), "create_time": start + 1},
+        {**item(1002, "AWAITING_SHIPMENT"), "create_time": end},
+        {**item(1003, "COMPLETED"), "create_time": end + 1},
+    ])
+    preview = StringIO()
+    now += timedelta(days=7)
+    call_command("capture_outreach_cycle_samples", tenant_id=tenant.pk, task_id=task.pk, actor_id=user.pk,
+                 preview_task_window=True, stdout=preview)
+    assert "applicants=2 confirmed_approved=1 unverified_approval=0" in preview.getvalue()
+    assert OutreachCycleSnapshot.objects.filter(task=task).count() == 3
