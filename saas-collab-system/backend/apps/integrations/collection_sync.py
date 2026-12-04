@@ -1,15 +1,55 @@
 """System-run bridge for bounded, tenant-scoped creator and video collection."""
 from datetime import date, timedelta
+from time import sleep
 from zoneinfo import ZoneInfo
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.utils import timezone
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.influencers.models import TikTokCreatorProfileSnapshot
+from apps.influencers.scopes import allowed_countries
+from apps.influencers.tiktok_creator_rotation import MARKETS, plan_market_rotation
 from .adapters import ProductionReadonlyAdapter
-from .models import CollectionUnitReceipt, SyncJob
+from .models import CollectionUnitReceipt, SyncCursor, SyncJob
+
+
+def _rotation_policy(policy):
+    rotation = policy.get("market_rotation")
+    keys = {"batch_size", "shard_count", "shard_index"}
+    if (not isinstance(rotation, dict) or set(rotation) not in (keys, keys | {"verified_version"})
+            or "influencer_ids" in policy):
+        raise ValidationError("COLLECTION_ROTATION_POLICY_INVALID")
+    limit, count, index = (rotation[k] for k in ("batch_size", "shard_count", "shard_index"))
+    max_batch = 20 if "verified_version" in rotation else 10
+    if (any(type(v) is not int for v in (limit, count, index))
+            or not 1 <= limit <= max_batch or not 1 <= count <= 10 or not 0 <= index < count):
+        raise ValidationError("COLLECTION_ROTATION_POLICY_INVALID")
+    if "verified_version" in rotation and rotation["verified_version"] not in ("202508", "202608"):
+        raise ValidationError("COLLECTION_CREATOR_DETAIL_VERSION_INVALID")
+    return dict(rotation)
+
+
+def _rotation_cursor(job, rotation):
+    prefix = "creator-verified-v1" if rotation.get("verified_version") else "creator-market-v1"
+    key = f"{prefix}:{rotation['store_id']}:{rotation['market']}:{rotation['shard_count']}:{rotation['shard_index']}"
+    return SyncCursor.objects.filter(tenant_id=job.tenant_id, sync_job_id=job.pk, cursor_key=key), key
+
+
+def _rotation_position(queryset):
+    value = queryset.values_list("cursor_value", flat=True).first()
+    if value is None:
+        return 0
+    if not value.isascii() or not value.isdecimal() or len(value) > 20:
+        raise ValidationError("COLLECTION_ROTATION_POSITION_INVALID")
+    return int(value)
+
+
+def _rotation_ids(job, rotation, after, limit):
+    return plan_market_rotation(tenant_id=job.tenant_id, market=rotation["market"], after=after, limit=limit,
+                                shard_count=rotation["shard_count"], shard_index=rotation["shard_index"],
+                                verified_store_id=rotation["store_id"] if rotation.get("verified_version") else None)
 
 
 def collection_plan(policy, resource, today):
@@ -24,6 +64,9 @@ def collection_plan(policy, resource, today):
             raise ValidationError("COLLECTION_DAY_LIMIT")
         units = [(today - timedelta(days=i)).isoformat() for i in range(days, 0, -1)]
     elif resource == "creator_profile":
+        if "market_rotation" in policy:
+            return {"actor_id": policy["actor_id"], "resource": resource, "units": [],
+                    "rotation": _rotation_policy(policy)}
         ids = policy.get("influencer_ids")
         if (not isinstance(ids, list) or not 1 <= len(ids) <= 100
                 or any(type(i) is not int or i <= 0 for i in ids) or len(set(ids)) != len(ids)):
@@ -71,20 +114,45 @@ class TikTokCollectionAdapter(ProductionReadonlyAdapter):
             candidates = (first + timedelta(days=i) for i in range((latest - first).days + 1))
             # One day per run avoids carrying a day cursor into another run.
             plan["units"] = [next((day for day in candidates if day not in done), latest).isoformat()]
-        frozen = (getattr(job, "_frozen_sync_scope", None) or {}).get("collection_plan")
-        if frozen is not None:
-            if frozen.get("actor_id") != plan["actor_id"] or frozen.get("resource") != job.resource_type:
-                raise ValidationError("COLLECTION_SOURCE_CHANGED")
-            plan = frozen
-        if history_day is not None and plan.get("units") != [history_day.isoformat()]:
-            raise ValidationError("COLLECTION_SOURCE_CHANGED")
-        self.history_video_day = history_day
-        self.scope["collection_plan"] = plan
         self.actor = get_user_model().objects.filter(
             pk=plan["actor_id"], tenant_id=job.tenant_id, is_active=True).first()
         if self.actor is None:
             raise ValidationError("COLLECTION_ACTOR_UNAVAILABLE")
-        if job.resource_type == "creator_profile":
+        frozen = (getattr(job, "_frozen_sync_scope", None) or {}).get("collection_plan")
+        rotation = plan.get("rotation")
+        if rotation is not None:
+            market = str(self.authorization.region or "").strip().upper()
+            if market not in MARKETS or market != str(self.authorization.store.country_code or "").strip().upper():
+                raise ValidationError("COLLECTION_ROTATION_MARKET_INVALID")
+            allowed = allowed_countries(self.actor, "influencers.view")
+            if self.actor.user_type != "internal" or (allowed is not None and market not in allowed):
+                raise PermissionDenied("COLLECTION_ROTATION_MARKET_SCOPE_REQUIRED")
+            if rotation.get("verified_version"):
+                allowed = allowed_countries(self.actor, "influencers.manage")
+                if allowed is not None and market not in allowed:
+                    raise PermissionDenied("COLLECTION_ROTATION_WRITE_SCOPE_REQUIRED")
+            rotation.update(market=market, store_id=self.authorization.store_id)
+        if frozen is not None:
+            if frozen.get("actor_id") != plan["actor_id"] or frozen.get("resource") != job.resource_type:
+                raise ValidationError("COLLECTION_SOURCE_CHANGED")
+            frozen_rotation = frozen.get("rotation")
+            frozen_policy = {k: v for k, v in frozen_rotation.items() if k != "origin"} if frozen_rotation else None
+            if rotation != frozen_policy:
+                raise ValidationError("COLLECTION_SOURCE_CHANGED")
+            plan = frozen
+        elif rotation is not None:
+            cursor, _ = _rotation_cursor(job, rotation)
+            origin = _rotation_position(cursor)
+            ids = _rotation_ids(job, rotation, origin, rotation["batch_size"])
+            if not ids and origin:
+                ids = _rotation_ids(job, rotation, 0, rotation["batch_size"])
+            rotation["origin"] = origin
+            plan["units"] = [str(pk) for pk in ids]
+        if history_day is not None and plan.get("units") != [history_day.isoformat()]:
+            raise ValidationError("COLLECTION_SOURCE_CHANGED")
+        self.history_video_day = history_day
+        self.scope["collection_plan"] = plan
+        if job.resource_type == "creator_profile" and not plan.get("rotation"):
             # Initial migration only refreshes identities already evidenced for this store.
             ids = {int(i) for i in plan["units"]}
             evidenced = set(TikTokCreatorProfileSnapshot.objects.filter(
@@ -93,7 +161,7 @@ class TikTokCollectionAdapter(ProductionReadonlyAdapter):
             if evidenced != ids:
                 raise ValidationError("COLLECTION_STORE_EVIDENCE_REQUIRED")
 
-    def _receipt(self, job, key, result):
+    def _receipt(self, job, key, result, *, rotation=None, previous=None, unit=None):
         run = self._require_run()
         with transaction.atomic():
             locked = SyncJob.objects.select_for_update().get(pk=job.pk, tenant_id=job.tenant_id)
@@ -104,12 +172,23 @@ class TikTokCollectionAdapter(ProductionReadonlyAdapter):
                 sync_run=run, unit_key=key, defaults={"result": result})
             if not created and receipt.result != result:
                 raise ValidationError("COLLECTION_RECEIPT_CONFLICT")
+            if created and rotation is not None:
+                query, cursor_key = _rotation_cursor(locked, rotation)
+                if _rotation_position(query) != previous:
+                    raise ValidationError("COLLECTION_ROTATION_STATE_CHANGED")
+                SyncCursor.objects.update_or_create(
+                    tenant_id=job.tenant_id, sync_job_id=job.pk, cursor_key=cursor_key,
+                    defaults={"cursor_value": str(unit)},
+                )
             return receipt
 
     def fetch_page(self, job, cursor_value=None):
         run = self._require_run()
         plan = self.scope["collection_plan"]
+        rotation = plan.get("rotation")
         prefix = f"collection:{run.run_id}:"
+        if rotation and not plan["units"] and not cursor_value:
+            return {"records": [], "next_cursor": ""}
         if not cursor_value:
             index = 0
         else:
@@ -125,7 +204,16 @@ class TikTokCollectionAdapter(ProductionReadonlyAdapter):
         key = f"{job.resource_type}:{unit}"
         receipt = CollectionUnitReceipt.objects.filter(sync_run=run, unit_key=key).first()
         if receipt is None:
-            callback = lambda result: self._receipt(job, key, result)
+            if rotation:
+                previous = int(plan["units"][index - 1]) if index else rotation["origin"]
+                query, _ = _rotation_cursor(job, rotation)
+                if _rotation_position(query) != previous:
+                    raise ValidationError("COLLECTION_ROTATION_STATE_CHANGED")
+                callback = lambda result: self._receipt(
+                    job, key, result, rotation=rotation, previous=previous, unit=unit,
+                )
+            else:
+                callback = lambda result: self._receipt(job, key, result)
             if job.resource_type == "video_metrics":
                 from apps.influencers.tiktok_video_sync import run_day
                 history_day = getattr(self, "history_video_day", None)
@@ -135,8 +223,15 @@ class TikTokCollectionAdapter(ProductionReadonlyAdapter):
                         **({"history_day": history_day} if history_day is not None else {}))
             else:
                 from apps.influencers.tiktok_creator_lookup import lookup_tiktok_creator
-                result = lookup_tiktok_creator(actor=self.actor, influencer_id=int(unit),
-                    store_id=self.authorization.store_id, commit_receipt=callback, search_handle=True)
+                version = rotation.get("verified_version") if rotation else None
+                if rotation and _rotation_ids(job, rotation, int(unit) - 1, 1) != [int(unit)]:
+                    result = {"status": "candidate", "reason": "rotation_candidate_no_longer_eligible"}
+                else:
+                    if version:
+                        sleep(2)
+                    result = lookup_tiktok_creator(actor=self.actor, influencer_id=int(unit),
+                        store_id=self.authorization.store_id, commit_receipt=callback, search_handle=not version,
+                        **({"verified_version": version} if version else {}))
                 if result.get("status") == "candidate":
                     callback({"created": 0, "updated": 0, "skipped": 1,
                               "identity_status": "candidate", "reason": result.get("reason"),
