@@ -427,7 +427,7 @@
               <p v-else-if="!detailTask.outreach_cycle.baseline_complete" class="detail-note">缺少任务开始基线，不能用当前平台累计申请反推历史周期。</p>
               <p v-else-if="detailTask.outreach_cycle.missing_capture_dates?.length" class="detail-note">缺少周期快照：{{ detailTask.outreach_cycle.missing_capture_dates.join('、') }}</p>
               <p v-if="detailTask.outreach_cycle.invited == null" class="detail-note">缺少覆盖本周期的成功发送记录，回应率和综合转化率暂不计算。</p>
-              <p v-else class="detail-note">已发送人数来源：{{ displaySentChannels(detailTask.outreach_cycle.sent_source_channels) }}</p>
+              <p v-else class="detail-note">成功发送按达人去重。数据来源：{{ displaySentChannels(detailTask.outreach_cycle.sent_source_channels) }}</p>
               <p class="detail-note">按任务店铺与商品统计，按达人去重；申请包含达人自行提交的样品申请，与下方送样进度分开。</p>
             </section>
             <div class="detail-validation">

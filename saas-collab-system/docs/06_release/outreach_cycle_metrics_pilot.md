@@ -55,6 +55,11 @@ population must be confirmed before enabling the response and conversion rates.
 
 ## Successful-send evidence
 
+For the Aliyun completed-task card, add `--completed-window`. The send export
+must cover the exact first start through task completion used for the application
+count. Retried or cross-channel sends to the same creator count once, and failed
+sends never count. An incomplete or missing export does not stand for zero.
+
 Prepare a JSON export scoped to exactly one task and the agreed reporting
 channels. Use `python manage.py import_outreach_cycle_sent_evidence --tenant-id TENANT --task-id TASK --actor-id ACTOR --input FILE`
 to validate without writing. Append `--commit` to save a reviewed export.
