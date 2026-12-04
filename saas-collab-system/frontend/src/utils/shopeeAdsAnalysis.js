@@ -49,3 +49,36 @@ export function dateRange(period) {
   for(let day=Date.parse(period[0]);day<=Date.parse(period[1]);day+=86400000)days.push(new Date(day).toISOString().slice(0,10));
   return days;
 }
+
+// Prefer complete daily coverage; never add a legacy aggregate to its daily facts.
+export function selectGms(rows, period) {
+  const days=dateRange(period),groups=new Map();
+  for(const row of rows){const key=String(row.store_id)+':'+row.campaign_id;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row);}
+  return [...groups.values()].flatMap(group=>{
+    const daily=group.filter(r=>r.data.period_start===r.data.period_end&&days.includes(r.data.period_start));
+    const unique=[...new Map(daily.map(r=>[r.data.period_start,r])).values()];
+    if(unique.length===days.length)return unique;
+    const exact=group.find(r=>r.data.period_start===period?.[0]&&r.data.period_end===period?.[1]);
+    return exact?[exact]:unique;
+  });
+}
+
+export function productCoverage(data, period) {
+  const days=dateRange(period),gms=selectGms(data.gms_campaign||[],period),ids=new Set(gms.map(r=>r.campaign_id));
+  const facts=(data.campaign_daily||[]).filter(r=>days.includes(r.report_date)&&!ids.has(r.campaign_id));
+  const campaigns=(data.campaign||[]).filter(r=>!ids.has(r.campaign_id));
+  let excluded=0,missing=0;
+  for(const day of days)for(const r of campaigns){
+    if(facts.some(f=>f.report_date===day&&f.campaign_id===r.campaign_id))continue;
+    const proof=r.data.report_unavailable;
+    if(r.data.campaign_status==='deleted'&&proof?.reason==='invalid_deleted_campaign'&&proof.daily===true)excluded++;
+    else missing++;
+  }
+  const gmsComplete=gms.length>0&&[...ids].every(id=>{
+    const rows=gms.filter(r=>r.campaign_id===id);
+    return rows.some(r=>r.data.period_start===period[0]&&r.data.period_end===period[1])||days.every(day=>rows.some(r=>r.data.period_start===day&&r.data.period_end===day));
+  });
+  const shop=data.shop_daily||[];
+  const complete=days.length>0&&campaigns.length+ids.size>0&&gmsComplete&&!missing&&shop.length===days.length&&days.every(day=>shop.some(r=>r.report_date===day));
+  return {gms,excluded,missing,gmsComplete,product:complete?sum([...facts,...gms].map(fact)):{}};
+}
