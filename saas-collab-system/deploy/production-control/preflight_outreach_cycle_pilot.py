@@ -44,8 +44,8 @@ print(json.dumps({
 """
 
 
-def docker(*args):
-    result = subprocess.run(["docker", *args], capture_output=True, check=True, timeout=45)
+def docker(*args, timeout=45):
+    result = subprocess.run(["docker", *args], capture_output=True, check=True, timeout=timeout)
     return result.stdout
 
 
