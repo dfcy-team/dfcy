@@ -95,6 +95,7 @@ def verify_preflight(identity, preflight, now):
   assert preflight[key]==identity[key],key+' mismatch'
  assert identity.get('preflight_collector_sha256'),'collector pin missing'
  assert preflight['collector_sha256']==identity['preflight_collector_sha256'],'wrong preflight collector'
+ assert identity.get('compose_contract_expected') and preflight.get('compose_contract')==identity['compose_contract_expected'],'actual installed Compose network/service contract missing or changed'
  assert identity.get('runtime_binding') and preflight['runtime_binding']==identity['runtime_binding'],'runtime role binding mismatch'
  assert len(preflight['runtime_binding']['application'])==12 and len(preflight['runtime_binding']['protected'])==4
  assert preflight['runtime_images_match'] is True and preflight['baseline_runtime_exit']==0

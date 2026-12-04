@@ -415,8 +415,18 @@
   },
   "baseline_table_names_sha256": "9696590cae91a232db63b76e893d26e71bbe23cd687ad6b6f346d80e58db4b4f",
   "baseline_applied_nodes_sha256": "0b59a6f7ce06e5131f483b707286d8be937ff8c6baef4027ce05f2f4de852310",
-  "preflight_collector_sha256": "b1e7e33de8a46f5f70de9e5a95c506c90dc59bcb598eb61c6d27c8963b593a16",
-  "preflight_protected_files_sha256": "90e652e23fdf90d25a6a4650ec3b651c4f38157061ab760dbf448264a82d1687",
+  "preflight_collector_sha256": "54140c3aa287c09d87a3dfef72949430f94fbdc8d6124ea4b4177e91d7797690",
+  "preflight_protected_files_sha256": "4b37f95d3aeaa83a02ccdfe1800a3cddf207fec33cf189c20b8d2cc096665859",
   "protection_receipt_sha256": "07fe64aeb37797988ad6bfbcbfa4845dc7e062a22b6ce603f5b195023b826850",
-  "freeze_note": "Source and proof pins frozen; source CI must still pass live checks and final ≤600s preflight must execute after exact control installation. No production deploy performed."
+  "freeze_note": "Source and proof pins frozen; source CI must still pass live checks and final ≤600s preflight must execute after exact control installation. No production deploy performed.",
+  "compose_contract_expected": {
+    "project": "application",
+    "network_key": "pilot-internal",
+    "network_name": "saas-pilot-network",
+    "inventory_service": "celery-inventory-reports",
+    "queue": "inventory-reports"
+  },
+  "control_revision_note": "R4: failed run47353189458 left V607 unchanged; use actual VM pilot-internal network and mandatory full installed Compose preflight",
+  "recovery_safety_receipt_sha256": "8a4a8f004a21f9158800f1c6a2fadd516ec1554ed473de7bc4e0e4b206f80af7",
+  "prospective_compose_receipt_sha256": "df2e1cff6c5a190f18cb0e1ce1844bb2e5209797ea49a77bcd1d41587e5da669"
 }

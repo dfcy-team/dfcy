@@ -669,7 +669,7 @@ jobs:
           persist-credentials: false
       - name: V629 privileged lifecycle and recovery fixture tests
         if: needs.validate.outputs.release_sha == '0f02d918cde6d6bce4ea02e04ca8eb5a2eb6dde5'
-        run: python -m pytest -q .v629-quality-control/saas-collab-system/deploy/production-control/tests/test_v629_worker_lifecycle.py .v629-quality-control/saas-collab-system/deploy/production-control/tests/test_v629_migration_state.py .v629-quality-control/saas-collab-system/deploy/production-control/tests/test_v629_artifact_gate.py .v629-quality-control/saas-collab-system/deploy/production-control/tests/test_v629_data_readonly.py
+        run: python -m pytest -q .v629-quality-control/saas-collab-system/deploy/production-control/tests/test_v629_worker_lifecycle.py .v629-quality-control/saas-collab-system/deploy/production-control/tests/test_v629_migration_state.py .v629-quality-control/saas-collab-system/deploy/production-control/tests/test_v629_artifact_gate.py .v629-quality-control/saas-collab-system/deploy/production-control/tests/test_v629_data_readonly.py .v629-quality-control/saas-collab-system/deploy/production-control/tests/test_v629_compose_network_gate.py
       - name: Frontend locked build
         env:
           VITE_USE_MOCK: 'false'
