@@ -1,5 +1,5 @@
 export const IMAGE_UPLOAD_LIMIT = 2 * 1024 * 1024;
-export const IMAGE_INPUT_LIMIT = 24 * 1024 * 1024;
+export const IMAGE_INPUT_LIMIT = 10 * 1024 * 1024;
 export const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 
 export async function compressRequirementImage(file) {

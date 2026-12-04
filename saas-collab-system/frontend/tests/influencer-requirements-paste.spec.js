@@ -71,6 +71,8 @@ describe('requirement feedback image paste', () => {
     paste('.paste-images', { files: [large] });
     await wrapper.vm.$nextTick();
     expect(wrapper.findAll('figure img')).toHaveLength(1);
+    expect(wrapper.get('[role=alert]').text()).toContain('10 MB');
+    expect(compressRequirementImage).not.toHaveBeenCalled();
     const item = { kind: 'file', type: 'image/png', getAsFile: () => image };
     paste('.paste-images', { items: [item, item] });
     await wrapper.vm.$nextTick();
@@ -86,9 +88,10 @@ describe('requirement feedback image paste', () => {
     compressRequirementImage.mockImplementation(() => new Promise(resolve => { finishCompression = resolve; }));
     await wrapper.get('input[required]').setValue('Example');
     await wrapper.get('textarea').setValue('Details');
-    const large = new File([new Uint8Array(IMAGE_UPLOAD_LIMIT + 1)], 'large.png', { type: 'image/png' });
+    const large = new File([new Uint8Array(10 * 1024 * 1024)], 'large.png', { type: 'image/png' });
     paste('.paste-images', { files: [large] });
     await wrapper.vm.$nextTick();
+    expect(compressRequirementImage).toHaveBeenCalledWith(large);
     expect(wrapper.get('button[type=submit]').element.disabled).toBe(true);
     await wrapper.get('form').trigger('submit');
     expect(requestApi.mock.calls.some(([request]) => request.method === 'post')).toBe(false);

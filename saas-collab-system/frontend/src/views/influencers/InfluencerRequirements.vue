@@ -13,7 +13,7 @@
       <label class="minutes-field">预计每次节省时间（分钟，选填）<input v-model="minutesSaved" type="number" min="0" max="10080" step="1" /></label>
       <label>补充图片<input type="file" accept="image/jpeg,image/png,image/webp" multiple :disabled="saving || preparingImages" @change="selectImages" /></label>
       <div class="paste-images" tabindex="0" role="group" aria-label="粘贴图片">点击此处，按 Ctrl+V 或 ⌘+V 粘贴截图</div>
-      <small>最多 3 张。超过 2 MB 的图片会自动压缩，原图单张最多 24 MB。附件仅提交人和审核人员可查看。</small>
+      <small>最多 3 张。超过 2 MB 的图片会自动压缩，原图单张最多 10 MB。附件仅提交人和审核人员可查看。</small>
       <p v-if="preparingImages" role="status">正在压缩图片，请稍等…</p>
       <p v-if="attachmentError" role="alert">{{ attachmentError }}</p>
       <button v-if="attachmentError" type="button" class="attachment-dismiss" @click="attachmentError = ''">不添加这批图片</button>
@@ -150,7 +150,7 @@ async function addImages(files) {
   if (saving.value || preparingImages.value || !files.length) return;
   if (selectedImages.value.length + files.length > 3 || files.some(file =>
     !file.size || file.size > IMAGE_INPUT_LIMIT || !IMAGE_TYPES.includes(file.type))) {
-    attachmentError.value = '最多添加 3 张 JPG、PNG 或 WebP 图片，原图必须非空且单张不超过 24 MB。';
+    attachmentError.value = '最多添加 3 张 JPG、PNG 或 WebP 图片，原图必须非空且单张不超过 10 MB。';
     return;
   }
   attachmentError.value = '';
