@@ -24278,6 +24278,78 @@
       "owner": "reports"
     },
     {
+      "route": "api/internal/analytics/advertising/tiktok-weekly-export/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "analytics.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAdvertisingViewer",
+        "IsStoredMarketplaceBusinessViewer"
+      ],
+      "owner": "reports",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "e62b1f86df9004240b80d0de4d403ec9e6616dab6bd01141218a4ddda665daac",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/analytics/advertising/tiktok-weekly-export/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "integrations.store.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAdvertisingViewer",
+        "IsStoredMarketplaceBusinessViewer"
+      ],
+      "owner": "reports",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "e62b1f86df9004240b80d0de4d403ec9e6616dab6bd01141218a4ddda665daac",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/analytics/advertising/tiktok-weekly-export/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "analytics.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAdvertisingViewer",
+        "IsStoredMarketplaceBusinessViewer"
+      ],
+      "owner": "reports",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "e62b1f86df9004240b80d0de4d403ec9e6616dab6bd01141218a4ddda665daac",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/analytics/advertising/tiktok-weekly-export/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "integrations.store.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAdvertisingViewer",
+        "IsStoredMarketplaceBusinessViewer"
+      ],
+      "owner": "reports",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "e62b1f86df9004240b80d0de4d403ec9e6616dab6bd01141218a4ddda665daac",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/analytics/advertising/tiktok-weekly-export/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAdvertisingViewer",
+        "IsStoredMarketplaceBusinessViewer"
+      ],
+      "owner": "reports"
+    },
+    {
       "route": "api/internal/analytics/aggregate-mock/",
       "method": "OPTIONS",
       "action": "exempt",
@@ -60553,5 +60625,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "ef0532454725aaaffa52f13126191d9c67b4b70529c747dfa257dddeb843d725"
+  "catalog_hash": "02f71c5acec3aa42536609720ea6f1878a8aa7348d312143c9d81bc35da38580"
 }

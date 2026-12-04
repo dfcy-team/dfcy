@@ -264,6 +264,9 @@ function evidenceMetric(metric: Row) {
     const value = Number(metric.value);
     return Number.isFinite(value) ? `${(value * 100).toFixed(2)}%` : '暂无数据';
   }
+  if (metric.unit === '件' || /^[A-Z]{3}$/.test(metric.unit || '')) {
+    return `${metric.value} ${metric.unit}`;
+  }
   return metric.value;
 }
 let evidenceGeneration = 0;

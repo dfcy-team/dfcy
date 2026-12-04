@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
-from django.db import DatabaseError
+from django.db import DatabaseError, OperationalError
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rest_framework.exceptions import PermissionDenied
@@ -64,7 +64,10 @@ def test_exact_window_does_not_sum_daily_uv_and_expands_channels(context):
         product_id='P', window_start=START, window_end=END, metrics={
             'unique_product_impressions': 15, 'estimated_customers': 3,
             'shop_tab_performance': {'shop_tab_product_clicks': 8, 'shop_tab_ctr': '0.08'},
-            'seller_video_performance': {'product_impressions': 120},
+            'items_sold': 2, 'gmv': {'amount': '75.10', 'currency': 'PHP'},
+            'seller_video_performance': {
+                'product_impressions': 120, 'attributed_gmv': {'amount': '0', 'currency': 'PHP'},
+            },
         })
     result = product_traffic_section(user, **args)
     values = {m['label']: m['value'] for m in result['metrics']}
@@ -72,6 +75,8 @@ def test_exact_window_does_not_sum_daily_uv_and_expands_channels(context):
     assert values['预估购买客户数'] == 3
     assert values['Shop Tab 点击'] == 8
     assert values['卖家视频 曝光'] == 120
+    assert values['平台商品销量'] == 2 and values['平台商品 GMV'] == '75.10'
+    assert {'label': '商家视频归因 GMV', 'value': '0', 'unit': 'PHP'} in result['metrics']
 
 
 @pytest.mark.django_db
@@ -106,7 +111,7 @@ def page(ids, next_token=''):
         'total_count': 2, 'latest_available_date': '2026-11-02', 'next_page_token': next_token}}
 
 
-@pytest.mark.parametrize('failure', ['duplicate', 'permission', 'write', 'not_ready', None])
+@pytest.mark.parametrize('failure', ['duplicate', 'permission', 'write', 'not_ready', 'reference', None])
 def test_collection_is_atomic_and_rechecks_each_page(context, failure):
     user, tenant, store = context
     old = TikTokProductPerformanceSnapshot.objects.create(tenant=tenant, store=store,
@@ -125,8 +130,10 @@ def test_collection_is_atomic_and_rechecks_each_page(context, failure):
                       side_effect=DatabaseError('write failed') if failure == 'write' else None,
                       wraps=None if failure == 'write' else TikTokProductPerformanceSnapshot.objects.create):
         if failure:
+            verifier = Mock(side_effect=DatasetError('weekly_reference_sales_mismatch')) if failure == 'reference' else None
             with pytest.raises((DatasetError, PermissionDenied, DatabaseError)):
-                run_window(user, store.pk, START, END, apply=True, client_factory=lambda *args: client)
+                run_window(user, store.pk, START, END, apply=True, client_factory=lambda *args: client,
+                           verify_projection=verifier)
             assert TikTokProductPerformanceSnapshot.objects.get(pk=old.pk).metrics == {'product_impressions': 77}
         else:
             result = run_window(user, store.pk, START, END, apply=True, client_factory=lambda *args: client)
@@ -135,3 +142,50 @@ def test_collection_is_atomic_and_rechecks_each_page(context, failure):
             assert product_traffic_section(user, store_id=store.pk, product_id='1',
                 date_from=START, date_to=date(2026,11,2))['status'] == 'available'
     if failure == 'permission': assert client._request.call_count == 1
+
+
+def test_report_daily_products_keep_identity_on_repeat_and_reject_regressive_day(context):
+    user, tenant, store = context
+    auth = SimpleNamespace(store=store, integration_config=object(), shop_cipher='test')
+    client = Mock()
+    result = page([1, 2])
+    for row in result['data']['products']:
+        row['total_performance'].update(gmv={'amount': '25.10', 'currency': 'PHP'}, items_sold=1)
+    client._request.return_value = result
+    kwargs = dict(apply=True, client_factory=lambda *args: client, preserve_previous=True, page_budget=1)
+    with patch('apps.influencers.tiktok_product_sync.resolve', return_value=auth), \
+         patch('apps.influencers.tiktok_product_sync.fingerprint', return_value='frozen'), \
+         patch('apps.influencers.tiktok_product_sync.lock_sources'):
+        run_window(user, store.pk, START, END, **kwargs)
+        pks = list(TikTokProductPerformanceSnapshot.objects.order_by('pk').values_list('pk', flat=True))
+        run_window(user, store.pk, START, END, **kwargs)
+        assert list(TikTokProductPerformanceSnapshot.objects.order_by('pk').values_list('pk', flat=True)) == pks
+        result['data']['products'].pop()
+        result['data']['total_count'] = 1
+        with pytest.raises(DatasetError, match='day_coverage_regressed'):
+            run_window(user, store.pk, START, END, **kwargs)
+        assert TikTokProductPerformanceSnapshot.objects.count() == 2
+
+
+@pytest.mark.django_db(transaction=True)
+def test_report_product_lock_retry_reuses_the_verified_projection(context):
+    user, _, store = context
+    auth = SimpleNamespace(store=store, integration_config=object(), shop_cipher='test')
+    client = Mock()
+    response = page([1, 2])
+    for item in response['data']['products']:
+        item['total_performance'].update(gmv={'amount': '25.10', 'currency': 'PHP'}, items_sold=1)
+    client._request.return_value = response
+    verifier = Mock()
+    with patch('apps.influencers.tiktok_product_sync.resolve', return_value=auth), \
+         patch('apps.influencers.tiktok_product_sync.fingerprint', return_value='frozen'), \
+         patch('apps.influencers.tiktok_product_sync.lock_sources',
+               side_effect=[OperationalError(1205, 'fixture lock wait'), None]) as lock, \
+         patch('apps.influencers.tiktok_product_sync.sleep') as pause:
+        result = run_window(user, store.pk, START, END, apply=True, client_factory=lambda *args: client,
+                            verify_projection=verifier, preserve_previous=True, page_budget=1)
+    assert result['database_verified']
+    assert client._request.call_count == verifier.call_count == 1
+    assert lock.call_count == 2
+    pause.assert_called_once_with(2)
+    assert TikTokProductPerformanceSnapshot.objects.filter(store=store, window_start=START, window_end=END).count() == 2

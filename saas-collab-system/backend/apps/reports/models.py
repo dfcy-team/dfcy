@@ -8,6 +8,61 @@ from django.db import models
 from apps.tenants.models import Tenant
 
 
+class TikTokCommissionDaySnapshot(models.Model):
+    """Verified pagination for one store-local day, separate from canonical affiliate orders."""
+    store = models.ForeignKey("masterdata.StoreMaster", on_delete=models.PROTECT)
+    business_date = models.DateField()
+    timezone = models.CharField(max_length=64)
+    currency = models.CharField(max_length=3)
+    observed_at = models.DateTimeField()
+    payload_hash = models.CharField(max_length=64)
+    amount_complete = models.BooleanField(default=False)
+    metrics = models.JSONField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("store", "business_date"), name="uniq_tk_commission_day"),
+        ]
+
+
+class TikTokAdvertisingDaySnapshot(models.Model):
+    """Advertiser-local details, with campaign and dimension costs kept separate."""
+    mapping = models.ForeignKey("integrations.TikTokAdsAdvertiserMapping", on_delete=models.PROTECT)
+    store = models.ForeignKey("masterdata.StoreMaster", on_delete=models.PROTECT)
+    external_shop_id = models.CharField(max_length=160)
+    advertiser_id = models.CharField(max_length=64)
+    business_date = models.DateField()
+    timezone = models.CharField(max_length=64)
+    currency = models.CharField(max_length=3)
+    observed_at = models.DateTimeField()
+    payload_hash = models.CharField(max_length=64)
+    metrics = models.JSONField()
+    report_totals = models.JSONField(default=dict)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("mapping", "business_date"), name="uniq_tk_adv_detail_day"),
+        ]
+        indexes = [
+            models.Index(fields=("store", "business_date"), name="tk_adv_day_store_date"),
+        ]
+
+
+class TikTokWeeklyCaptureRun(models.Model):
+    """One scheduled attempt per tenant and Beijing calendar day."""
+    tenant = models.ForeignKey(Tenant, on_delete=models.PROTECT)
+    schedule_date = models.DateField()
+    started_at = models.DateTimeField()
+    finished_at = models.DateTimeField(null=True)
+    status = models.CharField(max_length=24, default="running")
+    units = models.JSONField(default=list)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("tenant", "schedule_date"), name="uniq_tk_weekly_capture_date"),
+        ]
+
+
 class ReportAnalysisJob(models.Model):
     """Short-lived, owner-scoped aggregate snapshots; never raw business records."""
     tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE)

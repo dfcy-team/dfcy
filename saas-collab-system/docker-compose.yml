@@ -59,7 +59,7 @@ services:
       context: ./backend
     command: celery -A config worker --queues=sync --concurrency=1 --prefetch-multiplier=1 --hostname=business@%h --loglevel=info
     entrypoint: ["sh", "/app/entrypoint.sh"]
-    environment:
+    environment: &sync-worker-env
       DJANGO_SETTINGS_MODULE: ${DJANGO_SETTINGS_MODULE:-config.settings.dev}
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY}
       DJANGO_DEBUG: ${DJANGO_DEBUG:-true}
@@ -85,6 +85,17 @@ services:
   celery-history:
     <<: *sync-worker
     command: celery -A config worker --queues=sync-history --concurrency=1 --prefetch-multiplier=1 --hostname=history@%h --loglevel=info
+
+  celery-tiktok-weekly:
+    <<: *sync-worker
+    profiles: ["tiktok-weekly"]
+    command: celery -A config worker --queues=tiktok-weekly-capture --concurrency=1 --prefetch-multiplier=1 --hostname=tiktok-weekly@%h --loglevel=info
+    cpus: 0.5
+    mem_limit: 768m
+    environment:
+      <<: *sync-worker-env
+      TIKTOK_WEEKLY_CAPTURE_ENABLED: ${TIKTOK_WEEKLY_CAPTURE_ENABLED:-false}
+      TIKTOK_WEEKLY_CAPTURE_PLAN: ${TIKTOK_WEEKLY_CAPTURE_PLAN:-}
 
   celery-background:
     <<: *sync-worker
@@ -128,6 +139,7 @@ services:
     command: celery -A config beat --loglevel=info
     entrypoint: ["sh", "/app/entrypoint.sh"]
     environment:
+      TIKTOK_WEEKLY_CAPTURE_ENABLED: ${TIKTOK_WEEKLY_CAPTURE_ENABLED:-false}
       DJANGO_SETTINGS_MODULE: ${DJANGO_SETTINGS_MODULE:-config.settings.dev}
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY}
       DJANGO_DEBUG: ${DJANGO_DEBUG:-true}
