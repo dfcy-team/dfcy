@@ -3,7 +3,7 @@
     <header>
       <small>达人管理</small>
       <h1>达人模块需求反馈</h1>
-      <p>请描述使用场景、遇到的问题和期望结果。不要填写密码、令牌或客户隐私。</p>
+      <p>需求正文和提交人对本租户有反馈权限的同事可见。请勿填写密码、令牌或客户隐私。</p>
     </header>
     <form v-if="allowed" @submit="submit" @paste="pasteImages">
       <h2>提交需求</h2>
@@ -11,21 +11,24 @@
       <label>需求说明<textarea :value="description" @input="description = $event.target.value" required maxlength="3000" rows="5" /></label>
       <label>能解决的问题（选填）<textarea v-model="problemSolved" maxlength="1000" rows="2" placeholder="例如：避免逐条查找并修改送样记录" /></label>
       <label class="minutes-field">预计每次节省时间（分钟，选填）<input v-model="minutesSaved" type="number" min="0" max="10080" step="1" /></label>
-      <label>补充图片<input ref="fileInput" type="file" accept="image/jpeg,image/png,image/webp" multiple :disabled="saving" @change="selectImages" /></label>
+      <label>补充图片<input type="file" accept="image/jpeg,image/png,image/webp" multiple :disabled="saving || preparingImages" @change="selectImages" /></label>
       <div class="paste-images" tabindex="0" role="group" aria-label="粘贴图片">点击此处，按 Ctrl+V 或 ⌘+V 粘贴截图</div>
-      <small>最多 3 张，每张不超过 2 MB。请遮挡密码、令牌和客户隐私。</small>
+      <small>最多 3 张。超过 2 MB 的图片会自动压缩，原图单张最多 24 MB。附件仅提交人和审核人员可查看。</small>
+      <p v-if="preparingImages" role="status">正在压缩图片，请稍等…</p>
+      <p v-if="attachmentError" role="alert">{{ attachmentError }}</p>
+      <button v-if="attachmentError" type="button" class="attachment-dismiss" @click="attachmentError = ''">不添加这批图片</button>
       <div class="images">
         <figure v-for="(image, index) in selectedImages" :key="image.url">
           <a :href="image.url" target="_blank" rel="noopener"><img :src="image.url" alt="待提交图片预览" /></a>
           <button type="button" :disabled="saving" @click="removeImage(index)">移除</button>
         </figure>
       </div>
-      <button type="submit" :disabled="saving || updatingId !== null || !title.trim() || !description.trim()">{{ saving ? '提交中…' : '提交需求' }}</button>
+      <button type="submit" :disabled="saving || updatingId !== null || preparingImages || !!attachmentError || !title.trim() || !description.trim()">{{ saving ? '提交中…' : '提交需求' }}</button>
     </form>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="notice" role="status">{{ notice }}</p>
     <section v-if="allowed" :aria-busy="loading">
-      <h2>{{ canReview ? '需求汇总' : '我的需求' }}</h2>
+      <h2>全部需求</h2>
       <p v-if="!rows.length && !loading">暂无需求。</p>
       <article v-for="row in rows" :key="row.id">
         <div class="requirement-heading">
@@ -84,6 +87,7 @@
 <script setup>
 import { onMounted, onUnmounted, ref } from 'vue';
 import { requestApi, fetchApiFile } from '../../api/request';
+import { compressRequirementImage, IMAGE_INPUT_LIMIT, IMAGE_TYPES, IMAGE_UPLOAD_LIMIT } from './requirementImageCompression';
 
 const url = '/api/internal/influencers/requirements/';
 const title = ref('');
@@ -105,10 +109,12 @@ const evaluation = ref({});
 const ratingLabels = { high: '高', medium: '中', low: '低' };
 const progressLabels = { pending: '待接收', accepted: '已接收', in_progress: '处理中', completed: '已完成' };
 const actionLabels = { accepted: '我来接收', in_progress: '开始处理', completed: '标记完成' };
+const preparingImages = ref(false);
+const attachmentError = ref('');
 const selectedImages = ref([]);
 const displayedImages = ref({});
 const imageLoading = ref(null);
-const fileInput = ref(null);
+let disposed = false;
 const allocatedUrls = new Set();
 const objectUrl = file => {
   const value = URL.createObjectURL(file);
@@ -140,14 +146,28 @@ function pasteImages(event) {
   event.preventDefault();
   addImages(files);
 }
-function addImages(files) {
-  if (saving.value || !files.length) return;
-  if (selectedImages.value.length + files.length > 3 || files.some(file => file.size > 2 * 1024 * 1024 || !['image/jpeg', 'image/png', 'image/webp'].includes(file.type))) {
-    error.value = '最多选择 3 张 JPG、PNG 或 WebP 图片，每张不超过 2 MB。';
+async function addImages(files) {
+  if (saving.value || preparingImages.value || !files.length) return;
+  if (selectedImages.value.length + files.length > 3 || files.some(file =>
+    !file.size || file.size > IMAGE_INPUT_LIMIT || !IMAGE_TYPES.includes(file.type))) {
+    attachmentError.value = '最多添加 3 张 JPG、PNG 或 WebP 图片，原图必须非空且单张不超过 24 MB。';
     return;
   }
-  error.value = '';
-  selectedImages.value.push(...files.map(file => ({ file, url: objectUrl(file) })));
+  attachmentError.value = '';
+  preparingImages.value = files.some(file => file.size > IMAGE_UPLOAD_LIMIT);
+  const prepared = [];
+  try {
+    for (const file of files) {
+      const upload = file.size > IMAGE_UPLOAD_LIMIT ? await compressRequirementImage(file) : file;
+      if (upload.size > IMAGE_UPLOAD_LIMIT) throw new Error('Image compression failed');
+      prepared.push(upload);
+    }
+    if (!disposed) selectedImages.value.push(...prepared.map(file => ({ file, url: objectUrl(file) })));
+  } catch {
+    attachmentError.value = '图片无法压缩到 2 MB 以内，请重新截图、缩小图片或取消本批图片后再提交。';
+  } finally {
+    preparingImages.value = false;
+  }
 }
 async function showImages(row) {
   if (imageLoading.value || displayedImages.value[row.id]) return;
@@ -165,7 +185,10 @@ async function showImages(row) {
     error.value = '图片加载失败，请重试。';
   } finally { imageLoading.value = null; }
 }
-onUnmounted(() => { for (const value of allocatedUrls) URL.revokeObjectURL(value); });
+onUnmounted(() => {
+  disposed = true;
+  for (const value of allocatedUrls) URL.revokeObjectURL(value);
+});
 const formatter = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'short' });
 const time = value => formatter.format(new Date(value));
 
@@ -193,7 +216,7 @@ async function load(next = 1) {
 
 async function submit(event) {
   event.preventDefault();
-  if (saving.value || updatingId.value !== null || !title.value.trim() || !description.value.trim()) return;
+  if (saving.value || updatingId.value !== null || preparingImages.value || attachmentError.value || !title.value.trim() || !description.value.trim()) return;
   saving.value = true;
   error.value = '';
   notice.value = '';
