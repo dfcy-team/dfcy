@@ -1,0 +1,255 @@
+import json
+import uuid
+
+from django.db.models import Count, Q
+from rest_framework.exceptions import ValidationError
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.views import APIView
+
+from apps.common.responses import success_response
+from apps.integrations.models import MarketplaceStoreAuthorization
+from .models import Activity, Attempt, Batch, Item
+from .permissions import DiscountMutationPermission, DiscountViewPermission, require_stores, stores_for
+from .provider import capability
+from .services import ACTIVITY_FIELDS, ITEM_FIELDS, plain_item, preview, recover, retry, submit, sync
+from .serializers import PreviewSerializer
+
+
+def number(value, default=1, maximum=1000000):
+    try:
+        n = int(value if value is not None else default)
+    except (ValueError, TypeError):
+        raise ValidationError("分页参数无效。") from None
+    if not 1 <= n <= maximum:
+        raise ValidationError("分页参数超出范围。")
+    return n
+
+
+def page(rows, request, fields=None, *, page_key="page", page_size=None):
+    index = number(request.query_params.get(page_key))
+    size = page_size or number(request.query_params.get("page_size"), 50, 100)
+    # Existence of the next page avoids a full-range COUNT on every query.
+    rows = rows.values(*fields) if fields else rows
+    data = list(rows[(index - 1) * size:index * size + 1])
+    return {"rows": data[:size], "more": len(data) > size, "page": index}
+
+
+def batch_row(batch):
+    return {"id": str(batch.pk), "source": batch.source, "status": batch.status, "message": batch.message,
+            "created_at": batch.created_at, "finished_at": batch.finished_at, "parent_id": str(batch.parent_id) if batch.parent_id else None}
+
+
+class Workspace(APIView):
+    permission_classes = [IsAuthenticated, DiscountViewPermission]
+
+    def get(self, request, platform):
+        rows = page(stores_for(request.user, platform).order_by("code"), request,
+                    ["id", "code", "name", "currency", "timezone", "status"])
+        ids = [s["id"] for s in rows["rows"]]
+        auths = list(MarketplaceStoreAuthorization.objects.filter(tenant=request.user.tenant, store_id__in=ids,
+            platform=platform).select_related("integration_config")[:1000])
+        counts = dict(Activity.objects.filter(tenant=request.user.tenant, store_id__in=ids).values_list("store_id").annotate(n=Count("id")))
+        from types import SimpleNamespace
+        for store in rows["rows"]:
+            store["authorization"] = capability(SimpleNamespace(pk=store["id"]), platform, auths)
+            store["activity_count"] = counts.get(store["id"], 0)
+        return success_response(rows)
+
+
+class Activities(APIView):
+    permission_classes = [IsAuthenticated, DiscountViewPermission]
+
+    def get(self, request, platform):
+        if platform == "lazada":
+            return self.lazada(request)
+        rows = Activity.objects.filter(tenant=request.user.tenant, platform=platform,
+            store__in=stores_for(request.user, platform)).order_by("-synced_at", "-pk")
+        if request.query_params.get("store_id"):
+            rows = rows.filter(store_id=number(request.query_params["store_id"]))
+        state = request.query_params.get("status", "all")
+        if state != "all":
+            rows = rows.filter(status=state)
+        if request.query_params.get("quick") == "1" and platform != "lazada":
+            rows = rows.filter(status="ongoing", kind="FIXED_PRICE")
+        term = str(request.query_params.get("search") or "").strip()[:255]
+        field = request.query_params.get("field", "name")
+        if field not in {"name", "external_id", "seller_sku"}:
+            raise ValidationError("搜索字段无效。")
+        if term:
+            lookup = "exact" if request.query_params.get("mode") == "exact" else "icontains"
+            if field == "seller_sku":
+                rows = rows.filter(pk__in=Item.objects.filter(activity__in=rows, **{f"seller_sku__{lookup}": term}).values("activity_id"))
+            else:
+                rows = rows.filter(**{f"{field}__{lookup}": term})
+        rows = rows.annotate(item_count=Count("items"))
+        data = page(rows, request, [*ACTIVITY_FIELDS, "platform", "synced_at", "store__code", "store__timezone", "item_count", "items_available"])
+        for row in data["rows"]:
+            if not row["items_available"]:
+                row["item_count"] = None
+        return success_response(data)
+
+    def lazada(self, request):
+        rows = Item.objects.filter(activity__tenant=request.user.tenant, activity__platform="lazada",
+            activity__store__in=stores_for(request.user, "lazada"))
+        if request.query_params.get("store_id"):
+            rows = rows.filter(activity__store_id=number(request.query_params["store_id"]))
+        state = request.query_params.get("status", "all")
+        if state != "all":
+            rows = rows.filter(promotion_status=state)
+        field = request.query_params.get("field", "name")
+        fields = {"name": "spu", "external_id": "activity__external_id", "seller_sku": "seller_sku"}
+        if field not in fields:
+            raise ValidationError("搜索字段无效。")
+        term = str(request.query_params.get("search") or "").strip()[:255]
+        if term:
+            rows = rows.filter(**{fields[field] + ("__exact" if request.query_params.get("mode") == "exact" else "__icontains"): term})
+        data = page(rows.order_by("-activity__synced_at", "id"), request,
+                    ["id", "activity_id", *ITEM_FIELDS, "promotion_status", "activity__name", "activity__store_id", "activity__store__code", "activity__store__timezone"])
+        for row in data["rows"]:
+            row.update(row_key=row["id"], id=row["activity_id"], name=row["activity__name"], store_id=row["activity__store_id"],
+                       store__code=row["activity__store__code"], store__timezone=row["activity__store__timezone"],
+                       sale_start=row["start"], sale_end=row["end"], start=None, end=None, kind="FIXED_PRICE",
+                       status=row["promotion_status"], item_count=1)
+        return success_response(data)
+
+
+class Items(APIView):
+    permission_classes = [IsAuthenticated, DiscountViewPermission]
+
+    def get(self, request, platform, pk):
+        activity = Activity.objects.filter(tenant=request.user.tenant, platform=platform, pk=pk,
+            store__in=stores_for(request.user, platform)).first()
+        if not activity:
+            raise ValidationError("活动不存在或无权查看。")
+        if not activity.items_available:
+            raise ValidationError("平台已不提供此历史活动的商品明细；不代表商品数为零。")
+        rows = activity.items.order_by("product_id", "sku_id")
+        term = str(request.query_params.get("search") or "").strip()[:255]
+        if term:
+            rows = rows.filter(Q(seller_sku__icontains=term) | Q(spu__icontains=term))
+        if request.query_params.get("product_id"):
+            rows = rows.filter(product_id=request.query_params["product_id"])
+        data = page(rows, request, ITEM_FIELDS)
+        data["rows"] = [plain_item(r) for r in data["rows"]]
+        data["activity"] = {k: getattr(activity, k) for k in ACTIVITY_FIELDS}
+        return success_response(data)
+
+
+class Catalog(APIView):
+    permission_classes = [IsAuthenticated, DiscountViewPermission]
+
+    def get(self, request, platform):
+        store = require_stores(request.user, platform, [number(request.query_params.get("store_id"))])[0]
+        rows = Item.objects.filter(activity__tenant=request.user.tenant, activity__store=store, activity__platform=platform)
+        if platform != "lazada" and request.query_params.get("purpose") != "create":
+            try:
+                ids = [int(v) for v in request.query_params.get("activity_ids", "").split(",") if v]
+            except ValueError:
+                raise ValidationError("活动选择无效。") from None
+            if not ids or len(ids) > 200:
+                return success_response({"rows": [], "more": False, "page": 1})
+            rows = rows.filter(activity_id__in=ids, activity__kind="FIXED_PRICE", activity__status="ongoing")
+        if request.query_params.get("product_id"):
+            product_id = str(request.query_params["product_id"])
+            if not product_id.isdigit() or len(product_id) > 20:
+                raise ValidationError("商品ID无效。")
+            rows = rows.filter(product_id=product_id)
+        term = str(request.query_params.get("search") or "").strip()[:255]
+        if term:
+            rows = rows.filter(Q(spu__istartswith=term) | Q(seller_sku__istartswith=term))
+        return success_response(page(rows.order_by("activity_id", "seller_sku", "pk"), request, ITEM_FIELDS))
+
+
+class Mutation(APIView):
+    permission_classes = [IsAuthenticated, DiscountMutationPermission]
+
+    def post(self, request, platform, operation):
+        data = request.data
+        if not isinstance(data, dict) or len(json.dumps(data, ensure_ascii=False).encode()) > 256 * 1024:
+            raise ValidationError("请求格式无效或超过256KiB。")
+        if operation == "preview":
+            allowed = {"source", "configs", "store_id", "activity_id", "op", "after", "items"}
+            if set(data) - allowed:
+                raise ValidationError("预览包含不支持的字段。")
+            serializer = PreviewSerializer(data=data)
+            serializer.is_valid(raise_exception=True)
+            obj = preview(request.user, platform, serializer.validated_data)
+            return success_response({"id": str(obj.pk), "targets": obj.targets, "expires_at": obj.expires_at})
+        try:
+            request_id = uuid.UUID(str(data.get("request_id")))
+        except (ValueError, TypeError):
+            raise ValidationError("缺少有效的请求编号。") from None
+        if operation == "sync":
+            obj = sync(request.user, platform, data.get("store_ids"), request_id)
+        elif operation == "submit":
+            try:
+                preview_id = uuid.UUID(str(data.get("preview_id")))
+            except (ValueError, TypeError):
+                raise ValidationError("预览编号无效。") from None
+            obj = submit(request.user, platform, preview_id, request_id)
+        elif operation == "retry":
+            obj = retry(request.user, platform, self.batch_id(data), request_id)
+        elif operation == "verify":
+            obj = retry(request.user, platform, self.batch_id(data), request_id, verify=True)
+        elif operation == "recover":
+            obj = recover(request.user, platform, self.batch_id(data))
+        else:
+            raise ValidationError("不支持此操作。")
+        return success_response(batch_row(obj), status=202)
+
+    @staticmethod
+    def batch_id(data):
+        try:
+            return uuid.UUID(str(data.get("batch_id")))
+        except (ValueError, TypeError):
+            raise ValidationError("批次编号无效。") from None
+
+
+def record_summaries(batches, visible):
+    ids = [row["id"] for row in batches]
+    # Only aggregate the requested batch page and visible stores; never load target snapshots here.
+    summaries = {str(pk): {"counts": {}, "stores": set(), "skus": set(), "target_count": 0} for pk in ids}
+    attempts = Attempt.objects.filter(batch_id__in=ids, store__in=visible)
+    for batch_id, store_id, status, count in attempts.values_list("batch_id", "store_id", "status").annotate(n=Count("id")).iterator(chunk_size=100):
+        summary = summaries[str(batch_id)]
+        summary["counts"][status] = summary["counts"].get(status, 0) + count
+        summary["stores"].add(store_id)
+        summary["target_count"] += count
+    for batch_id, store_id, product_id, sku_id in attempts.values_list("batch_id", "store_id", "target__product_id", "target__sku_id").distinct().iterator(chunk_size=100):
+        if sku_id is not None:
+            summaries[str(batch_id)]["skus"].add((store_id, product_id, sku_id))
+    for row in batches:
+        summary = summaries[str(row["id"])]
+        row.update(actor=row.pop("user__username", ""), counts=summary["counts"], store_count=len(summary["stores"]),
+                   sku_count=len(summary["skus"]), target_count=summary["target_count"])
+    return batches
+
+
+class Batches(APIView):
+    permission_classes = [IsAuthenticated, DiscountViewPermission]
+
+    def get(self, request, platform, pk=None):
+        visible = stores_for(request.user, platform)
+        rows = Batch.objects.filter(tenant=request.user.tenant, platform=platform,
+            attempts__store__in=visible).distinct().order_by("-created_at")
+        fields = ["id", "source", "status", "message", "created_at", "finished_at", "parent_id", "user__username"]
+        if pk:
+            obj = rows.select_related("user").filter(pk=pk).first()
+            if not obj:
+                raise ValidationError("执行记录不存在或无权查看。")
+            detail = page(obj.attempts.filter(store__in=visible).order_by("pk"), request,
+                          ["id", "store_id", "store__code", "target", "status", "message", "created_at", "finished_at"])
+            # Direct retry links are paginated; parent navigation permits arbitrarily long chains.
+            history = page(rows.filter(parent_id=obj.pk).order_by("created_at"), request, fields, page_key="history_page", page_size=20)
+            record_summaries(history["rows"], visible)
+            parent_id = str(obj.parent_id) if obj.parent_id and rows.filter(pk=obj.parent_id).exists() else None
+            return success_response({**batch_row(obj), **detail, "actor": obj.user.username, "parent_id": parent_id,
+                                     "history": history["rows"], "history_more": history["more"], "history_page": history["page"]})
+        source = request.query_params.get("source")
+        if source:
+            if source not in {"quick", "manage", "sync", "verify"}:
+                raise ValidationError("记录来源无效。")
+            rows = rows.filter(source=source)
+        data = page(rows, request, fields)
+        record_summaries(data["rows"], visible)
+        return success_response(data)

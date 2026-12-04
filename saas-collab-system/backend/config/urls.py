@@ -8,6 +8,7 @@ from apps.integrations.developer_gateway import invoke as developer_invoke
 from apps.accounts import automation
 
 urlpatterns = [
+    path("api/internal/marketing/discounts/", include("apps.discounts.urls")),
     path("api/internal/issue-tracking/", include("apps.issue_tracking.urls")),
     path("api/internal/marketing/flash-sales/", include("apps.flash_sales.urls")),
     path("api/internal/automation/tasks/overview/", automation.Overview.as_view()),
