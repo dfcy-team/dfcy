@@ -81,7 +81,7 @@ def queue(batch):
         Attempt.objects.filter(batch=batch, status="queued").update(status="dispatch_failed", message="执行服务未启用，未提交平台")
         return
     try:
-        execute.apply_async(args=[str(batch.pk)], queue="sync", retry=False)
+        execute.apply_async(args=[str(batch.pk)], queue="shopee-flash-sync" if batch.source == "sync" else "shopee-flash", retry=False)
     except Exception:
         Batch.objects.filter(pk=batch.pk, status="queued").update(status="dispatch_failed", message="任务投递失败，未调用平台；可手动重新提交。")
         Attempt.objects.filter(batch=batch, status="queued").update(status="dispatch_failed", message="任务未投递，未提交平台")
