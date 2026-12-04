@@ -7,8 +7,16 @@ name: Developer A Production Release
 on:
   workflow_dispatch:
     inputs:
+      v629_candidate_source_sha:
+        description: V629 candidate source SHA; requires final frozen identity
+        type: string
+        required: false
       v607_preflight_sha256:
         description: V607 exact fresh read-only preflight raw SHA256
+        type: string
+        required: false
+      v629_preflight_sha256:
+        description: V629 exact fresh read-only preflight raw SHA256
         type: string
         required: false
       v597_preflight_sha256:
@@ -87,6 +95,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  V629_CANDIDATE_SOURCE_SHA: ${{ inputs.v629_candidate_source_sha }}
+  V629_PREFLIGHT_SHA256: ${{ inputs.v629_preflight_sha256 }}
+  V629_PROOF_RECEIPTS_JSON: ${{ vars.V629_PROOF_RECEIPTS_JSON }}
   V607_PREFLIGHT_SHA256: ${{ inputs.v607_preflight_sha256 }}
   V607_PROOF_RECEIPTS_JSON: ${{ vars.V607_PROOF_RECEIPTS_JSON }}
   V597_PREFLIGHT_SHA256: ${{ inputs.v597_preflight_sha256 }}
@@ -109,6 +120,8 @@ jobs:
       action: ${{ steps.inputs.outputs.action }}
       transport: ${{ steps.inputs.outputs.transport }}
       release_sha: ${{ steps.inputs.outputs.release_sha }}
+      v629_candidate_source_sha: ${{ steps.inputs.outputs.v629_candidate_source_sha }}
+      v629_preflight_sha256: ${{ steps.inputs.outputs.v629_preflight_sha256 }}
       redis_image: ${{ steps.inputs.outputs.redis_image }}
       rollback_reason: ${{ steps.inputs.outputs.rollback_reason }}
       precache_run_id: ${{ steps.inputs.outputs.precache_run_id }}
@@ -300,6 +313,24 @@ jobs:
           ref: ${{ github.sha }}
           path: .v583-cumulative-control
           persist-credentials: false
+      - name: Check out protected V629 candidate release control
+        if: inputs.action == 'deploy' && (inputs.release_sha == '0f02d918cde6d6bce4ea02e04ca8eb5a2eb6dde5' || inputs.v629_candidate_source_sha != '')
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .v629-candidate-control
+          persist-credentials: false
+      - name: Require exact V629 release and frozen identity before validation
+        if: inputs.action == 'deploy' && (inputs.release_sha == '0f02d918cde6d6bce4ea02e04ca8eb5a2eb6dde5' || inputs.v629_candidate_source_sha != '')
+        shell: bash
+        env:
+          REQUESTED_SHA: ${{ inputs.release_sha }}
+        run: |
+          [[ "$V629_CANDIDATE_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'V629 source SHA missing or malformed.' >&2; exit 1; }
+          [[ "$REQUESTED_SHA" = "$V629_CANDIDATE_SOURCE_SHA" ]] || { echo 'V629 release SHA must exactly equal the candidate source SHA.' >&2; exit 1; }
+          [[ "$V629_PREFLIGHT_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo 'V629 fresh preflight SHA256 is required.' >&2; exit 1; }
+          [[ -n "$V629_PROOF_RECEIPTS_JSON" ]] || { echo 'V629 proof receipts are required.' >&2; exit 1; }
+          python .v629-candidate-control/saas-collab-system/deploy/production-control/ci/verify_v629_cumulative_source.py
       - name: Check out protected V607 cumulative release control
         if: inputs.action == 'deploy' && inputs.release_sha == 'dfcccd3bfb4e137da5488667e9dbd63f38e34edf'
         uses: actions/checkout@v4
@@ -543,6 +574,8 @@ jobs:
             python .v518-cumulative-r2-control/saas-collab-system/deploy/production-control/ci/verify_v518_cumulative_r2_source.py
           elif [[ "$action" = deploy && "$release_sha" = a51ed631963adf93b907af4af252b519fd73f89a ]]; then
             python .v490-cumulative-control/saas-collab-system/deploy/production-control/ci/verify_v490_cumulative_source.py
+          elif [[ "$action" = deploy && -n "${V629_CANDIDATE_SOURCE_SHA:-}" && "$release_sha" = "$V629_CANDIDATE_SOURCE_SHA" ]]; then
+            python .v629-candidate-control/saas-collab-system/deploy/production-control/ci/verify_v629_cumulative_source.py
           elif [[ "$action" != rollback ]]; then
             git fetch --no-tags origin main
             git merge-base --is-ancestor "$release_sha" origin/main || { echo 'The requested commit is not reachable from main.' >&2; exit 1; }
@@ -558,6 +591,12 @@ jobs:
               *) echo 'V607 must preserve the verified Redis digest.' >&2; exit 1 ;;
             esac
           fi
+          if [[ "$action" = deploy && -n "${V629_CANDIDATE_SOURCE_SHA:-}" && "$release_sha" = "$V629_CANDIDATE_SOURCE_SHA" ]]; then
+            case "$REQUESTED_REDIS" in
+              redis@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99|docker.io/library/redis@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99) ;;
+              *) echo 'V629 must preserve the verified Redis digest.' >&2; exit 1 ;;
+            esac
+          fi
           if [[ "$action" = rollback ]]; then
             [[ "$transport" = ssh ]] || { echo 'rollback requires explicit ssh transport.' >&2; exit 1; }
             [[ -n "${REQUESTED_REASON:-}" && "${REQUESTED_REASON}" != *$'\n'* && "${REQUESTED_REASON}" != *$'\r'* && "${#REQUESTED_REASON}" -le 512 ]] || { echo 'rollback_reason must be a non-empty single line of at most 512 characters.' >&2; exit 1; }
@@ -565,6 +604,8 @@ jobs:
           printf 'action=%s\n' "$action" >> "$GITHUB_OUTPUT"
           printf 'transport=%s\n' "$transport" >> "$GITHUB_OUTPUT"
           printf 'release_sha=%s\n' "$release_sha" >> "$GITHUB_OUTPUT"
+          printf 'v629_candidate_source_sha=%s\n' "${V629_CANDIDATE_SOURCE_SHA:-}" >> "$GITHUB_OUTPUT"
+          printf 'v629_preflight_sha256=%s\n' "${V629_PREFLIGHT_SHA256:-}" >> "$GITHUB_OUTPUT"
           printf 'redis_image=%s\n' "${REQUESTED_REDIS:-}" >> "$GITHUB_OUTPUT"
           # GITHUB_OUTPUT safely encodes multiline values, but newlines have
           # already been rejected for rollback reasons.
@@ -666,6 +707,26 @@ jobs:
           ref: ${{ github.sha }}
           path: .v607-cumulative-control
           persist-credentials: false
+      - name: Check out protected V629 cumulative build control
+        if: needs.validate.outputs.action == 'deploy' && needs.validate.outputs.v629_candidate_source_sha != ''
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .v629-cumulative-control
+          persist-credentials: false
+      - name: Recheck V629 source and production evidence before image build
+        if: needs.validate.outputs.action == 'deploy' && needs.validate.outputs.v629_candidate_source_sha != ''
+        shell: bash
+        env:
+          V629_CANDIDATE_SOURCE_SHA: ${{ needs.validate.outputs.v629_candidate_source_sha }}
+          V629_PREFLIGHT_SHA256: ${{ needs.validate.outputs.v629_preflight_sha256 }}
+          V629_PROOF_RECEIPTS_JSON: ${{ vars.V629_PROOF_RECEIPTS_JSON }}
+          RELEASE_SHA: ${{ needs.validate.outputs.release_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_SHA" = "$V629_CANDIDATE_SOURCE_SHA" ]] || { echo 'V629 release SHA changed before build.' >&2; exit 1; }
+          git fetch --no-tags origin "$V629_CANDIDATE_SOURCE_SHA"
+          python .v629-cumulative-control/saas-collab-system/deploy/production-control/ci/verify_v629_cumulative_source.py
       - name: Check out protected V597 cumulative build control
         if: needs.validate.outputs.action == 'deploy' && needs.validate.outputs.release_sha == '58e664e40c75c1c4be209cf7f01ed8df4842b98f'
         uses: actions/checkout@v4
@@ -784,6 +845,10 @@ jobs:
           if [[ '${{ needs.validate.outputs.release_sha }}' = dfcccd3bfb4e137da5488667e9dbd63f38e34edf ]]; then
             expected=$(python -c "import json; print(json.load(open('.v607-cumulative-control/saas-collab-system/deploy/production-control/ci/v607-cumulative-source-identity.json'))['migration_sha256'])")
             [[ "$sha256sum_value" = "$expected" ]] || { echo 'V607 built migration tree differs from actual restoration proof.' >&2; exit 1; }
+          fi
+          if [[ '${{ needs.validate.outputs.release_sha }}' = '${{ needs.validate.outputs.v629_candidate_source_sha }}' && -n '${{ needs.validate.outputs.v629_candidate_source_sha }}' ]]; then
+            expected=$(python -c "import json; print(json.load(open('.v629-cumulative-control/saas-collab-system/deploy/production-control/ci/v629-cumulative-source-identity.json'))['migration_sha256'])")
+            [[ "$sha256sum_value" = "$expected" ]] || { echo 'V629 built migration tree differs from frozen identity.' >&2; exit 1; }
           fi
           printf 'sha256=%s\n' "$sha256sum_value" >> "$GITHUB_OUTPUT"
       - name: Create immutable release manifest
@@ -906,6 +971,20 @@ jobs:
           if($LASTEXITCODE -ne 0){throw 'V607 exact source graph unavailable.'}
           & python 'saas-collab-system/deploy/production-control/ci/verify_v607_cumulative_source.py' --production-only
           if($LASTEXITCODE -ne 0){throw 'V607 production evidence is incomplete or stale; VM call denied.'}
+      - name: Recheck V629 production evidence before forced VM call
+        if: needs.validate.outputs.release_sha == needs.validate.outputs.v629_candidate_source_sha && needs.validate.outputs.v629_candidate_source_sha != ''
+        shell: pwsh
+        env:
+          V629_CANDIDATE_SOURCE_SHA: ${{ needs.validate.outputs.v629_candidate_source_sha }}
+          V629_PREFLIGHT_SHA256: ${{ needs.validate.outputs.v629_preflight_sha256 }}
+          V629_PROOF_RECEIPTS_JSON: ${{ vars.V629_PROOF_RECEIPTS_JSON }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:RELEASE_SHA -ne $env:V629_CANDIDATE_SOURCE_SHA){throw 'V629 release SHA differs from the approved candidate.'}
+          git fetch --no-tags origin $env:V629_CANDIDATE_SOURCE_SHA
+          if($LASTEXITCODE -ne 0){throw 'V629 exact source graph unavailable.'}
+          & python 'saas-collab-system/deploy/production-control/ci/verify_v629_cumulative_source.py' --production-only
+          if($LASTEXITCODE -ne 0){throw 'V629 production evidence is incomplete or stale; VM call denied.'}
       - name: Recheck V597 production evidence before forced VM call
         if: env.RELEASE_SHA == '58e664e40c75c1c4be209cf7f01ed8df4842b98f'
         shell: pwsh
@@ -964,6 +1043,25 @@ jobs:
           [IO.File]::WriteAllText($knownHosts, $env:VM_KNOWN_HOSTS + "`n", [Text.UTF8Encoding]::new($false))
           $remote = "deploy --release-sha=$env:RELEASE_SHA --backend-image=$env:BACKEND_IMAGE --frontend-image=$env:FRONTEND_IMAGE --redis-image=$env:REDIS_IMAGE --migration-sha256=$env:MIGRATION_SHA --manifest-sha256=$env:MANIFEST_SHA --actor=$env:GITHUB_ACTOR --registry-user=$env:REGISTRY_USER --registry-token-stdin"
           try {
+            if ($env:RELEASE_SHA -eq '0f02d918cde6d6bce4ea02e04ca8eb5a2eb6dde5') {
+              # The owner freezes THIS run's downloaded manifest into the root-only
+              # host binding. This probe cannot install or change that binding.
+              $readyCommand = "ready-v629 --release-sha=$env:RELEASE_SHA --backend-image=$env:BACKEND_IMAGE --frontend-image=$env:FRONTEND_IMAGE --redis-image=$env:REDIS_IMAGE --migration-sha256=$env:MIGRATION_SHA --manifest-sha256=$env:MANIFEST_SHA"
+              $ready = $false
+              for ($attempt=0; $attempt -lt 80; $attempt++) {
+                $probe = [Diagnostics.ProcessStartInfo]::new()
+                $probe.FileName='ssh.exe'; $probe.UseShellExecute=$false
+                $probe.RedirectStandardOutput=$true; $probe.RedirectStandardError=$true
+                foreach($argument in @('-i',$key,'-p',$env:VM_PORT,'-o','BatchMode=yes','-o','RequestTTY=no','-o','StrictHostKeyChecking=yes','-o',"UserKnownHostsFile=$knownHosts",'-o','ConnectTimeout=10','-o','LogLevel=ERROR',"$env:VM_DEPLOY_USER@$env:VM_HOST",$readyCommand)){[void]$probe.ArgumentList.Add($argument)}
+                $process=[Diagnostics.Process]::Start($probe)
+                $probeOut=$process.StandardOutput.ReadToEndAsync(); $probeErr=$process.StandardError.ReadToEndAsync()
+                if(-not $process.WaitForExit(15000)){$process.Kill($true);$process.WaitForExit()}
+                $readyOutput=$probeOut.GetAwaiter().GetResult();[void]$probeErr.GetAwaiter().GetResult()
+                if($process.ExitCode -eq 0 -and $readyOutput.Trim() -eq 'V629_ARTIFACT_READY=PASS'){$ready=$true;break}
+                Start-Sleep -Seconds 15
+              }
+              if(-not $ready){throw 'V629 exact official manifest was not frozen on the VM; deployment denied.'}
+            }
             if ($env:RELEASE_SHA -eq '53cb7f3030f34e18d6d9e00eb4d35f17a985c1d4' -or $env:RELEASE_SHA -eq '701c623c72f936e95467c21abc2f3f671004e16a' -or $env:RELEASE_SHA -eq 'ea1a8f18b32205dad676e893e4ba0b4a6e24b2f7' -or $env:RELEASE_SHA -eq '580dbe33b857841a78d71b9bc1e810e6b4e9e810' -or $env:RELEASE_SHA -eq '1f1654af479cc00bd580d7bc7e04916ade680d20' -or $env:RELEASE_SHA -eq '63a483fcf6151d0efaed2182f688a0dbd4b45abb' -or $env:RELEASE_SHA -eq '1deb5a9fae744028ccbd1018d25e58c30c100b7b' -or $env:RELEASE_SHA -eq '7b4115fa9ff9a9ef6decf820e677f5daefc2bb1f') {
               $check = [Diagnostics.ProcessStartInfo]::new()
               $check.FileName = 'ssh.exe'

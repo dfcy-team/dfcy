@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/../lib/production-common-v629.sh"
+
+usage() { printf '%s\n' 'Usage: production-rollback --emergency --reason=TEXT --actor=NAME'; }
+emergency=0 reason='' actor='' registry_user='' token_stdin=0
+while (($#)); do
+  case "$1" in
+    --emergency) emergency=1 ;;
+    --reason=*) reason=${1#*=} ;;
+    --actor=*) actor=${1#*=} ;;
+    --registry-user=*) registry_user=${1#*=} ;;
+    --registry-token-stdin) token_stdin=1 ;;
+    --help) usage; exit 0 ;;
+    *) usage >&2; die 'unknown rollback option.' ;;
+  esac
+  shift
+done
+require_control_identity
+require_command jq
+require_command sha256sum
+require_command date
+require_command python3
+[[ "$emergency" = 1 ]] || die 'rollback requires the explicit emergency flag.'
+validate_reason "$reason"
+validate_actor "$actor"
+validate_actor "$registry_user"
+[[ "$token_stdin" = 1 ]] || die 'CI token input flag required.'
+IFS= read -r registry_token || [[ -n "$registry_token" ]] || die 'CI token input missing.'
+[[ -n "$registry_token" ]] || die 'CI token input empty.'
+unset registry_token
+load_production_env
+init_compose
+ensure_control_dirs
+current_file=${PRODUCTION_CURRENT_FILE:-$CONTROL_ROOT/current.json}
+[[ -f "$current_file" ]] || die 'managed current release metadata is unavailable.'
+metadata_fields_are_valid "$current_file" || die 'current release metadata is invalid.'
+acquire_release_lock
+intent_file="$CONTROL_ROOT/active-v629-attempt.json"
+secure_path "$intent_file" 'V629 recovery intent'
+secure_mode_400_or_600 "$intent_file" 'V629 recovery intent'
+[[ "$(json_field "$intent_file" '.source')" = 0f02d918cde6d6bce4ea02e04ca8eb5a2eb6dde5 ]] || die 'recovery intent source differs.'
+attempt=$(json_field "$intent_file" '.attempt') || die 'V629 recovery nonce missing.'
+[[ "$attempt" =~ ^[a-f0-9-]{36}$ ]] || die 'V629 recovery nonce invalid.'
+intent_archive="$CONTROL_ROOT/releases/v629-attempt-$attempt.json"
+secure_path "$intent_archive" 'immutable recovery intent'
+[[ "$(sha256sum -- "$intent_archive" | cut -d' ' -f1)" = "$(sha256sum -- "$intent_file" | cut -d' ' -f1)" ]] || die 'active recovery intent differs from archived intent.'
+expected_parent_metadata_sha=65659a738096c94991ca044977acdc303fdc50cadda2c1a0f3dcb04e7776f308
+[[ "$(json_field "$intent_file" '.parent_metadata_sha256')" = "$expected_parent_metadata_sha" ]] || die 'recovery parent pin differs.'
+previous_file=$(json_field "$intent_file" '.parent_snapshot')
+[[ "$previous_file" = "$CONTROL_ROOT/releases/"*.before.json ]] || die 'recovery parent snapshot path invalid.'
+secure_path "$previous_file" 'V607 recovery snapshot'
+[[ "$(sha256sum -- "$previous_file" | cut -d' ' -f1)" = "$expected_parent_metadata_sha" ]] || die 'V607 snapshot is not the exact frozen parent.'
+metadata_fields_are_valid "$previous_file" || die 'V607 parent metadata is invalid.'
+current_source=$(json_field "$current_file" '.release_sha')
+case "$current_source" in
+  0f02d918cde6d6bce4ea02e04ca8eb5a2eb6dde5)
+    [[ "$(json_field "$current_file" '.inventory_attempt')" = "$attempt" ]] || die 'current release nonce differs.' ;;
+  dfcccd3bfb4e137da5488667e9dbd63f38e34edf)
+    # Partial switch before metadata commit, or retry after rollback/audit failure.
+    for field in backend_image frontend_image redis_image; do
+      [[ "$(json_field "$current_file" ".$field")" = "$(json_field "$previous_file" ".$field")" ]] || die 'parent recovery metadata images differ.'
+    done ;;
+  *) die 'current source is outside this recovery attempt.' ;;
+esac
+
+target_backend=$(json_field "$previous_file" '.backend_image')
+target_frontend=$(json_field "$previous_file" '.frontend_image')
+target_redis=$(json_field "$previous_file" '.redis_image')
+export PRODUCTION_BACKEND_IMAGE="$target_backend" PRODUCTION_FRONTEND_IMAGE="$target_frontend" PRODUCTION_REDIS_IMAGE="$target_redis"
+[[ "$(image_revision "$target_backend")" = dfcccd3bfb4e137da5488667e9dbd63f38e34edf ]] || die 'V607 backend revision mismatch.'
+[[ "$(image_revision "$target_frontend")" = dfcccd3bfb4e137da5488667e9dbd63f38e34edf ]] || die 'V607 frontend revision mismatch.'
+
+project=$("${COMPOSE[@]}" config --format json | jq -er '.name | select(type=="string" and length>0)') || die 'cannot determine Compose project.'
+worker_name="$project-celery-inventory-reports-1"
+worker_image_id=$(docker image inspect --format '{{.Id}}' "$(json_field "$intent_file" '.backend_image')") || die 'cannot resolve V629 worker image identity.'
+[[ "$worker_image_id" =~ ^sha256:[a-f0-9]{64}$ ]] || die 'V629 worker image identity is invalid.'
+protected_redis_id=$("${COMPOSE[@]}" ps -q redis) || die 'cannot locate protected Redis.'
+[[ "$protected_redis_id" =~ ^[a-f0-9]{64}$ ]] || die 'Redis identity is ambiguous.'
+redis_snapshot=$(docker inspect "$protected_redis_id" | jq -e -S -c '.[0] | select(.State.Running==true and .State.OOMKilled==false and .State.Health.Status=="healthy") | {Id,Image,Config,HostConfig,Mounts:(.Mounts|sort_by(.Destination)),StartedAt:.State.StartedAt,Running:.State.Running,Health:.State.Health.Status}') || die 'Redis is not healthy.'
+custody_id=$("${COMPOSE[@]}" ps -q custody-sidecar) || die 'cannot locate protected custody.'
+[[ "$custody_id" =~ ^[a-f0-9]{64}$ ]] || die 'custody identity is ambiguous.'
+custody_snapshot=$(docker inspect "$custody_id" | jq -e -S -c '.[0] | select(.State.Running==true and .State.OOMKilled==false and .State.Health.Status=="healthy") | {Id,Image,Config,HostConfig,Mounts:(.Mounts|sort_by(.Destination)),StartedAt:.State.StartedAt,Running:.State.Running,Health:.State.Health.Status}') || die 'cannot inspect custody.'
+[[ -n "$custody_snapshot" ]] || die 'custody is not healthy.'
+previews=$(docker inspect saas-demo-runtime-backend saas-demo-runtime-preview | jq -e -S -c 'if length==2 and all(.[];.State.Running==true and .State.OOMKilled==false and ((.State.Health.Status//"healthy")=="healthy")) then sort_by(.Name)|map({Id,Name,Image,Config,HostConfig,Mounts:(.Mounts|sort_by(.Destination)),StartedAt:.State.StartedAt,Running:.State.Running,OOMKilled:.State.OOMKilled}) else error("unhealthy previews") end') || die 'protected preview identities unavailable.'
+verify_protected() {
+  [[ "$("${COMPOSE[@]}" ps -q redis)" = "$protected_redis_id" ]] || return 1
+  [[ "$(docker inspect "$protected_redis_id" | jq -e -S -c '.[0] | select(.State.Running==true and .State.OOMKilled==false and .State.Health.Status=="healthy") | {Id,Image,Config,HostConfig,Mounts:(.Mounts|sort_by(.Destination)),StartedAt:.State.StartedAt,Running:.State.Running,Health:.State.Health.Status}')" = "$redis_snapshot" ]] || return 1
+  [[ "$("${COMPOSE[@]}" ps -q custody-sidecar)" = "$custody_id" ]] || return 1
+  [[ "$(docker inspect "$custody_id" | jq -e -S -c '.[0] | select(.State.Running==true and .State.OOMKilled==false and .State.Health.Status=="healthy") | {Id,Image,Config,HostConfig,Mounts:(.Mounts|sort_by(.Destination)),StartedAt:.State.StartedAt,Running:.State.Running,Health:.State.Health.Status}')" = "$custody_snapshot" ]] || return 1
+  [[ "$(docker inspect saas-demo-runtime-backend saas-demo-runtime-preview | jq -e -S -c 'if length==2 and all(.[];.State.Running==true and .State.OOMKilled==false and ((.State.Health.Status//"healthy")=="healthy")) then sort_by(.Name)|map({Id,Name,Image,Config,HostConfig,Mounts:(.Mounts|sort_by(.Destination)),StartedAt:.State.StartedAt,Running:.State.Running,OOMKilled:.State.OOMKilled}) else error("unhealthy previews") end')" = "$previews" ]]
+}
+
+required='backend celery celery-control celery-beat frontend celery-credentials celery-background celery-history celery-video celery-finance-summary celery-realtime-board celery-warehouse-fees'
+"${COMPOSE[@]}" config --quiet >/dev/null
+verify_protected || die 'protected runtime changed before rollback.'
+# Explicit fixed parent image overlay is last; no Redis service is ever targeted.
+overlay=$(mktemp "$CONTROL_ROOT/.rollback-v629.XXXXXX.yml"); chmod 600 "$overlay"
+trap 'rm -f -- "$overlay"' EXIT
+cat >"$overlay" <<'EOF'
+services:
+  backend:
+    image: "${PRODUCTION_BACKEND_IMAGE:?}"
+  celery:
+    image: "${PRODUCTION_BACKEND_IMAGE:?}"
+  celery-control:
+    image: "${PRODUCTION_BACKEND_IMAGE:?}"
+  celery-beat:
+    image: "${PRODUCTION_BACKEND_IMAGE:?}"
+  celery-credentials:
+    image: "${PRODUCTION_BACKEND_IMAGE:?}"
+  celery-background:
+    image: "${PRODUCTION_BACKEND_IMAGE:?}"
+  celery-history:
+    image: "${PRODUCTION_BACKEND_IMAGE:?}"
+  celery-video:
+    image: "${PRODUCTION_BACKEND_IMAGE:?}"
+  celery-finance-summary:
+    image: "${PRODUCTION_BACKEND_IMAGE:?}"
+  celery-realtime-board:
+    image: "${PRODUCTION_BACKEND_IMAGE:?}"
+  celery-warehouse-fees:
+    image: "${PRODUCTION_BACKEND_IMAGE:?}"
+  frontend:
+    image: "${PRODUCTION_FRONTEND_IMAGE:?}"
+EOF
+COMPOSE+=( -f "$overlay" )
+joined=$(IFS=:; printf '%s' "${COMPOSE_FILES[*]}")
+export PRODUCTION_COMPOSE_FILES="${joined:+$joined:}$overlay"
+"${COMPOSE[@]}" config --quiet >/dev/null
+read -r -a services <<< "$required"
+verify_protected || die 'protected runtime changed before worker cleanup.'
+if ! python3 -I -B "$SCRIPT_DIR/../ci/v629_worker_lifecycle.py" absent --project "$project" --name "$worker_name" >/dev/null; then
+  python3 -I -B "$SCRIPT_DIR/../ci/v629_worker_lifecycle.py" cleanup --project "$project" --name "$worker_name" --attempt "$attempt" --image-id "$worker_image_id" >/dev/null || die 'owned V629 worker cleanup failed closed.'
+fi
+"${COMPOSE[@]}" up --no-build --no-deps -d --wait --wait-timeout 180 "${services[@]}" >/dev/null || die 'V607 application restore failed.'
+"$SCRIPT_DIR/production-health-check-v629" --quiet --parent-607 >/dev/null || die 'V607 parent health check failed.'
+verify_protected || die 'protected runtime changed during rollback.'
+failed_release="$CONTROL_ROOT/releases/$(date -u '+%Y%m%dT%H%M%SZ')-v629-emergency-failed.json"
+cp -p -- "$current_file" "$failed_release"; chmod 600 "$failed_release"
+write_json_atomic "$current_file" --arg release_sha dfcccd3bfb4e137da5488667e9dbd63f38e34edf --arg backend_image "$target_backend" --arg frontend_image "$target_frontend" --arg redis_image "$target_redis" --arg migration_sha256 "$(json_field "$intent_file" '.migration_sha256')" --arg actor "$actor" --arg completed_at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" --argjson epoch "$(date +%s)" '{schema_version:1,environment:"production",release_sha:$release_sha,backend_image:$backend_image,frontend_image:$frontend_image,redis_image:$redis_image,migration_sha256:$migration_sha256,manifest_sha256:"emergency-rollback",actor:$actor,action:"rollback",completed_at:$completed_at,completed_at_epoch:$epoch}' || die 'rollback metadata write failed.'
+append_audit 'rollback' 'success' dfcccd3bfb4e137da5488667e9dbd63f38e34edf "$actor" "$reason" || die 'rollback audit write failed.'
+printf 'PRODUCTION_ROLLBACK_V629=PASS\n'

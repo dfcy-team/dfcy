@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/../lib/production-common-v629.sh"
+
+quiet=0
+parent_607=0
+while (($#)); do
+  case "$1" in
+    --quiet)
+      quiet=1
+      shift
+      ;;
+    --parent-607)
+      parent_607=1
+      shift
+      ;;
+    --help)
+      printf '%s\n' 'Usage: production-health-check [--quiet]'
+      exit 0
+      ;;
+    *)
+      die 'unknown health-check option.'
+      ;;
+  esac
+done
+
+require_control_identity
+require_command jq
+require_command curl
+require_command timeout
+load_production_env
+init_compose
+
+backend_service=${PRODUCTION_BACKEND_SERVICE:-backend}
+frontend_service=${PRODUCTION_FRONTEND_SERVICE:-frontend}
+required_services_csv='redis,backend,celery,celery-control,celery-beat,frontend,celery-credentials,celery-background,celery-history,celery-video,celery-finance-summary,celery-realtime-board,celery-warehouse-fees'
+if (( parent_607 )); then
+  inventory_project=$("${COMPOSE[@]}" config --format json | jq -er '.name | select(type == "string" and length > 0)') || die 'cannot determine parent Compose project.'
+  python3 -I -B "$SCRIPT_DIR/../ci/v629_worker_lifecycle.py" absent --project "$inventory_project" --name "$inventory_project-celery-inventory-reports-1" >/dev/null || die 'parent inventory role is not absent.'
+else
+  required_services_csv+=',celery-inventory-reports'
+fi
+
+is_running() {
+  local service=$1 container inspected expected reference
+  case "$service" in
+    redis) reference=${PRODUCTION_REDIS_IMAGE:?required Redis digest} ;;
+    frontend) reference=${PRODUCTION_FRONTEND_IMAGE:?required frontend digest} ;;
+    backend|celery|celery-control|celery-beat|celery-credentials|celery-background|celery-history|celery-video|celery-finance-summary|celery-realtime-board|celery-warehouse-fees|celery-inventory-reports)
+      reference=${PRODUCTION_BACKEND_IMAGE:?required backend digest} ;;
+    *) return 1 ;;
+  esac
+  container=$("${COMPOSE[@]}" ps -q "$service" 2>/dev/null) || return 1
+  [[ "$container" =~ ^[a-f0-9]{64}$ ]] || return 1
+  expected=$(docker image inspect --format '{{.Id}}' "$reference" 2>/dev/null) || return 1
+  [[ "$expected" =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
+  inspected=$(docker inspect "$container" 2>/dev/null) || return 1
+  jq -e --arg cid "$container" --arg image "$expected" --arg service "$service" '
+    length == 1 and .[0].Id == $cid and .[0].Image == $image
+    and .[0].State.Running == true and .[0].State.OOMKilled == false
+    and (if .[0].State.Health then .[0].State.Health.Status == "healthy"
+         else ($service != "backend" and $service != "redis") end)
+  ' <<< "$inspected" >/dev/null || return 1
+}
+
+"${COMPOSE[@]}" config --quiet
+
+old_ifs=$IFS
+IFS=,
+read -r -a required_services <<< "$required_services_csv"
+IFS=$old_ifs
+for service in "${required_services[@]}"; do
+  [[ "$service" =~ ^[a-zA-Z0-9_.-]+$ ]] || die 'required service name is invalid.'
+  is_running "$service" || die 'a required production service is not healthy.'
+done
+
+backend_container=$("${COMPOSE[@]}" ps -q "$backend_service" 2>/dev/null || true)
+[[ -n "$backend_container" ]] || die 'the backend container is not available.'
+docker exec "$backend_container" python manage.py check --deploy >/dev/null 2>&1 || die 'Django deployment checks failed.'
+docker exec "$backend_container" python -c \
+  'import urllib.request; r=urllib.request.Request("http://127.0.0.1:8000/api/internal/health/",headers={"Host":"localhost","X-Forwarded-Proto":"https"}); raise SystemExit(0 if urllib.request.urlopen(r,timeout=8).status == 200 else 1)' \
+  >/dev/null 2>&1 || die 'backend health endpoint failed.'
+
+# The container being up only proves the process exists. Require one exact
+# Celery node reply and its inventory queue; bound both broker round trips.
+if (( ! parent_607 )); then
+  inventory_container=$("${COMPOSE[@]}" ps -q celery-inventory-reports 2>/dev/null) || die 'inventory worker container is unavailable.'
+  [[ "$inventory_container" =~ ^[a-f0-9]{64}$ ]] || die 'inventory worker container identity is invalid.'
+  inventory_hostname=$(docker inspect --format '{{.Config.Hostname}}' "$inventory_container" 2>/dev/null) || die 'cannot determine inventory worker hostname.'
+  [[ "$inventory_hostname" =~ ^[a-zA-Z0-9_.-]+$ ]] || die 'inventory worker hostname is invalid.'
+  inventory_node="inventory-reports@$inventory_hostname"
+  ping_reply=$(timeout --signal=TERM --kill-after=1s 8s docker exec "$inventory_container" celery -A config inspect ping --timeout=5 --destination="$inventory_node" --json 2>/dev/null) || die 'inventory worker broker ping failed.'
+  jq -e --arg node "$inventory_node" 'type == "object" and (keys == [$node]) and .[$node].ok == "pong"' <<< "$ping_reply" >/dev/null || die 'inventory worker broker ping reply is missing or ambiguous.'
+  queues_reply=$(timeout --signal=TERM --kill-after=1s 8s docker exec "$inventory_container" celery -A config inspect active_queues --timeout=5 --destination="$inventory_node" --json 2>/dev/null) || die 'inventory worker queue inspection failed.'
+  jq -e --arg node "$inventory_node" 'type == "object" and (keys == [$node]) and (.[$node] | type == "array" and any(.[]; .name == "inventory-reports"))' <<< "$queues_reply" >/dev/null || die 'inventory-reports queue is not active on the exact worker.'
+  registered_reply=$(timeout --signal=TERM --kill-after=1s 8s docker exec "$inventory_container" celery -A config inspect registered --timeout=5 --destination="$inventory_node" --json 2>/dev/null) || die 'inventory worker registered-task inspection failed.'
+  jq -e --arg node "$inventory_node" 'type == "object" and (keys == [$node]) and (.[$node] | type == "array" and index("sales.inventory_age.precompute") != null and index("sales.inventory_age.refresh") != null)' <<< "$registered_reply" >/dev/null || die 'inventory worker required tasks are not registered.'
+fi
+
+health_url=${PRODUCTION_HEALTH_URL:-}
+if [[ -n "$health_url" ]]; then
+  [[ "$health_url" =~ ^https?:// ]] || die 'PRODUCTION_HEALTH_URL must use HTTP or HTTPS.'
+  curl --fail --silent --show-error --max-time 10 "$health_url" -o /dev/null || die 'public production health endpoint failed.'
+fi
+
+printf 'PRODUCTION_HEALTH=PASS\n'
