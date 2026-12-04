@@ -445,6 +445,7 @@ SUPPLY_NOTIFICATION_PUBLIC_BASE_URL = os.getenv('SUPPLY_NOTIFICATION_PUBLIC_BASE
 # Deployment-only rollback switch; procurement cannot enable old writes in the UI.
 SUPPLY_CHAIN_LEGACY_WRITES_ENABLED = os.getenv('SUPPLY_CHAIN_LEGACY_WRITES_ENABLED', 'false').lower() == 'true'
 CELERY_TIMEZONE = TIME_ZONE
+MONTHLY_AFFILIATE_REFRESH_ACTORS = os.getenv("MONTHLY_AFFILIATE_REFRESH_ACTORS", "").strip()
 CELERY_TASK_DEFAULT_QUEUE = "celery"
 CELERY_TASK_DEFAULT_PRIORITY = 5
 CELERY_WORKER_PREFETCH_MULTIPLIER = 1
@@ -498,6 +499,11 @@ CELERY_BEAT_SCHEDULE = {
         # Celery runs in UTC; 19:00 UTC is 03:00 the next day in Asia/Shanghai.
         "schedule": crontab(minute=0, hour=19),
         "args": (),
+    },
+    "advance-monthly-affiliate-refresh": {
+        "task": "influencers.advance_monthly_affiliate_refresh",
+        "schedule": crontab(minute="*/15"),
+        "options": {"expires": 840},
     },
     "refresh-due-integration-credentials": {
         "task": "apps.integrations.tasks.refresh_due_integration_credentials",
