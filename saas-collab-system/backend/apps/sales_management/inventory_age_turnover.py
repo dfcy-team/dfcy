@@ -1,3 +1,4 @@
+from .inventory_age_chart import chart_data, row_values, BUCKETS
 """Permission-scoped, read-only age estimates and country quantity turnover."""
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -75,12 +76,14 @@ class ReportQuery(serializers.Serializer):
     export = serializers.ChoiceField(choices=['', 'csv'], default='')
     drilldown_metric = serializers.ChoiceField(choices=['','on_hand','over180_units','slow_units','unknown_units'],default='')
     visible_columns = serializers.CharField(required=False,allow_blank=True,max_length=400,default='')
+    age_bucket = serializers.ChoiceField(choices=['',*[b[0] for b in BUCKETS]],default='')
     expected_config_signature = serializers.CharField(required=False,allow_blank=True,max_length=96,default='')
     expected_generated_at = serializers.CharField(required=False,allow_blank=True,max_length=64,default='')
 
     def validate(self, attrs):
         if attrs.get('age_min', 0) > attrs.get('age_max', 10**9):
             raise serializers.ValidationError('库龄下限不能超过上限。')
+        if attrs.get('age_bucket') and attrs.get('drilldown_metric'):raise serializers.ValidationError('请选择一个明细维度。')
         selected=attrs.get('visible_columns','')
         allowed={'identity','warehouse','on_hand','available','stock_cost','purchase_transit_qty','purchase_production_qty','average_days','oldest_days','over180_units','unknown_units','turnover','forecast','status'}
         if selected and (len(selected.split(','))!=len(set(selected.split(','))) or not set(selected.split(',')).issubset(allowed)):
@@ -349,7 +352,7 @@ def _metric_units(row,metric):
     return 0
 
 
-def _export(rows,metric='',config=None,visible_columns=''):
+def _export(rows,metric='',config=None,visible_columns='',age_bucket=''):
     config=config or {'age_warning_days':180,'turnover_warning_days':90}
     output=io.StringIO();output.write('\ufeff');writer=csv.writer(output)
     columns=['国家','仓库','商品','内部SKU','旧SKU','在手库存','可售库存','平均库龄_估算','最长库龄_估算',f"超{config['age_warning_days']}天数量",'库龄未知数量','历史周转天数_国家','周转状态','预计可售天数_国家','可售状态','库存快照时间']
@@ -358,11 +361,12 @@ def _export(rows,metric='',config=None,visible_columns=''):
     selected=visible_columns.split(',') if visible_columns else None
     indices=[i for key in (selected or []) for i in groups.get(key,[])] if selected is not None else list(range(len(columns)))
     columns=[columns[i] for i in indices]
-    writer.writerow((['穿透指标','本项数量'] if metric else [])+columns)
+    writer.writerow((['库龄区间','区间数量','区间人民币货值'] if age_bucket else [])+(['穿透指标','本项数量'] if metric else [])+columns)
     for row in rows:
         values=[row['country_code'],row['warehouse_name'],row['product_name'],row['sku_code'],row['legacy_sku_code'],row['on_hand'],row['available'],row.get('stock_cost',{}).get('amount'),row.get('stock_cost',{}).get('currency'),row.get('purchase_transit_qty'),(str(row['purchase_production_qty'])+'（国家）') if row.get('purchase_production_qty') is not None else None,row['age']['average_days'],row['age']['oldest_days'],row['age']['over180_units'],row['age']['unknown_units'],row['turnover']['days'],row['turnover']['status'],row['forecast']['days'],row['forecast']['status'],row['snapshot_at']]
         values=[values[i] for i in indices]
         if metric:values=[{'on_hand':'实物库存','over180_units':f"库龄超{config['age_warning_days']}天",'slow_units':f"周转超{config['turnover_warning_days']}天",'unknown_units':'库龄未知'}[metric],_metric_units(row,metric)]+values
+        if age_bucket:values=[next(b[1] for b in BUCKETS if b[0]==age_bucket),row['contribution_units'],row['contribution_value_rmb']]+values
         writer.writerow([_safe_csv(x) for x in values])
     response=HttpResponse(output.getvalue(),content_type='text/csv; charset=utf-8');response['Content-Disposition']='attachment; filename="inventory-age-turnover.csv"';return response
 
@@ -594,6 +598,13 @@ class InventoryAgeTurnoverView(APIView):
         summary={'on_hand':sum(r['on_hand'] for r in rows),'over180_units':sum(r['age']['over180_units'] for r in rows),
                  'slow_units':sum(_metric_units(r,'slow_units') for r in rows),
                  'unknown_units':sum(r['age']['unknown_units'] for r in rows),'excluded_units':sum(r['units'] for r in excluded),'excluded_skus':excluded}
+        age_chart=chart_data(rows)
+        if p['age_bucket']:
+            bucket=p['age_bucket'];selected=[]
+            for row in rows:
+                units,values,_,_=row_values(row)
+                if units[bucket]>0:selected.append({**row,'contribution_units':units[bucket],'contribution_value_rmb':str(values[bucket]) if values[bucket] is not None else None})
+            rows=selected
         metric=p['drilldown_metric']
         if metric:
             contribution_rows=[r for r in rows if _metric_units(r,metric)>0]
@@ -602,8 +613,8 @@ class InventoryAgeTurnoverView(APIView):
                        'matched_rows':len(contribution_rows),'unevaluated_rows':unevaluated}
             contribution_rows=[{**row,'contribution_units':_metric_units(row,metric)} for row in contribution_rows]
             rows=contribution_rows
-        else:drilldown=None
-        if p['export']=='csv':return _export(rows,metric,config,p['visible_columns'])
+        else:drilldown=({'metric':'age_bucket','total_units':sum(r['contribution_units'] for r in rows),'matched_rows':len(rows),'unevaluated_rows':0,'value_rmb':next(b['value_rmb'] for b in age_chart['buckets'] if b['key']==p['age_bucket'])} if p['age_bucket'] else None)
+        if p['export']=='csv':return _export(rows,metric,config,p['visible_columns'],p['age_bucket'])
         start=(p['page']-1)*p['page_size']
         return Response({'success':True,'code':'OK','message':'success','data':{**{k:v for k,v in payload.items() if k not in {'rows','excluded'}},
-            'rows':rows[start:start+p['page_size']],'summary':summary,'total':len(rows),'page':p['page'],'page_size':p['page_size'],'refresh':refresh,'drilldown':drilldown,'warning_config':config}})
+            'rows':rows[start:start+p['page_size']],'summary':summary,'total':len(rows),'page':p['page'],'page_size':p['page_size'],'refresh':refresh,'drilldown':drilldown,'warning_config':config,'age_chart':age_chart}})
