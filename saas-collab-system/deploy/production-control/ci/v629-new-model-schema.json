@@ -1,0 +1,797 @@
+{
+  "commerce_warehousedocument": {
+    "model_label": "commerce.WarehouseDocument",
+    "fields": [
+      {
+        "column": "id",
+        "db_type": "bigint AUTO_INCREMENT",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": true,
+        "unique": true,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "tenant_id",
+        "db_type": "bigint",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": true,
+        "references": [
+          "tenants_tenant",
+          "id"
+        ]
+      },
+      {
+        "column": "integration_config_id",
+        "db_type": "bigint",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": true,
+        "references": [
+          "integrations_platformintegrationconfig",
+          "id"
+        ]
+      },
+      {
+        "column": "warehouse_id",
+        "db_type": "bigint",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": true,
+        "references": [
+          "masterdata_warehousemaster",
+          "id"
+        ]
+      },
+      {
+        "column": "source_run_id",
+        "db_type": "bigint",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": true,
+        "references": [
+          "integrations_syncrun",
+          "id"
+        ]
+      },
+      {
+        "column": "provider",
+        "db_type": "varchar(32)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "partner_code",
+        "db_type": "varchar(64)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "kind",
+        "db_type": "varchar(24)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "external_id",
+        "db_type": "varchar(160)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "reference_no",
+        "db_type": "varchar(160)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "warehouse_code",
+        "db_type": "varchar(160)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "status_code",
+        "db_type": "varchar(80)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "status_name",
+        "db_type": "varchar(160)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "inbound_type",
+        "db_type": "smallint UNSIGNED",
+        "db_check": "`inbound_type` >= 0",
+        "nullable": true,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "transfer_warehouse_code",
+        "db_type": "varchar(160)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "transfer_shipway_code",
+        "db_type": "varchar(160)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "fba_warehouse_code",
+        "db_type": "varchar(160)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "shipway_code",
+        "db_type": "varchar(80)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "tracking_reference_masked",
+        "db_type": "varchar(120)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "shipped",
+        "db_type": "bool",
+        "db_check": null,
+        "nullable": true,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "created_time_raw",
+        "db_type": "varchar(80)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "updated_time_raw",
+        "db_type": "varchar(80)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "finished_time_raw",
+        "db_type": "varchar(80)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "query_reference_no",
+        "db_type": "varchar(160)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "observed_at",
+        "db_type": "datetime(6)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "coverage",
+        "db_type": "varchar(32)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "payload_hash",
+        "db_type": "varchar(64)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "created_at",
+        "db_type": "datetime(6)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "updated_at",
+        "db_type": "datetime(6)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      }
+    ],
+    "constraints": [
+      {
+        "name": "uniq_wh_doc_upstream_identity",
+        "type": "UniqueConstraint",
+        "sql": "ALTER TABLE `commerce_warehousedocument` ADD CONSTRAINT `uniq_wh_doc_upstream_identity` UNIQUE (`tenant_id`, `warehouse_id`, `provider`, `partner_code`, `kind`, `external_id`)"
+      },
+      {
+        "name": "uniq_wh_doc_account_identity",
+        "type": "UniqueConstraint",
+        "sql": "ALTER TABLE `commerce_warehousedocument` ADD CONSTRAINT `uniq_wh_doc_account_identity` UNIQUE (`tenant_id`, `provider`, `partner_code`, `kind`, `external_id`)"
+      },
+      {
+        "name": "chk_wh_doc_inbound_type",
+        "type": "CheckConstraint",
+        "sql": "ALTER TABLE `commerce_warehousedocument` ADD CONSTRAINT `chk_wh_doc_inbound_type` CHECK ((`inbound_type` IS NULL OR `inbound_type` IN (1, 2)))"
+      },
+      {
+        "name": "chk_wh_doc_kind_inbound_type",
+        "type": "CheckConstraint",
+        "sql": "ALTER TABLE `commerce_warehousedocument` ADD CONSTRAINT `chk_wh_doc_kind_inbound_type` CHECK ((`kind` = 'inbound' OR (`inbound_type` IS NULL AND `kind` = 'platform_shipment')))"
+      }
+    ],
+    "indexes": [
+      {
+        "name": "idx_wh_doc_scope_time",
+        "fields": [
+          "tenant",
+          "warehouse",
+          "kind",
+          "updated_at"
+        ]
+      },
+      {
+        "name": "idx_wh_doc_reference",
+        "fields": [
+          "tenant",
+          "warehouse",
+          "reference_no"
+        ]
+      }
+    ],
+    "verbose_name": "warehouse document"
+  },
+  "commerce_warehousedocumentline": {
+    "model_label": "commerce.WarehouseDocumentLine",
+    "fields": [
+      {
+        "column": "id",
+        "db_type": "bigint AUTO_INCREMENT",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": true,
+        "unique": true,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "document_id",
+        "db_type": "bigint",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": true,
+        "references": [
+          "commerce_warehousedocument",
+          "id"
+        ]
+      },
+      {
+        "column": "position",
+        "db_type": "integer UNSIGNED",
+        "db_check": "`position` >= 0",
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "source_sku",
+        "db_type": "varchar(160)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "wms_sku",
+        "db_type": "varchar(160)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "customer_sku",
+        "db_type": "varchar(160)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "box_no",
+        "db_type": "varchar(160)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "customer_box_no",
+        "db_type": "varchar(160)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "quantity",
+        "db_type": "bigint UNSIGNED",
+        "db_check": "`quantity` >= 0",
+        "nullable": true,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "received_quantity",
+        "db_type": "bigint UNSIGNED",
+        "db_check": "`received_quantity` >= 0",
+        "nullable": true,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "internal_sku_id",
+        "db_type": "bigint",
+        "db_check": null,
+        "nullable": true,
+        "primary_key": false,
+        "unique": false,
+        "db_index": true,
+        "references": [
+          "products_productsku",
+          "id"
+        ]
+      },
+      {
+        "column": "mapping_rule",
+        "db_type": "varchar(64)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      }
+    ],
+    "constraints": [
+      {
+        "name": "uniq_wh_doc_line_position",
+        "type": "UniqueConstraint",
+        "sql": "ALTER TABLE `commerce_warehousedocumentline` ADD CONSTRAINT `uniq_wh_doc_line_position` UNIQUE (`document_id`, `position`)"
+      },
+      {
+        "name": "chk_wh_doc_line_quantity",
+        "type": "CheckConstraint",
+        "sql": "ALTER TABLE `commerce_warehousedocumentline` ADD CONSTRAINT `chk_wh_doc_line_quantity` CHECK ((`quantity` IS NULL OR `quantity` >= 0))"
+      },
+      {
+        "name": "chk_wh_doc_line_received_qty",
+        "type": "CheckConstraint",
+        "sql": "ALTER TABLE `commerce_warehousedocumentline` ADD CONSTRAINT `chk_wh_doc_line_received_qty` CHECK ((`received_quantity` IS NULL OR `received_quantity` >= 0))"
+      }
+    ],
+    "indexes": [],
+    "verbose_name": "warehouse document line"
+  },
+  "commerce_warehousecatalogueitem": {
+    "model_label": "commerce.WarehouseCatalogueItem",
+    "fields": [
+      {
+        "column": "id",
+        "db_type": "bigint AUTO_INCREMENT",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": true,
+        "unique": true,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "tenant_id",
+        "db_type": "bigint",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": true,
+        "references": [
+          "tenants_tenant",
+          "id"
+        ]
+      },
+      {
+        "column": "warehouse_id",
+        "db_type": "bigint",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": true,
+        "references": [
+          "masterdata_warehousemaster",
+          "id"
+        ]
+      },
+      {
+        "column": "source_sku_key",
+        "db_type": "varchar(128)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "source_sku",
+        "db_type": "varchar(64)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "internal_sku_id",
+        "db_type": "bigint",
+        "db_check": null,
+        "nullable": true,
+        "primary_key": false,
+        "unique": false,
+        "db_index": true,
+        "references": [
+          "products_productsku",
+          "id"
+        ]
+      },
+      {
+        "column": "mapping_rule",
+        "db_type": "varchar(64)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "source_data",
+        "db_type": "json",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "observed_at",
+        "db_type": "datetime(6)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      }
+    ],
+    "constraints": [
+      {
+        "name": "commerce_warehouse_catalogue_identity",
+        "type": "UniqueConstraint",
+        "sql": "ALTER TABLE `commerce_warehousecatalogueitem` ADD CONSTRAINT `commerce_warehouse_catalogue_identity` UNIQUE (`tenant_id`, `warehouse_id`, `source_sku_key`)"
+      }
+    ],
+    "indexes": [],
+    "verbose_name": "warehouse catalogue item"
+  },
+  "supply_chain_historicalshipmenttaxrevision": {
+    "model_label": "supply_chain.HistoricalShipmentTaxRevision",
+    "fields": [
+      {
+        "column": "id",
+        "db_type": "bigint AUTO_INCREMENT",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": true,
+        "unique": true,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "tenant_id",
+        "db_type": "bigint",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": true,
+        "references": [
+          "tenants_tenant",
+          "id"
+        ]
+      },
+      {
+        "column": "created_by_id",
+        "db_type": "bigint",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": true,
+        "references": [
+          "accounts_customuser",
+          "id"
+        ]
+      },
+      {
+        "column": "created_at",
+        "db_type": "datetime(6)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "updated_at",
+        "db_type": "datetime(6)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "version",
+        "db_type": "integer UNSIGNED",
+        "db_check": "`version` >= 0",
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "shipment_id",
+        "db_type": "bigint",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": true,
+        "references": [
+          "supply_chain_suppliershipment",
+          "id"
+        ]
+      },
+      {
+        "column": "sequence",
+        "db_type": "integer UNSIGNED",
+        "db_check": "`sequence` >= 0",
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "taxable_amount",
+        "db_type": "numeric(24, 4)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "personal_amount",
+        "db_type": "numeric(24, 4)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "tax_rate",
+        "db_type": "numeric(6, 3)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "added_tax_amount",
+        "db_type": "numeric(24, 4)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "source_version",
+        "db_type": "integer UNSIGNED",
+        "db_check": "`source_version` >= 0",
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "reason",
+        "db_type": "varchar(1000)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      },
+      {
+        "column": "request_key",
+        "db_type": "varchar(128)",
+        "db_check": null,
+        "nullable": false,
+        "primary_key": false,
+        "unique": false,
+        "db_index": false,
+        "references": null
+      }
+    ],
+    "constraints": [
+      {
+        "name": "sc2_hist_tax_sequence",
+        "type": "UniqueConstraint",
+        "sql": "ALTER TABLE `supply_chain_historicalshipmenttaxrevision` ADD CONSTRAINT `sc2_hist_tax_sequence` UNIQUE (`shipment_id`, `sequence`)"
+      },
+      {
+        "name": "sc2_hist_tax_request",
+        "type": "UniqueConstraint",
+        "sql": "ALTER TABLE `supply_chain_historicalshipmenttaxrevision` ADD CONSTRAINT `sc2_hist_tax_request` UNIQUE (`tenant_id`, `request_key`)"
+      },
+      {
+        "name": "sc2_hist_tax_range",
+        "type": "CheckConstraint",
+        "sql": "ALTER TABLE `supply_chain_historicalshipmenttaxrevision` ADD CONSTRAINT `sc2_hist_tax_range` CHECK ((`added_tax_amount` >= 0 AND `personal_amount` >= 0 AND `tax_rate` >= 0 AND `tax_rate` <= 100 AND `taxable_amount` >= 0))"
+      }
+    ],
+    "indexes": [],
+    "verbose_name": "historical shipment tax revision"
+  }
+}
