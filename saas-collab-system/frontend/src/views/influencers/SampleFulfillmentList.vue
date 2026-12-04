@@ -884,6 +884,7 @@ function matchTagType(status) {
 function completionEvidenceLabel(evidence) {
   if (!evidence) return '';
   const at = evidence.at ? ` · ${formatTaskDateTime(evidence.at)}` : '';
+  if (evidence.kind === 'report_date') return `报表匹配 · 首见 ${evidence.first_report_date || '—'}`;
   if (evidence.kind === 'system') return `系统核验视频 ${evidence.video_id || ''}${at}`;
   if (evidence.kind === 'linked') return `历史视频关联（来源未核验） ${evidence.video_id || ''}${at}`;
   if (evidence.kind === 'manual') return `人工标记完成 · ${evidence.actor || '未知操作人'}${at}`;
