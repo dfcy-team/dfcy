@@ -32,14 +32,12 @@ export const salesPageContracts = {
       { key: 'warehouse_status', label: '仓库查询状态', type: 'select', options: ['matched','not_found','not_requested','pending','running','partial','conflict','failed','blocked'].map((value, index) => ({ value, label: ['已匹配','未查到','尚未查询','等待查询','查询中','查询未完成','多个仓库匹配','查询失败','条件未就绪'][index] })) },
       { key: 'external_order_id', label: '平台订单号', type: 'input' },
       { key: 'status', label: '订单状态', type: 'select', optionSource: 'order_statuses' },
-      { key: 'has_refund_return', label: '是否有退款退货', type: 'select', options: [{ label: '有', value: 'true' }, { label: '无', value: 'false' }] },
-      { key: 'refund_status', label: '退款状态', type: 'select', optionSource: 'refund_statuses' },
       { key: 'sku', label: 'Seller SKU', type: 'input' }
     ],
     columns: [
       { prop: 'platform', label: '平台' }, { prop: 'store.name', label: '门店' }, { prop: 'store.region', label: '站点' },
       { prop: 'external_order_id', label: '平台订单号', width: 180 }, { prop: 'raw_status', label: '原始状态' },
-      { prop: 'normalized_status', label: '规范状态', status: true }, { prop: 'created_at_utc', label: '下单时间', width: 180 },
+      { prop: 'normalized_status', label: '订单状态', status: true }, { prop: 'created_at_utc', label: '下单时间', width: 180 },
       { prop: 'currency', label: '币种' }, { prop: 'order_total_amount', label: '订单金额', numeric: true },
       { prop: 'item_count', label: '件数', numeric: true }, { prop: 'refund_summary.case_count', label: '售后单数', numeric: true },
       { prop: 'refund_summary.refund_amount', label: '已完成退款金额', numeric: true },

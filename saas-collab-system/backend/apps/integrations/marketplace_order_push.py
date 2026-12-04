@@ -13,12 +13,17 @@ from django.views.decorators.http import require_POST
 from .custody import CustodyError, get_custody_backend
 from .models import MarketplaceStoreAuthorization, PlatformIntegrationConfig, WebhookEvent, marketplace_authorization_api_type
 from .raw_services import archive_webhook_payload
+from .order_logistics_events import parse_extra_events
 
 
 def verify_signature(app_key, body, secret, signature):
-    if not app_key or not secret or not isinstance(signature, str) or not signature.isascii():
+    if not app_key or not isinstance(secret, str) or not isinstance(signature, str) or not signature.isascii():
         return False
-    expected = hmac.new(secret.encode(), str(app_key).encode() + body, hashlib.sha256).hexdigest()
+    # Match the canonical app credential handling used by TikTok API calls.
+    app_key, secret = str(app_key).strip(), secret.strip()
+    if not app_key or not secret:
+        return False
+    expected = hmac.new(secret.encode(), app_key.encode() + body, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected, signature)
 
 
@@ -42,7 +47,7 @@ def parse_event(platform, body):
         raise ValueError('Invalid event')
     data = payload['data']
     if platform == 'lazada':
-        if type(payload.get('message_type')) is not int or payload['message_type'] != 0:
+        if type(payload.get('message_type')) is not int or payload['message_type'] not in {0, 10}:
             raise ValueError('Unsupported event')
         shop = _text(payload.get('seller_id'))
         site = _text(payload.get('site'), 20)
@@ -51,23 +56,34 @@ def parse_event(platform, body):
         order = _text(data.get('trade_order_id'))
         line = _text(data.get('trade_order_line_id'))
         reverse = _text(data['reverse_order_id']) if 'reverse_order_id' in data else ''
+        if payload['message_type'] == 10 and not reverse:
+            raise ValueError('Missing return identity')
         reverse_line = _text(data['reverse_order_line_id']) if reverse else ''
         at = _time(data.get('status_update_time'))
-        sent = _time(payload.get('timestamp'), milliseconds=True)
-        kind = 'reverse_order_line' if reverse else 'order_line_status'
-        extra = dict(site=site, order_line_id=line, reverse_order_id=reverse, reverse_order_line_id=reverse_line)
-        identity = [shop, site, kind, order, line, reverse, reverse_line, data.get('order_status'), at.isoformat()]
+        sent = _time(payload.get('timestamp'), milliseconds=payload['message_type'] == 0)
+        kind = 'return_status' if payload['message_type'] == 10 else ('reverse_order_line' if reverse else 'order_line_status')
+        extra = dict(site=site, order_line_id=line, reverse_order_id=reverse, reverse_order_line_id=reverse_line, return_sn=reverse)
+        status = data.get('reverse_status') if payload['message_type'] == 10 else data.get('order_status')
+        identity = [shop, site, kind, order, line, reverse, reverse_line, status, at.isoformat()]
     elif platform == 'tiktok':
-        if type(payload.get('type')) is not int or payload['type'] != 1:
+        if type(payload.get('type')) is not int or payload['type'] not in {1, 12}:
             raise ValueError('Unsupported event')
         shop, order = _text(payload.get('shop_id')), _text(data.get('order_id'))
         at, sent = _time(data.get('update_time')), _time(payload.get('timestamp'))
         kind, extra = 'order_status', {}
+        status = data.get('order_status')
+        if payload['type'] == 12:
+            kind = 'return_status'
+            extra = {'return_sn': _text(data.get('return_id')),
+                'return_role': _text(data.get('return_role'), 20),
+                'return_type': _text(data.get('return_type'), 40)}
+            status = data.get('return_status')
         notification = payload.get('tts_notification_id')
-        identity = [shop, _text(notification)] if notification else [shop, order, data.get('order_status'), at.isoformat()]
+        identity = ([shop, order, extra['return_sn'], status, at.isoformat()] if kind == 'return_status' else
+                    [shop, _text(notification)] if notification else [shop, order, status, at.isoformat()])
     else:
         raise ValueError('Unsupported platform')
-    status = _text(data.get('order_status'), 80)
+    status = _text(status, 80)
     return dict(shop_id=shop, order_sn=order, status=status, kind=kind, event_at=at, sent_at=sent,
                 event_key=hashlib.sha256(json.dumps(identity, separators=(',', ':')).encode()).hexdigest(),
                 body_hash=hashlib.sha256(body).hexdigest(), **extra)
@@ -82,7 +98,7 @@ def receive(request, config_id, platform):
         status__in=('active', 'verified')).first()
     options = (config.platform_config or {}) if config else {}
     if (not config or marketplace_authorization_api_type(config) != 'marketplace'
-            or options.get('order_push_enabled') is not True
+            or not (options.get('order_push_enabled') is True or options.get('aftersales_push_enabled') is True)
             or not str(options.get('order_push_callback_url', '')).startswith('https://')
             or not options.get('app_key')):
         return HttpResponse(status=404)
@@ -93,9 +109,19 @@ def receive(request, config_id, platform):
     if not verify_signature(options['app_key'], request.body, secret, request.headers.get('Authorization', '')):
         return HttpResponse(status=401)
     try:
-        data = parse_event(platform, request.body)
+        entries = parse_extra_events(platform, request.body) or [parse_event(platform, request.body)]
+        data = entries[0]
     except (ValueError, TypeError, UnicodeError, OverflowError, OSError):
         return HttpResponse(status=400)
+    option = 'aftersales_push_enabled' if data['kind'] == 'return_status' else 'order_push_enabled'
+    if options.get(option) is not True:
+        # Lazada verifies the callback with a signed ordinary-order sample.
+        # An explicit five-minute setup window acknowledges it without storing it.
+        started = options.get('callback_verification_started_at')
+        if (platform == 'lazada' and data['kind'] == 'order_line_status'
+                and type(started) is int and started <= timezone.now().timestamp() <= started + 300):
+            return HttpResponse(status=200)
+        return HttpResponse(status=404)
     with transaction.atomic():
         locked = PlatformIntegrationConfig.objects.select_for_update().get(pk=config.pk)
         if (locked.status not in ('active', 'verified') or locked.platform_config != config.platform_config
@@ -109,16 +135,18 @@ def receive(request, config_id, platform):
         matches = list(accounts[:2])
         if len(matches) != 1 or (matches[0].expires_at and matches[0].expires_at <= timezone.now()):
             return HttpResponse(status=403)
-        event, created = WebhookEvent.objects.get_or_create(
-            tenant_id=config.tenant_id, platform=platform, event_id=data['event_key'], defaults={
-                'event_type': platform + '.' + data['kind'],
-                'external_shop_id': data['site'] + ':' + data['shop_id'] if platform == 'lazada' else data['shop_id'],
-                'external_order_id': data['order_sn'], 'order_status': data['status'],
-                'event_at': data['event_at'], 'signature_status': 'valid', 'payload_hash': data['body_hash'],
-                'processing_status': 'processed', 'processed_at': timezone.now()})
-        if created:
-            archive_webhook_payload(event, {**data, 'event_at': data['event_at'].isoformat(),
-                'sent_at': data['sent_at'].isoformat(), 'store_id': matches[0].store_id})
+        for data in entries:
+            event, created = WebhookEvent.objects.get_or_create(
+                tenant_id=config.tenant_id, platform=platform, event_id=data['event_key'], defaults={
+                    'event_type': platform + '.' + data['kind'],
+                    'external_shop_id': data['site'] + ':' + data['shop_id'] if platform == 'lazada' else data['shop_id'],
+                    'external_order_id': data['order_sn'], 'external_return_id': data.get('return_sn', ''),
+                    'order_status': data['status'],
+                    'event_at': data['event_at'], 'signature_status': 'valid', 'payload_hash': data['body_hash'],
+                    'processing_status': 'processed', 'processed_at': timezone.now()})
+            if created:
+                archive_webhook_payload(event, {**data, 'event_at': data['event_at'].isoformat() if data['event_at'] else None,
+                    'sent_at': data['sent_at'].isoformat(), 'store_id': matches[0].store_id})
     return HttpResponse(status=200)
 
 

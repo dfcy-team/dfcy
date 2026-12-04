@@ -137,6 +137,15 @@ services:
 
   # Ordinary background work cannot be starved by long provider sync pages.
   # Inherit the reviewed runtime/custody settings without granting new scopes.
+  celery-sales-export:
+    extends:
+      service: celery
+    command: celery -A config worker --queues=sales-exports --pool=solo --concurrency=1 --prefetch-multiplier=1 --hostname=sales-export@%h --loglevel=info
+    mem_limit: 384m
+    cpus: 0.5
+    volumes:
+      - production-report-exports:/app/media/report_exports
+
   celery-history:
     <<: *sync-worker
     command: celery -A config worker --queues=sync-history --concurrency=1 --prefetch-multiplier=1 --hostname=history@%h --loglevel=info

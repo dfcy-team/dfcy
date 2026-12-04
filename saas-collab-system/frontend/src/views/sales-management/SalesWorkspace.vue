@@ -49,11 +49,11 @@
     </nav>
     <div v-if="mode === 'skus'" class="overview-detail-switch" role="group" aria-label="SKU 汇总方式"><el-button :type="skuGrouping === 'store' ? 'primary' : 'default'" :aria-pressed="skuGrouping === 'store'" @click="changeSkuGrouping('store')">按店铺 SKU 汇总</el-button><el-button :type="skuGrouping === 'product' ? 'primary' : 'default'" :aria-pressed="skuGrouping === 'product'" @click="changeSkuGrouping('product')">按商品 SKU 汇总</el-button></div>
     <div v-if="mode === 'orders'" class="field-note"><el-button :loading="orderSummaryLoading" :disabled="loading || !!errorMessage" @click="loadOrderSummary">加载订单及仓库状态汇总</el-button><span v-if="orderSummaryError" role="alert">{{ orderSummaryError }}</span><span v-else-if="!orderSummary">按需加载，不影响订单列表读取。</span></div>
-    <nav v-if="mode === 'orders' && orderSummary" class="order-status-tabs" aria-label="订单状态"><button :class="{ active: !query.status }" @click="selectOrderStatus('')">全部订单 {{ orderSummary.statuses.reduce((sum,row) => sum + row.count, 0) }}</button><button v-for="row in orderSummary.statuses" :key="row.normalized_status" :class="{ active: query.status === row.normalized_status }" @click="selectOrderStatus(row.normalized_status)">{{ statusLabel(row.normalized_status) }} {{ row.count }}</button></nav>
+    <nav v-if="mode === 'orders' && orderSummary" class="order-status-tabs" aria-label="订单状态"><button :class="{ active: !query.status?.length }" @click="selectOrderStatus('')">全部订单 {{ orderSummary.statuses.reduce((sum,row) => sum + row.count, 0) }}</button><button v-for="row in orderSummary.statuses" :key="row.normalized_status" :class="{ active: query.status?.includes(row.normalized_status) }" @click="selectOrderStatus(row.normalized_status)">{{ statusLabel(row.normalized_status) }} {{ row.count }}</button></nav>
     <p v-if="mode === 'orders' && orderSummary?.warehouse_counts" class="field-note">其他筛选条件范围（不含订单状态）：仓库已匹配 {{ orderSummary.warehouse_counts.matched || 0 }} · 未查到 {{ orderSummary.warehouse_counts.not_found || 0 }} · 尚未查询 {{ orderSummary.warehouse_counts.not_requested || 0 }} · 其余查询状态 {{ Object.entries(orderSummary.warehouse_counts).filter(([key]) => !['matched','not_found','not_requested'].includes(key)).reduce((sum,[,value]) => sum + value, 0) }}</p>
     <el-form v-if="resolvedFilters.length" class="sales-filters" :class="{ 'order-filters': mode === 'orders' }" :model="query" label-position="top" @submit.prevent="applyFilters">
       <div class="filter-grid">
-        <el-form-item v-for="filter in resolvedFilters" v-show="mode !== 'orders' || orderMoreFilters || ['date_range', 'platform', 'store_id', 'search', 'warehouse_id', 'warehouse_status'].includes(filter.key) || query[filter.key]" :key="filter.key" :label="filter.label" :class="`filter-${filter.key}`">
+        <el-form-item v-for="filter in resolvedFilters" v-show="mode !== 'orders' || orderMoreFilters || ['date_range', 'platform', 'region', 'store_id', 'status', 'search', 'warehouse_id', 'warehouse_status'].includes(filter.key) || query[filter.key]" :key="filter.key" :label="filter.label" :class="`filter-${filter.key}`">
           <div v-if="isReport && filter.type === 'daterange'" class="quick-dates" role="group" aria-label="快捷日期"><button v-for="days in [1, 7, 15, 30]" :key="days" type="button" :aria-pressed="isQuickRange(days)" @click="applyQuickRange(days)">{{ days === 1 ? '昨天' : `过去${days}天` }}</button></div>
           <el-date-picker
             v-if="filter.type === 'daterange'"
@@ -173,10 +173,11 @@
               <span v-else :class="{ 'numeric-value': column.numeric }">{{ formatField(valueAt(row, column.prop) ?? valueAt(row, column.fallback), column) }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" :width="mode === 'orders' ? 150 : (mode === 'stores' || mode === 'skus' ? 190 : 100)" fixed="right">
+          <el-table-column label="操作" :width="mode === 'orders' ? 150 : (['stores', 'skus', 'exports'].includes(mode) ? 190 : 100)" fixed="right">
             <template #default="{ row }">
               <el-button text type="primary" @click.stop="selectRow(row)">查看详情</el-button>
               <el-button v-if="(mode === 'stores' || mode === 'skus') && canAccessPath(auth.currentUser, '/sales-management/orders')" text type="primary" @click.stop="drillToOrders(row)">查看订单</el-button>
+              <el-button v-if="mode === 'exports' && row.status === 'completed' && auth.hasPermission('reports.download')" text type="primary" :loading="downloadId === row.id" :disabled="downloadId !== null && downloadId !== row.id" @click.stop="downloadSalesExport(row)">下载文件</el-button>
               <el-button v-if="mode === 'orders'" text @click.stop="copyReference(row.external_order_id)">复制</el-button>
             </template>
           </el-table-column>
@@ -196,7 +197,7 @@
       </section>
     </div>
 
-    <component :is="mode === 'orders' ? ElDialog : ElDrawer" v-model="detailOpen" :title="mode === 'orders' ? '订单详情' : `${contract.title} · 只读详情`" size="min(960px, 100vw)" width="min(1240px, calc(100vw - 32px))" top="4vh" :class="{ 'sales-order-modal': mode === 'orders' }" :close-on-click-modal="false" @closed="closeDetail">
+    <component :is="mode === 'orders' ? ElDialog : ElDrawer" v-model="detailOpen" :title="mode === 'orders' ? '订单详情' : `${contract.title} · 只读详情`" size="min(960px, 100vw)" width="min(1240px, calc(100vw - 32px))" top="4vh" :class="{ 'sales-order-modal': mode === 'orders' }" :close-on-click-modal="false" @closed="!detailOpen && closeDetail()">
       <template v-if="mode === 'orders'">
         <div class="sales-order-modal__content" v-loading="detailLoading">
           <el-alert v-if="detailError" :title="detailError" type="error" :closable="false" /><el-button v-if="detailError && selectedRow" @click="selectRow(selectedRow)">重试</el-button>
@@ -315,7 +316,7 @@
       </section>
       <el-alert title="敏感客户字段已脱敏；详情查看不会触发平台写操作。" type="info" :closable="false" />
       </details>
-      <template v-if="mode === 'orders'" #footer><span class="field-note">当前页 {{ selectedOrderIndex + 1 }} / {{ rows.length }} · 只读查看</span><el-button :disabled="detailLoading || selectedOrderIndex <= 0" @click="selectRow(rows[selectedOrderIndex - 1])">上一单</el-button><el-button :disabled="detailLoading || selectedOrderIndex < 0 || selectedOrderIndex >= rows.length - 1" @click="selectRow(rows[selectedOrderIndex + 1])">下一单</el-button><el-button @click="detailOpen = false">关闭</el-button></template>
+      <template v-if="mode === 'orders'" #footer><span class="field-note">当前页 {{ selectedOrderIndex + 1 }} / {{ rows.length }} · 只读查看</span><el-button :disabled="selectedOrderIndex <= 0" @click="selectRow(rows[selectedOrderIndex - 1])">上一单</el-button><el-button :disabled="selectedOrderIndex < 0 || selectedOrderIndex >= rows.length - 1" @click="selectRow(rows[selectedOrderIndex + 1])">下一单</el-button><el-button @click="detailOpen = false">关闭</el-button></template>
     </component>
 
     <el-dialog v-model="exportDialogOpen" title="新建销售导出" width="520px">
@@ -325,7 +326,7 @@
             <el-option v-for="option in exportTypes" :key="option.value" :label="option.label" :value="option.value" />
           </el-select>
         </el-form-item>
-        <el-alert title="任务将继承当前租户、角色、数据范围和筛选条件，默认生成脱敏文件。" type="info" :closable="false" />
+        <el-alert :title="exportProgress || (mode === 'orders' ? '每批最多10000单，自动生成CSV并打包ZIP；保留来源币种，包含统一订单状态。' : '任务将继承当前租户、角色、数据范围和筛选条件，默认生成脱敏文件。')" type="info" :closable="false" />
         <p v-if="isReport" class="field-note">当前导出提供筛选范围内的销售事实明细，不是本页按日／SKU 聚合表。</p>
       </el-form>
       <template #footer><el-button @click="exportDialogOpen = false">取消</el-button><el-button type="primary" :loading="actionLoading" @click="submitExport">创建任务</el-button></template>
@@ -347,12 +348,12 @@ import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElDialog, ElDrawer } from 'element-plus';
 import { createSalesExport, fetchSalesFilters, fetchSalesOrderDetail, fetchSalesPage, fetchOrderWorkspaceSummary } from '../../api/salesManagement';
-import { formatApiError } from '../../api/request';
+import { downloadApiFile, formatApiError, requestApi } from '../../api/request';
 import { reportResponseError, accessFailure, queryScope } from '../reports/reportContext';
 import { reportError } from '../reports/reportDisplay';
 import { useAuthStore } from '../../stores/auth';
 import { salesPageContracts } from './pageContracts';
-import { formatField, formatMetric, statusLabel, statusType } from './display';
+import { formatField, formatMetric, statusLabel, statusType, orderStatusOptions } from './display';
 import ShopeeLogisticsSegment from '../../components/ShopeeLogisticsSegment.vue';
 import SalesOverviewPanel from './SalesOverviewPanel.vue';
 import SalesReportTable from './SalesReportTable.vue';
@@ -408,7 +409,7 @@ async function loadOrderSummary() {
   orderSummaryLoading.value = true;
   orderSummaryError.value = '';
   try {
-    const { page, page_size, ordering, status, include_summary, currency_basis, presentation, workspace_summary, ...summaryParams } = appliedOrderParams;
+    const { page, page_size, ordering, status, order_statuses, include_summary, currency_basis, presentation, workspace_summary, ...summaryParams } = appliedOrderParams;
     const response = await fetchOrderWorkspaceSummary(summaryParams, orderSummaryController.signal);
     if (sequence !== orderSummarySequence) return;
     if (!response?.success) throw reportResponseError(response);
@@ -424,7 +425,7 @@ async function loadOrderSummary() {
     if (sequence === orderSummarySequence) orderSummaryLoading.value = false;
   }
 }
-function selectOrderStatus(status) { query.status = status; applyFilters(); }
+function selectOrderStatus(status) { query.status = status ? [status] : []; applyFilters(); }
 const filterData = reactive({ platforms: [], stores: [], currencies: [], order_statuses: [], refund_statuses: [] });
 const tkOrderScope = computed(() => {
   if (props.mode !== 'orders') return false;
@@ -452,6 +453,13 @@ const resolvedFilters = computed(() => {
     filters.push(
       { key: 'tk_order_type', label: '订单类型', type: 'select', options: options([['sample','送样订单'],['affiliate','联盟订单']]) },
     );
+  }
+  if (props.mode === 'orders') {
+    const names = { PH: '菲律宾', MY: '马来西亚', TH: '泰国', SG: '新加坡', VN: '越南', ID: '印度尼西亚' };
+    const options = [...new Set(filterData.stores.map(store => String(store.region || '').toUpperCase()).filter(Boolean))]
+      .sort().map(value => ({ value, label: `${names[value] || value} (${value})` }));
+    filters.splice(filters.findIndex(filter => filter.key === 'platform') + 1, 0,
+      { key: 'region', label: '国家', type: 'select', options });
   }
   return filters;
 });
@@ -529,13 +537,28 @@ const selectedOrderIndex = computed(() => rows.value.findIndex(row => row.id ===
 function sortOrderCards(value) { orderOrdering.value = value; page.value = 1; loadData(); }
 const detailLoading = ref(false);
 const exportDialogOpen = ref(false);
+const downloadId=ref(null);async function downloadSalesExport(row){
+ if(downloadId.value!==null||row.status!=='completed')return;
+ if(!['zip','csv','txt'].includes(row.file_format))return ElMessage.error('文件格式不受支持。');
+ downloadId.value=row.id;
+ try{
+  const grant=await requestApi({method:'post',url:'/api/report/exports/'+row.id+'/download/',data:{}});
+  if(!grant?.success)throw Error(salesError(grant));
+  if(grant.data?.placeholder_only)throw Error('文件尚未生成，请重新申请导出。');
+  const result=await downloadApiFile(grant.data.download_reference,'sales-details-'+row.id+'.'+row.file_format);
+  if(!result?.success)throw Error(salesError(result));
+ }catch(error){ElMessage.error(error?.message||'文件下载失败，请重试。');}finally{downloadId.value=null;}
+}
+const exportProgress = ref('');
+let exportPoll = 0;
+onBeforeUnmount(() => { ++exportPoll; });
 const actionLoading = ref(false);
 const exportForm = reactive({ export_type: 'orders' });
-const exportTypes = [
+const exportTypes = computed(() => props.mode === 'orders' ? [{ label: '订单明细（分批 ZIP）', value: 'order_lines' }] : [
   { label: '订单汇总', value: 'orders' }, { label: '订单行', value: 'order_lines' },
   { label: '订单售后', value: 'returns' }, { label: '门店销售', value: 'store_sales' },
   { label: 'SKU 销售', value: 'sku_sales' }
-];
+]);
 
 const permissions = computed(() => new Set(auth.currentUser?.permissions || []));
 const canExport = computed(() => auth.currentUser?.is_superuser || permissions.value.has('sales_management.export'));
@@ -552,8 +575,10 @@ const sourceStatusLabel = computed(() => errorMessage.value ? '读取失败' : l
 const sourceTagType = computed(() => errorMessage.value ? 'danger' : sourceStatus.value === 'ready' && !refreshedAt.value ? 'warning' : ({ ready: 'success', partial: 'warning', stale: 'warning', pending: 'info', mock: 'info' }[sourceStatus.value] || 'info'));
 let requestSequence = 0;
 let detailSequence = 0;
+let detailController = null;
 
 function optionsFor(source) {
+  if (source === 'order_statuses' && props.mode === 'orders') return orderStatusOptions;
   if (source === 'order_warehouses') return orderWarehouses.value;
   if (!source) return [];
   const values = filterData[source] || [];
@@ -597,7 +622,7 @@ async function loadFilterOptions() {
   } finally { if (current === filterSequence) filterLoading.value = false; }
 }
 
-function isMultiFilter(key) { return (isReport.value || ['orders', 'returns'].includes(props.mode)) && ['platform', 'store_id'].includes(key); }
+function isMultiFilter(key) { return ((isReport.value || ['orders', 'returns'].includes(props.mode)) && ['platform', 'store_id'].includes(key)) || (props.mode === 'orders' && key === 'status'); }
 
 function initializeFilters() {
   Object.keys(query).forEach((key) => delete query[key]);
@@ -622,7 +647,7 @@ function applyRouteFilters(routeQuery, load = true) {
     query.store_id = isMultiFilter('store_id') ? stores : (stores[0] || '');
   }
   for (const key of ['currency', 'sku', 'external_order_id', 'sku_mode', 'mapping_as_of', 'search', 'warehouse_id', 'warehouse_status']) if (routeQuery[key] != null && Object.hasOwn(query, key)) query[key] = String(routeQuery[key]);
-  if (Object.hasOwn(query, 'status')) query.status = String((props.mode === 'returns' ? routeQuery.refund_status : routeQuery.order_status) || routeQuery.status || '');
+  if (Object.hasOwn(query, 'status')) query.status = props.mode === 'orders' ? queryArray(routeQuery.order_statuses ?? routeQuery.order_status ?? routeQuery.status) : String(routeQuery.refund_status || routeQuery.status || '');
   for (const key of ['region','sku_exact','source_sku','order_exact','exclude_cancelled','unmapped_only']) {
     if (routeQuery[key] != null) query[key] = String(routeQuery[key]); else delete query[key];
   }
@@ -688,7 +713,7 @@ function requestParams() {
         return;
       }
       if (isMultiFilter(key) && Array.isArray(value)) {
-        params[key === 'platform' ? 'platforms' : 'store_ids'] = [...value].sort().join(',');
+        params[key === 'platform' ? 'platforms' : key === 'status' ? 'order_statuses' : 'store_ids'] = [...value].sort().join(',');
       } else params[key] = value;
     }
   });
@@ -751,7 +776,7 @@ async function loadData(useApplied = false) {
   if (props.mode === 'skus') params.ordering = skuOrdering.value;
   if (props.mode === 'orders') {
     const summaryFilters = value => {
-      const { page, page_size, ordering, status, include_summary, currency_basis, presentation, workspace_summary, ...filters } = value || {};
+      const { page, page_size, ordering, status, order_statuses, include_summary, currency_basis, presentation, workspace_summary, ...filters } = value || {};
       return JSON.stringify(filters);
     };
     const changedSummaryFilters = appliedOrderParams && summaryFilters(params) !== summaryFilters(appliedOrderParams);
@@ -872,52 +897,95 @@ function refundAmountBasis(row) {
 function logisticsQueryLabel(value) { return ({ ok: '查询完成', partial: '部分未获取，需复查', unavailable: '未获取，需复查', missing_package_identity: '缺少唯一包裹号，未查询' })[value] || '未查询'; }
 async function selectRow(row) {
   const sequence = ++detailSequence;
+  detailController?.abort();
   selectedRow.value = row;
   detailOpen.value = true;
   detailError.value = '';
   if (props.mode !== 'orders') return;
   detailLoading.value = true;
+  const controller = new AbortController();
+  detailController = controller;
+  let timer;
+  const deadline = new Promise((_,reject) => {
+    controller.signal.addEventListener('abort', () => reject(new DOMException('请求已取消','AbortError')), { once: true });
+    timer = setTimeout(() => { reject(new Error('订单详情读取超时，请重试。')); controller.abort(); }, 12000);
+  });
   try {
-    const response = await fetchSalesOrderDetail(row.id, query.currency === '__AUTO_CNY__' ? { currency_basis: 'CNY' } : {});
+    const response = await Promise.race([
+      fetchSalesOrderDetail(row.id, query.currency === '__AUTO_CNY__' ? { currency_basis: 'CNY' } : {}, { signal: controller.signal }),
+      deadline
+    ]);
     if (sequence !== detailSequence) return;
     if (!response?.success) { detailError.value = salesError(response); return; }
     if (response.data?.api_status === 'degraded' || response.data?.api_status === 'mock' && import.meta.env.VITE_USE_MOCK !== 'true') {
-      detailError.value = '订单详情读取失败，不能使用示例数据代替正式结果，请重试。';
+      detailError.value = /timeout|超时/i.test(response.data?.api_error || '')
+        ? '订单详情读取超时，请重试。'
+        : '订单详情读取失败，不能使用示例数据代替正式结果，请重试。';
       return;
     }
     selectedRow.value = response.data;
   } catch (error) {
     if (sequence === detailSequence) detailError.value = salesError({ message: error?.message });
-  } finally { if (sequence === detailSequence) detailLoading.value = false; }
+  } finally {
+    clearTimeout(timer);
+    if (detailController === controller) detailController = null;
+    if (sequence === detailSequence) detailLoading.value = false;
+  }
 }
-function closeDetail() { ++detailSequence; detailLoading.value = false; selectedRow.value = null; }
+function closeDetail() { ++detailSequence; detailController?.abort(); detailController = null; detailLoading.value = false; selectedRow.value = null; }
+watch(detailOpen, value => { if (!value) closeDetail(); });
+onBeforeUnmount(closeDetail);
 async function copyReference(value) { await navigator.clipboard?.writeText(value || ''); ElMessage.success('已复制平台订单号'); }
 function goToIntegrations() { router.push('/integrations/sync-runs'); }
-function openExportDialog() { if (isReport.value && (loading.value || errorMessage.value || !appliedOverviewFilters.value)) return; if (props.mode === 'stores') exportForm.export_type = 'store_sales'; exportDialogOpen.value = true; }
+function openExportDialog() { if (isReport.value && (loading.value || errorMessage.value || !appliedOverviewFilters.value)) return; if (props.mode === 'stores') exportForm.export_type = 'store_sales'; if (props.mode === 'orders') exportForm.export_type = 'order_lines'; exportDialogOpen.value = true; }
 function newKey(prefix) { return `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2)}`; }
 
 async function submitExport() {
-  if (isReport.value && (loading.value || errorMessage.value || !appliedOverviewFilters.value)) return;
+  if (actionLoading.value || (isReport.value && (loading.value || errorMessage.value || !appliedOverviewFilters.value))) return;
+  const ticket = ++exportPoll;
   actionLoading.value = true;
-  const filters = isReport.value ? { ...appliedOverviewFilters.value } : requestParams();
-  for (const key of ['platforms', 'store_ids']) {
-    if (filters[key]) filters[key] = filters[key].split(',').map(value => key === 'store_ids' ? Number(value) : value);
-  }
-  delete filters.page;
-  delete filters.page_size;
-  delete filters.ordering;
-  delete filters.report;
-  delete filters.grouping;
-  delete filters.presentation;
-  delete filters.workspace_summary;
-  const response = await createSalesExport({ export_type: exportForm.export_type, filters }, newKey('sales-export'));
-  actionLoading.value = false;
-  if (!response?.success) return ElMessage.error(salesError(response));
-  exportDialogOpen.value = false;
-  ElMessage.success('导出任务已创建，可在任务列表查看进度');
+  exportProgress.value = '正在提交导出任务…';
+  try {
+    const filters = isReport.value ? { ...appliedOverviewFilters.value } : requestParams();
+    for (const key of ['platforms', 'store_ids', 'order_statuses']) {
+      if (filters[key] && !Array.isArray(filters[key])) filters[key] = filters[key].split(',').map(value => key === 'store_ids' ? Number(value) : value);
+    }
+    for (const key of ['page', 'page_size', 'ordering', 'report', 'grouping', 'presentation', 'workspace_summary', 'include_summary']) delete filters[key];
+    if (props.mode === 'orders') filters.unified_status = 'true';
+    let response = await createSalesExport({ export_type: exportForm.export_type, filters,
+      ...(props.mode === 'orders' ? { file_format: 'zip' } : {}) }, newKey('sales-export'));
+    if (response?.success && response.data?.job_id) {
+      let job = response.data;
+      const deadline = Date.now() + 10 * 60 * 1000;
+      while (['queued', 'running'].includes(job.status)) {
+        if (ticket !== exportPoll) return;
+        const progress = job.progress || {};
+        exportProgress.value = job.status === 'queued' ? '已排队，等待生成压缩包…' : progress.phase === 'selecting'
+          ? `正在选取订单：已选 ${progress.orders_selected || 0} 单`
+          : `已处理 ${progress.orders_done || 0} / ${progress.orders_total || 0} 单，${progress.batches_done || 0} / ${progress.batches_total || 0} 批`;
+        if (Date.now() > deadline) throw new Error(`后台任务仍未结束，请保留任务编号 ${job.job_id} 后稍后查询。`);
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        if (ticket !== exportPoll) return;
+        const result = await fetchSalesPage('exports', { job_id: job.job_id });
+        if (!result?.success) throw new Error(salesError(result));
+        job = result.data;
+      }
+      if (job.status !== 'completed') throw new Error(job.error || '导出未完成，请重新申请。');
+      response = { success: true, data: job.export };
+    }
+    if (!response?.success) return ElMessage.error(salesError(response));
+    if (response.data?.status === 'rejected') return ElMessage.error((response.data.rejection_reason === 'row_limit_exceeded' || response.data.record_count >= 10000)
+      ? '当前范围超过 10000 条导出上限，请缩小日期、国家或店铺范围后重试。' : '导出申请未通过，请查看任务中的原因。');
+    exportDialogOpen.value = false;
+    exportProgress.value = '生成完成，可在销售明细导出下载。';
+    ElMessage.success('导出已完成，可在销售明细导出下载');
+  } catch (error) {
+    exportProgress.value = salesError({ message: error?.message });
+    ElMessage.error(exportProgress.value);
+  } finally { actionLoading.value = false; }
 }
 
-watch(() => props.mode, () => { ++detailSequence; detailOpen.value = false; detailLoading.value = false; selectedRow.value = null; clearData(); initializeFilters(); loadFilterOptions(); loadData(); }, { immediate: true });
+watch(() => props.mode, () => { closeDetail(); detailOpen.value = false; clearData(); initializeFilters(); loadFilterOptions(); loadData(); }, { immediate: true });
 watch(() => route.query, (next, previous) => {
   if (JSON.stringify(next) === JSON.stringify(previous)) return;
   applyRouteFilters(next);

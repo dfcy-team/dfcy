@@ -45,18 +45,22 @@ def attach_event_milestones(tenant_id, rows):
                     row.setdefault('time_sources', {})[field] = 'verified_platform_push'
 
 
-def factual_events(order, warehouse=None):
+def factual_events(order, warehouse=None, *, known_requested=(), known_confirmed=()):
     events = {}
 
-    def add(value, title, source, status=''):
+    def add(value, title, source, status='', *, time_note=''):
         try:
             at = value if isinstance(value, datetime) else parse_datetime(value) if value else None
         except (TypeError, ValueError):
             return
-        if at is None or not is_aware(at):
+        if at is not None and not is_aware(at):
+            at = None
+        if at is None and not time_note:
             return
-        identity = hashlib.sha256(f'{at.isoformat()}|{title}|{source}|{status}'.encode()).hexdigest()
+        identity = hashlib.sha256(f'{at.isoformat() if at else "not-provided"}|{title}|{source}|{status}'.encode()).hexdigest()
         events[identity] = dict(id=identity, event_at=at, title=title, source=source, status=status)
+        if at is None:
+            events[identity]['time_note'] = time_note
 
     add(order.created_at_utc, '订单创建', '平台订单')
     for field, title in [('paid_at_utc', '买家支付'), ('completed_at_utc', '订单完成'),
@@ -76,4 +80,21 @@ def factual_events(order, warehouse=None):
             identity = package.get('package_no') or package.get('warehouse_order_no') or ''
             add(package.get('shipped_at_utc'), '仓库发货', '仓库接口', identity)
             add(package.get('pickup_at_utc'), '仓库揽收', '仓库接口', identity)
+    from django.db.models import BooleanField, Case, Q, Value, When
+    from apps.commerce.models import RefundReturn
+    from .order_status import PROVIDER_COMPLETED_REFUNDS
+    refunds = RefundReturn.objects.filter(
+        sales_order_id=order.pk, tenant_id=order.tenant_id,
+        store_id=order.store_id, platform_id=order.platform_id,
+    ).annotate(_confirmed=Case(
+        When(Q(normalized_status='completed') | PROVIDER_COMPLETED_REFUNDS, then=Value(True)),
+        default=Value(False), output_field=BooleanField(),
+    )).values('external_return_id', 'raw_status', 'requested_at_utc', 'completed_at_utc', '_confirmed')
+    for refund in refunds.iterator(chunk_size=100):
+        source = '平台售后 · ' + refund['external_return_id']
+        if refund['external_return_id'] not in known_requested:
+            add(refund['requested_at_utc'], '退款申请', source, time_note='准确申请时间未提供')
+        if refund['_confirmed'] and refund['external_return_id'] not in known_confirmed:
+            add(refund['completed_at_utc'], '平台确认退款', source, refund['raw_status'],
+                time_note='准确退款完成时间未提供')
     return list(events.values())

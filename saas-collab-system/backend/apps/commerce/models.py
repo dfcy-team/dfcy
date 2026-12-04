@@ -6,6 +6,7 @@ from django.utils import timezone
 
 from apps.common.validated_models import ValidatedWriteModel
 from apps.tenants.models import Tenant
+from .order_query_expressions import HasPlatformPackageIdentifiers, PLATFORM_PACKAGE_IDENTIFIER_PATHS
 
 
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
@@ -107,6 +108,9 @@ class SalesOrder(ValidatedWriteModel):
     order_total_amount = models.DecimalField(max_digits=20, decimal_places=4, default=0)
     payload_hash = models.CharField(max_length=64)
     source_details = models.JSONField(default=dict, blank=True, null=True)
+    has_platform_package_identifiers = models.GeneratedField(
+        expression=HasPlatformPackageIdentifiers('source_details', paths=PLATFORM_PACKAGE_IDENTIFIER_PATHS),
+        output_field=models.IntegerField(), db_persist=False, null=True)
 
     class Meta:
         db_table = "sales_order"
@@ -136,6 +140,8 @@ class SalesOrder(ValidatedWriteModel):
         indexes = [
             models.Index(fields=["tenant", "store", "created_at_utc"], name="idx_sales_order_store_time"),
             models.Index(fields=["tenant", "created_at_utc", "id"], name="idx_sales_tenant_created_id"),
+            models.Index(fields=["tenant", "raw_status", "created_at_utc", "id"], name="idx_sales_raw_state_time"),
+            models.Index(fields=['tenant', 'has_platform_package_identifiers'], name='idx_sales_pkg_presence'),
             models.Index(fields=["store", "updated_at_utc"], name="idx_sales_store_stamp"),
             models.Index(
                 fields=["tenant", "normalized_status", "updated_at_utc"],
@@ -223,6 +229,7 @@ class SalesOrderItem(ValidatedWriteModel):
         ]
         indexes = [
             models.Index(fields=["sales_order", "seller_sku"], name="idx_sales_item_seller_sku"),
+            models.Index(fields=["seller_sku", "sales_order"], name="idx_sales_sku_order"),
             models.Index(fields=["sales_order", "updated_at"], name="idx_items_order_stamp"),
         ]
 

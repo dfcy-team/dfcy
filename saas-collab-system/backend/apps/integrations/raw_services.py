@@ -218,6 +218,15 @@ def archive_webhook_payload(webhook_event, payload):
     )
 
 
+def archive_aftersales_history(event, payload, endpoint):
+    if event.source_kind != 'readonly_api' or event.signature_status != 'not_configured':
+        raise ValidationError('Invalid readonly event provenance.')
+    return _create_raw_envelope(
+        tenant=event.tenant, webhook_event=event, platform=event.platform,
+        endpoint=endpoint, sequence=1, payload={'event_id': event.event_id, 'payload': payload},
+    )
+
+
 def replay_raw_envelope(envelope, adapter):
     if envelope.sync_run_id and envelope.sync_run.sync_job.ads_mapping_id:
         raise ValidationError("Ads spend requires complete-window fenced execution; RAW replay is disabled.")
