@@ -59,6 +59,22 @@ def _persist_payment_snapshot(actor, batch, payment, previous):
     return True
 
 
+def _reusable_daily_cost(previous, fingerprint):
+    """A payment audit copies costs; it does not prove they were recalculated."""
+    if previous is None or previous.input_fingerprint != fingerprint:
+        return False
+    audit_prefix = f'{COST_RULE_VERSION}-{PAYMENT_AUDIT_RULE_VERSION}-'
+    source = previous
+    if (previous.creation_key or '').startswith(audit_prefix):
+        source = (CostVersion.objects.filter(tenant_id=previous.tenant_id,
+            batch_id=previous.batch_id, sequence__lt=previous.sequence)
+            .exclude(creation_key__startswith=audit_prefix).order_by('-sequence').first())
+    return bool(source and source.input_fingerprint == fingerprint
+        and (source.creation_key or '').startswith(f'{COST_RULE_VERSION}-')
+        and not (source.creation_key or '').startswith(audit_prefix)
+        and not any(str(issue).startswith('费用重新计量失败：') for issue in (source.issues or [])))
+
+
 def run_daily_batch_costs(actor, *, limit=DEFAULT_BATCH_LIMIT, after_id=0):
     """Refresh changed batches with confirmed receipts, isolating row errors.
 
@@ -94,7 +110,7 @@ def run_daily_batch_costs(actor, *, limit=DEFAULT_BATCH_LIMIT, after_id=0):
                 skipped += 1
                 continue
             source, fingerprint, _, _, _, _ = costs.inputs('batch', batch)
-            if previous and previous.input_fingerprint == fingerprint and COST_RULE_VERSION in (previous.creation_key or ""):
+            if _reusable_daily_cost(previous, fingerprint):
                 skipped += 1
                 continue
             payload = {'expected_source_version': batch.version,

@@ -771,6 +771,11 @@ def fee_amounts(kind, owner, revision, issues):
     if kind == 'batch' and revision.state == 'estimated' and not revision.allocations:
         issues.append(f'{owner.number}：批次运费已暂估，待维护费用分摊。')
         return {line.pk: None for line in source_lines(kind, owner)}
+    if kind == 'shipment' and revision.state == 'confirmed' and revision.amount > ZERO and not revision.allocations:
+        # Imported fee totals may intentionally have no allocation snapshot.
+        # Preserve the unknown cost; never infer a zero or rebuild confirmed fees.
+        issues.append(f'{owner.number}：{FEE_LABELS[kind]}缺少分摊快照，请维护费用分摊；金额暂未知。')
+        return {line.pk: None for line in source_lines(kind, owner)}
     current = {row['shipment_line_id']: row['quantity'] for row in measurements(kind, owner)}
     frozen = {row['shipment_line_id']: row['quantity'] for row in revision.allocations}
     if current != frozen:
