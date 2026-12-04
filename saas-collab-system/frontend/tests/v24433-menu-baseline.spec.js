@@ -5,7 +5,7 @@ import menuV542 from './fixtures/menu-v542-baseline.json';
 import { canAccessPath, canAccessWarehouseExceptions, filterMenuItems, filterSidebarMenuItems, flattenMenuItems, menuItems } from '../src/router/menu';
 
 describe('current deployment menu baseline', () => {
-  it('preserves every V542 menu object and order except the V544 configuration and the two registered additions', () => {
+  it('preserves every V542 menu object and order except the registered configuration, additions, and discount entry permission', () => {
     const cloned = JSON.parse(JSON.stringify(menuItems));
     const inventory = cloned.find(item => item.label === '库存管理');
     expect(inventory.permissions).toEqual(['sales_management.view', 'alerts.view', 'replenishment.view', 'products.cost.view']);
@@ -20,6 +20,9 @@ describe('current deployment menu baseline', () => {
       { path: '/system/issue-tracking', label: '事件跟踪配置', permissions: ['issue_tracking.configure'], menuPermissions: ['menu.system.issue_tracking.view'] }
     ]);
     system.children = system.children.filter(item => item.path !== '/system/issue-tracking');
+    const campaigns = flattenMenuItems(cloned).find(item => item.path === '/marketing/campaigns');
+    expect(campaigns.permissions).toEqual(['analytics.view', 'marketing.flash_sales.view', 'marketing.discounts.view']);
+    campaigns.permissions = campaigns.permissions.filter(permission => permission !== 'marketing.discounts.view');
     const expected = JSON.parse(JSON.stringify(menuV542));
     expected.find(item => item.label === '库存管理').children.find(item => item.path === '/inventory/warehouse-details').label = '仓库库存明细查询';
     expect(cloned).toEqual(expected);

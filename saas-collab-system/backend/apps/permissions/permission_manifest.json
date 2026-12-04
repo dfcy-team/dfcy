@@ -2796,6 +2796,60 @@
       "owner": "listings"
     },
     {
+      "code": "marketing.discounts.execute",
+      "name": "执行折扣活动",
+      "module": "marketing",
+      "action": "discounts.execute",
+      "permission_type": "action",
+      "description": "仅当前租户及授权店铺；平台商城授权、接口权限与操作范围独立校验。",
+      "risk": "high",
+      "lifecycle": "active",
+      "menu_path": "",
+      "menu_code": "marketing.discounts.execute",
+      "resource_code": "marketing.discounts",
+      "scope_adapter": "resource_policy_v1",
+      "allowed_dimensions": [
+        "store_ids"
+      ],
+      "owner": "marketing"
+    },
+    {
+      "code": "marketing.discounts.sync",
+      "name": "同步折扣活动",
+      "module": "marketing",
+      "action": "discounts.sync",
+      "permission_type": "action",
+      "description": "仅当前租户及授权店铺；平台商城授权、接口权限与操作范围独立校验。",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "",
+      "menu_code": "marketing.discounts.sync",
+      "resource_code": "marketing.discounts",
+      "scope_adapter": "resource_policy_v1",
+      "allowed_dimensions": [
+        "store_ids"
+      ],
+      "owner": "marketing"
+    },
+    {
+      "code": "marketing.discounts.view",
+      "name": "查看折扣活动",
+      "module": "marketing",
+      "action": "discounts.view",
+      "permission_type": "action",
+      "description": "仅当前租户及授权店铺；平台商城授权、接口权限与操作范围独立校验。",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "",
+      "menu_code": "marketing.discounts.view",
+      "resource_code": "marketing.discounts",
+      "scope_adapter": "resource_policy_v1",
+      "allowed_dimensions": [
+        "store_ids"
+      ],
+      "owner": "marketing"
+    },
+    {
       "code": "marketing.flash_sales.configure",
       "name": "配置店内闪购",
       "module": "marketing",
@@ -38653,6 +38707,300 @@
       "owner": "listings"
     },
     {
+      "route": "api/internal/marketing/discounts/<str:platform>/<str:operation>/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountMutationPermission"
+      ],
+      "owner": "discounts"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/<str:operation>/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "marketing.discounts.execute",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountMutationPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "4397cc38be39fd3697b11cdfa6f629e3b0f1454d244159c0569a73d0e3c79b45",
+      "risk": "high"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/<str:operation>/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "marketing.discounts.sync",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountMutationPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "4397cc38be39fd3697b11cdfa6f629e3b0f1454d244159c0569a73d0e3c79b45",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/activities/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "marketing.discounts.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "968b51cc3aaa0bef2ea46fc07d232f7c1764dfe1b9b363b21ed674bb2584a58b",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/activities/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "marketing.discounts.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "968b51cc3aaa0bef2ea46fc07d232f7c1764dfe1b9b363b21ed674bb2584a58b",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/activities/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/activities/<int:pk>/items/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "marketing.discounts.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "968b51cc3aaa0bef2ea46fc07d232f7c1764dfe1b9b363b21ed674bb2584a58b",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/activities/<int:pk>/items/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "marketing.discounts.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "968b51cc3aaa0bef2ea46fc07d232f7c1764dfe1b9b363b21ed674bb2584a58b",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/activities/<int:pk>/items/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/batches/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "marketing.discounts.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "968b51cc3aaa0bef2ea46fc07d232f7c1764dfe1b9b363b21ed674bb2584a58b",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/batches/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "marketing.discounts.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "968b51cc3aaa0bef2ea46fc07d232f7c1764dfe1b9b363b21ed674bb2584a58b",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/batches/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/batches/<uuid:pk>/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "marketing.discounts.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "968b51cc3aaa0bef2ea46fc07d232f7c1764dfe1b9b363b21ed674bb2584a58b",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/batches/<uuid:pk>/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "marketing.discounts.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "968b51cc3aaa0bef2ea46fc07d232f7c1764dfe1b9b363b21ed674bb2584a58b",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/batches/<uuid:pk>/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/catalog/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "marketing.discounts.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "968b51cc3aaa0bef2ea46fc07d232f7c1764dfe1b9b363b21ed674bb2584a58b",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/catalog/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "marketing.discounts.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "968b51cc3aaa0bef2ea46fc07d232f7c1764dfe1b9b363b21ed674bb2584a58b",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/catalog/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/workspace/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "marketing.discounts.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "968b51cc3aaa0bef2ea46fc07d232f7c1764dfe1b9b363b21ed674bb2584a58b",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/workspace/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "marketing.discounts.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "968b51cc3aaa0bef2ea46fc07d232f7c1764dfe1b9b363b21ed674bb2584a58b",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/workspace/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts"
+    },
+    {
       "route": "api/internal/marketing/flash-sales/activities/<int:pk>/",
       "method": "GET",
       "action": "read",
@@ -60553,5 +60901,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "ef0532454725aaaffa52f13126191d9c67b4b70529c747dfa257dddeb843d725"
+  "catalog_hash": "6d98eba88531a80794167c6184aca97923c7c5e7e13054617e1a0c9cea882f3c"
 }

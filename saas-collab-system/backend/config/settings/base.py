@@ -288,7 +288,14 @@ LIVE_TIKTOK_PRODUCT_DETAIL_PATH = os.getenv("LIVE_TIKTOK_PRODUCT_DETAIL_PATH", "
 
 LIVE_JIFENG_WMS_INVENTORY_PATH = os.getenv("LIVE_JIFENG_WMS_INVENTORY_PATH", "/api/inventory/queryInventory")
 
+# Platform discount integration remains disabled until authorized platform acceptance.
+DISCOUNTS_LIVE_ENABLED = env_bool("DISCOUNTS_LIVE_ENABLED", False)
+DISCOUNTS_WRITE_ENABLED = env_bool("DISCOUNTS_WRITE_ENABLED", False)
+DISCOUNTS_WORKERS_ENABLED = env_bool("DISCOUNTS_WORKERS_ENABLED", False)
+DISCOUNTS_APPROVED_PLATFORMS = tuple(v.strip() for v in os.getenv("DISCOUNTS_APPROVED_PLATFORMS", "").split(",") if v.strip())
+
 INSTALLED_APPS = [
+    "apps.discounts",
     "apps.flash_sales",
     "django.contrib.admin",
     "django.contrib.auth",
@@ -466,6 +473,7 @@ INVENTORY_COMPLETE_BATCH_READS_ENABLED = env_bool("INVENTORY_COMPLETE_BATCH_READ
 INVENTORY_SNAPSHOT_MAINTENANCE_TENANT_ID = int(os.getenv("INVENTORY_SNAPSHOT_MAINTENANCE_TENANT_ID", "0"))
 REPLENISHMENT_MAINTENANCE_ENABLED = env_bool("REPLENISHMENT_MAINTENANCE_ENABLED", False)
 CELERY_TASK_ROUTES = {
+    "apps.discounts.tasks.execute": {"queue": "sync"},
     "apps.flash_sales.tasks.dispatch": {"queue": "shopee-flash-control"},
     "apps.integrations.tasks.dispatch_due_flash_sales_plans": {"queue": "shopee-flash-control"},
     "apps.flash_sales.tasks.execute": {"queue": "shopee-flash"},

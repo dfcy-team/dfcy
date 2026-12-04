@@ -1,31 +1,59 @@
 <template>
   <FlashSalesWorkspace v-if="inFlash" @back="back" />
+  <DiscountWorkspace v-else-if="discountPlatform && canViewDiscounts" :platform="discountPlatform" @back="back" />
   <section v-else class="campaign-entry">
     <h1>平台活动</h1>
     <p>选择活动类型，管理店铺活动与执行结果。</p>
-    <article v-if="canViewFlash" class="campaign-card">
-      <small>Shopee 店铺营销</small><h2>店内闪购</h2>
-      <p>按店铺配置补建闪购，管理平台活动并查看执行记录。</p>
-      <p>店铺运行 · 活动管理 · 执行记录</p>
-      <el-button type="primary" @click="enter">进入店内闪购</el-button>
-    </article>
-    <el-empty v-else description="暂无平台活动" />
+    <div v-if="canViewFlash || canViewDiscounts" class="campaign-groups">
+      <section class="platform-group" aria-labelledby="campaign-shopee">
+        <h2 id="campaign-shopee">Shopee</h2>
+        <div class="platform-entries shopee-entries">
+          <button v-if="canViewFlash" class="campaign-link" @click="enter">
+            <span><strong>店内闪购</strong><small>店铺运行与闪购补建</small></span><span aria-hidden="true">→</span>
+          </button>
+          <button v-if="canViewDiscounts" class="campaign-link" @click="enterDiscount('shopee')">
+            <span><strong>折扣活动</strong><small>快速改价与活动管理</small></span><span aria-hidden="true">→</span>
+          </button>
+        </div>
+      </section>
+      <template v-if="canViewDiscounts">
+        <section v-for="platform in ['tiktok', 'lazada']" :key="platform" class="platform-group" :aria-labelledby="`campaign-${platform}`">
+          <h2 :id="`campaign-${platform}`">{{ platforms[platform] }}</h2>
+          <button class="campaign-link" @click="enterDiscount(platform)">
+            <span><strong>{{ platform === 'lazada' ? '促销价管理' : '折扣活动' }}</strong><small>{{ platform === 'lazada' ? 'SKU 促销价格与时间管理' : '快速改价与活动管理' }}</small></span><span aria-hidden="true">→</span>
+          </button>
+        </section>
+      </template>
+    </div>
+    <el-empty v-if="!canViewFlash && !canViewDiscounts" description="暂无平台活动" />
   </section>
 </template>
 
 <script setup>
 import FlashSalesWorkspace from './FlashSalesWorkspace.vue';
-import { computed } from 'vue';
+import { computed, defineAsyncComponent } from 'vue';
+import { platforms } from '../../api/discounts';
+const DiscountWorkspace = defineAsyncComponent(() => import('./DiscountWorkspace.vue'));
 import { useRoute, useRouter } from 'vue-router';
 import { useAuthStore } from '../../stores/auth';
 const route = useRoute(), router = useRouter();
 const auth = useAuthStore();
 const canViewFlash = computed(() => auth.hasPermission('marketing.flash_sales.view'));
-const inFlash = computed(() => canViewFlash.value && (route.query.activity === 'flash' || Boolean(route.query.tab || route.query.batch)));
+const canViewDiscounts = computed(() => auth.hasPermission('marketing.discounts.view'));
+const discountPlatform = computed(() => route.query.activity === 'discount' && Object.hasOwn(platforms, route.query.platform) ? route.query.platform : '');
+const inFlash = computed(() => canViewFlash.value && (route.query.activity === 'flash' || (!route.query.activity && Boolean(route.query.tab || route.query.batch))));
 function enter() {router.push({query:{...route.query,activity:'flash',tab:'stores'}});}
-function back() {const {activity,tab,batch,...query} = route.query;router.push({query});}
+function enterDiscount(platform) {router.push({query:{activity:'discount',platform}});}
+function back() {const {activity,platform,tab,batch,...query} = route.query;router.push({query});}
 </script>
 
 <style scoped>
-.campaign-entry {padding:24px}.campaign-entry h1 {font-size:24px}.campaign-entry p {color:var(--el-text-color-secondary);line-height:1.7}.campaign-card {margin-top:24px;padding:24px;border:1px solid var(--el-border-color);border-radius:8px;max-width:520px;background:var(--el-bg-color)}.campaign-card small {color:var(--el-text-color-secondary)}
+.campaign-entry {padding:20px 24px}.campaign-entry h1 {font-size:22px;margin:0 0 8px}.campaign-entry > p {color:var(--el-text-color-regular);line-height:1.6;margin:0}
+.campaign-groups {max-width:560px;margin-top:24px}.platform-group + .platform-group {margin-top:22px}.platform-group h2 {font-size:14px;font-weight:600;color:var(--el-text-color-regular);margin:0 0 10px}
+.platform-entries {display:grid;gap:12px}.shopee-entries {grid-template-columns:repeat(2,minmax(0,1fr))}.platform-group > .campaign-link {width:calc((100% - 12px)/2)}
+.campaign-link {display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-width:0;box-sizing:border-box;padding:16px;text-align:left;font:inherit;color:var(--el-text-color-primary);background:var(--el-bg-color);border:1px solid var(--el-border-color);border-radius:10px;cursor:pointer;transition:background-color 150ms ease-out,border-color 150ms ease-out,transform 150ms ease-out}
+.campaign-link strong {display:block;font-size:16px;line-height:1.5}.campaign-link small {display:block;margin-top:4px;font-size:13px;line-height:1.5;color:var(--el-text-color-regular)}.campaign-link > span:last-child {color:var(--el-text-color-secondary)}
+.campaign-link > span:last-child {transition:transform 150ms ease-out}.campaign-link:hover {border-color:var(--el-color-primary-light-5);background:var(--el-color-primary-light-9)}.campaign-link:hover > span:last-child {transform:translateX(3px)}.campaign-link:active {transform:scale(.985)}.campaign-link:focus-visible {outline:2px solid var(--el-color-primary);outline-offset:3px}
+@media(max-width:640px){.shopee-entries {grid-template-columns:1fr}.campaign-link,.platform-group > .campaign-link {width:100%;max-width:274px}}
+@media(prefers-reduced-motion:reduce){.campaign-link,.campaign-link > span:last-child {transition:none}.campaign-link:active,.campaign-link:hover > span:last-child {transform:none}}
 </style>
