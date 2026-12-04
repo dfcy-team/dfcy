@@ -9,13 +9,15 @@ describe('requirement images', () => {
   it('shows the tenant record count and puts the list before the submission panel', async () => {
     api.requestApi.mockResolvedValue({ success: true, data: {
       results: [{ id: 4, title: 'Sample request', description: 'Details', created_at: '2026-01-01T00:00:00Z' }],
-      page: 1, count: 24, can_review: false,
+      page: 1, count: 24, can_review: true,
     } });
     const wrapper = mount(Page, { attachTo: document.body });
     await flushPromises();
     expect(wrapper.get('.total-badge').text()).toBe('共 24 条');
     expect(wrapper.get('.desk-workspace').element.firstElementChild).toBe(wrapper.get('.requirement-list').element);
     expect(wrapper.get('article h3').text()).toBe('Sample request');
+    expect(wrapper.find('.evaluation-toggle').exists()).toBe(false);
+    expect(wrapper.find('.priority-badge').exists()).toBe(false);
     await wrapper.get('.desk-banner a').trigger('click');
     expect(document.activeElement).toBe(wrapper.get('#new-requirement input[required]').element);
     wrapper.unmount();
@@ -33,7 +35,7 @@ describe('requirement images', () => {
         row.dispatcher__full_name = '派发员';
         return { success: true };
       }
-      return { success: true, data: { results: [{ ...row }], page: 1, count: 1, can_review: true } };
+      return { success: true, data: { results: [{ ...row }], page: 1, count: 1, can_review: true, task_dispatch_available: true } };
     });
     const wrapper = mount(Page);
     await flushPromises();
@@ -71,7 +73,7 @@ describe('requirement images', () => {
           accepted_at: '2026-01-01T01:00:00Z', available_statuses: ['in_progress', 'completed'] });
         return { success: true };
       }
-      return { success: true, data: { results: [{ ...row }], page: 1, count: 1, can_review: true } };
+      return { success: true, data: { results: [{ ...row }], page: 1, count: 1, can_review: true, task_dispatch_available: true } };
     });
     const wrapper = mount(Page);
     await flushPromises();

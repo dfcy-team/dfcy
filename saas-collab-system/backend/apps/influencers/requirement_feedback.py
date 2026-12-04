@@ -139,7 +139,7 @@ class InfluencerRequirementView(APIView):
             assignee_id = row.pop("accepted_by_id")
             row["available_statuses"] = available_statuses(request.user, row["status"], assignee_id, can_review)
         return success_response({"results": results, "count": paginator.count, "page": page.number,
-                                 "can_review": can_review})
+                                 "can_review": can_review, "task_dispatch_available": True})
 
     def post(self, request):
         form = RequirementInput(data=request.data)
