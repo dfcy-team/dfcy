@@ -8,8 +8,13 @@
     <form v-if="allowed" @submit="submit" @paste="pasteImages">
       <h2>提交需求</h2>
       <label>需求标题<input :value="title" @input="title = $event.target.value" required maxlength="120" placeholder="例如：送样列表希望支持按仓库筛选" /></label>
-      <label>需求说明<textarea :value="description" @input="description = $event.target.value" required maxlength="3000" rows="5" /></label>
-      <label>能解决的问题（选填）<textarea v-model="problemSolved" maxlength="1000" rows="2" placeholder="例如：避免逐条查找并修改送样记录" /></label>
+      <label>任务需求<textarea :value="description" @input="description = $event.target.value" required maxlength="3000" rows="5" /></label>
+      <label>为什么做这个任务（选填）<textarea v-model="problemSolved" maxlength="1000" rows="2" placeholder="例如：避免逐条查找并修改送样记录" /></label>
+      <label class="minutes-field">任务优先级
+        <select v-model="priority">
+          <option v-for="(label, key) in priorityLabels" :key="key" :value="key">{{ label }}</option>
+        </select>
+      </label>
       <label class="minutes-field">预计每次节省时间（分钟，选填）<input v-model="minutesSaved" type="number" min="0" max="10080" step="1" /></label>
       <label>补充图片<input type="file" accept="image/jpeg,image/png,image/webp" multiple :disabled="saving || preparingImages" @change="selectImages" /></label>
       <div class="paste-images" tabindex="0" role="group" aria-label="粘贴图片">点击此处，按 Ctrl+V 或 ⌘+V 粘贴截图</div>
@@ -40,12 +45,14 @@
           <div><dt>编号</dt><dd>#{{ row.id }}</dd></div>
           <div><dt>发布人</dt><dd>{{ row.author__full_name || row.author__username || '未知' }}</dd></div>
           <div><dt>发布时间</dt><dd>{{ time(row.created_at) }}</dd></div>
+          <div><dt>任务派发人</dt><dd>{{ row.dispatcher__full_name || row.dispatcher__username || '未指定' }}</dd></div>
+          <div><dt>任务优先级</dt><dd>{{ priorityLabels[row.priority] || '普通' }}</dd></div>
           <div><dt>接收人</dt><dd>{{ row.accepted_by__full_name || row.accepted_by__username || '未接收' }}</dd></div>
           <div v-if="row.accepted_at"><dt>接收时间</dt><dd>{{ time(row.accepted_at) }}</dd></div>
           <div><dt>预计每次节省</dt><dd>{{ row.estimated_minutes_saved != null ? `${row.estimated_minutes_saved} 分钟` : '未填写' }}</dd></div>
         </dl>
-        <p>{{ row.description }}</p>
-        <p class="impact-text"><strong>能解决的问题：</strong>{{ row.problem_solved || '未填写' }}</p>
+        <p><strong>任务需求：</strong>{{ row.description }}</p>
+        <p class="impact-text"><strong>为什么做这个任务：</strong>{{ row.problem_solved || '未填写' }}</p>
         <div v-if="canReview && row.available_statuses?.length" class="progress-actions">
           <button v-for="status in row.available_statuses" :key="status" type="button"
             :disabled="loading || saving || updatingId !== null" @click="updateProgress(row, status)">
@@ -53,15 +60,36 @@
           </button>
         </div>
         <button v-if="canReview && editingId !== row.id" class="evaluation-toggle" type="button"
-          :disabled="saving || updatingId !== null" @click="editEvaluation(row)">编辑评分和预期收益</button>
-        <form v-if="canReview && editingId === row.id" class="evaluation-form" aria-label="编辑需求评估" @submit.prevent="saveEvaluation(row)">
+          :disabled="saving || updatingId !== null" @click="editEvaluation(row)">编辑任务安排和评估</button>
+        <form v-if="canReview && editingId === row.id" class="evaluation-form" aria-label="编辑任务安排和评估" @submit.prevent="saveEvaluation(row)">
           <label>评分
-            <select v-model="evaluation.rating">
+            <select v-model="evaluation.rating" name="rating">
               <option value="">未评分</option>
               <option v-for="(label, key) in ratingLabels" :key="key" :value="key">{{ label }}</option>
             </select>
           </label>
-          <label>能解决的问题<textarea v-model="evaluation.problem_solved" maxlength="1000" rows="2" /></label>
+          <div class="dispatcher-search">
+            <label>搜索派发人
+              <input v-model.trim="dispatcherQuery" maxlength="80" placeholder="姓名或账号" @keydown.enter.prevent="searchDispatchers" />
+            </label>
+            <button type="button" :disabled="!dispatcherQuery || dispatcherSearching" @click="searchDispatchers">搜索</button>
+          </div>
+          <small v-if="dispatcherMessage" role="status">{{ dispatcherMessage }}</small>
+          <label>任务派发人
+            <select v-model="evaluation.dispatcher_id" name="dispatcher">
+              <option :value="null">未指定</option>
+              <option v-for="person in dispatcherOptions" :key="person.id" :value="person.id">
+                {{ person.full_name ? `${person.full_name}（${person.username}）` : person.username }}
+              </option>
+            </select>
+          </label>
+          <label>任务优先级
+            <select v-model="evaluation.priority" name="priority">
+              <option v-for="(label, key) in priorityLabels" :key="key" :value="key">{{ label }}</option>
+            </select>
+          </label>
+          <label>任务需求<textarea v-model="evaluation.description" name="description" maxlength="3000" rows="3" required /></label>
+          <label>为什么做这个任务<textarea v-model="evaluation.problem_solved" name="problem_solved" maxlength="1000" rows="2" /></label>
           <label class="minutes-field">预计每次节省时间（分钟）
             <input v-model="evaluation.estimated_minutes_saved" type="number" min="0" max="10080" step="1" />
           </label>
@@ -93,6 +121,7 @@ const url = '/api/internal/influencers/requirements/';
 const title = ref('');
 const description = ref('');
 const problemSolved = ref('');
+const priority = ref('normal');
 const minutesSaved = ref('');
 const allowed = ref(false);
 const canReview = ref(false);
@@ -106,6 +135,12 @@ const saving = ref(false);
 const updatingId = ref(null);
 const editingId = ref(null);
 const evaluation = ref({});
+const dispatcherQuery = ref('');
+const dispatcherOptions = ref([]);
+const dispatcherSearching = ref(false);
+const dispatcherMessage = ref('');
+let dispatcherSearch = null;
+const priorityLabels = { urgent: '紧急', high: '高', normal: '普通' };
 const ratingLabels = { high: '高', medium: '中', low: '低' };
 const progressLabels = { pending: '待接收', accepted: '已接收', in_progress: '处理中', completed: '已完成' };
 const actionLabels = { accepted: '我来接收', in_progress: '开始处理', completed: '标记完成' };
@@ -224,6 +259,7 @@ async function submit(event) {
     const data = new FormData();
     data.append('title', title.value);
     data.append('description', description.value);
+    data.append('priority', priority.value);
     if (problemSolved.value.trim()) data.append('problem_solved', problemSolved.value.trim());
     if (minutesSaved.value !== '') data.append('estimated_minutes_saved', String(minutesSaved.value));
     for (const image of selectedImages.value) data.append('images', image.file);
@@ -235,6 +271,7 @@ async function submit(event) {
     title.value = '';
     description.value = '';
     problemSolved.value = '';
+    priority.value = 'normal';
     minutesSaved.value = '';
     while (selectedImages.value.length) removeImage(0);
     notice.value = '需求已提交。';
@@ -253,11 +290,42 @@ async function updateProgress(row, status) {
 
 function editEvaluation(row) {
   evaluation.value = {
+    dispatcher_id: row.dispatcher_id ?? null,
+    priority: row.priority || 'normal',
+    description: row.description,
     rating: row.rating || '',
     problem_solved: row.problem_solved || '',
     estimated_minutes_saved: row.estimated_minutes_saved ?? '',
   };
+  dispatcherSearch = null;
+  dispatcherSearching.value = false;
+  dispatcherQuery.value = '';
+  dispatcherMessage.value = '';
+  dispatcherOptions.value = row.dispatcher_id ? [
+    { id: row.dispatcher_id, full_name: row.dispatcher__full_name, username: row.dispatcher__username },
+  ] : [];
   editingId.value = row.id;
+}
+
+async function searchDispatchers() {
+  if (!dispatcherQuery.value || dispatcherSearching.value) return;
+  const ticket = Symbol();
+  dispatcherSearch = ticket;
+  dispatcherSearching.value = true;
+  dispatcherMessage.value = '';
+  try {
+    const result = await requestApi({ method: 'get', url, params: { dispatcher_q: dispatcherQuery.value } });
+    if (dispatcherSearch !== ticket) return;
+    if (!result.success) throw new Error('Dispatcher search failed');
+    const matches = result.data.results;
+    const selected = dispatcherOptions.value.find(person => person.id === evaluation.value.dispatcher_id);
+    dispatcherOptions.value = selected && !matches.some(person => person.id === selected.id) ? [selected, ...matches] : matches;
+    if (!matches.length) dispatcherMessage.value = '没有找到符合条件的账号。';
+  } catch {
+    if (dispatcherSearch === ticket) dispatcherMessage.value = '派发人搜索失败，请重试。';
+  } finally {
+    if (dispatcherSearch === ticket) dispatcherSearching.value = false;
+  }
 }
 
 async function saveEvaluation(row) {
@@ -322,6 +390,8 @@ article p { white-space: pre-wrap; }
 .minutes-field { max-width: 360px; }
 .evaluation-form { padding: 12px; margin: 8px 0; background: #f8fafc; }
 .evaluation-toggle { margin: 0 8px 8px 0; }
+.dispatcher-search { display: flex; align-items: end; gap: 8px; }
+.dispatcher-search label { flex: 1; max-width: 360px; }
 .impact-text { color: #334155; }
 nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .images { display: flex; flex-wrap: wrap; gap: 10px; }
