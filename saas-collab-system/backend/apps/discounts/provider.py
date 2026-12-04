@@ -42,6 +42,10 @@ class PlatformFailure(Exception):
         self.uncertain = uncertain
 
 
+class CatalogueShapeMismatch(ValidationError):
+    """Historical item-level data cannot be mapped onto today's SKU structure."""
+
+
 def authorization(store, platform):
     rows = list(MarketplaceStoreAuthorization.objects.filter(
         tenant_id=store.tenant_id, store=store, platform=platform, status="active",
@@ -70,7 +74,7 @@ def capability(store, platform, auths):
     scopes = set(auth.scopes or [])
     read = platform != "tiktok" or "seller.promotion.info" in scopes
     write = read and (platform != "tiktok" or "seller.promotion.write" in scopes)
-    return {"state": "authorized" if read else "scope_missing", "label": "已授权，待接口验证" if read else "缺少促销读取权限",
+    return {"state": "authorized" if read else "scope_missing", "label": "已授权，尚未验证" if read else "缺少促销读取权限",
             "read": read, "write": write, "validated": False}
 
 
@@ -131,6 +135,8 @@ class DiscountAdapter:
     def __init__(self, store, platform):
         self.store, self.platform = store, platform
         self.guard = None
+        self.read_observer = None
+        self.enrichment_cache = None
 
     def _pace(self, app_id):
         # Reuse the flash app-wide key, so discount requests cannot bypass its shared Shopee budget.
@@ -223,16 +229,22 @@ class DiscountAdapter:
                 response = PlatformHttpClient(transport=gateway_transport, max_retries=0).request(method, host + path + "?" + urlencode(params), **kwargs)
             payload = response.json()
         except Exception:
+            if not write and self.read_observer:
+                self.read_observer(False, "平台读取失败，请稍后重试。")
             raise PlatformFailure("平台提交结果待核对，请勿直接重复提交。" if write else "平台读取失败，请稍后手动重试。", uncertain=write) from None
         if not isinstance(payload, dict):
             raise PlatformFailure("平台响应格式无效。", uncertain=write)
         code = payload.get("error") if self.platform == "shopee" else payload.get("code")
         if code not in (None, "", 0, "0"):
+            if not write and self.read_observer:
+                self.read_observer(False, "平台拒绝读取，请核对授权和接口权限。")
             # Do not persist arbitrary provider messages (may contain credentials or raw requests).
             raise PlatformFailure("平台拒绝本次操作，请核对授权、活动状态、价格和限额。")
         data = payload.get("response" if self.platform == "shopee" else "data")
         if not isinstance(data, dict):
             raise PlatformFailure("平台响应缺少业务结果。", uncertain=write)
+        if not write and self.read_observer:
+            self.read_observer(True, "已通过实际读取接口验证；不代表写入验证。")
         return data
 
     def allowed(self, path, method, write):
@@ -407,6 +419,12 @@ class DiscountAdapter:
             first = first or data
             raw = data.get("item_list")
             if not isinstance(raw, list):
+                # Shopee can return only metadata for ended historical activities.
+                # A missing collection is unavailable, never an empty collection.
+                if (page == 1 and "item_list" not in data and data.get("more") is False
+                        and normalize_status(data.get("status")) == "expired"
+                        and type(data.get("end_time")) is int and 0 < data["end_time"] < int(time.time())):
+                    return {**normalized_activity({**data, "discount_id": external_id}, self.platform), "items_available": False}, []
                 raise ValidationError("活动商品响应不完整。")
             for item in normalized_items(raw, self.platform):
                 key = (item["product_id"], item["sku_id"])
@@ -418,13 +436,40 @@ class DiscountAdapter:
                 raise ValidationError("单活动SKU超过安全上限。")
             more = data.get("more")
             if more is False or (more is None and len(raw) < 100):
-                self.enrich(all_items)
-                return normalized_activity({**first, "discount_id": external_id}, self.platform), all_items
+                metadata = normalized_activity({**first, "discount_id": external_id}, self.platform)
+                try:
+                    self.enrich(all_items)
+                except CatalogueShapeMismatch:
+                    if metadata["status"] != "expired" or type(metadata["end"]) is not int or not 0 < metadata["end"] < int(time.time()):
+                        raise
+                    return {**metadata, "items_available": False}, []
+                return metadata, all_items
             if more is not True or not raw:
                 raise ValidationError("活动商品分页不完整。")
         raise ValidationError("活动商品分页超过安全上限。")
 
     def enrich(self, items):
+        # Sync-only cache: exact store/SKU catalogue fields, never promotion prices.
+        cache = self.enrichment_cache
+        if cache is None:
+            return self._enrich(items)
+        fields = ("spu", "seller_sku", "spec1", "spec2")
+        for item in items:
+            cached = cache.get((item["product_id"], item["sku_id"]))
+            if cached:
+                for field in fields:
+                    if not item.get(field):
+                        item[field] = cached[field]
+        # The normal reader still refreshes any missing price; no price enters the cache.
+        self._enrich(items)
+        for item in items:
+            key = (item["product_id"], item["sku_id"])
+            cache.pop(key, None)
+            cache[key] = {field: item.get(field) for field in fields}
+            if len(cache) > 2000:
+                del cache[next(iter(cache))]
+
+    def _enrich(self, items):
         """Hydrate only selected activity products; never enumerate a whole shop catalogue."""
         ids = list(dict.fromkeys(i["product_id"] for i in items if not i.get("spu") or i.get("original_price") is None or (i["sku_id"] != "0" and not i.get("spec1"))))
         if self.platform == "shopee":
@@ -449,7 +494,7 @@ class DiscountAdapter:
                         if item["sku_id"] != "0" and not model:
                             raise ValidationError("指定规格不属于该店铺商品。")
                         if item["sku_id"] == "0" and product.get("has_model"):
-                            raise ValidationError("多规格商品必须指定平台规格ID。")
+                            raise CatalogueShapeMismatch("多规格商品必须指定平台规格ID。")
                         item["spu"] = str(product.get("item_sku") or item["spu"])
                         item["seller_sku"] = str(model.get("model_sku") or item["seller_sku"] or product.get("item_sku") or "")
                         prices = model.get("price_info") or product.get("price_info") or []

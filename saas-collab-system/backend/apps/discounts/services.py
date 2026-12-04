@@ -14,7 +14,7 @@ from rest_framework.exceptions import ValidationError
 from apps.audit.services import write_operation_log
 from apps.integrations.credential_access import CredentialAccessError
 from .domain import MAX_TARGETS, digest, money, quick_targets
-from .models import Activity, Attempt, Batch, Item, Preview, StoreLease
+from .models import Activity, AppPacer, Attempt, Batch, Item, Preview, StoreLease
 from .permissions import require_stores, stores_for
 from .provider import DiscountAdapter, PlatformFailure, authorization
 
@@ -66,6 +66,8 @@ def save_activity(store, platform, metadata, items, generation):
         "items_available": metadata.get("items_available", True),
         **{k: metadata.get(k) for k in ("name", "kind", "status", "start", "end", "product_level")},
     })
+    if not activity.items_available:
+        return activity
     activity.items.all().delete()
     Item.objects.bulk_create([Item(activity=activity, promotion_status=lazada_status(i, store) if platform == "lazada" else metadata["status"],
                                   **{k: i.get(k) for k in ITEM_FIELDS}) for i in items], batch_size=100)
@@ -88,8 +90,21 @@ def queue(batch):
 @transaction.atomic
 def sync(user, platform, store_ids, request_id):
     stores = require_stores(user, platform, store_ids, "sync")
+    AppPacer.objects.get_or_create(pk="discounts:sync:enqueue", defaults={"next_at": timezone.now()})
+    AppPacer.objects.select_for_update().get(pk="discounts:sync:enqueue")
     for store in stores:
         authorization(store, platform)
+    prior = Batch.objects.filter(tenant=user.tenant, request_id=request_id).first()
+    if prior:
+        if prior.user_id != user.pk or prior.platform != platform or prior.source != "sync" or set(prior.attempts.values_list("store_id", flat=True)) != set(store_ids):
+            raise ValidationError("请求编号已被不同操作使用。")
+        return prior
+    existing = Batch.objects.filter(tenant=user.tenant, platform=platform, source="sync", status__in={"queued", "running"},
+        attempts__store_id__in=store_ids).distinct().first()
+    if existing:
+        if existing.user_id == user.pk and set(existing.attempts.values_list("store_id", flat=True)) == set(store_ids):
+            return existing
+        raise ValidationError("所选店铺已在同步队列中，请等待当前同步完成。")
     batch, created = Batch.objects.get_or_create(tenant=user.tenant, request_id=request_id,
         defaults={"user": user, "platform": platform, "source": "sync"})
     if not created:
@@ -352,9 +367,17 @@ def execute_target(adapter, attempt):
     if op == "sync":
         generation = uuid.uuid4()
         for metadata, items in adapter.activities():
+            if adapter.guard:
+                adapter.guard()
             save_activity(attempt.store, adapter.platform, metadata, items, generation)
+            attempt.target["activities"] = attempt.target.get("activities", 0) + 1
+            attempt.target["items"] = attempt.target.get("items", 0) + len(items)
+            if not metadata.get("items_available", True):
+                attempt.target["unavailable_activities"] = attempt.target.get("unavailable_activities", 0) + 1
+            Attempt.objects.filter(pk=attempt.pk).update(target=attempt.target, message="正在逐活动同步")
         Activity.objects.filter(store=attempt.store, platform=adapter.platform).exclude(generation=generation).delete()
-        return "succeeded", "同步完成"
+        unavailable = attempt.target.get("unavailable_activities", 0)
+        return "succeeded", f"同步完成；{unavailable}个历史活动明细未完整获取或规格待核对，已标注缺口并保留旧缓存" if unavailable else "同步完成"
     if op == "create":
         if target.get("verify_only"):
             if not target.get("external_id"):
@@ -456,7 +479,7 @@ def equivalent(current, expected):
     return True
 
 
-def run_batch(batch_id):
+def run_batch(batch_id, sync_guard=None):
     batch = Batch.objects.select_related("user", "tenant").get(pk=batch_id)
     if not Batch.objects.filter(pk=batch_id, status="queued").update(status="running"):
         return
@@ -488,7 +511,29 @@ def run_batch(batch_id):
                 lease.save()
                 leased = True
             adapter = DiscountAdapter(attempt.store, batch.platform)
-            adapter.guard = lambda: heartbeat(batch.pk, attempt.store_id)
+            def guard():
+                if sync_guard:
+                    def waiting(message):
+                        Attempt.objects.filter(pk=attempt.pk).update(message=message)
+                        heartbeat(batch.pk, attempt.store_id)
+                    sync_guard(waiting)
+                heartbeat(batch.pk, attempt.store_id)
+            adapter.guard = guard
+            if batch.source == "sync":
+                # A manual retry starts its own counters and actual-read result.
+                attempt.target.pop("validation", None)
+                attempt.target.update(activities=0, items=0, unavailable_activities=0)
+                attempt.target["started_at"] = timezone.now().isoformat()
+                Attempt.objects.filter(pk=attempt.pk).update(target=attempt.target, message="正在同步此店铺")
+                def observed(passed, reason):
+                    previous = attempt.target.get("validation", {})
+                    # A later successful read must not conceal an earlier failure in this run.
+                    if previous.get("status") == "failed" and passed:
+                        return
+                    attempt.target["validation"] = {"status": "passed" if passed else "failed", "checked_at": timezone.now().isoformat(), "message": reason}
+                    Attempt.objects.filter(pk=attempt.pk).update(target=attempt.target)
+                adapter.read_observer = observed
+                adapter.enrichment_cache = {}
             if attempt.target.get("op") == "price" and not attempt.target.get("verify_only"):
                 execute_price_group(adapter, group)
                 continue

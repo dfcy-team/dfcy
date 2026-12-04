@@ -10,4 +10,16 @@ def execute(batch_id):
         Attempt.objects.filter(batch_id=batch_id, status="queued").update(status="dispatch_failed", message="执行服务未启用")
         return
     from .services import run_batch
-    run_batch(batch_id)
+    from .models import Batch
+    if Batch.objects.filter(pk=batch_id, source="sync", status="queued").exists():
+        from .sync_state import SyncLease
+        lease = SyncLease.claim()
+        if lease is None:
+            execute.apply_async(args=[batch_id], queue="sync", countdown=10, retry=False)
+            return
+        try:
+            run_batch(batch_id, sync_guard=lease.check)
+        finally:
+            lease.release()
+    else:
+        run_batch(batch_id)

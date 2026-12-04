@@ -1,7 +1,7 @@
 import json
 import uuid
 
-from django.db.models import Count, Q
+from django.db.models import Case, Count, IntegerField, Q, Value, When
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
@@ -11,6 +11,7 @@ from apps.integrations.models import MarketplaceStoreAuthorization
 from .models import Activity, Attempt, Batch, Item
 from .permissions import DiscountMutationPermission, DiscountViewPermission, require_stores, stores_for
 from .provider import capability
+from .sync_state import store_sync_states
 from .services import ACTIVITY_FIELDS, ITEM_FIELDS, plain_item, preview, recover, retry, submit, sync
 from .serializers import PreviewSerializer
 
@@ -49,10 +50,21 @@ class Workspace(APIView):
         auths = list(MarketplaceStoreAuthorization.objects.filter(tenant=request.user.tenant, store_id__in=ids,
             platform=platform).select_related("integration_config")[:1000])
         counts = dict(Activity.objects.filter(tenant=request.user.tenant, store_id__in=ids).values_list("store_id").annotate(n=Count("id")))
+        states = store_sync_states(request.user.tenant, platform, ids)
         from types import SimpleNamespace
         for store in rows["rows"]:
             store["authorization"] = capability(SimpleNamespace(pk=store["id"]), platform, auths)
             store["activity_count"] = counts.get(store["id"], 0)
+            store["sync"] = states.get(store["id"], {"status": "never", "last_success_at": None, "stale": True, "validation": {}})
+            auth = store["authorization"]
+            validation = store["sync"]["validation"]
+            if store["status"] != "active":
+                auth.update(read=False, write=False, validated=False, label="店铺未启用")
+            if auth["read"]:
+                passed = validation.get("status") == "passed"
+                auth.update(validated=passed, checked_at=validation.get("checked_at"),
+                    label="读取验证通过" if passed else "读取验证失败" if validation.get("status") == "failed" else "已授权，尚未验证",
+                    validation_message=validation.get("message", ""))
         return success_response(rows)
 
 
@@ -63,7 +75,10 @@ class Activities(APIView):
         if platform == "lazada":
             return self.lazada(request)
         rows = Activity.objects.filter(tenant=request.user.tenant, platform=platform,
-            store__in=stores_for(request.user, platform)).order_by("-synced_at", "-pk")
+            store__in=stores_for(request.user, platform)).annotate(
+                status_order=Case(When(status="ongoing", then=Value(0)), When(status="upcoming", then=Value(1)),
+                    When(status="expired", then=Value(2)), default=Value(3), output_field=IntegerField()),
+            ).order_by("status_order", "-start", "-pk")
         if request.query_params.get("store_id"):
             rows = rows.filter(store_id=number(request.query_params["store_id"]))
         state = request.query_params.get("status", "all")
@@ -122,7 +137,7 @@ class Items(APIView):
         if not activity:
             raise ValidationError("活动不存在或无权查看。")
         if not activity.items_available:
-            raise ValidationError("平台已不提供此历史活动的商品明细；不代表商品数为零。")
+            raise ValidationError("此历史活动的商品明细未完整获取，数量未知（不代表零）；请同步后重试。")
         rows = activity.items.order_by("product_id", "sku_id")
         term = str(request.query_params.get("search") or "").strip()[:255]
         if term:
