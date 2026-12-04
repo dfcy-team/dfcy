@@ -7,7 +7,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from .models import OutreachCycleSentEvidence, OutreachTask
-from .outreach_cycle_storage import _scope, _start
+from .outreach_cycle_storage import _scope, _start, completed_window
 from .scopes import filter_queryset
 
 
@@ -78,7 +78,7 @@ def parse_sent_evidence(document, *, scope, started_at, cutoff):
 
 
 @transaction.atomic
-def record_sent_evidence(*, task, actor, document, commit=False):
+def record_sent_evidence(*, task, actor, document, commit=False, use_completed_window=False):
     if not actor.is_active or actor.tenant_id != task.tenant_id:
         raise ValueError("Actor is outside task scope")
     task = filter_queryset(
@@ -88,9 +88,18 @@ def record_sent_evidence(*, task, actor, document, commit=False):
     if task is None or task.store.platform.platform_type != "tiktok" or not task.external_product_id:
         raise ValueError("No eligible TikTok task in actor scope")
     scope = _scope(task)
-    started_at = _start(task)
-    cutoff = min(task.finalized_at, timezone.now()) if task.finalized_at else timezone.now()
+    now = timezone.now()
+    if use_completed_window:
+        window = completed_window(task, now)
+        if window is None:
+            raise ValueError("Completed task must have a valid start and completion time")
+        started_at, cutoff, _ = window
+    else:
+        started_at = _start(task)
+        cutoff = min(task.finalized_at, now) if task.finalized_at else now
     result = parse_sent_evidence(document, scope=scope, started_at=started_at, cutoff=cutoff)
+    if use_completed_window and result.end != cutoff:
+        raise ValueError("Sent evidence must cover through the task completion time")
     if not commit:
         return result, False
     row, created = OutreachCycleSentEvidence.objects.get_or_create(

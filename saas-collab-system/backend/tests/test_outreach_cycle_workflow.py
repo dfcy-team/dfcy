@@ -103,13 +103,20 @@ def test_outreach_cycle_workflow_from_baseline_to_final_card(monkeypatch):
     assert data["creator_response_rate"] is None
 
     sent_at = task.outreach_at.isoformat()
-    record_sent_evidence(task=task, actor=user, commit=True, document={
+    send_export = {
         "version": 1, "tenant_id": tenant.pk, "task_id": task.pk, "store_id": store.pk,
         "product_id": task.external_product_id, "starts_at": sent_at,
-        "ends_at": task.finalized_at.isoformat(), "channels": ["target_invitation"], "complete": True,
+        "ends_at": task.finalized_at.isoformat(), "channels": ["target_invitation", "affiliate_im"], "complete": True,
         "events": [{"event_id": f"sent-{i}", "creator_open_id": f"creator-{i}", "sent_at": sent_at,
                     "channel": "target_invitation", "outcome": "sent"} for i in range(240)],
-    })
+    }
+    send_export["events"].extend([
+        {"event_id": "duplicate-creator", "creator_open_id": "creator-0", "sent_at": sent_at,
+         "channel": "affiliate_im", "outcome": "sent"},
+        {"event_id": "failed-send", "creator_open_id": "creator-new", "sent_at": sent_at,
+         "channel": "affiliate_im", "outcome": "failed"},
+    ])
+    record_sent_evidence(task=task, actor=user, commit=True, document=send_export)
     data = api.get(route).data["data"]["outreach_cycle"]
     assert (data["invited"], data["applications"], data["approved"]) == (240, 36, 18)
     assert (data["creator_response_rate"], data["sample_approval_rate"], data["outreach_conversion_rate"]) == (
@@ -129,6 +136,24 @@ def test_outreach_cycle_workflow_from_baseline_to_final_card(monkeypatch):
     observed = api.get(route).data["data"]["outreach_cycle"]
     assert observed["source"] == "application_create_time"
     assert (observed["applications"], observed["approved"], observed["reviewed"]) == (2, 1, False)
+
+    first_start = task.started_at.isoformat()
+    exact_send_export = {
+        **send_export, "starts_at": first_start,
+        "events": [{**event, "sent_at": first_start} for event in send_export["events"]],
+    }
+    with pytest.raises(ValueError, match="cover through"):
+        record_sent_evidence(task=task, actor=user, use_completed_window=True, document={
+            **exact_send_export, "ends_at": (task.finalized_at - timedelta(seconds=1)).isoformat(),
+        })
+    result, _ = record_sent_evidence(
+        task=task, actor=user, commit=True, use_completed_window=True, document=exact_send_export,
+    )
+    assert len(result.creator_digests) == 240
+    observed = api.get(route).data["data"]["outreach_cycle"]
+    assert (observed["invited"], observed["creator_response_rate"], observed["outreach_conversion_rate"]) == (
+        240, "0.83%", "0.42%",
+    )
 
     preview = StringIO()
     now += timedelta(days=7)
