@@ -404,6 +404,17 @@ def test_archive_migrations_cannot_reuse_registered_release():
         'apps/supply_chain/migrations/0088_dispatch_cancel_preserve_logistics.py',
         'apps/supply_chain/migrations/0089_inbound_todo_recipients.py',
         'apps/supply_chain/migrations/0090_supplier_deposit_vouchers.py',
+
+        # V608–V629 forward nodes are excluded from this frozen historical archive.
+        'apps/commerce/migrations/0020_warehouse_document_observations.py',
+        'apps/commerce/migrations/0021_warehousecatalogueitem.py',
+        'apps/integrations/migrations/0073_hualei_wms_platform.py',
+        'apps/integrations/migrations/0074_merge_hualei_aftersales.py',
+        'apps/integrations/migrations/0075_align_live_readonly_resources.py',
+        'apps/integrations/migrations/0076_hualei_document_resources.py',
+        'apps/integrations/migrations/0077_alter_syncjob_resource_type.py',
+        'apps/permissions/migrations/0057_inventory_age_turnover_menu.py',
+        'apps/supply_chain/migrations/0091_historical_shipment_tax_revision.py',
     }
     assert all((root / name).is_file() for name in unregistered_migrations)
     registered_digest = sha256()

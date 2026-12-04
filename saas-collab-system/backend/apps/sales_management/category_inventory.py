@@ -22,7 +22,7 @@ class CategoryQuery(serializers.Serializer):
     abc_grade = serializers.ChoiceField(choices=['', 'A', 'B', 'C', 'new', 'no_sales', 'unavailable'], default='')
     stocked_only = serializers.BooleanField(default=False)
     country_id = serializers.IntegerField(min_value=1, required=False)
-    category_id = serializers.IntegerField(min_value=0, required=False)
+    category_id = serializers.IntegerField(min_value=-1, required=False)
     category_ids = serializers.CharField(required=False, max_length=2000)
     warehouse_id = serializers.IntegerField(min_value=1, required=False)
     spu_id = serializers.IntegerField(min_value=1, required=False)
@@ -161,7 +161,7 @@ class CategoryInventory(CountryDecisionAPI):
                 'categories': list(ProductCategory.objects.filter(tenant_id=actor.tenant_id).values(
                     'id', 'parent_id', 'name', 'code', 'level'))}})
         country = domain.country_for(actor, q['country_id'], permissions)
-        if q['level'] == 'unmapped':
+        if q['level'] == 'unmapped' or q.get('category_id') == -1:
             return unmapped_inventory(actor, country, permissions, q, countries)
         prefix = f'category-stock:v2:{actor.tenant_id}:{actor.pk}:{country.pk}:{domain.permission_signature(actor, permissions)}'
         snapshots = cache.get_or_set(prefix, lambda: stock_facts(actor, country, permissions), 60)

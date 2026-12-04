@@ -18,6 +18,14 @@ from tests.test_sales_management import create_scope, create_order
 pytestmark = pytest.mark.django_db
 
 
+def test_full_revalidation_rejects_fresh_warehouse_cache():
+    from apps.sales_management.warehouse_orders import _warehouse_cache_valid
+    entry = {'checked_at': timezone.now().isoformat(), 'authorization_version': 'a',
+             'config_version': 'c', 'order_fingerprint': 'o', 'status': 'matched'}
+    assert _warehouse_cache_valid(entry, 'a', 'c', 'o')
+    assert not _warehouse_cache_valid(entry, 'a', 'c', 'o', full_revalidate=True)
+
+
 def test_historical_adapter_requires_frozen_same_tenant_country_scope(setup_order):
     from types import SimpleNamespace
     from apps.integrations.warehouse_order_job import WarehouseOrderLookupAdapter

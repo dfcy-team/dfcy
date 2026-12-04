@@ -13,9 +13,16 @@ def reference_sales_windows(actor, country, sku_ids, windows, *, end_date=None, 
         stores = stores.filter(platform__platform_type__iexact=platform_type, platform__status='active')
     aggregate = {days: {'days': days, 'start_date': None, 'end_date': None, 'units_by_sku': defaultdict(int),
         'direct_sales_by_sku': defaultdict(int), 'bundle_sales_by_sku': defaultdict(int),
+        # include_fulfilled defaults to False in the legacy call contract.
+        'fulfilled_units_by_sku': {}, 'fulfilled_direct_sales_by_sku': {},
+        'fulfilled_bundle_sales_by_sku': {}, 'unmapped_fulfilled': False,
+        'fulfilled_bundle_composition_unverified': False,
         'amounts': defaultdict(lambda: defaultdict(Decimal)), 'refund_units': defaultdict(int),
         'refund_amounts': defaultdict(lambda: defaultdict(Decimal)), 'coverage_complete': True,
-        'source_run_ids': set(), 'unmapped': False, 'bundle_composition_unverified': False,
+        # These diagnostics are populated only for tenant_scope_permission in
+        # production. This reference covers the legacy unscoped call contract.
+        'source_run_ids': set(), 'unmapped': False, 'unmapped_refunds': False,
+        'bundle_refunds_unverified': False, 'bundle_composition_unverified': False,
         'stores': [], 'issues': []} for days in windows}
     store_count = 0
     for store in stores:

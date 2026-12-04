@@ -350,7 +350,8 @@ def synchronize(pk, revision, *, run_guard=None):
                 auth_version = str(authorization.pk) + ':' + str(getattr(authorization, 'updated_at', ''))
                 config_version = str(config.pk) + ':' + str(getattr(config, 'updated_at', ''))
                 old = ledger['items'].get(cache_key) or {}
-                if _warehouse_cache_valid(old, auth_version, config_version, cycle_key):
+                if _warehouse_cache_valid(old, auth_version, config_version, cycle_key,
+                                          full_revalidate=full_revalidate):
                     check = dict(old.get('check') or {})
                     checks.append(check)
                     if check.get('status') == 'matched':

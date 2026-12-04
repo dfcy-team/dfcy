@@ -70,6 +70,13 @@ def _expected_contract(config):
     )
 
 
+def _contract_approved(platform):
+    if platform == "hualei_wms":
+        from .hualei_wms import contract_approved
+        return contract_approved()
+    return bool(get_runtime_platform_config(platform).get("contract_approved", False))
+
+
 def _supported_readonly_resources(platform):
     """Expose registry-backed resource support without exposing credentials."""
     try:

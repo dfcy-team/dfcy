@@ -524,13 +524,11 @@ class ReplenishmentJobRows(ReplenishmentJobDetail):
                 codes = {sku_id: (spu_code, legacy, name, image, status) for sku_id, spu_code, legacy, name, image, status in products.filter(
                     pk__in=[row.sku_id for row in page]).values_list('pk', 'spu__spu_code', 'spu__legacy_spu_code', 'spu__product_name', 'image_url', 'spu__sales_status')}
                 from .replenishment import restore_snapshot_suggestion
-                from .django_evidence import for_job
-                evidence = for_job(request.user, job)
                 rows = []
                 for row in page:
                     values = codes.get(row.sku_id, ('', '', '', '', ''))
                     image_url = f'/api/internal/supply-chain/v2/options/skus/{row.sku_id}/image/' if values[3] and values[4] == 'on_sale' else ''
-                    rows.append(dict(restore_snapshot_suggestion(row.payload, evidence=evidence), sku_id=row.sku_id, spu_id=spu_id,
+                    rows.append(dict(restore_snapshot_suggestion(row.payload), sku_id=row.sku_id, spu_id=spu_id,
                         spu_code=values[0], legacy_spu_code=values[1], spu_name=values[2],
                         image_preview_url=image_url,
                         legacy_reference=row.payload.get('legacy_reference') or _legacy_replenishment_reference(row.payload)))
@@ -689,9 +687,7 @@ class ReplenishmentJobRows(ReplenishmentJobDetail):
         codes = {sku_id: (spu, legacy) for sku_id, spu, legacy in products.filter(
             pk__in=[row.sku_id for row in page]).values_list('pk', 'spu__spu_code', 'spu__legacy_spu_code')}
         from .replenishment import restore_snapshot_suggestion
-        from .django_evidence import for_job
-        evidence = for_job(request.user, job)
-        rows = [dict(restore_snapshot_suggestion(row.payload, evidence=evidence), spu_code=codes.get(row.sku_id, ('', ''))[0],
+        rows = [dict(restore_snapshot_suggestion(row.payload), spu_code=codes.get(row.sku_id, ('', ''))[0],
                      legacy_spu_code=codes.get(row.sku_id, ('', ''))[1],
                      legacy_reference=row.payload.get("legacy_reference") or _legacy_replenishment_reference(row.payload)) for row in page]
         from apps.sales_management.abc_access import decorate_rows
@@ -772,8 +768,6 @@ def run_replenishment_calculation(job_id):
         if response.status_code >= 400 or len(lines) != len(ids):
             raise ValidationError("商品授权或有效状态变化，请重新生成全量清单。")
         creates = []
-        from .django_evidence import for_job
-        evidence = for_job(actor, job)
         counts = {"positive": 0, "zero": 0, "unknown": 0, "awaiting_procurement": 0, "arrival_gap": 0, "observed": 0}
         for line in lines:
             qty = line.get("suggested_quantity")
@@ -792,7 +786,7 @@ def run_replenishment_calculation(job_id):
                 has_submitted_demand=Decimal(str(line.get("submitted_demand") or "0")) > 0,
                 # Internal view calls bypass response rendering; evidence may contain
                 # datetime/date/Decimal values that JSONField cannot encode itself.
-                payload=pack_payload(json.loads(json.dumps({**line, "legacy_reference": _legacy_replenishment_reference(line)}, cls=DjangoJSONEncoder)), evidence=evidence)))
+                payload=pack_payload(json.loads(json.dumps({**line, "legacy_reference": _legacy_replenishment_reference(line)}, cls=DjangoJSONEncoder)))))
         with transaction.atomic():
             _restore_actor(job)
             if (_scope_signature(actor, business_day=job.business_date if _daily_calculation(job) else None) != job.permission_signature or

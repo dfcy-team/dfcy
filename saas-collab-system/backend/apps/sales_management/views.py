@@ -1926,6 +1926,16 @@ def _inventory_analysis_latest_daily(source):
 
 
 def _inventory_analysis_trend_uncached(source, filtered):
+    from django.db import connections
+    if connections[source.db].vendor != 'mysql':
+        # The bounded materialization below avoids repeated MySQL CTE ranking.
+        # Other engines can aggregate the already scoped daily identities once.
+        points = filtered.order_by().values('date').annotate(
+            total=Coalesce(Sum('on_hand_qty'), 0),
+            available_qty=Coalesce(Sum('available_qty'), 0),
+            reserved=Coalesce(Sum('reserved_qty'), 0),
+        ).order_by('-date')[:14]
+        return list(reversed(list(points)))
     # Bound ranking by complete UTC days, not row-sensitive filters. Continue
     # backwards until 14 matching days, so sparse filters retain old semantics.
     from django.db.models.expressions import RawSQL
