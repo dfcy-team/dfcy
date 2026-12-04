@@ -6,6 +6,21 @@ import Page from '../src/views/influencers/InfluencerRequirements.vue';
 
 afterEach(() => vi.restoreAllMocks());
 describe('requirement images', () => {
+  it('shows the tenant record count and puts the list before the submission panel', async () => {
+    api.requestApi.mockResolvedValue({ success: true, data: {
+      results: [{ id: 4, title: 'Sample request', description: 'Details', created_at: '2026-01-01T00:00:00Z' }],
+      page: 1, count: 24, can_review: false,
+    } });
+    const wrapper = mount(Page, { attachTo: document.body });
+    await flushPromises();
+    expect(wrapper.get('.total-badge').text()).toBe('共 24 条');
+    expect(wrapper.get('.desk-workspace').element.firstElementChild).toBe(wrapper.get('.requirement-list').element);
+    expect(wrapper.get('article h3').text()).toBe('Sample request');
+    await wrapper.get('.desk-banner a').trigger('click');
+    expect(document.activeElement).toBe(wrapper.get('#new-requirement input[required]').element);
+    wrapper.unmount();
+  });
+
   it('edits the dispatcher, priority, scope and evaluation without changing status', async () => {
     const row = { id: 7, title: 'Example', description: 'Details', created_at: '2026-01-01T00:00:00Z',
       status: 'completed', available_statuses: ['in_progress'] };
