@@ -109,6 +109,7 @@ def normalized_items(raw_items, platform):
     for product in raw_items:
         pid = str(product.get("item_id") if platform == "shopee" else product.get("id") or product.get("item_id") or "")
         models = product.get("model_list") if platform == "shopee" else product.get("skus")
+        has_variants = bool(models)
         models = models or [product]
         for sku in models:
             spec = sku.get("sales_attributes") or []
@@ -121,7 +122,7 @@ def normalized_items(raw_items, platform):
                 current = (sku.get("activity_price") or {}).get("amount", sku.get("activity_price_amount"))
                 original = (sku.get("original_price") or {}).get("amount") if isinstance(sku.get("original_price"), dict) else sku.get("original_price")
             result.append({"product_id": pid, "sku_id": str(sku.get("model_id", 0) if platform == "shopee" else sku.get("id") or "0"),
-                           "seller_sku": str(sku.get("model_sku") or sku.get("seller_sku") or product.get("item_sku") or ""),
+                           "seller_sku": str(sku.get("model_sku") or sku.get("seller_sku") or (product.get("item_sku") if not has_variants else "") or ""),
                            "spu": str(product.get("item_sku") or product.get("seller_sku") or ""),
                            "spec1": values[0] if values else "", "spec2": values[1] if len(values) > 1 else "",
                            "original_price": numeric(original), "price": numeric(current), "discount": numeric(sku.get("discount", product.get("discount"))),
@@ -496,7 +497,7 @@ class DiscountAdapter:
                         if item["sku_id"] == "0" and product.get("has_model"):
                             raise CatalogueShapeMismatch("多规格商品必须指定平台规格ID。")
                         item["spu"] = str(product.get("item_sku") or item["spu"])
-                        item["seller_sku"] = str(model.get("model_sku") or item["seller_sku"] or product.get("item_sku") or "")
+                        item["seller_sku"] = str(model.get("model_sku") or item["seller_sku"] or (product.get("item_sku") if item["sku_id"] == "0" else "") or "")
                         prices = model.get("price_info") or product.get("price_info") or []
                         if item["original_price"] is None and prices:
                             item["original_price"] = numeric(prices[0].get("original_price"))

@@ -1,7 +1,6 @@
 """Pure, bounded matching and money rules. No credentials or platform calls."""
 import hashlib
 import json
-import re
 from decimal import Decimal, InvalidOperation
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -40,19 +39,18 @@ def text(value):
 
 def matches(rule, item, platform):
     spu = text(rule.get("spu"))
-    if not spu:
+    sku = text(item.get("seller_sku"))
+    if not spu or not sku or (sku != spu and not sku.startswith(spu + "-")):
         return False
-    if platform == "lazada":
-        sku = text(item["seller_sku"])
-        if not sku.startswith(spu):
-            return False
-        # Same prefix/trailing-boundary convention as Z:\改价格; never match 5LB to 15LB.
-        specs = [text(rule.get(k)) for k in ("spec1", "spec2") if text(rule.get(k))]
-        return all(re.search(r"(?:^|[^\w.])" + re.escape(spec) + r"$", sku) for spec in specs[-1:]) and (
-            len(specs) < 2 or specs[0] in re.split(r"[-_/\s]+", sku[len(spu):]))
-    if text(item.get("spu")) != spu and not text(item.get("seller_sku")).startswith(spu):
-        return False
-    return all(not text(rule.get(k)) or text(rule[k]) == text(item.get(k)) for k in ("spec1", "spec2"))
+    spec1, spec2 = text(rule.get("spec1")), text(rule.get("spec2"))
+    if spec1 and spec2:
+        return sku == f"{spu}-{spec1}-{spec2}"
+    tail = sku[len(spu) + 1:]
+    if spec1:
+        return tail == spec1 or tail.startswith(spec1 + "-")
+    if spec2:
+        return tail == spec2 or tail.endswith("-" + spec2)
+    return True
 
 
 def quick_targets(configs, activities, items, stores, platform):

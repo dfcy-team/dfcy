@@ -117,3 +117,16 @@ it('switching platform clears the previous synchronization dialog and task hint'
   await wrapper.setProps({platform:'lazada'});await flushPromises();
   expect(state().syncDialogOpen).toBe(false);expect(wrapper.find('.sync-task-bar').exists()).toBe(false);
 });
+
+it.each(['shopee','tiktok','lazada'])('%s suggests seller SKU codes rather than platform display attributes',async platform=>{
+  await flushPromises();await wrapper.setProps({platform});await flushPromises();
+  const row={store_id:1,spu:'HYYL510',spec1:'13',spec2:'80',catalog:[
+    {seller_sku:'HYYL510-13-80',spu:'',spec1:'#C',spec2:'80*120cm'},
+    {seller_sku:'HYYL510-24-80',spu:'',spec1:'#E',spec2:'80*120cm'},
+    {seller_sku:'',spu:'',spec1:'#D',spec2:'80*120cm'},
+  ]};
+  expect(state().suggestions(row,'spu')).toEqual(['HYYL510']);
+  expect(state().suggestions(row,'spec1')).toEqual(['13','24']);
+  expect(state().suggestions(row,'spec2')).toEqual(['80']);
+  expect(state().skuPattern(row)).toBe('HYYL510-13-80');
+});

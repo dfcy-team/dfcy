@@ -1,5 +1,18 @@
 from celery import shared_task
 from django.conf import settings
+from time import monotonic
+
+
+def _bounded_sync_guard(lease, deadline):
+    from .provider import PlatformFailure
+
+    def check(progress=None):
+        if monotonic() >= deadline:
+            raise PlatformFailure("Readonly discount sync execution budget exhausted; incomplete cache is not marked successful.")
+        lease.check(progress)
+        if monotonic() >= deadline:
+            raise PlatformFailure("Readonly discount sync execution budget exhausted; incomplete cache is not marked successful.")
+    return check
 
 
 @shared_task(acks_late=False, max_retries=0)
@@ -15,10 +28,10 @@ def execute(batch_id):
         from .sync_state import SyncLease
         lease = SyncLease.claim()
         if lease is None:
-            execute.apply_async(args=[batch_id], queue="sync", countdown=10, retry=False)
+            execute.apply_async(args=[batch_id], queue="shopee-flash-sync", countdown=10, retry=False)
             return
         try:
-            run_batch(batch_id, sync_guard=lease.check)
+            run_batch(batch_id, sync_guard=_bounded_sync_guard(lease, monotonic() + 180))
         finally:
             lease.release()
     else:

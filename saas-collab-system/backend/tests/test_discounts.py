@@ -98,7 +98,7 @@ def test_unchanged_skip():
 
 
 def test_lz_suffix_boundary():
-    rule = {"spu": "ABC", "spec1": "5LB"}
+    rule = {"spu": "ABC", "spec2": "5LB"}
     assert matches(rule, {"seller_sku": "ABC-black-5LB"}, "lazada")
     assert not matches(rule, {"seller_sku": "ABC-black-15LB"}, "lazada")
     assert not matches(rule, {"seller_sku": "ABC-black-2.5LB"}, "lazada")

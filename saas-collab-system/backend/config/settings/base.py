@@ -473,7 +473,7 @@ INVENTORY_COMPLETE_BATCH_READS_ENABLED = env_bool("INVENTORY_COMPLETE_BATCH_READ
 INVENTORY_SNAPSHOT_MAINTENANCE_TENANT_ID = int(os.getenv("INVENTORY_SNAPSHOT_MAINTENANCE_TENANT_ID", "0"))
 REPLENISHMENT_MAINTENANCE_ENABLED = env_bool("REPLENISHMENT_MAINTENANCE_ENABLED", False)
 CELERY_TASK_ROUTES = {
-    "apps.discounts.tasks.execute": {"queue": "sync"},
+    "apps.discounts.tasks.execute": {"queue": "shopee-flash"},
     "apps.flash_sales.tasks.dispatch": {"queue": "shopee-flash-control"},
     "apps.integrations.tasks.dispatch_due_flash_sales_plans": {"queue": "shopee-flash-control"},
     "apps.flash_sales.tasks.execute": {"queue": "shopee-flash"},
