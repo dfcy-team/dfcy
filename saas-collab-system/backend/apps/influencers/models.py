@@ -2492,6 +2492,11 @@ class TikTokVideoSyncEvidence(TenantValidatedModel):
 
 
 class InfluencerRequirement(models.Model):
+    class Rating(models.TextChoices):
+        HIGH = "high", "高"
+        MEDIUM = "medium", "中"
+        LOW = "low", "低"
+
     class Status(models.TextChoices):
         PENDING = "pending", "待接收"
         ACCEPTED = "accepted", "已接收"
@@ -2508,6 +2513,9 @@ class InfluencerRequirement(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
     accepted_at = models.DateTimeField(null=True, blank=True)
+    rating = models.CharField(max_length=6, choices=Rating.choices, blank=True, default="")
+    problem_solved = models.TextField(blank=True, default="")
+    estimated_minutes_saved = models.PositiveIntegerField(null=True, blank=True)
 
     class Meta:
         ordering = ["-id"]
