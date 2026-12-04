@@ -49,3 +49,14 @@ it('shows failures without treating a failed save as connected', async () => {
   expect(wrapper.text()).not.toContain('连接已验证');
   wrapper.unmount();
 });
+it('requires an explicit reconnect save after revocation and sends the current version', async () => {
+  api.requestApi.mockResolvedValueOnce({success:true,data:{...data,status:'revoked',authorization_id:null}});
+  const wrapper=await open();
+  expect(wrapper.text()).toContain('百世授权已撤销');
+  expect(wrapper.text()).not.toContain('查询并验证仓库');
+  expect(wrapper.text()).toContain('确认重新接入');
+  expect(api.requestApi).toHaveBeenCalledTimes(1);
+  await wrapper.find('form').trigger('submit');await flushPromises();
+  expect(api.requestApi).toHaveBeenLastCalledWith(expect.objectContaining({method:'post',data:expect.objectContaining({reconnect:true,version:3,partner_key:''})}));
+  wrapper.unmount();
+});

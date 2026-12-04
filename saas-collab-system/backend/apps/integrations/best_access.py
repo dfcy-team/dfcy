@@ -1,7 +1,7 @@
 """BEST configuration uses the existing integration custody and warehouse binding."""
 from urllib.parse import urlsplit
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.conf import settings
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from rest_framework import serializers
@@ -35,6 +35,7 @@ class BestAccessInput(serializers.Serializer):
     customer_code = serializers.CharField(max_length=64)
     version = serializers.IntegerField(min_value=0)
     idempotency_key = serializers.CharField(min_length=8, max_length=120)
+    reconnect = serializers.BooleanField(required=False, default=False)
 
     def validate_partner_key(self, value):
         if value and not value.strip():
@@ -42,16 +43,38 @@ class BestAccessInput(serializers.Serializer):
         return value
 
 
-def access_payload(binding):
+def previous_access(tenant_id, warehouse):
+    return WarehouseAuthorization.objects.filter(tenant_id=tenant_id, warehouse=warehouse,
+        provider="best_ecapi", status="revoked").select_related("integration_config").order_by("-revoked_at", "-pk").first()
+
+
+def reusable_config(binding, tenant_id, warehouse):
+    config = PlatformIntegrationConfig.objects.filter(pk=binding.integration_config_id, tenant_id=tenant_id,
+        platform="best_ecapi", environment="production").first()
+    if not config or config.status == "pending_review":
+        raise StateConflict("原百世配置已删除、变更或待审批，请联系管理员核对后重新接入。")
+    if WarehouseAuthorization.objects.filter(integration_config=config).exclude(
+            tenant_id=tenant_id, warehouse=warehouse).exists():
+        raise StateConflict("原百世配置关联其他仓库，不能直接复用，请先拆分配置。")
+    return config
+
+
+def key_available(config):
+    from django.utils import timezone
+    return bool(config and config.credential_id and config.credential_status in {"configured", "expiring"}
+        and (not config.credential_expires_at or config.credential_expires_at > timezone.now()))
+
+
+def access_payload(binding, *, revoked=False):
     config = binding.integration_config if binding else None
     values = config.platform_config if config else {}
     return {"partner_id": values.get("partner_id", ""), "customer_code": values.get("customer_code", ""),
         "gateway": values.get("api_host", ""), "warehouse_code": binding.external_warehouse_code if binding else "",
-        "key_configured": bool(config and config.credential_id), "version": config.config_version if config else 0,
-        "authorization_id": binding.pk if binding else None,
-        "status": binding.validation_status if binding else "incomplete",
-        "last_verified_at": binding.last_verified_at if binding else None,
-        "network_enabled": bool(config and config.network_enabled),
+        "key_configured": key_available(config), "version": config.config_version if config else 0,
+        "authorization_id": binding.pk if binding and not revoked else None,
+        "status": "revoked" if revoked else binding.validation_status if binding else "incomplete",
+        "last_verified_at": binding.last_verified_at if binding and not revoked else None,
+        "network_enabled": bool(config and config.network_enabled and not revoked),
         "execution_enabled": getattr(settings, "BEST_ECAPI_ENABLED", False) is True,
         "message": "配置保存不代表已连接；不会自动执行仓库同步。"}
 
@@ -65,17 +88,33 @@ def save_access(*, actor, warehouse, data):
     if current and current.provider != "best_ecapi":
         raise StateConflict("仓库仍绑定其他服务商，请先在原接入中解除绑定。")
     config = PlatformIntegrationConfig.objects.select_for_update().get(pk=current.integration_config_id) if current else None
+    previous = previous_access(actor.tenant_id, warehouse) if not current else None
+    if previous:
+        config = reusable_config(previous, actor.tenant_id, warehouse)
+        config = PlatformIntegrationConfig.objects.select_for_update().get(pk=config.pk, tenant_id=actor.tenant_id)
+        if not data.get("reconnect"):
+            raise StateConflict("原授权已撤销，请刷新配置后明确确认重新接入。")
+    if config:
+        for permission in ("integrations.view", "integrations.warehouse.view", "integrations.manage", "integrations.warehouse.authorize"):
+            if not check_user_permission(actor, permission) or not integration_values_allowed(actor, permission,
+                    platform="best_ecapi", regions=[warehouse.country_code], warehouse_id=warehouse.pk,
+                    environment=config.environment, config_id=config.pk):
+                raise PermissionDenied("没有该仓库接入配置的操作权限。")
     if config and WarehouseAuthorization.objects.filter(integration_config=config, status="active").exclude(warehouse=warehouse).exists():
         raise StateConflict("该百世配置正被其他仓库共享，请先拆分配置后再修改。")
     if data["version"] != (config.config_version if config else 0):
         raise StateConflict("接入配置已更新，请刷新后重试。")
-    if not config and not data.get("partner_key"):
-        raise ValidationError("首次配置必须填写 partnerKey。")
+    if not key_available(config) and not data.get("partner_key"):
+        raise ValidationError("首次配置或原凭据不可用时必须填写 partnerKey。")
     if config and config.platform_config.get("partner_id") != data["partner_id"] and not data.get("partner_key"):
         raise ValidationError("更换 partnerID 时必须填写对应的 partnerKey。")
     if not config:
-        config = PlatformIntegrationConfig.objects.create(tenant_id=actor.tenant_id, platform="best_ecapi",
-            account_alias=f"BEST-WH-{warehouse.pk}", environment="production", status="draft", created_by=actor)
+        try:
+            with transaction.atomic():
+                config = PlatformIntegrationConfig.objects.create(tenant_id=actor.tenant_id, platform="best_ecapi",
+                    account_alias=f"BEST-WH-{warehouse.pk}", environment="production", status="draft", created_by=actor)
+        except IntegrityError:
+            raise StateConflict("同名百世接入配置已存在，归属无法确认；请联系管理员核对，不会覆盖其他配置。") from None
     from .best_glink import gateway_for
     values = {"api_type": "inventory", "partner_id": data["partner_id"], "customer_code": data["customer_code"],
         "api_host": gateway_for(config.environment), "site_code": warehouse.country_code}
@@ -115,13 +154,15 @@ def access(request, pk):
         .select_related("service_platform"), pk=pk)
     current = WarehouseAuthorization.objects.filter(tenant_id=request.user.tenant_id, warehouse=warehouse,
         provider="best_ecapi", status="active").first()
+    previous = previous_access(request.user.tenant_id, warehouse) if not current else None
+    scope_config_id = current.integration_config_id if current else previous.integration_config_id if previous else None
     permissions = ["integrations.view", "integrations.warehouse.view"]
     if request.method == "POST":
         permissions += ["integrations.manage", "integrations.warehouse.authorize"]
     for permission in permissions:
         if not check_user_permission(request.user, permission) or not integration_values_allowed(request.user, permission,
                 platform="best_ecapi", regions=[warehouse.country_code], warehouse_id=warehouse.pk, environment="production",
-                config_id=current.integration_config_id if current else None):
+                config_id=scope_config_id):
             raise PermissionDenied("没有该仓库接入配置的操作权限。")
     try:
         provider = _warehouse_provider(warehouse)
@@ -139,6 +180,9 @@ def access(request, pk):
     else:
         binding = WarehouseAuthorization.objects.filter(tenant_id=request.user.tenant_id, warehouse=warehouse,
             provider="best_ecapi", status="active").select_related("integration_config").first()
+        if not binding and previous:
+            previous.integration_config = reusable_config(previous, request.user.tenant_id, warehouse)
+            return success_response(access_payload(previous, revoked=True))
     return success_response(access_payload(binding))
 
 
