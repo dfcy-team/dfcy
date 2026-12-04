@@ -19,6 +19,7 @@ def test_production_report_exports_use_one_private_persistent_volume():
 
     assert expected_mount in backend_mounts
     assert expected_mount in background_mounts
+    assert expected_mount in services["celery-sales-export"]["volumes"]
     assert compose["volumes"]["production-report-exports"]["name"] == "saas-production-report-exports"
 
     secret_targets = (
@@ -32,5 +33,5 @@ def test_production_report_exports_use_one_private_persistent_volume():
         assert any(mount.endswith(target) for mount in background_mounts)
 
     for service_name, service in services.items():
-        if service_name not in {"backend", "celery-background"}:
+        if service_name not in {"backend", "celery-background", "celery-sales-export"}:
             assert not any("/app/media/report_exports" in str(mount) for mount in service.get("volumes", []))

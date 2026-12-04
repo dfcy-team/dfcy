@@ -1901,6 +1901,9 @@ class SyncCursor(models.Model):
 
 class WebhookEvent(models.Model):
     external_shop_id = models.CharField(max_length=191, blank=True)
+    external_return_id = models.CharField(max_length=191, blank=True, default="", db_default="")
+    source_kind = models.CharField(max_length=16, choices=[("webhook", "Signed webhook"),
+        ("readonly_api", "Authenticated readonly API")], default="webhook", db_default="webhook")
     external_order_id = models.CharField(max_length=191, blank=True)
     order_status = models.CharField(max_length=80, blank=True)
     completed_scenario = models.CharField(max_length=40, blank=True)

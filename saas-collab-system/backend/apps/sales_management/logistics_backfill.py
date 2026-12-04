@@ -24,7 +24,7 @@ def require_actor(actor):
 
 def business_hash(order):
     value = {field.attname: getattr(order, field.attname) for field in order._meta.concrete_fields
-             if field.name != 'source_details'}
+             if field.name != 'source_details' and not field.generated}
     value['items'] = [{field.attname: getattr(line, field.attname) for field in line._meta.concrete_fields}
                       for line in sorted(order.items.all(), key=lambda line: line.pk)]
     return hashlib.sha256(json.dumps(value, sort_keys=True,

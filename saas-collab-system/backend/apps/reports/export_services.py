@@ -116,6 +116,15 @@ REPORT_FILTERS = {
     },
 }
 
+# These are the same saved-record filters used by the order workspace.
+REPORT_FILTERS[ReportExportRequest.ReportType.SALES_DETAILS].update({key: None for key in (
+    'status', 'order_statuses', 'unified_status', 'country', 'external_order_id',
+    'order_no', 'order_exact', 'sku_exact', 'search', 'warehouse_id', 'warehouse_status',
+    'internal_sku_id', 'exclude_cancelled', 'unmapped_only', 'has_refund_return',
+    'refund_status', 'tk_order_type', 'reminder_id', 'include_summary', 'currency_basis',
+)})
+
+
 
 def _scope_snapshot(user, permission_code, resource_code=None):
     snapshot = [
@@ -209,19 +218,39 @@ def _source_queryset(user, report_type):
     raise ValidationError("Unsupported report type.")
 
 
-def _apply_filters(queryset, report_type, filters):
+def _apply_filters(queryset, report_type, filters, *, user=None):
     allowed = REPORT_FILTERS[report_type]
     unsupported = set(filters) - set(allowed)
     if unsupported:
         raise ValidationError(f"Unsupported report filters: {', '.join(sorted(unsupported))}.")
     if report_type == ReportExportRequest.ReportType.SALES_DETAILS:
-        return _apply_sales_detail_filters(queryset, filters)
+        return _apply_sales_detail_filters(queryset, filters, user=user)
     for key, value in filters.items():
         queryset = queryset.filter(**{allowed[key]: value})
     return queryset
 
 
-def _apply_sales_detail_filters(queryset, filters):
+def _apply_sales_detail_filters(queryset, filters, *, user=None):
+    if user is not None:
+        from types import SimpleNamespace
+        from django.http import QueryDict
+        from apps.sales_management.views import _apply_dimensions, filtered_order_records
+        params = QueryDict('', mutable=True)
+        for key, value in filters.items():
+            if isinstance(value, list):
+                value = ','.join(str(item) for item in value)
+            if isinstance(value, bool):
+                value = str(value).lower()
+            params[key] = str(value)
+        request = SimpleNamespace(user=user, query_params=params)
+        if filters.get('regions'):
+            from django.db.models import F, Value
+            from django.db.models.functions import Coalesce, NullIf, Upper
+            regions = filters['regions'] if isinstance(filters['regions'], list) else str(filters['regions']).split(',')
+            queryset = queryset.annotate(report_country=Upper(Coalesce(NullIf(F('region'), Value('')), F('store__country_code')))).filter(report_country__in=[str(v).upper() for v in regions])
+        selected = _apply_dimensions(queryset, request, date_field='created_at_utc')
+        return filtered_order_records(request, selected).distinct()
+
     from apps.commerce.models import SalesOrderItem
     from apps.products.sku_aliases import filter_sku_codes, validate_sku_mode
     mode, mapping_date = filters.get("sku_mode", ""), filters.get("mapping_as_of", "")
@@ -401,7 +430,7 @@ def create_export_request(*, user, report_type, filters, permission_code="report
     if report_type == ReportExportRequest.ReportType.SELF_SERVICE:
         return _create_self_service_export(user, sanitized_filters, permission_code, file_format)
     scope_snapshot = _scope_snapshot(user, permission_code)
-    queryset = _apply_filters(_source_queryset(user, report_type), report_type, sanitized_filters)
+    queryset = _apply_filters(_source_queryset(user, report_type), report_type, sanitized_filters, user=user)
     limited_count = queryset.values_list("pk", flat=True)[: MAX_EXPORT_ROWS + 1].count()
     rejected = limited_count > MAX_EXPORT_ROWS
     export_request = ReportExportRequest(
@@ -515,7 +544,7 @@ def create_download_grant(*, export_request, actor):
         elif export_request.report_type == ReportExportRequest.ReportType.SALES_DETAILS and export_request.storage_key:
             _validate_sales_detail_source(export_request, actor)
         else:
-            _apply_filters(_source_queryset(actor, export_request.report_type), export_request.report_type, export_request.filters)
+            _apply_filters(_source_queryset(actor, export_request.report_type), export_request.report_type, export_request.filters, user=actor)
     except (DataScopeDenied, PermissionDenied) as exc:
         _reject_download(export_request, actor, "denied_source_scope", exc)
     if not export_request.storage_key:

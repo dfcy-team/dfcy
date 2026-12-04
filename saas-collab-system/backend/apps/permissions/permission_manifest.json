@@ -59429,7 +59429,7 @@
       "permission_classes": [],
       "owner": "integrations",
       "handler": "apps.integrations.marketplace_order_push.receive",
-      "guard_source_sha256": "9e7e0446b5045d2758cc744aef9234740e09653d4de7cac05425b29e128f6856"
+      "guard_source_sha256": "86fe1e2e04921ed78051bf4ad36f1c9dcf1e3e03ce731cff53333b0f7c3cf858"
     },
     {
       "route": "api/platform/shopee/order-status/<int:config_id>/",
@@ -59440,7 +59440,7 @@
       "permission_classes": [],
       "owner": "integrations",
       "handler": "apps.integrations.shopee_order_push_views.receive",
-      "guard_source_sha256": "08b66b10d8421193472149d79e10e3dce9368c2168e5ea9b107884174e860a3b"
+      "guard_source_sha256": "05453dd6a8098f71dcad9a2ca0911ec71609f1f8d0894728fd2698ca190d3735"
     },
     {
       "route": "api/platform/tiktok/order-status/<int:config_id>/",
@@ -59451,7 +59451,7 @@
       "permission_classes": [],
       "owner": "integrations",
       "handler": "apps.integrations.marketplace_order_push.receive",
-      "guard_source_sha256": "9e7e0446b5045d2758cc744aef9234740e09653d4de7cac05425b29e128f6856"
+      "guard_source_sha256": "86fe1e2e04921ed78051bf4ad36f1c9dcf1e3e03ce731cff53333b0f7c3cf858"
     },
     {
       "route": "api/report/analysis-jobs/",
@@ -60553,5 +60553,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "ef0532454725aaaffa52f13126191d9c67b4b70529c747dfa257dddeb843d725"
+  "catalog_hash": "db6e4e4977a93470c49d667f00f0f1653f9b48f96575bdbcb4c3e27a9c6fdd24"
 }

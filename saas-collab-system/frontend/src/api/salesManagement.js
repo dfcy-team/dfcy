@@ -56,7 +56,8 @@ export const fetchSalesPage = (mode, params = {}) => {
   return salesRequest(
     {
       method: 'get', url,
-      ...(qualitySummary ? { timeout: 60000, params: { ...params, summary_projection: 'quality' } } : { params })
+      ...(qualitySummary ? { timeout: 60000, params: { ...params, summary_projection: 'quality' } } : { params: mode === 'orders' ? { ...params, unified_status: 'true' } : params }),
+      ...(mode === 'orders' && String(params.search || '').trim() ? { timeout: 20000 } : {})
     },
     mockFor(mode, params),
     `sales_management.${mode}`
@@ -70,9 +71,9 @@ export const fetchSalesOrderSummary = (params, signal) => requestApi({
   signal,
 });
 
-export const fetchSalesOrderDetail = (id, params = {}) =>
+export const fetchSalesOrderDetail = (id, params = {}, options = {}) =>
   salesRequest(
-    { method: 'get', url: `/api/internal/commerce/orders/${id}/`, params },
+    { method: 'get', url: `/api/internal/commerce/orders/${id}/`, params: { ...params, unified_status: 'true' }, timeout: 10000, signal: options.signal },
     salesManagementMocks.orderDetail ? () => salesManagementMocks.orderDetail(id) : undefined,
     'sales_management.orders.detail'
   );
@@ -95,5 +96,6 @@ export const createSalesExport = (payload, idempotencyKey) =>
 
 export const fetchOrderWorkspaceSummary = (params, signal) => requestApi({
   method: 'get', url: endpointByMode.orders,
-  params: { ...params, workspace_summary: 'only', include_summary: 'false' }, signal
+  timeout: 20000,
+  params: { ...params, workspace_summary: 'only', include_summary: 'false', unified_status: 'true' }, signal
 });

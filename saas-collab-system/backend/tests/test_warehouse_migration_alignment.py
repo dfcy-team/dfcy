@@ -9,9 +9,10 @@ from django.test.utils import override_settings
 def test_warehouse_and_main_histories_have_one_integration_leaf():
     loader = MigrationLoader(None)
     assert not loader.detect_conflicts()
-    target = ('integrations','0072_finance_handoff')
+    target = ('integrations','0073_aftersales_event_provenance')
     assert loader.graph.leaf_nodes('integrations') == [target]
     ancestors = loader.graph.forwards_plan(target)
+    assert ('integrations','0072_finance_handoff') in ancestors
     assert ('integrations','0070_merge_refresh_commit_recovery') in ancestors
     assert ('integrations','0060_gmv_max_audit_lookup_index') in ancestors
     assert ('integrations','0060_best_ecapi_platform') in ancestors
