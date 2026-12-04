@@ -17,6 +17,8 @@ def snapshot():
  with connection.cursor() as c:
   c.execute('SET SESSION TRANSACTION READ ONLY');c.execute('START TRANSACTION WITH CONSISTENT SNAPSHOT')
   try:
+   c.execute('SELECT DATABASE()');result['database_name']=c.fetchone()[0]
+   assert isinstance(result['database_name'],str)and result['database_name'],'database identity unavailable'
    c.execute("SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() AND table_type='BASE TABLE' ORDER BY table_name");result['table_names']=sorted(r[0]for r in c.fetchall())
    c.execute("SELECT table_name,constraint_name,constraint_type,enforced FROM information_schema.table_constraints WHERE table_schema=DATABASE() ORDER BY table_name,constraint_name");result['constraints']=[list(r)for r in c.fetchall()]
    c.execute("SELECT table_name,column_name,column_type,is_nullable,column_default,extra,character_set_name,collation_name,generation_expression FROM information_schema.columns WHERE table_schema=DATABASE() ORDER BY table_name,ordinal_position")
@@ -174,7 +176,12 @@ def verify_column(expected,observed,database_defaults):
  if typ.startswith(('char(','varchar(')) or typ in ('text','longtext','mediumtext','tinytext'):
   assert observed[6:8]==database_defaults,'column charset/collation contract'
 
+def verify_foreign_key_rules(rules,table,constraint,referenced_table,database_name):
+ assert isinstance(database_name,str)and database_name,'actual database name required'
+ assert rules==[[table,constraint,referenced_table,database_name,'NO ACTION','NO ACTION']],'foreign key actions/schema'
+
 def compare629(before,after,contract):
+ assert before['database_name']==after['database_name'] and isinstance(after['database_name'],str)and after['database_name'],'actual database identity changed'
  assert set(contract)==V629_TABLES
  assert len(before['table_names'])==441 and len(before['nodes'])==563
  assert len(after['table_names'])==445 and len(after['nodes'])==572
@@ -233,7 +240,7 @@ def compare629(before,after,contract):
     assert len(matches)==1,'foreign key contract'
     fk=matches[0];assert [r for r in after['keys'] if r[0]==table and r[1]==fk[1]]==[fk],'composite foreign key drift'
     rules=[r for r in after['foreign_key_rules'] if r[0]==table and r[1]==fk[1]]
-    assert rules==[[table,fk[1],expected['references'][0],'rehearsal','NO ACTION','NO ACTION']],'foreign key actions/schema'
+    verify_foreign_key_rules(rules,table,fk[1],expected['references'][0],after['database_name'])
    if expected['db_index']:
     assert any(rows[0][4]==expected['column'] for rows in indexes.values()),'missing field/FK index coverage'
    if expected['unique'] and not expected['primary_key']:

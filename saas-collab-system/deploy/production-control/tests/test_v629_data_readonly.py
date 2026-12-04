@@ -9,7 +9,9 @@ class Cursor:
   self.connection.sql.append(sql)
   if self.connection.reject_readonly and sql=='SET SESSION TRANSACTION READ ONLY':raise RuntimeError('read-only mode unavailable')
  def fetchall(self):return []
- def fetchone(self):return ('utf8mb4','utf8mb4_0900_ai_ci')
+ def fetchone(self):
+  if self.connection.sql[-1]=='SELECT DATABASE()':return ('production_fixture',)
+  return ('utf8mb4','utf8mb4_0900_ai_ci')
 class Native:
  def __init__(self,reject=False):self.sql=[];self.reject_readonly=reject;self.rolled_back=False
  def cursor(self,*args):return Cursor(self)
@@ -36,3 +38,15 @@ def test_readonly_failure_aborts_before_any_metadata_or_data_read(monkeypatch):
 def test_hash_normalization_preserves_decimal_precision_and_binary_types():
  assert m.norm(decimal.Decimal('1.20'))=='1.20' and m.norm(b'\x00x')=={'bytes':'AHg='}
  assert m.digest([decimal.Decimal('1.20')])!=m.digest([decimal.Decimal('1.2')])
+
+@pytest.mark.parametrize('database_name',['rehearsal','saas_collab_production'])
+def test_foreign_keys_match_actual_database_without_rehearsal_assumption(database_name):
+ row=['new_table','fk_ref','existing_table',database_name,'NO ACTION','NO ACTION']
+ m.verify_foreign_key_rules([row],'new_table','fk_ref','existing_table',database_name)
+ for index,value in [(3,'another_database'),(4,'CASCADE'),(5,'SET NULL')]:
+  bad=list(row);bad[index]=value
+  with pytest.raises(AssertionError):m.verify_foreign_key_rules([bad],'new_table','fk_ref','existing_table',database_name)
+
+def test_snapshot_binds_actual_database_identity(monkeypatch):
+ native,configured=configure(monkeypatch);result=m.snapshot();assert result['database_name']=='production_fixture'
+ assert native.sql.index('SELECT DATABASE()')>native.sql.index('SET SESSION TRANSACTION READ ONLY')
