@@ -1,5 +1,6 @@
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework.exceptions import APIException
 
@@ -11,7 +12,10 @@ from apps.permissions.ui_p6_scopes import integration_values_allowed
 
 from ...models import OutreachCycleSnapshot, OutreachTask
 from ...outreach_cycle_metrics import collect_product_capture, count_sample_creators
-from ...outreach_cycle_storage import _expected_kind, _local_date, _scope, _start, store_capture
+from ...outreach_cycle_storage import (
+    _expected_kind, _local_date, _scope, _start, completed_window, store_capture,
+    store_completed_window, window_rows,
+)
 from ...scopes import filter_queryset
 
 
@@ -25,9 +29,12 @@ class Command(BaseCommand):
         parser.add_argument("--commit", action="store_true", help="Persist complete evidence; otherwise preview counts only.")
         parser.add_argument("--preview-task-window", action="store_true",
                             help="Read only: count creators by application create_time in the task window.")
+        parser.add_argument("--capture-completed-window", action="store_true",
+                            help="Use the completed task's exact application window; --commit stores evidence.")
 
-    def handle(self, *, tenant_id, task_id, actor_id, commit, preview_task_window=False, **options):
-        if commit and preview_task_window:
+    def handle(self, *, tenant_id, task_id, actor_id, commit, preview_task_window=False,
+               capture_completed_window=False, **options):
+        if preview_task_window and (commit or capture_completed_window):
             raise CommandError("A task-window preview cannot be persisted")
         actor = get_user_model().objects.filter(pk=actor_id, tenant_id=tenant_id, is_active=True).first()
         if actor is None or not check_user_permission(actor, "integrations.run_live_readonly"):
@@ -40,11 +47,30 @@ class Command(BaseCommand):
             raise CommandError("Task not found in scope or has no product ID")
         moment = timezone.now()
         window = None
-        if preview_task_window:
+        closed = None
+        if capture_completed_window:
+            closed = completed_window(task, moment)
+            if closed is None:
+                raise CommandError("Task must be completed with a valid time window")
+            start, end, kind = closed
+            window = (start, end)
+            overlapping = OutreachTask.objects.filter(
+                tenant_id=tenant_id, store_id=task.store_id, external_product_id=task.external_product_id,
+                is_deleted=False, started_at__lt=end,
+            ).exclude(pk=task.pk).exclude(status=OutreachTask.Status.CANCELLED).filter(
+                Q(finalized_at__isnull=True) | Q(finalized_at__gt=start),
+            ).exists()
+            if overlapping:
+                raise CommandError("Another task overlaps the same store and product window")
+            if commit and window_rows(task, start, end).filter(kind=kind).exists():
+                self.stdout.write("Snapshot already recorded; no request sent.")
+                return
+        elif preview_task_window:
             window = (task.started_at, task.finalized_at or moment)
             if window[0] is None or not window[0] < window[1] <= moment:
                 raise CommandError("Task has no valid started-at and cutoff timestamps")
-        kind = "window_preview" if preview_task_window else _expected_kind(task, moment)
+        if closed is None:
+            kind = "window_preview" if preview_task_window else _expected_kind(task, moment)
         if kind is None:
             raise CommandError("No baseline, weekly, or final capture is due today")
         day, start, scope = _local_date(moment), _start(task), _scope(task)
@@ -104,7 +130,9 @@ class Command(BaseCommand):
             if not capture.complete:
                 raise ValueError("Platform pagination or total could not be verified")
             created = False
-            if commit:
+            if commit and closed is not None:
+                _, created = store_completed_window(capture, start=closed[0], end=closed[1], moment=moment, kind=kind)
+            elif commit:
                 _, created = store_capture(capture, captured_at=moment, cycle_started_at=start)
         except (APIException, ValueError) as exc:
             status = getattr(exc, "http_status", None)
@@ -115,10 +143,11 @@ class Command(BaseCommand):
                 raise OutreachCycleRateLimited(delay) from None
             reason = type(exc).__name__
             raise CommandError(f"Capture failed without storing a snapshot: {reason}") from None
-        if preview_task_window:
+        if window is not None:
             applicants, approved, unverified = count_sample_creators(capture)
-            self.stdout.write(f"window_preview {window[0].isoformat()} to {window[1].isoformat()}: "
-                              f"applicants={applicants} confirmed_approved={approved} unverified_approval={unverified}")
+            self.stdout.write(f"{kind} {window[0].isoformat()} to {window[1].isoformat()}: "
+                              f"applicants={applicants} confirmed_approved={approved} unverified_approval={unverified}"
+                              f" snapshot_created={created}")
         else:
             self.stdout.write(f"{kind} {day}: {len(capture.applications)} sample applications; snapshot_created={created}")
 
