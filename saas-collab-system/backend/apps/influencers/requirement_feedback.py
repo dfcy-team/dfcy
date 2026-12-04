@@ -6,7 +6,7 @@ from django.db import transaction
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import BasePermission, IsAuthenticated
@@ -56,15 +56,19 @@ def image_content(upload):
                 if image.format not in {"JPEG", "PNG", "WEBP"} or image.width * image.height > 20_000_000:
                     raise ValueError("unsupported image")
                 image.load()
-                # Re-encode to remove EXIF and trailing non-image payloads.
-                output = BytesIO()
-                image.convert("RGB").save(output, format="JPEG", quality=90)
-                result = output.getvalue()
+                # Re-encode without metadata; a small source may expand as JPEG.
+                rgb = ImageOps.exif_transpose(image).convert("RGB")
+                for max_edge in (None, 2048, 1280):
+                    if max_edge is not None:
+                        rgb.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+                    for quality in (90, 75, 60, 45):
+                        output = BytesIO()
+                        rgb.save(output, format="JPEG", quality=quality)
+                        if output.tell() <= MAX_IMAGE_BYTES:
+                            return output.getvalue()
     except (OSError, ValueError, UnidentifiedImageError, Image.DecompressionBombError, Image.DecompressionBombWarning):
         raise serializers.ValidationError("请上传有效的 JPG、PNG 或 WebP 图片，像素不能超过 2000 万。")
-    if len(result) > MAX_IMAGE_BYTES:
-        raise serializers.ValidationError("图片处理后超过 2 MB，请缩小图片后上传。")
-    return result
+    raise serializers.ValidationError("图片处理后超过 2 MB，请缩小图片后上传。")
 
 
 class RequirementImpactInput(serializers.Serializer):
@@ -98,19 +102,21 @@ class InfluencerRequirementView(APIView):
 
     def get(self, request):
         can_review = check_user_permission(request.user, "influencers.requirements.review")
-        rows = scoped_requirements(request.user)
+        rows = InfluencerRequirement.objects.filter(tenant_id=request.user.tenant_id)
         paginator = Paginator(rows.values(
-            "id", "title", "description", "created_at", "author__username", "author__full_name",
+            "id", "title", "description", "created_at", "author_id", "author__username", "author__full_name",
             "status", "accepted_at", "accepted_by_id", "accepted_by__username", "accepted_by__full_name",
             "rating", "problem_solved", "estimated_minutes_saved",
         ), 20)
         page = paginator.get_page(request.query_params.get("page", 1))
         results = list(page)
-        images = InfluencerRequirementImage.objects.filter(requirement_id__in=[row["id"] for row in results]).values("id", "requirement_id")
+        visible_image_rows = [row["id"] for row in results if can_review or row["author_id"] == request.user.pk]
+        images = InfluencerRequirementImage.objects.filter(requirement_id__in=visible_image_rows).values("id", "requirement_id")
         grouped = {}
         for image in images:
             grouped.setdefault(image["requirement_id"], []).append(image["id"])
         for row in results:
+            row.pop("author_id")
             row["image_ids"] = grouped.get(row["id"], [])
             assignee_id = row.pop("accepted_by_id")
             row["available_statuses"] = available_statuses(request.user, row["status"], assignee_id, can_review)

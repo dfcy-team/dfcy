@@ -45,7 +45,10 @@ def test_requirement_permissions_and_tenant_isolation(sample_records):
     assert call(submitter, "post", {"title": "", "description": "Example"}).status_code == 400
     assert call(submitter, "post", {"title": "Example", "description": "Example", "tenant": other.tenant_id}).status_code == 201
     assert call(reviewer, "post", {"title": "Review example", "description": "Example"}).status_code == 201
-    assert call(submitter).data["data"]["count"] == 1
+    shared = call(submitter).data["data"]
+    assert shared["count"] == 2
+    assert {row["title"] for row in shared["results"]} == {"Example", "Review example"}
+    assert all(not row["available_statuses"] for row in shared["results"])
     assert call(reviewer).data["data"]["count"] == 2
     assert call(other).data["data"]["count"] == 0
 
@@ -196,6 +199,11 @@ def test_requirement_images_are_private_and_atomic(sample_records):
     # A submit-only account cannot read another author's image in the same tenant.
     other_row = InfluencerRequirement.objects.create(tenant=reviewer.tenant, author=reviewer, title="Other", description="Other")
     other_image = InfluencerRequirementImage.objects.create(requirement=other_row, content=image.content)
+    author_rows = {item["id"]: item for item in call(author).data["data"]["results"]}
+    assert author_rows[other_row.pk]["title"] == "Other"
+    assert author_rows[other_row.pk]["image_ids"] == []
+    reviewer_rows = {item["id"]: item for item in call(reviewer).data["data"]["results"]}
+    assert reviewer_rows[other_row.pk]["image_ids"] == [other_image.pk]
     request = APIRequestFactory().get('/images/')
     force_authenticate(request, author)
     assert InfluencerRequirementImageView.as_view()(request, pk=other_row.pk, image_id=other_image.pk).status_code == 404
