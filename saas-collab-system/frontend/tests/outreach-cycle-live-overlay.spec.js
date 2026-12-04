@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'vitest';
 import { prepareOutreachCycleAsset, renderOutreachCyclePilot } from '../scripts/prepare-outreach-cycle-live-overlay.mjs';
 
 const h = (tag, props, children) => ({ tag, props, children });
