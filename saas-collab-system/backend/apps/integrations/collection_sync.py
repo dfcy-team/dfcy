@@ -1,5 +1,6 @@
 """System-run bridge for bounded, tenant-scoped creator and video collection."""
 from datetime import date, timedelta
+from time import sleep
 from zoneinfo import ZoneInfo
 
 from django.contrib.auth import get_user_model
@@ -16,18 +17,23 @@ from .models import CollectionUnitReceipt, SyncCursor, SyncJob
 
 def _rotation_policy(policy):
     rotation = policy.get("market_rotation")
-    if (not isinstance(rotation, dict) or set(rotation) != {"batch_size", "shard_count", "shard_index"}
+    keys = {"batch_size", "shard_count", "shard_index"}
+    if (not isinstance(rotation, dict) or set(rotation) not in (keys, keys | {"verified_version"})
             or "influencer_ids" in policy):
         raise ValidationError("COLLECTION_ROTATION_POLICY_INVALID")
     limit, count, index = (rotation[k] for k in ("batch_size", "shard_count", "shard_index"))
+    max_batch = 20 if "verified_version" in rotation else 10
     if (any(type(v) is not int for v in (limit, count, index))
-            or not 1 <= limit <= 10 or not 1 <= count <= 10 or not 0 <= index < count):
+            or not 1 <= limit <= max_batch or not 1 <= count <= 10 or not 0 <= index < count):
         raise ValidationError("COLLECTION_ROTATION_POLICY_INVALID")
+    if "verified_version" in rotation and rotation["verified_version"] not in ("202508", "202608"):
+        raise ValidationError("COLLECTION_CREATOR_DETAIL_VERSION_INVALID")
     return dict(rotation)
 
 
 def _rotation_cursor(job, rotation):
-    key = f"creator-market-v1:{rotation['store_id']}:{rotation['market']}:{rotation['shard_count']}:{rotation['shard_index']}"
+    prefix = "creator-verified-v1" if rotation.get("verified_version") else "creator-market-v1"
+    key = f"{prefix}:{rotation['store_id']}:{rotation['market']}:{rotation['shard_count']}:{rotation['shard_index']}"
     return SyncCursor.objects.filter(tenant_id=job.tenant_id, sync_job_id=job.pk, cursor_key=key), key
 
 
@@ -42,7 +48,8 @@ def _rotation_position(queryset):
 
 def _rotation_ids(job, rotation, after, limit):
     return plan_market_rotation(tenant_id=job.tenant_id, market=rotation["market"], after=after, limit=limit,
-                                shard_count=rotation["shard_count"], shard_index=rotation["shard_index"])
+                                shard_count=rotation["shard_count"], shard_index=rotation["shard_index"],
+                                verified_store_id=rotation["store_id"] if rotation.get("verified_version") else None)
 
 
 def collection_plan(policy, resource, today):
@@ -120,6 +127,10 @@ class TikTokCollectionAdapter(ProductionReadonlyAdapter):
             allowed = allowed_countries(self.actor, "influencers.view")
             if self.actor.user_type != "internal" or (allowed is not None and market not in allowed):
                 raise PermissionDenied("COLLECTION_ROTATION_MARKET_SCOPE_REQUIRED")
+            if rotation.get("verified_version"):
+                allowed = allowed_countries(self.actor, "influencers.manage")
+                if allowed is not None and market not in allowed:
+                    raise PermissionDenied("COLLECTION_ROTATION_WRITE_SCOPE_REQUIRED")
             rotation.update(market=market, store_id=self.authorization.store_id)
         if frozen is not None:
             if frozen.get("actor_id") != plan["actor_id"] or frozen.get("resource") != job.resource_type:
@@ -207,11 +218,15 @@ class TikTokCollectionAdapter(ProductionReadonlyAdapter):
                         page_size=plan.get("page_size", 10), page_delay_seconds=2)
             else:
                 from apps.influencers.tiktok_creator_lookup import lookup_tiktok_creator
+                version = rotation.get("verified_version") if rotation else None
                 if rotation and _rotation_ids(job, rotation, int(unit) - 1, 1) != [int(unit)]:
                     result = {"status": "candidate", "reason": "rotation_candidate_no_longer_eligible"}
                 else:
+                    if version:
+                        sleep(2)
                     result = lookup_tiktok_creator(actor=self.actor, influencer_id=int(unit),
-                        store_id=self.authorization.store_id, commit_receipt=callback, search_handle=True)
+                        store_id=self.authorization.store_id, commit_receipt=callback, search_handle=not version,
+                        **({"verified_version": version} if version else {}))
                 if result.get("status") == "candidate":
                     callback({"created": 0, "updated": 0, "skipped": 1,
                               "identity_status": "candidate", "reason": result.get("reason"),

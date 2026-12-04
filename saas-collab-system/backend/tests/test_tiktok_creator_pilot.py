@@ -94,6 +94,34 @@ def test_creator_client_needs_saved_scope_before_network(monkeypatch):
     assert client._request.call_args.args[0] == "/affiliate_seller/202406/marketplace_creators/123456789"
 
 
+def test_batch_creator_client_stops_on_shared_cooldown_and_does_not_retry_invalid_request(monkeypatch):
+    from apps.integrations.oauth_errors import OAUTH_PROVIDER_ERROR, OAUTH_RATE_LIMITED, OAuthFlowError
+    from apps.integrations.readonly_clients import ReadonlyConfigurationError
+
+    client = object.__new__(TikTokReadonlyClient)
+    scope = "seller.creator_marketplace.read"
+    client.authorization = SimpleNamespace(scopes=[scope], shop_cipher="cipher")
+    monkeypatch.setattr("apps.integrations.readonly_clients.get_runtime_platform_config", lambda platform: {
+        "affiliate_seller_creator_read_approved": True, "affiliate_seller_creator_scope": scope,
+    })
+    broker = Mock()
+    broker.ttl.return_value = 8
+    monkeypatch.setattr("redis.Redis.from_url", lambda *args, **kwargs: broker)
+    rejected = OAuthFlowError(OAUTH_PROVIDER_ERROR)
+    rejected.platform_error_code = "36009004"
+    client._request = Mock(side_effect=rejected)
+    open_id = "creator_" + "b" * 30
+    with pytest.raises(OAuthFlowError) as info:
+        client.fetch_verified_marketplace_creator(open_id, version="202608")
+    assert info.value.controlled_code == OAUTH_RATE_LIMITED
+    client._request.assert_not_called()
+    broker.ttl.return_value = -2
+    with pytest.raises(ReadonlyConfigurationError, match="36009004"):
+        client.fetch_verified_marketplace_creator(open_id, version="202608")
+    client._request.assert_called_once()
+    assert client._request.call_args.kwargs["creator_diagnostics"] is True
+
+
 def test_missing_creator_id_is_candidate_without_network(marketplace_callback, monkeypatch):
     _, _, _, record, _ = _tiktok_context(marketplace_callback)
     creator = Influencer.objects.create(tenant=record.tenant, code="missing-id", name="Missing", platform="TikTok")
@@ -189,6 +217,47 @@ def test_creator_lookup_saves_projection_but_does_not_rewrite_identity(marketpla
     assert TikTokCreatorProfileSnapshot.objects.count() == 1
     assert rows.get()._verified_market is None
     assert filter_display_market(rows, legacy_market, record.tenant_id).exists()
+
+
+def test_batch_creator_write_requires_paired_shop_evidence(marketplace_callback, monkeypatch):
+    from apps.influencers.models import TikTokShopVideo
+
+    _, store, _, record, binding = _tiktok_context(marketplace_callback)
+    creator = Influencer.objects.create(
+        tenant=record.tenant, code="batch-evidence", name="Original", platform="TikTok",
+        handle="creator.one", follower_count=9,
+    )
+    InfluencerProfile.objects.create(tenant=record.tenant, influencer=creator, external_influencer_id="123456789")
+    monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.get_runtime_platform_config",
+                        lambda platform: {"creator_query_bindings": [binding]})
+    monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.check_user_permission", lambda *args: True)
+    monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.integration_values_allowed", lambda *args, **kwargs: True)
+    monkeypatch.setattr("apps.integrations.readonly_clients.get_custody_backend", Mock())
+    fetch = Mock()
+    monkeypatch.setattr(TikTokReadonlyClient, "fetch_verified_marketplace_creator", fetch)
+    args = dict(actor=record.updated_by, influencer_id=creator.pk, store_id=store.pk, verified_version="202608")
+    open_id = "creator_" + "a" * 30
+    evidence = dict(tenant=record.tenant, store=store, creator_open_id=open_id,
+                    creator_username="creator.one", creator_username_normalized="creator.one",
+                    source_api="/analytics/202605/shop_videos/performance")
+    video = TikTokShopVideo.objects.create(**evidence, external_video_id="one")
+    assert lookup_tiktok_creator(**args)["reason"] == "creator_open_id_unverified"
+    fetch.assert_not_called()
+    video.creator_id = "123456789"
+    video.save(update_fields=["creator_id"])
+    fetch.return_value = {"username": "wrong-handle", "selection_region": record.region, "follower_count": 300}
+    assert lookup_tiktok_creator(**args)["reason"] == "handle_mismatch"
+    assert not TikTokCreatorProfileSnapshot.objects.filter(influencer=creator).exists()
+    fetch.return_value = {"username": "creator.one", "selection_region": record.region,
+                          "follower_count": "123", "nickname": "Verified"}
+    assert lookup_tiktok_creator(**args)["snapshot"]["follower_count"] == 123
+    fetch.assert_called_with(open_id, version="202608")
+    fetch.return_value.pop("nickname")
+    assert lookup_tiktok_creator(**args)["snapshot"]["nickname"] == "Verified"
+    creator.refresh_from_db()
+    assert (creator.name, creator.follower_count) == ("Original", 9)
+    TikTokShopVideo.objects.create(**evidence, external_video_id="two", creator_id="999999999")
+    assert lookup_tiktok_creator(**args)["reason"] == "creator_open_id_unverified"
 
 
 def test_creator_lookup_disabled_matrix_blocks_before_network(marketplace_callback, monkeypatch):
