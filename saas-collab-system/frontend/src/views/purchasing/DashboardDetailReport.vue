@@ -13,7 +13,7 @@
       <p>合计：{{ count }} 行；{{ totals.documents ?? '—' }} 单；{{ totals.quantity ?? '—' }} {{ unit }}</p>
       <el-table :data="rows" :empty-text="loading ? '加载中…' : error ? '加载失败，请重试' : '暂无符合条件的明细'" max-height="500">
         <el-table-column v-for="c in columns" :key="c[0]" :label="c[1]" :prop="c[0]" min-width="130">
-          <template #default="{row}"><el-button v-if="(c[0] === 'order_number' && row.order_id) || (c[0] === 'number' && row.pk)" link type="primary" @click="emit('open-document', {...row, report_stage:stage})">{{ row[c[0]] }}</el-button><img v-else-if="c[0] === 'image_url' && row.image_url" :src="row.image_url" width="48" /><span v-else>{{ row[c[0]] ?? '—' }}</span></template>
+          <template #default="{row}"><el-button v-if="(c[0] === 'order_number' && row.order_id) || (c[0] === 'number' && row.pk)" link type="primary" @click="emit('open-document', {...row, report_stage:stage})">{{ row[c[0]] }}</el-button><DocumentProductImageV2 v-else-if="c[0] === 'image_url'" :image-path="row.image_url || ''" :alt="row.name || row.sku || '商品图片'" /><span v-else>{{ row[c[0]] ?? '—' }}</span></template>
         </el-table-column>
       </el-table>
     </div>
@@ -23,6 +23,7 @@
 </template>
 <script setup>
 import { computed, ref } from 'vue'
+import DocumentProductImageV2 from './DocumentProductImageV2.vue'
 const props = defineProps({ request: {type: Function, required:true}, endpoint: {type:String,required:true}, countries:{type:Array,default:()=>[]}, suppliers:{type:Array,default:()=>[]}, supplierSearch:{type:Function} })
 const supplierChoices=ref([]),supplierLoading=ref(false);let supplierGeneration=0;
 async function searchSuppliers(search=''){const token=++supplierGeneration;supplierLoading.value=true;try{const list=props.supplierSearch?await props.supplierSearch(search):props.suppliers;if(token===supplierGeneration)supplierChoices.value=list}catch(e){if(token===supplierGeneration)error.value=e.message||'供应商加载失败'}finally{if(token===supplierGeneration)supplierLoading.value=false}}
@@ -35,7 +36,7 @@ const unit=computed(()=>'件')
 const columns=[['image_url','商品图'],['country_name','国家'],['order_number','采购单号'],['reference_number','参考号'],['supplier_name','供应商'],['order_date','采购日期'],['due_date','交期'],['sku','SKU'],['legacy_sku','旧SKU'],['name','商品名称'],['original_qty','原始采购量'],['terminated_qty','终止量'],['current_qty','当前采购量'],['shipped_qty','已发量'],['report_quantity','本阶段数量'],['draft_qty','草稿占用'],['status','状态'],['number','批次/入库单号']]
 function invalidate(){ generation++; loading.value=false; rows.value=[] }
 function clean(v){return Object.fromEntries(Object.entries(v).filter(([,x])=>x!==''&&x!==null&&x!==undefined))}
-async function load(){const token=++generation; loading.value=true; error.value=''; rows.value=[]; totals.value={};count.value=0;try{const response=await props.request({url:props.endpoint,method:'get',params:{...applied.value,limit:50,offset:(page.value-1)*50}});if(token!==generation)return;const data=response.data??response;rows.value=data.results;totals.value=data.totals;count.value=data.count}catch(e){if(token===generation)error.value=e.message||'明细加载失败'}finally{if(token===generation)loading.value=false}}
+async function load(){const token=++generation; loading.value=true; error.value=''; rows.value=[]; totals.value={};try{const response=await props.request({url:props.endpoint,method:'get',params:{...applied.value,limit:50,offset:(page.value-1)*50}});if(token!==generation)return;const data=response.data??response;rows.value=data.results;totals.value=data.totals;count.value=data.count}catch(e){if(token===generation)error.value=e.message||'明细加载失败'}finally{if(token===generation)loading.value=false}}
 function query(){applied.value=clean({...filters.value,stage:stage.value});page.value=1;return load()}
 function reset(){filters.value={...defaults};return query()}
 function open(selectedStage,country){searchSuppliers();invalidate();stage.value=selectedStage;defaults=clean({country_id:country});visible.value=true;return reset()}
