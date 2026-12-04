@@ -420,7 +420,11 @@
                 <div><span>样品通过率</span><b>{{ detailTask.outreach_cycle.sample_approval_rate ?? '—' }}</b></div>
                 <div><span>综合建联转化率</span><b>{{ detailTask.outreach_cycle.outreach_conversion_rate ?? '—' }}</b></div>
               </div>
-              <p v-if="!detailTask.outreach_cycle.baseline_complete" class="detail-note">缺少任务开始基线，不能用当前平台累计申请反推历史周期。</p>
+              <p v-if="detailTask.outreach_cycle.source === 'application_create_time'" class="detail-note">
+                仅统计任务开始后至完成时的申请，按达人去重。
+                {{ detailTask.outreach_cycle.reviewed ? '审批已复核' : '审批为首次采集结果' }}（{{ detailTask.outreach_cycle.observation_date }}）
+              </p>
+              <p v-else-if="!detailTask.outreach_cycle.baseline_complete" class="detail-note">缺少任务开始基线，不能用当前平台累计申请反推历史周期。</p>
               <p v-else-if="detailTask.outreach_cycle.missing_capture_dates?.length" class="detail-note">缺少周期快照：{{ detailTask.outreach_cycle.missing_capture_dates.join('、') }}</p>
               <p v-if="detailTask.outreach_cycle.invited == null" class="detail-note">缺少覆盖本周期的成功发送记录，回应率和综合转化率暂不计算。</p>
               <p v-else class="detail-note">已发送人数来源：{{ displaySentChannels(detailTask.outreach_cycle.sent_source_channels) }}</p>

@@ -83,7 +83,7 @@ def capture_due_outreach_cycles_task():
         return {"status": "no_enrollment"}
     try:
         with redis.Redis.from_url(settings.CELERY_BROKER_URL, socket_connect_timeout=2, socket_timeout=2) as client:
-            return run_one_due_capture(entries, redis_client=client, now=timezone.now())
+            return run_one_due_capture(entries, redis_client=client, now=timezone.now(), use_completed_window=True)
     except (redis.RedisError, ValueError, OSError):
         logger.warning("Outreach cycle pilot coordinator unavailable")
         return {"status": "coordination_unavailable"}

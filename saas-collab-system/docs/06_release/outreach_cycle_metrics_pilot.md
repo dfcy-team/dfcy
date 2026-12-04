@@ -28,6 +28,13 @@ shop; a missing or invalid timestamp or incomplete pagination prevents a count.
 Preview approvals reflect the status at query time, not at the task cutoff.
 This command does not enable the scheduler or change the detail card.
 
+On the Aliyun release candidate, `--capture-completed-window --commit` saves
+a verified task-scoped observation for the detail card. It does not change the
+task, sample or platform application. Enrollment is off by default. The
+scheduled pilot captures on the completion date and again between 7 and 8 days
+after completion. A review uses the original cohort when available. Overlapping
+task windows and incomplete or invalid evidence are skipped, not treated as zero.
+
 Use `python manage.py capture_outreach_cycle_samples --tenant-id TENANT --task-id TASK --actor-id ACTOR`
 to preview; append `--commit` only for a verified capture. The application must be
 completely paginated. Missing totals, repeated cursors and unknown identities are

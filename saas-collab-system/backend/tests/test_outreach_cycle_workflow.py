@@ -124,9 +124,18 @@ def test_outreach_cycle_workflow_from_baseline_to_final_card(monkeypatch):
         {**item(1002, "AWAITING_SHIPMENT"), "create_time": end},
         {**item(1003, "COMPLETED"), "create_time": end + 1},
     ])
+    assert run_one_due_capture(entries, redis_client=cache, now=now, use_completed_window=True)["status"] == "processed"
+    assert run_one_due_capture(entries, redis_client=cache, now=now, use_completed_window=True)["status"] == "no_due_capture"
+    observed = api.get(route).data["data"]["outreach_cycle"]
+    assert observed["source"] == "application_create_time"
+    assert (observed["applications"], observed["approved"], observed["reviewed"]) == (2, 1, False)
+
     preview = StringIO()
     now += timedelta(days=7)
     call_command("capture_outreach_cycle_samples", tenant_id=tenant.pk, task_id=task.pk, actor_id=user.pk,
                  preview_task_window=True, stdout=preview)
     assert "applicants=2 confirmed_approved=1 unverified_approval=0" in preview.getvalue()
-    assert OutreachCycleSnapshot.objects.filter(task=task).count() == 3
+    assert OutreachCycleSnapshot.objects.filter(task=task).count() == 4
+    assert run_one_due_capture(entries, redis_client=cache, now=now, use_completed_window=True)["status"] == "processed"
+    observed = api.get(route).data["data"]["outreach_cycle"]
+    assert (observed["applications"], observed["approved"], observed["reviewed"]) == (2, 1, True)

@@ -580,9 +580,13 @@ class OutreachCycleSnapshot(TenantValidatedModel):
     store = models.ForeignKey(StoreMaster, on_delete=models.PROTECT)
     product_id = models.CharField(max_length=160)
     cycle_started_at = models.DateTimeField()
+    window_completed_at = models.DateTimeField(null=True, blank=True)
     business_date = models.DateField()
     captured_at = models.DateTimeField()
-    kind = models.CharField(max_length=12, choices=(("baseline", "Baseline"), ("periodic", "Periodic"), ("final", "Final")))
+    kind = models.CharField(max_length=12, choices=(
+        ("baseline", "Baseline"), ("periodic", "Periodic"), ("final", "Final"),
+        ("window_final", "Window final"), ("review", "Window review"),
+    ))
     applications = models.JSONField(default=list, blank=True)
     tenant_relation_fields = ("task", "store")
 
