@@ -97,3 +97,49 @@ def test_drilldown_respects_country_warehouse_and_search_filters(monkeypatch):
     data=client_for(actor).get(URL,{'drilldown_metric':'over180_units','country_code':'PH','warehouse_id':1,'search':'OLD'}).json()['data']
     assert data['summary']['over180_units']==data['drilldown']['total_units']==20
     assert [r['key'] for r in data['rows']]==['a']
+
+
+def test_configured_thresholds_reconcile_cached_batches_and_reject_old_configuration(monkeypatch):
+    from apps.sales_management import inventory_age_turnover as report
+    tenant,*_=create_scope('threshold-config');actor=_reader(tenant);payload,generated=setup_report(monkeypatch,tenant.pk)
+    for r in payload['rows']:r['age']['batches']=[]
+    payload['rows'][0]['age']['batches']=[{'age_days':120,'remaining_units':80},{'age_days':121,'remaining_units':20}]
+    payload['rows'][1]['age']['batches']=[{'age_days':121,'remaining_units':50}]
+    payload['rows'][1]['turnover']['days']=60
+    payload['rows'][3]['age']['batches']=[{'age_days':200,'remaining_units':40}]
+    cache.set(report._report_key(tenant.pk,30),payload,timeout=None)
+    config={'age_warning_days':120,'turnover_warning_days':60,'signature':'age:120:turnover:60','source':'inventory_settings'}
+    monkeypatch.setattr(report,'_warning_config',lambda tenant_id:dict(config))
+    client=client_for(actor);main=client.get(URL).json()['data']
+    assert main['summary']['over180_units']==110
+    assert main['summary']['slow_units']==100
+    assert main['warning_config']['signature']==config['signature']
+    query={'drilldown_metric':'over180_units','expected_generated_at':generated,'expected_config_signature':config['signature']}
+    detail=client.get(URL,query).json()['data'];assert detail['drilldown']['total_units']==110
+    csv_response=client.get(URL,{**query,'export':'csv'})
+    records=list(csv.reader(io.StringIO(csv_response.content.decode('utf-8-sig'))))
+    assert '超120天数量' in records[0]
+    assert all(r[0]=='库龄超120天' for r in records[1:])
+    assert sum(int(r[1]) for r in records[1:])==110
+    assert payload['rows'][0]['age']['over180_units']==20
+    config.update(age_warning_days=121,signature='age:121:turnover:60')
+    for extra in ({},{'export':'csv'}):
+        response=client.get(URL,{**query,**extra});assert response.status_code==409
+        assert response.json()['code']=='REPORT_SNAPSHOT_CHANGED'
+    assert client.get(URL).json()['data']['summary']['over180_units']==40
+
+
+def test_settings_reader_uses_tenant_and_does_not_hide_schema_errors(monkeypatch):
+    from apps.sales_management import inventory_age_turnover as report
+    from django.db import OperationalError
+    class Query:
+        def filter(self,**kwargs):assert kwargs=={'tenant_id':123};return self
+        def values(self,*fields):assert set(fields)=={'age_warning_days','turnover_warning_days'};return self
+        def first(self):return {'age_warning_days':120,'turnover_warning_days':60}
+    class Model:objects=Query()
+    monkeypatch.setattr(report.apps,'is_installed',lambda name:True)
+    monkeypatch.setattr(report.apps,'get_model',lambda app,model:Model)
+    assert report._warning_config(123)['signature']=='age:120:turnover:60'
+    def missing_schema():raise OperationalError('missing table')
+    monkeypatch.setattr(Model.objects,'first',missing_schema)
+    with pytest.raises(OperationalError):report._warning_config(123)

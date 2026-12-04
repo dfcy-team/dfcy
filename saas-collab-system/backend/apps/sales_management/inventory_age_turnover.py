@@ -31,7 +31,7 @@ from apps.integrations.models import SyncRun
 from apps.masterdata.models import CountrySiteMaster, StoreMaster
 from apps.permissions.services import check_user_permission as check_action_permission, get_user_permission_codes
 from apps.supply_chain.models import InternalStockReceiptLine, InboundOrder, DocumentNumberRule
-from .inventory_age_math import estimate_age, turnover_metrics, forecast_metrics
+from .inventory_age_math import estimate_age, turnover_metrics, forecast_metrics, apply_warning_thresholds
 from .inventory_age_dates import receipt_age_time
 from .inventory_batches import published_inventory_filter
 from .inventory_report_permissions import has_age_report_access
@@ -74,6 +74,7 @@ class ReportQuery(serializers.Serializer):
     direction = serializers.ChoiceField(choices=['asc', 'desc'], default='asc')
     export = serializers.ChoiceField(choices=['', 'csv'], default='')
     drilldown_metric = serializers.ChoiceField(choices=['','on_hand','over180_units','slow_units','unknown_units'],default='')
+    expected_config_signature = serializers.CharField(required=False,allow_blank=True,max_length=96,default='')
     expected_generated_at = serializers.CharField(required=False,allow_blank=True,max_length=64,default='')
 
     def validate(self, attrs):
@@ -298,6 +299,20 @@ def _sort_value(row,field):
     return row.get(field)
 
 
+def _warning_config(tenant_id):
+    installed=apps.is_installed('apps.inventory_notifications')
+    values={'age_warning_days':180,'turnover_warning_days':90}
+    if installed:
+        model=apps.get_model('inventory_notifications','GeneralSetting')
+        record=model.objects.filter(tenant_id=tenant_id).values(*values).first()
+        if record:values.update(record)
+    for value in values.values():
+        if isinstance(value,bool) or not isinstance(value,int) or not 1<=value<=36500:
+            raise ValueError('invalid inventory warning configuration')
+    return {**values,'signature':f"age:{values['age_warning_days']}:turnover:{values['turnover_warning_days']}",
+            'source':'inventory_settings' if installed else 'default_settings_app_not_installed'}
+
+
 def _filtered(row,p):
     if p['country_code'] and row['country_code']!=p['country_code']:return False
     if p.get('warehouse_id') and row['warehouse_id']!=p['warehouse_id']:return False
@@ -306,7 +321,7 @@ def _filtered(row,p):
     age=row['age'];turn=row['turnover']
     if p['risk']=='unknown' and not age['unknown_units']:return False
     if p['risk']=='no_sales' and turn['status']!='no_sales':return False
-    if p['risk']=='slow_old' and not ((age['oldest_days'] or 0)>180 and (turn['days'] or 0)>90):return False
+    if p['risk']=='slow_old' and not ((age['oldest_days'] or 0)>row.get('warning_thresholds',{}).get('age_warning_days',180) and (turn['days'] or 0)>row.get('warning_thresholds',{}).get('turnover_warning_days',90)):return False
     for name,field,op in [('age_min',age['average_days'],'min'),('age_max',age['average_days'],'max'),('turnover_min',turn['days'],'min')]:
         if name in p and (field is None or (field<p[name] if op=='min' else field>p[name])):return False
     return True
@@ -323,17 +338,18 @@ def _metric_units(row,metric):
     if metric=='over180_units':return row['age']['over180_units']
     if metric=='unknown_units':return row['age']['unknown_units']
     if metric=='slow_units':
-        return row['on_hand'] if row['turnover']['status'] in {'available','no_sales'} and (row['turnover']['days'] or 0)>90 else 0
+        return row['on_hand'] if row['turnover']['status'] in {'available','no_sales'} and (row['turnover']['days'] or 0)>row.get('warning_thresholds',{}).get('turnover_warning_days',90) else 0
     return 0
 
 
-def _export(rows,metric=''):
+def _export(rows,metric='',config=None):
+    config=config or {'age_warning_days':180,'turnover_warning_days':90}
     output=io.StringIO();output.write('\ufeff');writer=csv.writer(output)
-    columns=['国家','仓库','商品','内部SKU','旧SKU','在手库存','可售库存','平均库龄_估算','最长库龄_估算','超180天数量','库龄未知数量','历史周转天数_国家','周转状态','预计可售天数_国家','可售状态','库存快照时间']
+    columns=['国家','仓库','商品','内部SKU','旧SKU','在手库存','可售库存','平均库龄_估算','最长库龄_估算',f"超{config['age_warning_days']}天数量",'库龄未知数量','历史周转天数_国家','周转状态','预计可售天数_国家','可售状态','库存快照时间']
     writer.writerow((['穿透指标','本项数量'] if metric else [])+columns)
     for row in rows:
         values=[row['country_code'],row['warehouse_name'],row['product_name'],row['sku_code'],row['legacy_sku_code'],row['on_hand'],row['available'],row['age']['average_days'],row['age']['oldest_days'],row['age']['over180_units'],row['age']['unknown_units'],row['turnover']['days'],row['turnover']['status'],row['forecast']['days'],row['forecast']['status'],row['snapshot_at']]
-        if metric:values=[{'on_hand':'实物库存','over180_units':'库龄超180天','slow_units':'周转超90天','unknown_units':'库龄未知'}[metric],_metric_units(row,metric)]+values
+        if metric:values=[{'on_hand':'实物库存','over180_units':f"库龄超{config['age_warning_days']}天",'slow_units':f"周转超{config['turnover_warning_days']}天",'unknown_units':'库龄未知'}[metric],_metric_units(row,metric)]+values
         writer.writerow([_safe_csv(x) for x in values])
     response=HttpResponse(output.getvalue(),content_type='text/csv; charset=utf-8');response['Content-Disposition']='attachment; filename="inventory-age-turnover.csv"';return response
 
@@ -549,7 +565,16 @@ class InventoryAgeTurnoverView(APIView):
             return Response({'success':False,'code':'REPORT_SNAPSHOT_CHANGED','message':'报表已更新，请刷新后重新查看明细。','data':None},status=409)
         try:refresh=_refresh_status(cache,key,payload)
         except Exception:refresh={'status':'stale','stale':True,'scheduled_every_minutes':60}
-        rows=[r for r in payload['rows'] if _filtered(r,p)]
+        config=_warning_config(request.user.tenant_id)
+        if p['expected_config_signature'] and p['expected_config_signature']!=config['signature']:
+            return Response({'success':False,'code':'REPORT_SNAPSHOT_CHANGED','message':'库存设置已更新，请刷新主报表后重新查看明细。','data':None},status=409)
+        projected=[]
+        for original in payload['rows']:
+            if 'batches' not in original['age'] and config['age_warning_days']==180:
+                row=deepcopy(original);row['warning_thresholds']=config
+            else:row=apply_warning_thresholds(original,config['age_warning_days'],config['turnover_warning_days'])
+            projected.append(row)
+        rows=[r for r in projected if _filtered(r,p)]
         present=[r for r in rows if _sort_value(r,p['sort']) is not None];missing=[r for r in rows if _sort_value(r,p['sort']) is None]
         rows=sorted(present,key=lambda r:(_sort_value(r,p['sort']),r['key']),reverse=p['direction']=='desc')+missing
         excluded=[r for r in payload['excluded'] if (not p['country_code'] or r['country_code']==p['country_code']) and (not p.get('warehouse_id') or r['warehouse_id']==p['warehouse_id'])]
@@ -565,7 +590,7 @@ class InventoryAgeTurnoverView(APIView):
             contribution_rows=[{**row,'contribution_units':_metric_units(row,metric)} for row in contribution_rows]
             rows=contribution_rows
         else:drilldown=None
-        if p['export']=='csv':return _export(rows,metric)
+        if p['export']=='csv':return _export(rows,metric,config)
         start=(p['page']-1)*p['page_size']
         return Response({'success':True,'code':'OK','message':'success','data':{**{k:v for k,v in payload.items() if k not in {'rows','excluded'}},
-            'rows':rows[start:start+p['page_size']],'summary':summary,'total':len(rows),'page':p['page'],'page_size':p['page_size'],'refresh':refresh,'drilldown':drilldown}})
+            'rows':rows[start:start+p['page_size']],'summary':summary,'total':len(rows),'page':p['page'],'page_size':p['page_size'],'refresh':refresh,'drilldown':drilldown,'warning_config':config}})

@@ -1,0 +1,11 @@
+# 库龄与周转阈值接入
+
+本次为开发改动，未上线。
+
+从库存设置 `apps.inventory_notifications.models.GeneralSetting` 按 tenant_id读取age_warning_days、turnover_warning_days，默认180/90，各自正整数1..36500。报表读者不需要库存设置管理权限。设置app未安装时响应warning_config.source明确为default_settings_app_not_installed；已安装但表/列缺失时不捕获数据库错误，不伪装已接入。
+
+共享报表缓存保留原始批次/销量计算结果；每次响应将批次证据深拷贝并按当前阈值投影，无需因阈值变化重读销售。legacy over180_units字段及指标枚举为兼容保留，实际含义由warning_config.age_warning_days决定。两项阈值在响应warning_config公开，signature为有效整数的稳定组合。新前端穿透与CSV携带expected_config_signature，设置改变时服务返回REPORT_SNAPSHOT_CHANGED/409并要求刷新主报表。旧客户端未发送签名仍可读取当前配置结果，更新前端须与API同时部署。
+
+卡片标题、表格列名、风险判定、贡献数量、穿透批次及CSV标签共享配置；严格大于阈值，等于不计入。库龄卡片和列表共用同一个age_warning_days，慢周转使用独立turnover_warning_days；历史30/90天统计窗口和7/15/30权重保持原意。报表页不增加设置编辑入口。
+
+验证：后端45项通过（阈值、穿透、报表，--nomigrations），前端16项通过。包含120/60、等于边界、缓存不变、配置变更JSON/CSV409、租户模型查询及迁移错误不吞掉。库存设置candidate仍需由库存管理对话整合部署；当前独立工作树未安装该app，不能将默认回退认定为实际持久化设置已上线。

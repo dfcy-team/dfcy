@@ -9,7 +9,8 @@ const warehouses = computed(() => options.value.warehouses?.filter(w => !filters
 let sequence = 0, pollTimer = null, disposed = false, loadedFilterSignature = '';
 const calculating = ref(false);
 const loadedParams = ref(null), metricDialog = ref(null);
-const metricCards = [{key:'on_hand',label:'实物库存',tone:''},{key:'over180_units',label:'库龄超180天',tone:'red'},{key:'slow_units',label:'周转超90天',tone:'amber'},{key:'unknown_units',label:'库龄未知',tone:'muted'}];
+const warningConfig=ref({age_warning_days:180,turnover_warning_days:90,signature:''});
+const metricCards = computed(()=>[{key:'on_hand',label:'实物库存',tone:''},{key:'over180_units',label:`库龄超${warningConfig.value.age_warning_days}天`,tone:'red'},{key:'slow_units',label:`周转超${warningConfig.value.turnover_warning_days}天`,tone:'amber'},{key:'unknown_units',label:'库龄未知',tone:'muted'}]);
 const drill = reactive({open:false,metric:'',label:'',query:{},generatedAt:'',expectedUnits:0,rows:[],page:1,pageSize:20,total:0,totalUnits:0,unevaluated:0,loading:false,exporting:false,error:'',snapshotChanged:false,expanded:[]});
 let drillSequence=0, drillOpener=null;
 const drillContext = computed(() => {
@@ -25,10 +26,10 @@ function value(v, suffix = '') { return v === null || v === undefined || v === '
 function status(row) {
   if (row.age?.status === 'unknown') return '库龄未知';
   if (row.turnover?.status === 'no_sales') return '有库存无销售';
-  if ((row.age?.oldest_days ?? 0) > 180 && (row.turnover?.days ?? 0) >= 90) return '长库龄·慢周转';
+  if ((row.age?.oldest_days ?? 0) > warningConfig.value.age_warning_days && (row.turnover?.days ?? 0) > warningConfig.value.turnover_warning_days) return '长库龄·慢周转';
   if (row.age?.status === 'partial') return '部分匹配';
   if (row.age?.stock_stale) return '库存待更新';
-  if ((row.turnover?.days ?? 0) > 90) return '周转偏慢';
+  if ((row.turnover?.days ?? 0) > warningConfig.value.turnover_warning_days) return '周转偏慢';
   return row.turnover?.status === 'insufficient_data' ? '数据不足' : '正常';
 }
 async function load(nextPage = 1, attempt = 0) {
@@ -53,6 +54,7 @@ async function load(nextPage = 1, attempt = 0) {
     loadedFilterSignature = requestedSignature;
     loadedParams.value = requestedParams;
     page.value = data.page ?? nextPage; pageSize.value = data.page_size ?? pageSize.value;
+    warningConfig.value=data.warning_config || {age_warning_days:180,turnover_warning_days:90,signature:''};
     options.value = data.options || options.value; dataAsOf.value = data.data_as_of || ''; asOf.value = data.as_of || ''; generatedAt.value = data.generated_at || ''; refresh.value = data.refresh || { status: 'fresh', stale: false, scheduled_every_minutes: 60 }; notice.value = data.notice || notice.value; scope.value = data.scope || scope.value;
     if (refresh.value.status === 'refreshing' && attempt < 119) pollTimer = setTimeout(() => { if (!disposed) load(nextPage, attempt + 1); }, 3000);
     else if (refresh.value.status === 'refreshing') error.value = '报表仍在后台更新；当前显示最近成功结果。';
@@ -64,7 +66,7 @@ function reset() { Object.assign(filters, { country_code: '', warehouse_id: '', 
 async function exportReport() {
   exporting.value = true; error.value = '';
   try {
-    const exportParams = { ...params(), export: 'csv' };
+    const exportParams = { ...params(), export: 'csv',expected_config_signature:warningConfig.value.signature };
     let blob = null;
     for (let attempt = 0; attempt < 120; attempt++) {
       const result = await exportInventoryAgeTurnover(exportParams);
@@ -91,7 +93,7 @@ function excluded(sku) { return sku?.sku_code || sku?.legacy_sku_code || sku?.pr
 async function openMetric(card,event) {
   if (!loadedParams.value || !generatedAt.value) return;
   drillOpener=event?.currentTarget;
-  Object.assign(drill,{open:true,metric:card.key,label:card.label,query:{...loadedParams.value},generatedAt:generatedAt.value,expectedUnits:Number(summary.value[card.key] || 0),rows:[],page:1,pageSize:20,total:0,totalUnits:0,unevaluated:0,error:'',snapshotChanged:false,exporting:false,expanded:[]});
+  Object.assign(drill,{open:true,metric:card.key,label:card.label,query:{...loadedParams.value},generatedAt:generatedAt.value,configSignature:warningConfig.value.signature,ageWarningDays:warningConfig.value.age_warning_days,expectedUnits:Number(summary.value[card.key] || 0),rows:[],page:1,pageSize:20,total:0,totalUnits:0,unevaluated:0,error:'',snapshotChanged:false,exporting:false,expanded:[]});
   await nextTick();
   if (disposed || !drill.open) return;
   if (typeof metricDialog.value?.showModal==='function') metricDialog.value.showModal();
@@ -105,7 +107,7 @@ function closeMetric() {
   else metricDialog.value?.removeAttribute('open');
   drillOpener?.focus();
 }
-const metricParams = () => ({...drill.query,page:drill.page,page_size:drill.pageSize,drilldown_metric:drill.metric,expected_generated_at:drill.generatedAt});
+const metricParams = () => ({...drill.query,page:drill.page,page_size:drill.pageSize,drilldown_metric:drill.metric,expected_generated_at:drill.generatedAt,expected_config_signature:drill.configSignature});
 const snapshotConflict = result => result?.http_status===409 || ['HTTP_409','REPORT_SNAPSHOT_CHANGED'].includes(result?.code);
 function refreshFromMetric() {closeMetric();load(page.value);}
 async function loadMetric(nextPage=1) {
@@ -117,7 +119,7 @@ async function loadMetric(nextPage=1) {
     if (!response || response.success===false) throw new Error(response?.message || '明细读取失败');
     const data=response.data?.data ?? response.data ?? {};
     if (data.pending || !data.drilldown) throw new Error('本次计算快照暂不可用，请刷新主报表后重新查看。');
-    if (data.generated_at!==drill.generatedAt || Number(data.drilldown.total_units)!==drill.expectedUnits) throw new Error('汇总结果已更新，请刷新主报表后重新查看明细。');
+    if ((data.warning_config && data.warning_config.signature!==drill.configSignature) || data.generated_at!==drill.generatedAt || Number(data.drilldown.total_units)!==drill.expectedUnits) throw new Error('汇总结果已更新，请刷新主报表后重新查看明细。');
     drill.rows=data.rows || [];drill.total=data.total ?? 0;drill.totalUnits=Number(data.drilldown.total_units);drill.unevaluated=data.drilldown.unevaluated_rows || 0;drill.expanded=[];
   } catch(e) {if(id===drillSequence && drill.open) {drill.error=e.message || '明细读取失败';drill.snapshotChanged=drill.error.includes('刷新主报表');}}
   finally {if(id===drillSequence) drill.loading=false;}
@@ -136,7 +138,7 @@ async function exportMetric() {
   } catch(e) {if (drill.open && id===drillSequence) {drill.error=e.message || '明细导出失败';drill.snapshotChanged=drill.error.includes('刷新主报表');}}
   finally {if(id===drillSequence)drill.exporting=false;}
 }
-function metricBatches(row) {return (row.age?.batches || []).filter(b=>drill.metric!=='over180_units' || (b.age_days>180 && b.remaining_units>0));}
+function metricBatches(row) {return (row.age?.batches || []).filter(b=>drill.metric!=='over180_units' || (b.age_days>drill.ageWarningDays && b.remaining_units>0));}
 function toggleMetric(key) {drill.expanded=drill.expanded.includes(key)?drill.expanded.filter(k=>k!==key):[...drill.expanded,key];}
 onMounted(() => load());
 onBeforeUnmount(() => { disposed = true; sequence++;drillSequence++; clearTimeout(pollTimer); });
@@ -164,7 +166,7 @@ onBeforeUnmount(() => { disposed = true; sequence++;drillSequence++; clearTimeou
     <p v-if="error" role="alert" class="error">{{ error }} <button @click="load(page)">重试</button></p>
     <section class="report"><h2>库龄与周转明细 <small>库龄：仓库口径 · 周转：国家口径</small></h2>
       <div v-if="loading || calculating" class="state">{{ calculating ? '报表首次计算中，页面会自动更新…' : '正在读取库存分析…' }}</div><div v-else-if="!error && !rows.length" class="state">暂无符合条件的库存记录</div>
-      <table v-else><thead><tr><th>商品 / SKU</th><th>国家 · 仓库</th><th>在手</th><th>可售</th><th>平均库龄</th><th>最长库龄</th><th>超180天</th><th>未知数量</th><th>历史周转（{{ filters.days }}天）</th><th>预计可售天数</th><th>状态</th></tr></thead><tbody><template v-for="r in rows" :key="r.key"><tr><td><button class="disclosure" @click="toggle(r.key)">{{ detail(r) ? '⌄' : '›' }}</button><img v-if="r.image_url" :src="r.image_url" alt="" /><b>{{ r.product_name || '—' }}</b><small>{{ r.legacy_sku_code || '—' }} / {{ r.sku_code || '—' }}</small></td><td>{{ r.country_code || '—' }} · {{ r.warehouse_name || '—' }}</td><td>{{ value(r.on_hand) }}</td><td>{{ value(r.available) }}</td><td>{{ r.age?.average_days == null ? '—' : `估算${value(r.age.average_days, '天')}` }}</td><td>{{ r.age?.oldest_days == null ? '—' : `估算${value(r.age.oldest_days, '天')}` }}</td><td>{{ value(r.age?.over180_units, '件') }}</td><td>{{ value(r.age?.unknown_units, '件') }}</td><td>{{ r.turnover?.status === 'no_sales' ? '净销量≤0' : r.turnover?.status !== 'available' ? '数据不足' : value(r.turnover.days, '天') }}</td><td>{{ r.forecast?.status === 'available' ? value(r.forecast.days, '天') : r.forecast?.status === 'no_sales' ? '净销量≤0' : '数据不足' }}</td><td><span class="badge">{{ status(r) }}</span></td></tr>
+      <table v-else><thead><tr><th>商品 / SKU</th><th>国家 · 仓库</th><th>在手</th><th>可售</th><th>平均库龄</th><th>最长库龄</th><th>超{{ warningConfig.age_warning_days }}天</th><th>未知数量</th><th>历史周转（{{ filters.days }}天）</th><th>预计可售天数</th><th>状态</th></tr></thead><tbody><template v-for="r in rows" :key="r.key"><tr><td><button class="disclosure" @click="toggle(r.key)">{{ detail(r) ? '⌄' : '›' }}</button><img v-if="r.image_url" :src="r.image_url" alt="" /><b>{{ r.product_name || '—' }}</b><small>{{ r.legacy_sku_code || '—' }} / {{ r.sku_code || '—' }}</small></td><td>{{ r.country_code || '—' }} · {{ r.warehouse_name || '—' }}</td><td>{{ value(r.on_hand) }}</td><td>{{ value(r.available) }}</td><td>{{ r.age?.average_days == null ? '—' : `估算${value(r.age.average_days, '天')}` }}</td><td>{{ r.age?.oldest_days == null ? '—' : `估算${value(r.age.oldest_days, '天')}` }}</td><td>{{ value(r.age?.over180_units, '件') }}</td><td>{{ value(r.age?.unknown_units, '件') }}</td><td>{{ r.turnover?.status === 'no_sales' ? '净销量≤0' : r.turnover?.status !== 'available' ? '数据不足' : value(r.turnover.days, '天') }}</td><td>{{ r.forecast?.status === 'available' ? value(r.forecast.days, '天') : r.forecast?.status === 'no_sales' ? '净销量≤0' : '数据不足' }}</td><td><span class="badge">{{ status(r) }}</span></td></tr>
       <tr v-if="detail(r)" class="detail"><td colspan="11"><div class="detail-grid"><section><h3>入库批次（估算）</h3><table><thead><tr><th>入库日期</th><th>推算剩余</th><th>库龄</th></tr></thead><tbody><tr v-for="batch in r.age?.batches || []" :key="batch.inbound_id"><td>入库单 {{ batch.inbound_number || batch.inbound_id }} · {{ batch.inbound_date || '—' }} {{ batch.date_source ? `(${batch.date_source})` : '' }}</td><td>{{ value(batch.remaining_units, '件') }}</td><td>{{ batch.age_days == null ? '—' : `估算${value(batch.age_days, '天')}` }}</td></tr><tr v-if="!r.age?.batches?.length"><td colspan="3">暂无可展示批次</td></tr></tbody></table><p>平均库龄 {{ r.age?.average_days == null ? '—' : `估算${value(r.age.average_days, '天')}` }}；入库日期待核验。</p></section><section><h3>销售与周转依据（国家口径）</h3><p v-if="r.turnover?.issues?.length" class="quality-warning">历史周转：{{ r.turnover.issues.join('；') }}</p><p v-if="r.forecast?.issues?.length" class="quality-warning">预计可售：{{ r.forecast.issues.join('；') }}</p><p>历史周转：期间平均库存 {{ value(r.turnover?.average_inventory, '件') }} ÷ 实际平均日净销量 {{ value(r.turnover?.daily_sales, '件/天') }} <b>→ {{ r.turnover?.status === 'no_sales' ? '净销量≤0，暂不可计算天数' : r.turnover?.days == null ? '数据不足' : `${value(r.turnover.days, '天')}` }}</b></p><p>预计可售：当前可售库存 {{ value(r.forecast?.available_inventory, '件') }} ÷ 加权日均销量 {{ value(r.forecast?.weighted_daily_sales, '件/天') }} = {{ r.forecast?.days == null ? '—' : value(r.forecast.days, '天') }} <b>；预计窗口销量 7/15/30天 {{ r.forecast?.windows ? `${value(r.forecast.windows['7'], ' / ')}${value(r.forecast.windows['15'], ' / ')}${value(r.forecast.windows['30'], '件')}` : '—' }}</b></p><p>销量按已有销售与退货记录计算，无记录按0，净退货保留负值。加权日均销量 = 近7日净销量÷7×50% + 近15日净销量÷15×30% + 近30日净销量÷30×20%；多仓分子与分母均为国家口径。</p></section></div></td></tr></template></tbody></table>
       <footer><button @click="excludedOpen=!excludedOpen">排除清单（{{ value(summary.excluded_skus?.length ?? summary.excluded_units) }}）</button><span>已排除 {{ value(summary.excluded_units, '件') }}</span><span class="spacer"></span><span>共 {{ value(total) }} 条</span><select v-model.number="pageSize" @change="load(1)"><option :value="20">20条/页</option><option :value="50">50条/页</option><option :value="100">100条/页</option></select><button :disabled="page<=1 || loading" @click="load(page-1)">‹</button><span>{{ page }}</span><button :disabled="page*pageSize>=total || loading" @click="load(page+1)">›</button></footer>
       <aside v-if="excludedOpen" class="excluded"><h3>排除清单</h3><p v-if="!summary.excluded_skus?.length">暂无排除 SKU 明细</p><ul><li v-for="(s,i) in summary.excluded_skus || []" :key="s.sku_id || i">{{ excluded(s) }} · {{ value(s.units, '件') }}</li></ul></aside>
@@ -179,7 +181,7 @@ onBeforeUnmount(() => { disposed = true; sequence++;drillSequence++; clearTimeou
         <div v-if="drill.loading" class="state">正在读取穿透明细…</div>
         <div v-else-if="!drill.error && !drill.rows.length" class="state">暂无符合该指标的明细</div>
         <div v-else-if="!drill.error" class="metric-table"><table><thead><tr><th>商品 / 新旧 SKU</th><th>国家 · 仓库</th><th>本项数量</th><th>在手库存</th><th>平均库龄</th><th>最长库龄</th><th>历史周转</th></tr></thead><tbody><template v-for="r in drill.rows" :key="r.key"><tr><td><button class="disclosure" :aria-label="`查看${r.sku_code}匹配依据`" :aria-expanded="drill.expanded.includes(r.key)" @click="toggleMetric(r.key)">{{ drill.expanded.includes(r.key) ? '⌄' : '›' }}</button><b>{{ r.product_name || '—' }}</b><small>{{ r.legacy_sku_code || '—' }} / {{ r.sku_code || '—' }}</small></td><td>{{ r.country_code || '—' }} · {{ r.warehouse_name || '—' }}</td><td><strong>{{ value(r.contribution_units, '件') }}</strong></td><td>{{ value(r.on_hand, '件') }}</td><td>{{ r.age?.average_days==null ? '—' : `估算${value(r.age.average_days,'天')}` }}</td><td>{{ r.age?.oldest_days==null ? '—' : `估算${value(r.age.oldest_days,'天')}` }}</td><td>{{ r.turnover?.status==='available' ? value(r.turnover.days,'天') : r.turnover?.status==='no_sales' ? '净销量≤0' : '数据不足' }}</td></tr>
-        <tr v-if="drill.expanded.includes(r.key)" class="detail"><td colspan="7"><template v-if="drill.metric==='unknown_units'"><p>在手 {{ value(r.on_hand,'件') }}；库龄未知 {{ value(r.age?.unknown_units,'件') }}。未能匹配可靠的采购入库日期（收货未匹配或单据日期无法解析），不计入平均库龄，请核对原入库单与库存归属。</p></template><template v-else-if="drill.metric==='slow_units'"><p>国家期间平均库存 {{ value(r.turnover?.average_inventory,'件') }} ÷ 实际日均净销量 {{ value(r.turnover?.daily_sales,'件/天') }}；本仓计入 {{ value(r.contribution_units,'件') }}，周转天数不跨仓相加。</p></template><template v-else><p v-if="drill.metric==='over180_units'">仅展示库龄严格大于180天、推算剩余大于0的批次。</p><ul><li v-for="(batch,index) in metricBatches(r)" :key="index">入库单 {{ batch.inbound_number || batch.inbound_id }} · {{ batch.inbound_date || '日期未知' }} · 推算剩余 {{ value(batch.remaining_units,'件') }} · {{ value(batch.age_days,'天') }} {{ batch.date_source || '' }}</li></ul><p v-if="!metricBatches(r).length">暂无可展示的匹配批次。</p><p v-if="drill.metric==='on_hand'">其中库龄未知 {{ value(r.age?.unknown_units,'件') }}。</p></template></td></tr></template></tbody></table></div>
+        <tr v-if="drill.expanded.includes(r.key)" class="detail"><td colspan="7"><template v-if="drill.metric==='unknown_units'"><p>在手 {{ value(r.on_hand,'件') }}；库龄未知 {{ value(r.age?.unknown_units,'件') }}。未能匹配可靠的采购入库日期（收货未匹配或单据日期无法解析），不计入平均库龄，请核对原入库单与库存归属。</p></template><template v-else-if="drill.metric==='slow_units'"><p>国家期间平均库存 {{ value(r.turnover?.average_inventory,'件') }} ÷ 实际日均净销量 {{ value(r.turnover?.daily_sales,'件/天') }}；本仓计入 {{ value(r.contribution_units,'件') }}，周转天数不跨仓相加。</p></template><template v-else><p v-if="drill.metric==='over180_units'">仅展示库龄严格大于{{ drill.ageWarningDays }}天、推算剩余大于0的批次。</p><ul><li v-for="(batch,index) in metricBatches(r)" :key="index">入库单 {{ batch.inbound_number || batch.inbound_id }} · {{ batch.inbound_date || '日期未知' }} · 推算剩余 {{ value(batch.remaining_units,'件') }} · {{ value(batch.age_days,'天') }} {{ batch.date_source || '' }}</li></ul><p v-if="!metricBatches(r).length">暂无可展示的匹配批次。</p><p v-if="drill.metric==='on_hand'">其中库龄未知 {{ value(r.age?.unknown_units,'件') }}。</p></template></td></tr></template></tbody></table></div>
         <footer><span>合计针对全部穿透结果，非仅当前页。</span><select v-model.number="drill.pageSize" aria-label="明细每页条数" :disabled="drill.loading || drill.exporting" @change="loadMetric(1)"><option :value="20">20条/页</option><option :value="50">50条/页</option><option :value="100">100条/页</option></select><button :disabled="drill.page<=1 || drill.loading || drill.exporting" @click="loadMetric(drill.page-1)">上一页</button><span>{{ drill.page }}</span><button :disabled="drill.page*drill.pageSize>=drill.total || drill.loading || drill.exporting" @click="loadMetric(drill.page+1)">下一页</button></footer>
       </template>
     </dialog>

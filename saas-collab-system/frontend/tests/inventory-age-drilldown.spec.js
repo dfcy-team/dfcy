@@ -71,4 +71,14 @@ describe('库存指标穿透明细',()=>{
   const detail=w.get('.report .detail').text();expect(detail).toContain('实际平均日净销量 -0.4件/天');expect(detail).toContain('加权日均销量 -0.2件/天');expect(detail).toContain('净销量≤0，暂不可计算天数');
  });
 
+ it('独立阈值同步卡片表头穿透参数与批次边界',async()=>{
+  fetchInventoryAgeTurnover.mockReset();
+  const config={age_warning_days:120,turnover_warning_days:60,signature:'age:120:turnover:60'};
+  fetchInventoryAgeTurnover.mockResolvedValueOnce({success:true,data:{...base,warning_config:config}});
+  const w=await start();expect(w.find('[aria-label="查看库龄超120天明细"]').exists()).toBe(true);expect(w.find('[aria-label="查看周转超60天明细"]').exists()).toBe(true);expect(w.get('.report thead').text()).toContain('超120天');
+  fetchInventoryAgeTurnover.mockResolvedValueOnce({success:true,data:{...result('over180_units',12,[{...row('configured',20),contribution_units:12,age:{batches:[{inbound_date:'exact boundary',age_days:120,remaining_units:8},{inbound_date:'above boundary',age_days:121,remaining_units:12}]}}]).data,warning_config:config}});
+  const dialog=await open(w,'库龄超120天');expect(fetchInventoryAgeTurnover.mock.calls.at(-1)[0].expected_config_signature).toBe(config.signature);
+  await dialog.get('.disclosure').trigger('click');expect(dialog.text()).toContain('above boundary');expect(dialog.text()).not.toContain('exact boundary');expect(dialog.text()).toContain('严格大于120天');
+ });
+
 });

@@ -20,9 +20,11 @@ def _number(value):
         return None
 
 
-def estimate_age(on_hand, receipts, as_of):
+def estimate_age(on_hand, receipts, as_of, warning_days=180):
     """Estimate ages by assigning stock to newest receipt batches first (FIFO)."""
     as_of = _business_date(as_of)
+    if isinstance(warning_days, bool) or not isinstance(warning_days, int) or not 1 <= warning_days <= 36500:
+        raise ValueError("warning_days must be an integer between 1 and 36500")
     issues = []
     if isinstance(on_hand, bool) or not isinstance(on_hand, int) or on_hand < 0:
         raise ValueError("on_hand must be a nonnegative integer")
@@ -62,7 +64,7 @@ def estimate_age(on_hand, receipts, as_of):
     age_units = sum(batch["age_days"] * batch["remaining_units"] for batch in matched)
     average = round(age_units / matched_units, 2) if matched_units else None
     oldest = max((b["age_days"] for b in matched if b["remaining_units"]), default=None)
-    over180 = sum(b["remaining_units"] for b in matched if b["age_days"] > 180)
+    over180 = sum(b["remaining_units"] for b in matched if b["age_days"] > warning_days)
     return {
         "status": "estimated" if remaining_on_hand == 0 else ("partial" if matched_units else "unknown"),
         "average_days": average,
@@ -121,4 +123,25 @@ def forecast_metrics(available_inventory, windows, complete=True):
         result["status"] = "no_sales"
         return result
     result.update(status="available", days=round(float(inventory / weighted), 2))
+    return result
+
+
+def apply_warning_thresholds(row, age_warning_days=180, turnover_warning_days=90):
+    """Project immutable cached batch evidence onto one request's configuration.
+
+    Legacy over180_units stays the transport key; the threshold is explicit in
+    warning_thresholds. Never mutate the shared report cache in-place.
+    """
+    from copy import deepcopy
+    for value in (age_warning_days, turnover_warning_days):
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 36500:
+            raise ValueError("warning days must be an integer between 1 and 36500")
+    result = deepcopy(row)
+    age = result['age']
+    age['over180_units'] = sum(
+        b['remaining_units'] for b in age.get('batches', [])
+        if b.get('age_days') is not None and b['age_days'] > age_warning_days
+    )
+    result['warning_thresholds'] = {'age_warning_days': age_warning_days,
+                                    'turnover_warning_days': turnover_warning_days}
     return result
