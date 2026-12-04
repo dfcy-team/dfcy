@@ -27,14 +27,14 @@
         </div>
         <div class="requirement-heading">
           <h3>{{ row.title }}</h3>
-          <span class="priority-badge" :data-priority="row.priority">优先级：{{ priorityLabels[row.priority] || '普通' }}</span>
-          <span class="progress-badge" :data-status="row.status">{{ progressLabels[row.status] || '待接收' }}</span>
+          <span v-if="taskDispatchAvailable" class="priority-badge" :data-priority="row.priority">优先级：{{ priorityLabels[row.priority] || '普通' }}</span>
+          <span v-if="taskDispatchAvailable" class="progress-badge" :data-status="row.status">{{ progressLabels[row.status] || '待接收' }}</span>
           <span v-if="row.rating" class="rating-badge" :data-rating="row.rating">评分：{{ ratingLabels[row.rating] }}</span>
         </div>
         <dl class="requirement-meta">
           <div><dt>发布人</dt><dd>{{ row.author__full_name || row.author__username || '未知' }}</dd></div>
-          <div><dt>任务派发人</dt><dd>{{ row.dispatcher__full_name || row.dispatcher__username || '未指定' }}</dd></div>
-          <div><dt>接收人</dt><dd>{{ row.accepted_by__full_name || row.accepted_by__username || '未接收' }}</dd></div>
+          <div v-if="taskDispatchAvailable"><dt>任务派发人</dt><dd>{{ row.dispatcher__full_name || row.dispatcher__username || '未指定' }}</dd></div>
+          <div v-if="taskDispatchAvailable"><dt>接收人</dt><dd>{{ row.accepted_by__full_name || row.accepted_by__username || '未接收' }}</dd></div>
           <div v-if="row.accepted_at"><dt>接收时间</dt><dd>{{ time(row.accepted_at) }}</dd></div>
           <div v-if="row.estimated_minutes_saved != null"><dt>预计每次节省</dt><dd>{{ row.estimated_minutes_saved }} 分钟</dd></div>
         </dl>
@@ -105,8 +105,8 @@
       </div>
       <label>需求标题<input ref="titleInput" :value="title" @input="title = $event.target.value" required maxlength="120" placeholder="例如：送样列表希望支持按仓库筛选" /></label>
       <label>任务需求<textarea :value="description" @input="description = $event.target.value" required maxlength="3000" rows="4" /></label>
-      <label>为什么做这个任务（选填）<textarea v-model="problemSolved" maxlength="1000" rows="2" placeholder="例如：避免逐条查找并修改送样记录" /></label>
-      <div class="form-options">
+      <label v-if="taskDispatchAvailable">为什么做这个任务（选填）<textarea v-model="problemSolved" maxlength="1000" rows="2" placeholder="例如：避免逐条查找并修改送样记录" /></label>
+      <div v-if="taskDispatchAvailable" class="form-options">
         <label>任务优先级
           <select v-model="priority">
             <option v-for="(label, key) in priorityLabels" :key="key" :value="key">{{ label }}</option>
@@ -148,6 +148,7 @@ const priority = ref('normal');
 const minutesSaved = ref('');
 const allowed = ref(false);
 const canReview = ref(false);
+const taskDispatchAvailable = ref(false);
 const rows = ref([]);
 const page = ref(1);
 const count = ref(0);
@@ -264,7 +265,8 @@ async function load(next = 1) {
       return;
     }
     allowed.value = true;
-    canReview.value = result.data.can_review;
+    taskDispatchAvailable.value = result.data.task_dispatch_available === true;
+    canReview.value = taskDispatchAvailable.value && result.data.can_review;
     rows.value = result.data.results;
     page.value = result.data.page;
     count.value = result.data.count;
@@ -285,9 +287,11 @@ async function submit(event) {
     const data = new FormData();
     data.append('title', title.value);
     data.append('description', description.value);
-    data.append('priority', priority.value);
-    if (problemSolved.value.trim()) data.append('problem_solved', problemSolved.value.trim());
-    if (minutesSaved.value !== '') data.append('estimated_minutes_saved', String(minutesSaved.value));
+    if (taskDispatchAvailable.value) {
+      data.append('priority', priority.value);
+      if (problemSolved.value.trim()) data.append('problem_solved', problemSolved.value.trim());
+      if (minutesSaved.value !== '') data.append('estimated_minutes_saved', String(minutesSaved.value));
+    }
     for (const image of selectedImages.value) data.append('images', image.file);
     const result = await requestApi({ method: 'post', url, data });
     if (!result.success) {
