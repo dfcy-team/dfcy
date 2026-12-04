@@ -1,58 +1,47 @@
 <template>
   <main class="requirement-desk">
-    <header>
-      <small>达人管理</small>
-      <h1>达人模块需求反馈</h1>
-      <p>需求正文和提交人对本租户有反馈权限的同事可见。请勿填写密码、令牌或客户隐私。</p>
-    </header>
-    <form v-if="allowed" @submit="submit" @paste="pasteImages">
-      <h2>提交需求</h2>
-      <label>需求标题<input :value="title" @input="title = $event.target.value" required maxlength="120" placeholder="例如：送样列表希望支持按仓库筛选" /></label>
-      <label>任务需求<textarea :value="description" @input="description = $event.target.value" required maxlength="3000" rows="5" /></label>
-      <label>为什么做这个任务（选填）<textarea v-model="problemSolved" maxlength="1000" rows="2" placeholder="例如：避免逐条查找并修改送样记录" /></label>
-      <label class="minutes-field">任务优先级
-        <select v-model="priority">
-          <option v-for="(label, key) in priorityLabels" :key="key" :value="key">{{ label }}</option>
-        </select>
-      </label>
-      <label class="minutes-field">预计每次节省时间（分钟，选填）<input v-model="minutesSaved" type="number" min="0" max="10080" step="1" /></label>
-      <label>补充图片<input type="file" accept="image/jpeg,image/png,image/webp" multiple :disabled="saving || preparingImages" @change="selectImages" /></label>
-      <div class="paste-images" tabindex="0" role="group" aria-label="粘贴图片">点击此处，按 Ctrl+V 或 ⌘+V 粘贴截图</div>
-      <small>最多 3 张。超过 2 MB 的图片会自动压缩，原图单张最多 10 MB。附件仅提交人和审核人员可查看。</small>
-      <p v-if="preparingImages" role="status">正在压缩图片，请稍等…</p>
-      <p v-if="attachmentError" role="alert">{{ attachmentError }}</p>
-      <button v-if="attachmentError" type="button" class="attachment-dismiss" @click="attachmentError = ''">不添加这批图片</button>
-      <div class="images">
-        <figure v-for="(image, index) in selectedImages" :key="image.url">
-          <a :href="image.url" target="_blank" rel="noopener"><img :src="image.url" alt="待提交图片预览" /></a>
-          <button type="button" :disabled="saving" @click="removeImage(index)">移除</button>
-        </figure>
+    <header class="desk-banner">
+      <div>
+        <small>达人管理 / 需求工作台</small>
+        <h1>达人模块需求反馈</h1>
+        <p>集中查看历史需求、任务安排和处理进度。</p>
       </div>
-      <button type="submit" :disabled="saving || updatingId !== null || preparingImages || !!attachmentError || !title.trim() || !description.trim()">{{ saving ? '提交中…' : '提交需求' }}</button>
-    </form>
-    <p v-if="error" role="alert">{{ error }}</p>
-    <p v-if="notice" role="status">{{ notice }}</p>
-    <section v-if="allowed" :aria-busy="loading">
-      <h2>全部需求</h2>
-      <p v-if="!rows.length && !loading">暂无需求。</p>
+      <a v-if="allowed" href="#new-requirement" @click.prevent="focusNewRequirement">提交新需求</a>
+    </header>
+    <p v-if="error" class="desk-message" role="alert">{{ error }}</p>
+    <p v-if="notice" class="desk-message" role="status">{{ notice }}</p>
+    <div v-if="allowed" class="desk-workspace">
+    <section class="requirement-list" :aria-busy="loading" aria-labelledby="requirement-list-heading">
+      <div class="list-heading">
+        <div>
+          <h2 id="requirement-list-heading">全部需求</h2>
+          <p>同租户历史记录 · 最新提交优先</p>
+        </div>
+        <span class="total-badge">共 {{ count }} 条</span>
+      </div>
+      <p v-if="!rows.length" class="empty-list">{{ loading ? '正在加载需求…' : '暂无需求。' }}</p>
       <article v-for="row in rows" :key="row.id">
+        <div class="card-reference">
+          <span>需求 #{{ row.id }}</span>
+          <time :datetime="row.created_at">{{ time(row.created_at) }}</time>
+        </div>
         <div class="requirement-heading">
           <h3>{{ row.title }}</h3>
+          <span class="priority-badge" :data-priority="row.priority">优先级：{{ priorityLabels[row.priority] || '普通' }}</span>
           <span class="progress-badge" :data-status="row.status">{{ progressLabels[row.status] || '待接收' }}</span>
-          <span class="rating-badge" :data-rating="row.rating">评分：{{ ratingLabels[row.rating] || '未评分' }}</span>
+          <span v-if="row.rating" class="rating-badge" :data-rating="row.rating">评分：{{ ratingLabels[row.rating] }}</span>
         </div>
         <dl class="requirement-meta">
-          <div><dt>编号</dt><dd>#{{ row.id }}</dd></div>
           <div><dt>发布人</dt><dd>{{ row.author__full_name || row.author__username || '未知' }}</dd></div>
-          <div><dt>发布时间</dt><dd>{{ time(row.created_at) }}</dd></div>
           <div><dt>任务派发人</dt><dd>{{ row.dispatcher__full_name || row.dispatcher__username || '未指定' }}</dd></div>
-          <div><dt>任务优先级</dt><dd>{{ priorityLabels[row.priority] || '普通' }}</dd></div>
           <div><dt>接收人</dt><dd>{{ row.accepted_by__full_name || row.accepted_by__username || '未接收' }}</dd></div>
           <div v-if="row.accepted_at"><dt>接收时间</dt><dd>{{ time(row.accepted_at) }}</dd></div>
-          <div><dt>预计每次节省</dt><dd>{{ row.estimated_minutes_saved != null ? `${row.estimated_minutes_saved} 分钟` : '未填写' }}</dd></div>
+          <div v-if="row.estimated_minutes_saved != null"><dt>预计每次节省</dt><dd>{{ row.estimated_minutes_saved }} 分钟</dd></div>
         </dl>
-        <p><strong>任务需求：</strong>{{ row.description }}</p>
-        <p class="impact-text"><strong>为什么做这个任务：</strong>{{ row.problem_solved || '未填写' }}</p>
+        <div class="card-details">
+          <div><h4>任务需求</h4><p>{{ row.description }}</p></div>
+          <div v-if="row.problem_solved"><h4>为什么做这个任务</h4><p>{{ row.problem_solved }}</p></div>
+        </div>
         <div v-if="canReview && row.available_statuses?.length" class="progress-actions">
           <button v-for="status in row.available_statuses" :key="status" type="button"
             :disabled="loading || saving || updatingId !== null" @click="updateProgress(row, status)">
@@ -94,7 +83,7 @@
             <input v-model="evaluation.estimated_minutes_saved" type="number" min="0" max="10080" step="1" />
           </label>
           <div class="progress-actions">
-            <button type="submit" :disabled="loading || saving || updatingId !== null">保存评估</button>
+            <button type="submit" :disabled="loading || saving || updatingId !== null">保存任务安排和评估</button>
             <button type="button" :disabled="updatingId !== null" @click="editingId = null">取消</button>
           </div>
         </form>
@@ -109,6 +98,39 @@
         <button :disabled="loading || updatingId !== null || page * 20 >= count" @click="load(page + 1)">下一页</button>
       </nav>
     </section>
+    <form id="new-requirement" class="submission-panel" @submit="submit" @paste="pasteImages">
+      <div>
+        <h2>提交需求</h2>
+        <p class="form-intro">需求正文和提交人对本租户有反馈权限的同事可见。请勿填写密码、令牌或客户隐私。</p>
+      </div>
+      <label>需求标题<input ref="titleInput" :value="title" @input="title = $event.target.value" required maxlength="120" placeholder="例如：送样列表希望支持按仓库筛选" /></label>
+      <label>任务需求<textarea :value="description" @input="description = $event.target.value" required maxlength="3000" rows="4" /></label>
+      <label>为什么做这个任务（选填）<textarea v-model="problemSolved" maxlength="1000" rows="2" placeholder="例如：避免逐条查找并修改送样记录" /></label>
+      <div class="form-options">
+        <label>任务优先级
+          <select v-model="priority">
+            <option v-for="(label, key) in priorityLabels" :key="key" :value="key">{{ label }}</option>
+          </select>
+        </label>
+        <label>每次节省分钟数（选填）<input v-model="minutesSaved" type="number" min="0" max="10080" step="1" /></label>
+      </div>
+      <div class="attachment-panel">
+        <label>补充图片<input type="file" accept="image/jpeg,image/png,image/webp" multiple :disabled="saving || preparingImages" @change="selectImages" /></label>
+        <div class="paste-images" tabindex="0" role="group" aria-label="粘贴图片">点此粘贴截图（Ctrl+V 或 ⌘+V）</div>
+        <small>最多 3 张，原图单张最多 10 MB。超过 2 MB 会自动压缩。仅提交人和审核人员可查看。</small>
+        <p v-if="preparingImages" role="status">正在压缩图片，请稍等…</p>
+        <p v-if="attachmentError" role="alert">{{ attachmentError }}</p>
+        <button v-if="attachmentError" type="button" class="attachment-dismiss" @click="attachmentError = ''">不添加这批图片</button>
+        <div v-if="selectedImages.length" class="images">
+          <figure v-for="(image, index) in selectedImages" :key="image.url">
+            <a :href="image.url" target="_blank" rel="noopener"><img :src="image.url" alt="待提交图片预览" /></a>
+            <button type="button" :disabled="saving" @click="removeImage(index)">移除</button>
+          </figure>
+        </div>
+      </div>
+      <button type="submit" :disabled="saving || updatingId !== null || preparingImages || !!attachmentError || !title.trim() || !description.trim()">{{ saving ? '提交中…' : '提交需求' }}</button>
+    </form>
+    </div>
   </main>
 </template>
 
@@ -118,6 +140,7 @@ import { requestApi, fetchApiFile } from '../../api/request';
 import { compressRequirementImage, IMAGE_INPUT_LIMIT, IMAGE_TYPES, IMAGE_UPLOAD_LIMIT } from './requirementImageCompression';
 
 const url = '/api/internal/influencers/requirements/';
+const titleInput = ref(null);
 const title = ref('');
 const description = ref('');
 const problemSolved = ref('');
@@ -150,6 +173,9 @@ const selectedImages = ref([]);
 const displayedImages = ref({});
 const imageLoading = ref(null);
 let disposed = false;
+function focusNewRequirement() {
+  titleInput.value?.focus();
+}
 const allocatedUrls = new Set();
 const objectUrl = file => {
   const value = URL.createObjectURL(file);
@@ -362,42 +388,87 @@ onMounted(() => load());
 </script>
 
 <style scoped>
-.requirement-desk { display: grid; gap: 16px; }
-header, form, section { padding: 20px; background: white; border: 1px solid #dce5ef; border-radius: 12px; }
-header { background: linear-gradient(115deg, #103d35, #176e5c); color: white; }
-h1, h2, h3 { margin: 0 0 8px; }
-form, label { display: grid; gap: 8px; }
-input, textarea, select { width: 100%; box-sizing: border-box; padding: 8px; border: 1px solid #cbd5e1; border-radius: 6px; font: inherit; }
-button { width: fit-content; padding: 6px 12px; color: white; background: #2459cf; border: 0; border-radius: 6px; cursor: pointer; }
+.requirement-desk {
+  --desk-ink: #142d2b;
+  --desk-muted: #526b68;
+  --desk-line: #dce7e3;
+  --desk-accent: #116453;
+  display: grid;
+  gap: 18px;
+  color: var(--desk-ink);
+}
+.desk-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 18px;
+  padding: clamp(18px, 3vw, 32px);
+  background: radial-gradient(ellipse at 90% 0%, #288878 0%, transparent 58%), linear-gradient(120deg, #103d35, #176e5c);
+  border-radius: 14px;
+  color: white;
+}
+.desk-banner small { color: #c0e3d9; font-weight: 600; }
+.desk-banner h1 { margin-top: 7px; font-size: clamp(23px, 3vw, 30px); line-height: 1.25; }
+.desk-banner p { margin: 6px 0 0; color: #e1f2ec; }
+.desk-banner a { padding: 8px 14px; border-radius: 7px; background: #f1faf4; color: #115445; font-weight: 650; text-decoration: none; }
+.desk-message { margin: 0; padding: 10px 14px; background: #fff; border: 1px solid var(--desk-line); border-radius: 8px; }
+.desk-workspace { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(300px, 1fr); gap: 18px; align-items: start; }
+.requirement-list, .submission-panel { min-width: 0; padding: clamp(14px, 2vw, 22px); border: 1px solid var(--desk-line); border-radius: 12px; }
+.requirement-list { display: grid; gap: 12px; background: #f5f8f6; }
+.submission-panel { gap: 13px; background: #fff; }
+.list-heading { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+h1, h2, h3, h4 { margin: 0; }
+h2 { font-size: 18px; }
+.list-heading p, .form-intro { margin: 5px 0 0; color: var(--desk-muted); font-size: 12px; line-height: 1.6; }
+.total-badge { border: 1px solid var(--desk-line); border-radius: 999px; padding: 4px 9px; background: #fff; color: var(--desk-accent); font-size: 12px; white-space: nowrap; }
+.empty-list { margin: 0; padding: 22px 14px; text-align: center; color: var(--desk-muted); border: 1px dashed var(--desk-line); border-radius: 8px; }
+form, label { display: grid; gap: 6px; }
+label { align-content: start; min-width: 0; font-weight: 600; }
+.form-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+input, textarea, select { width: 100%; box-sizing: border-box; padding: 8px; color: var(--desk-ink); border: 1px solid #c9d7d4; border-radius: 7px; background: #fff; font: inherit; font-weight: 400; }
+button { width: fit-content; padding: 7px 12px; color: white; background: var(--desk-accent); border: 0; border-radius: 7px; cursor: pointer; }
 button:disabled { opacity: .55; cursor: default; }
-article { border-top: 1px solid #dce5ef; padding: 12px 0; overflow-wrap: anywhere; }
-article p { white-space: pre-wrap; }
-.requirement-heading, .requirement-meta, .progress-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
-.requirement-heading h3 { margin: 0; }
-.requirement-meta { margin: 10px 0; font-size: 12px; color: #334155; }
-.requirement-meta div { display: flex; gap: 5px; }
-.requirement-meta dt { color: #64748b; }
-.requirement-meta dd { margin: 0; }
-.progress-badge { border-radius: 4px; padding: 2px 7px; color: #475569; background: #f1f5f9; font-size: 12px; }
+.attachment-panel { display: grid; gap: 8px; padding: 11px; background: #f5f8f6; border: 1px solid var(--desk-line); border-radius: 9px; }
+.attachment-panel small { color: var(--desk-muted); line-height: 1.55; }
+article { padding: 14px; background: white; border: 1px solid var(--desk-line); border-radius: 10px; overflow-wrap: anywhere; }
+.card-reference { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 6px; color: var(--desk-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.card-reference span { color: var(--desk-accent); font-weight: 650; }
+.requirement-heading, .progress-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 10px; }
+.requirement-heading h3 { font-size: 16px; line-height: 1.45; }
+.requirement-meta { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 10px 0; font-size: 12px; }
+.requirement-meta div { display: flex; flex-wrap: wrap; gap: 4px; }
+.requirement-meta dt { color: var(--desk-muted); }
+.requirement-meta dd { margin: 0; font-weight: 600; }
+.card-details { display: grid; gap: 9px; margin: 11px 0; padding: 11px 12px; border-radius: 8px; background: #f6f9f7; }
+.card-details h4 { font-size: 12px; color: var(--desk-accent); }
+.card-details p { margin: 3px 0 0; white-space: pre-wrap; line-height: 1.55; }
+.priority-badge, .progress-badge, .rating-badge { border-radius: 999px; padding: 2px 7px; color: #475569; background: #f1f5f9; font-size: 12px; white-space: nowrap; }
+.priority-badge[data-priority="urgent"] { color: #9f1239; background: #ffe4e6; }
+.priority-badge[data-priority="high"] { color: #92400e; background: #fef3c7; }
 .progress-badge[data-status="accepted"] { color: #1e40af; background: #dbeafe; }
 .progress-badge[data-status="in_progress"] { color: #92400e; background: #fef3c7; }
 .progress-badge[data-status="completed"] { color: #166534; background: #dcfce7; }
 .progress-actions { margin: 0 0 10px; }
-.rating-badge { border-radius: 4px; padding: 2px 7px; color: #475569; background: #f1f5f9; font-size: 12px; }
 .rating-badge[data-rating="high"] { color: #9f1239; background: #ffe4e6; }
 .rating-badge[data-rating="medium"] { color: #92400e; background: #fef3c7; }
 .rating-badge[data-rating="low"] { color: #166534; background: #dcfce7; }
 .minutes-field { max-width: 360px; }
-.evaluation-form { padding: 12px; margin: 8px 0; background: #f8fafc; }
+.evaluation-form { padding: 12px; margin: 8px 0; background: #f5f8f6; border: 1px solid var(--desk-line); border-radius: 8px; }
 .evaluation-toggle { margin: 0 8px 8px 0; }
 .dispatcher-search { display: flex; align-items: end; gap: 8px; }
 .dispatcher-search label { flex: 1; max-width: 360px; }
-.impact-text { color: #334155; }
-nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+nav { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 .images { display: flex; flex-wrap: wrap; gap: 10px; }
 .paste-images { padding: 8px 12px; border: 1px dashed #94a3b8; border-radius: 6px; color: #334155; background: #f8fafc; }
 .paste-images:focus { outline: 2px solid #2459cf; outline-offset: 2px; }
 .images figure { display: grid; gap: 4px; margin: 0; }
 .images img { width: 128px; height: 96px; object-fit: contain; border: 1px solid #dce5ef; border-radius: 6px; }
 [role="alert"] { color: #b42318; }
+@media (max-width: 950px) {
+  .desk-workspace { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 420px) {
+  .form-options { grid-template-columns: minmax(0, 1fr); }
+}
 </style>
