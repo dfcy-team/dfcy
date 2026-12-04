@@ -26,7 +26,7 @@ describe('正式读取与目录权限分离', () => {
     await fetchSalesFilters({catalog:'sales'});
     expect(api.requestWithMockFallback).toHaveBeenLastCalledWith(expect.objectContaining({url:'/api/internal/commerce/filters/'}),expect.any(Function),'sales_management.filters');
   });
-  it('projects quality summaries with a longer timeout and leaves ordinary lists unchanged', async () => {
+  it('projects quality summaries with a longer timeout and keeps unified order status enabled', async () => {
     await fetchSalesPage('data-quality', { include_summary: 'true', page: 1 });
     expect(api.requestWithMockFallback).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -36,7 +36,7 @@ describe('正式读取与目录权限分离', () => {
     );
     await fetchSalesPage('orders', { page: 1 });
     expect(api.requestWithMockFallback).toHaveBeenLastCalledWith(
-      expect.objectContaining({ url: '/api/internal/commerce/orders/', params: { page: 1 } }),
+      expect.objectContaining({ url: '/api/internal/commerce/orders/', params: { page: 1, unified_status: 'true' } }),
       expect.any(Function), 'sales_management.orders'
     );
     await fetchSalesPage('data-quality', { include_summary: 'false' });

@@ -412,7 +412,7 @@ it('uses server status counts and keeps warehouse/search filters when switching 
  expect(wrapper.find('[aria-label="订单状态"]').text()).toContain('全部订单 100');
  wrapper.vm.query.search = 'TRACK'; wrapper.vm.query.warehouse_id = 7; wrapper.vm.query.warehouse_status = 'matched';
  await wrapper.find('[aria-label="订单状态"]').findAll('button')[1].trigger('click'); await flushPromises();
- expect(api.fetchSalesPage.mock.lastCall[1]).toMatchObject({ page: 1, status: 'completed', search: 'TRACK', warehouse_id: 7, warehouse_status: 'matched' });
+ expect(api.fetchSalesPage.mock.lastCall[1]).toMatchObject({ page: 1, order_statuses: 'completed', search: 'TRACK', warehouse_id: 7, warehouse_status: 'matched' });
  expect(wrapper.vm.optionsFor('order_warehouses')).toEqual([{ value: 7, label: 'WH-7' }]);
  wrapper.unmount();
 });
