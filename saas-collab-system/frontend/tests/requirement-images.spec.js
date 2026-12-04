@@ -6,12 +6,16 @@ import Page from '../src/views/influencers/InfluencerRequirements.vue';
 
 afterEach(() => vi.restoreAllMocks());
 describe('requirement images', () => {
-  it('edits a rating, problem and estimated time without changing status', async () => {
+  it('edits the dispatcher, priority, scope and evaluation without changing status', async () => {
     const row = { id: 7, title: 'Example', description: 'Details', created_at: '2026-01-01T00:00:00Z',
       status: 'completed', available_statuses: ['in_progress'] };
     api.requestApi.mockImplementation(async config => {
+      if (config.params?.dispatcher_q) {
+        return { success: true, data: { results: [{ id: 9, full_name: '派发员', username: 'dispatcher' }] } };
+      }
       if (config.method === 'patch') {
         Object.assign(row, config.data);
+        row.dispatcher__full_name = '派发员';
         return { success: true };
       }
       return { success: true, data: { results: [{ ...row }], page: 1, count: 1, can_review: true } };
@@ -21,15 +25,24 @@ describe('requirement images', () => {
     expect(wrapper.get('.progress-actions button').text()).toBe('重新打开');
     await wrapper.get('.evaluation-toggle').trigger('click');
     await wrapper.get('.evaluation-form select').setValue('high');
-    await wrapper.get('.evaluation-form textarea').setValue('减少重复录入');
-    await wrapper.get('.evaluation-form input').setValue('15');
+    await wrapper.get('.dispatcher-search input').setValue('派发');
+    await wrapper.get('.dispatcher-search button').trigger('click');
+    await flushPromises();
+    await wrapper.get('[name=dispatcher]').setValue('9');
+    await wrapper.get('[name=priority]').setValue('urgent');
+    await wrapper.get('[name=description]').setValue('批量处理记录');
+    await wrapper.get('[name=problem_solved]').setValue('减少重复录入');
+    await wrapper.get('.evaluation-form input[type=number]').setValue('15');
     await wrapper.get('.evaluation-form').trigger('submit');
     await flushPromises();
     expect(api.requestApi).toHaveBeenCalledWith({ method: 'patch',
       url: '/api/internal/influencers/requirements/7/progress/',
-      data: { rating: 'high', problem_solved: '减少重复录入', estimated_minutes_saved: 15 } });
+      data: { dispatcher_id: 9, priority: 'urgent', description: '批量处理记录',
+        rating: 'high', problem_solved: '减少重复录入', estimated_minutes_saved: 15 } });
     expect(wrapper.get('.rating-badge').text()).toContain('高');
     expect(wrapper.get('article').text()).toContain('15 分钟');
+    expect(wrapper.get('article').text()).toContain('派发员');
+    expect(wrapper.get('article').text()).toContain('紧急');
     expect(wrapper.get('.progress-badge').text()).toBe('已完成');
     wrapper.unmount();
   });

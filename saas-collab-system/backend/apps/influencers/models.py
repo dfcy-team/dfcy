@@ -2492,6 +2492,11 @@ class TikTokVideoSyncEvidence(TenantValidatedModel):
 
 
 class InfluencerRequirement(models.Model):
+    class Priority(models.TextChoices):
+        URGENT = "urgent", "紧急"
+        HIGH = "high", "高"
+        NORMAL = "normal", "普通"
+
     class Rating(models.TextChoices):
         HIGH = "high", "高"
         MEDIUM = "medium", "中"
@@ -2508,6 +2513,10 @@ class InfluencerRequirement(models.Model):
     accepted_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="+",
     )
+    dispatcher = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+    )
+    priority = models.CharField(max_length=6, choices=Priority.choices, default=Priority.NORMAL)
     title = models.CharField(max_length=120)
     description = models.TextField()
     created_at = models.DateTimeField(auto_now_add=True)
