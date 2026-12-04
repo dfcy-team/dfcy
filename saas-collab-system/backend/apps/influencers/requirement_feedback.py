@@ -5,8 +5,10 @@ from django.core.paginator import Paginator
 from django.db import transaction
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from PIL import Image, UnidentifiedImageError
 from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.views import APIView
 
@@ -15,6 +17,12 @@ from apps.permissions.services import check_user_permission
 from .models import InfluencerRequirement, InfluencerRequirementImage
 
 MAX_IMAGE_BYTES = 2 * 1024 * 1024
+Status = InfluencerRequirement.Status
+NEXT_STATUS = {
+    Status.PENDING: (Status.ACCEPTED,),
+    Status.ACCEPTED: (Status.IN_PROGRESS, Status.COMPLETED),
+    Status.IN_PROGRESS: (Status.COMPLETED,),
+}
 
 
 def scoped_requirements(user):
@@ -64,13 +72,21 @@ class RequirementFeedbackPermission(BasePermission):
         )
 
 
+class RequirementProgressPermission(RequirementFeedbackPermission):
+    permission_codes = ("influencers.requirements.review",)
+    message = "只有需求审核人员可以接收或更新进度。"
+
+
 class InfluencerRequirementView(APIView):
     permission_classes = [IsAuthenticated, RequirementFeedbackPermission]
 
     def get(self, request):
         can_review = check_user_permission(request.user, "influencers.requirements.review")
         rows = scoped_requirements(request.user)
-        paginator = Paginator(rows.values("id", "title", "description", "created_at", "author__username"), 20)
+        paginator = Paginator(rows.values(
+            "id", "title", "description", "created_at", "author__username", "author__full_name",
+            "status", "accepted_at", "accepted_by_id", "accepted_by__username", "accepted_by__full_name",
+        ), 20)
         page = paginator.get_page(request.query_params.get("page", 1))
         results = list(page)
         images = InfluencerRequirementImage.objects.filter(requirement_id__in=[row["id"] for row in results]).values("id", "requirement_id")
@@ -79,6 +95,10 @@ class InfluencerRequirementView(APIView):
             grouped.setdefault(image["requirement_id"], []).append(image["id"])
         for row in results:
             row["image_ids"] = grouped.get(row["id"], [])
+            assignee_id = row.pop("accepted_by_id")
+            row["available_statuses"] = NEXT_STATUS.get(row["status"], ()) if (
+                can_review and (row["status"] == Status.PENDING or assignee_id == request.user.pk)
+            ) else ()
         return success_response({"results": results, "count": paginator.count, "page": page.number,
                                  "can_review": can_review})
 
@@ -97,6 +117,33 @@ class InfluencerRequirementView(APIView):
                 InfluencerRequirementImage(requirement=row, content=content) for content in contents
             ])
         return success_response({"id": row.pk}, status=201)
+
+
+class RequirementProgressInput(serializers.Serializer):
+    status = serializers.ChoiceField(choices=(Status.ACCEPTED, Status.IN_PROGRESS, Status.COMPLETED))
+
+
+class InfluencerRequirementProgressView(APIView):
+    permission_classes = [IsAuthenticated, RequirementProgressPermission]
+
+    @transaction.atomic
+    def patch(self, request, pk):
+        form = RequirementProgressInput(data=request.data)
+        form.is_valid(raise_exception=True)
+        target = form.validated_data["status"]
+        row = get_object_or_404(scoped_requirements(request.user).select_for_update(), pk=pk)
+        if row.accepted_by_id is not None and row.accepted_by_id != request.user.pk:
+            raise PermissionDenied("该需求已由其他人员接收。")
+        if target not in NEXT_STATUS.get(row.status, ()):
+            raise serializers.ValidationError({"status": "当前进度已变化，请刷新列表后重试。"})
+        fields = ["status"]
+        if target == Status.ACCEPTED:
+            row.accepted_by = request.user
+            row.accepted_at = timezone.now()
+            fields.extend(["accepted_by", "accepted_at"])
+        row.status = target
+        row.save(update_fields=fields)
+        return success_response({"id": row.pk, "status": row.status})
 
 
 class InfluencerRequirementImageView(APIView):

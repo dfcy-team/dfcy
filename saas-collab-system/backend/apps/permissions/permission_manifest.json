@@ -31662,6 +31662,33 @@
       "owner": "influencers"
     },
     {
+      "route": "api/internal/influencers/requirements/<int:pk>/progress/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementProgressPermission"
+      ],
+      "owner": "influencers"
+    },
+    {
+      "route": "api/internal/influencers/requirements/<int:pk>/progress/",
+      "method": "PATCH",
+      "action": "update",
+      "permission_code": "influencers.requirements.review",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementProgressPermission"
+      ],
+      "owner": "influencers",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "12ee86195af49ed302cbb427fcd952a311143b49e5e61719afa5c778587e7761",
+      "risk": "high"
+    },
+    {
       "route": "api/internal/influencers/resolve/",
       "method": "GET",
       "action": "read",
@@ -60553,5 +60580,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "ef0532454725aaaffa52f13126191d9c67b4b70529c747dfa257dddeb843d725"
+  "catalog_hash": "f20d836a9661c3cb1039ca939430e2dbe0b69852fc4774aea2e4eb68761099d4"
 }
