@@ -7,11 +7,11 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('commerce', '0019_order_package_presence_index'),
+        ('commerce', '0014_v555_sales_query_indexes_vm'),
         ('integrations', '0075_align_live_readonly_resources'),
-        ('masterdata', '0028_alter_inventoryabcentry_evidence'),
+        ('masterdata', '0027_inventory_abc_composite'),
         ('products', '0037_monthly_cost_adjustments_and_reconciliation'),
-        ('tenants', '0004_alter_tenant_payment_approval_required_and_more'),
+        ('tenants', '0003_payment_approval'),
     ]
 
     operations = [

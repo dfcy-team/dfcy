@@ -1,6 +1,8 @@
 """Read-only, paginated access to atomically published warning snapshots."""
 from django.db import transaction
-from django.db.models import Q, Count
+from django.db.models import Q, Count, Sum, DecimalField, Value
+from django.db.models.functions import Cast, NullIf
+from django.db.models.fields.json import KeyTextTransform
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.exceptions import PermissionDenied
 from rest_framework import serializers
@@ -65,28 +67,58 @@ def warning_list(request):
     if q.get('spu_id'):
         # Always show every sibling, including healthy variants, for comparison.
         rows=rows.filter(spu_id=q['spu_id'])
-        payload=list(rows.order_by('sku__sku_code','sku_id').values_list('payload',flat=True))
+        siblings=list(rows.values('sku_id','payload',*FLAGS))
+        from .warning_presentation import warning_priority
+        warning_type=q['warning_type']
+        def sku_priority(row):
+            p=row['payload'];warning=p.get('warning') or {}
+            metric={'sku_id':row['sku_id'],'warnings':warning.get('warnings',[]),
+                    'first_shortage_date':warning.get('first_shortage_date'),
+                    'maximum_shortage_quantity':warning.get('maximum_shortage_quantity'),
+                    'available_stock_total':p.get('available_stock'),
+                    'key_variant_shortage_count':int(row['key_variant_shortage'])}
+            return warning_priority(metric,warning_type)
+        siblings.sort(key=sku_priority)
+        payload=[r['payload'] for r in siblings]
         from apps.sales_management.abc_access import decorate_rows
         meta['abc_meta']=decorate_rows(request.user,country,payload)
         return success_response({**meta,'results':payload,'count':len(payload),'summary':summary})
     matched=rows.filter(**{q['warning_type']:True}) if q['warning_type']!='all' else rows
     ids=list(matched.order_by('spu_id').values_list('spu_id',flat=True).distinct());count=len(ids)
     cached=run.config.get('spu_summaries') or {}
+    # Aggregate only selected SPUs in SQL; avoid loading all SKU payloads.
+    metrics={}
+    quantity_type=DecimalField(max_digits=24,decimal_places=6)
+    def json_quantity(*keys):
+        expression='payload'
+        for key in keys: expression=KeyTextTransform(key,expression)
+        return Cast(NullIf(expression,Value('null')),quantity_type)
+    for row in rows.filter(spu_id__in=ids).values('spu_id').annotate(
+        maximum_shortage_quantity=Sum(json_quantity('warning','maximum_shortage_quantity')),
+        overdue_quantity=Sum(json_quantity('warning','overdue_quantity')),
+        key_variant_shortage_count=Count('pk',filter=Q(key_variant_shortage=True)),
+        available_stock_total=Sum(json_quantity('available_stock')),
+    ):
+        metrics[str(row['spu_id'])]=row
     from apps.masterdata.models import InventoryABCEntry
     grades=dict(InventoryABCEntry.objects.filter(run_id=run.config.get('abc_run_id'),entity_type='spu',entity_id__in=ids).values_list('entity_id','grade'))
+    from .warning_presentation import warning_priority
     def priority(spu_id):
-        summary=cached.get(str(spu_id),{});flags=summary.get('warnings',[])
-        risk=0 if 'forecast_stockout' in flags else 1 if 'supply_risk' in flags else 2 if 'excess_stock' in flags else 3
-        return (risk,summary.get('first_shortage_date') or '9999-12-31',0 if 'key_variant_shortage' in flags else 1,{'A':0,'B':1,'C':2}.get(grades.get(spu_id),3),spu_id or 0)
+        summary={**cached.get(str(spu_id),{}),**metrics.get(str(spu_id),{})};summary.setdefault('spu_id',spu_id)
+        key=warning_priority(summary, q['warning_type'])
+        return (*key[:-1], {'A':0,'B':1,'C':2}.get(grades.get(spu_id),3), key[-1])
     ids.sort(key=priority)
     page=int(q['page']);size=int(q['page_size'])
     page_ids=ids[(page-1)*size:page*size]
     grouped=run.config.get('spu_summaries')
     if grouped is None:
         from .warning_presentation import summarize_spus
-        siblings=list(rows.filter(spu_id__in=page_ids).order_by('spu_id','sku_id').values('spu_id','payload',*FLAGS))
+        siblings=list(rows.filter(spu_id__in=page_ids).values('spu_id','payload',*FLAGS))
         grouped=summarize_spus(siblings)
-    results=[grouped[str(k)] for k in page_ids if str(k) in grouped]
+    results=[]
+    for k in page_ids:
+        if str(k) not in grouped: continue
+        result=grouped[str(k)];result.update(metrics.get(str(k),{}));results.append(result)
     from apps.sales_management.abc_access import decorate_rows
     meta['abc_meta']=decorate_rows(request.user,country,results)
     return success_response({**meta,'results':results,'count':count,'summary':summary})

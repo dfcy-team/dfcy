@@ -44,6 +44,17 @@ RESOURCE_CODES = {country_decisions.INVENTORY: "commerce.inventory",
                   SUMMARY_PERMISSION: "sales_management.supply_summary"}
 
 
+def default_row_sort(quantity_filter):
+    """Default database sort; explicit client sort parameters bypass this policy."""
+    if quantity_filter == 'purchase':
+        return ('suggested_quantity', 'desc', False)
+    if quantity_filter in {'no_sales', 'sufficient'}:
+        return ('available_stock', 'desc', False)
+    if quantity_filter == 'expedite':
+        return ('urgency', 'asc', True)
+    return ('urgency', 'asc', False)
+
+
 def _scope_signature(actor, *, business_day=None):
     # Reuse permission lookups only while producing this one signature. Never
     # carry this cache across requests or worker chunks, so revocations remain visible.
@@ -458,15 +469,68 @@ class ReplenishmentJobRows(ReplenishmentJobDetail):
                     raise ValidationError({'spu_id': 'SPU参数无效。'})
                 qs = qs.filter(sku_id__in=products.filter(spu_id=spu_id).values('pk'))
                 count = qs.count()
-                page = list(qs.order_by('sku_id')[offset:offset + limit])
+                implicit_sort = 'sort' not in request.query_params
+                detail_policy = request.query_params.get('sort_policy', quantity_filter)
+                if detail_policy not in {'all','action','purchase','expedite','no_sales','sufficient','inactive','positive','zero','unknown','observed','with_data'}:
+                    raise ValidationError({'sort_policy': '排序策略无效。'})
+                policy_sort, policy_direction, secondary_suggestion = default_row_sort(detail_policy)
+                detail_sort = request.query_params.get('sort', policy_sort)
+                detail_direction = request.query_params.get('direction', 'asc' if not implicit_sort else policy_direction)
+                allowed_detail = {'sku_code', 'legacy_sku_code', 'spu_code', 'legacy_spu_code', 'product_name',
+                    'suggested_quantity', 'urgency', 'sales_7', 'sales_15', 'sales_30', 'available_stock',
+                    'production_unshipped', 'valid_incoming', 'submitted_demand', 'legacy_daily_sales', 'legacy_purchase_quantity'}
+                if detail_sort not in allowed_detail or detail_direction not in {'asc', 'desc'}:
+                    raise ValidationError({'sort': '排序参数无效。'})
+                if detail_sort == 'urgency':
+                    from django.db.models import Case, IntegerField, When
+                    qs = qs.annotate(urgency=Case(When(payload__business_decision__requires_expedite=True, then=Value(0)),
+                        When(payload__business_decision__category='purchase', then=Value(1)), default=Value(2), output_field=IntegerField()))
+                    order_field = 'urgency'
+                elif detail_sort == 'suggested_quantity': order_field = 'display_suggestion'
+                elif detail_sort in {'sku_code','legacy_sku_code'}: order_field = detail_sort
+                elif detail_sort in {'spu_code', 'legacy_spu_code'}:
+                    qs = qs.annotate(report_sort=Subquery(products.filter(pk=OuterRef('sku_id')).values('spu__' + detail_sort)[:1]))
+                    order_field = 'report_sort'
+                elif detail_sort == 'product_name': order_field = detail_sort
+                elif detail_sort in {'sales_7','sales_15','sales_30','available_stock','production_unshipped','valid_incoming','submitted_demand','legacy_daily_sales','legacy_purchase_quantity'}:
+                    detail_paths = {'sales_7':'formula_evidence__sales__7__units','sales_15':'formula_evidence__sales__15__units',
+                        'sales_30':'formula_evidence__sales__30__units','available_stock':'available_stock',
+                        'production_unshipped':'pipeline__production_unshipped','valid_incoming':'valid_incoming',
+                        'submitted_demand':'submitted_demand','legacy_daily_sales':'legacy_reference__daily',
+                        'legacy_purchase_quantity':'legacy_reference__quantity'}
+                    if detail_sort in {'sales_7', 'sales_15', 'sales_30'}:
+                        from django.db import connection
+                        from django.db.models import TextField
+                        from django.db.models.expressions import RawSQL
+                        path = detail_paths[detail_sort]
+                        if connection.vendor in {'mysql', 'sqlite'}:
+                            quoted_path = '$.' + '.'.join(json.dumps(part) for part in path.split('__'))
+                            payload_column = connection.ops.quote_name(ReplenishmentCalculationRow._meta.db_table) + '.payload'
+                            function = 'JSON_UNQUOTE(JSON_EXTRACT(' if connection.vendor == 'mysql' else 'JSON_EXTRACT('
+                            suffix = ', %s))' if connection.vendor == 'mysql' else ', %s)'
+                            raw = RawSQL(function + payload_column + suffix, [quoted_path], output_field=TextField())
+                        else:
+                            raw = KeyTextTransform.from_lookup('payload__' + path)
+                    else:
+                        raw = KeyTextTransform.from_lookup('payload__' + detail_paths[detail_sort])
+                    qs = qs.annotate(report_sort=Cast(NullIf(raw, Value('null')), DecimalField(max_digits=24, decimal_places=4)))
+                    order_field = 'report_sort'
+                else: order_field = 'sku_id'
+                ordering = F(order_field).asc(nulls_last=True) if detail_direction == 'asc' else F(order_field).desc(nulls_last=True)
+                orderings = [ordering]
+                if implicit_sort and secondary_suggestion:
+                    orderings.append(F('display_suggestion').desc(nulls_last=True))
+                page = list(qs.order_by(*orderings, 'sku_id')[offset:offset + limit])
                 codes = {sku_id: (spu_code, legacy, name, image, status) for sku_id, spu_code, legacy, name, image, status in products.filter(
                     pk__in=[row.sku_id for row in page]).values_list('pk', 'spu__spu_code', 'spu__legacy_spu_code', 'spu__product_name', 'image_url', 'spu__sales_status')}
                 from .replenishment import restore_snapshot_suggestion
+                from .django_evidence import for_job
+                evidence = for_job(request.user, job)
                 rows = []
                 for row in page:
                     values = codes.get(row.sku_id, ('', '', '', '', ''))
                     image_url = f'/api/internal/supply-chain/v2/options/skus/{row.sku_id}/image/' if values[3] and values[4] == 'on_sale' else ''
-                    rows.append(dict(restore_snapshot_suggestion(row.payload), sku_id=row.sku_id, spu_id=spu_id,
+                    rows.append(dict(restore_snapshot_suggestion(row.payload, evidence=evidence), sku_id=row.sku_id, spu_id=spu_id,
                         spu_code=values[0], legacy_spu_code=values[1], spu_name=values[2],
                         image_preview_url=image_url,
                         legacy_reference=row.payload.get('legacy_reference') or _legacy_replenishment_reference(row.payload)))
@@ -481,8 +545,10 @@ class ReplenishmentJobRows(ReplenishmentJobDetail):
                 from apps.products.models import ProductSPU
                 from django.db.models import Case, When, IntegerField, Min
                 import hashlib
-                sort = request.query_params.get('sort', 'urgency')
-                direction = request.query_params.get('direction', 'asc')
+                implicit_sort = 'sort' not in request.query_params
+                sort, direction, secondary_suggestion = default_row_sort(quantity_filter)
+                sort = request.query_params.get('sort', sort)
+                direction = request.query_params.get('direction', 'asc' if not implicit_sort else direction)
                 allowed = {'urgency', 'spu_code', 'legacy_spu_code', 'spu_name', 'sku_count',
                            'sales_7', 'sales_15', 'sales_30', 'available_stock', 'production_unshipped',
                            'incoming_quantity', 'suggested_quantity'}
@@ -545,7 +611,10 @@ class ReplenishmentJobRows(ReplenishmentJobDetail):
                     sort = 'group_sort'
                 count = len(matched_ids)
                 ordering = F(sort).asc(nulls_last=True) if direction == 'asc' else F(sort).desc(nulls_last=True)
-                page_groups = list(metrics.order_by(ordering, 'report_spu_id')[offset:offset + limit])
+                orderings = [ordering]
+                if implicit_sort and secondary_suggestion:
+                    orderings.append(F('suggested_quantity').desc(nulls_last=True))
+                page_groups = list(metrics.order_by(*orderings, 'report_spu_id')[offset:offset + limit])
                 page_ids = [item['report_spu_id'] for item in page_groups]
                 spus = {item['id']: item for item in ProductSPU.objects.filter(
                     tenant_id=job.tenant_id, pk__in=page_ids).values('id', 'spu_code', 'legacy_spu_code', 'product_name')}
@@ -577,8 +646,10 @@ class ReplenishmentJobRows(ReplenishmentJobDetail):
                     'processed': job.processed, 'counts': {**job.counts, **display_counts}, 'limit': limit,
                     'offset': offset, 'has_more': offset + len(rows) < count, 'quantity_filter': quantity_filter,
                     'group_by': 'spu', 'categories': categories, **self.result_identity(job)}})
-        sort = request.query_params.get('sort', 'sku_code')
-        direction = request.query_params.get('direction', 'asc')
+        implicit_sort = 'sort' not in request.query_params
+        sort, direction, secondary_suggestion = default_row_sort(quantity_filter)
+        sort = request.query_params.get('sort', sort)
+        direction = request.query_params.get('direction', 'asc' if not implicit_sort else direction)
         numeric_paths = {
             'sales_7': 'formula_evidence__sales__7__units',
             'sales_15': 'formula_evidence__sales__15__units',
@@ -611,11 +682,16 @@ class ReplenishmentJobRows(ReplenishmentJobDetail):
             sort = 'report_sort'
         count = qs.count()
         ordering = F(sort).asc(nulls_last=True) if direction == 'asc' else F(sort).desc(nulls_last=True)
-        page = list(qs.order_by(ordering, 'sku_id')[offset:offset + limit])
+        orderings = [ordering]
+        if implicit_sort and secondary_suggestion:
+            orderings.append(F('display_suggestion').desc(nulls_last=True))
+        page = list(qs.order_by(*orderings, 'sku_id')[offset:offset + limit])
         codes = {sku_id: (spu, legacy) for sku_id, spu, legacy in products.filter(
             pk__in=[row.sku_id for row in page]).values_list('pk', 'spu__spu_code', 'spu__legacy_spu_code')}
         from .replenishment import restore_snapshot_suggestion
-        rows = [dict(restore_snapshot_suggestion(row.payload), spu_code=codes.get(row.sku_id, ('', ''))[0],
+        from .django_evidence import for_job
+        evidence = for_job(request.user, job)
+        rows = [dict(restore_snapshot_suggestion(row.payload, evidence=evidence), spu_code=codes.get(row.sku_id, ('', ''))[0],
                      legacy_spu_code=codes.get(row.sku_id, ('', ''))[1],
                      legacy_reference=row.payload.get("legacy_reference") or _legacy_replenishment_reference(row.payload)) for row in page]
         from apps.sales_management.abc_access import decorate_rows
@@ -696,6 +772,8 @@ def run_replenishment_calculation(job_id):
         if response.status_code >= 400 or len(lines) != len(ids):
             raise ValidationError("商品授权或有效状态变化，请重新生成全量清单。")
         creates = []
+        from .django_evidence import for_job
+        evidence = for_job(actor, job)
         counts = {"positive": 0, "zero": 0, "unknown": 0, "awaiting_procurement": 0, "arrival_gap": 0, "observed": 0}
         for line in lines:
             qty = line.get("suggested_quantity")
@@ -714,7 +792,7 @@ def run_replenishment_calculation(job_id):
                 has_submitted_demand=Decimal(str(line.get("submitted_demand") or "0")) > 0,
                 # Internal view calls bypass response rendering; evidence may contain
                 # datetime/date/Decimal values that JSONField cannot encode itself.
-                payload=pack_payload(json.loads(json.dumps({**line, "legacy_reference": _legacy_replenishment_reference(line)}, cls=DjangoJSONEncoder)))))
+                payload=pack_payload(json.loads(json.dumps({**line, "legacy_reference": _legacy_replenishment_reference(line)}, cls=DjangoJSONEncoder)), evidence=evidence)))
         with transaction.atomic():
             _restore_actor(job)
             if (_scope_signature(actor, business_day=job.business_date if _daily_calculation(job) else None) != job.permission_signature or

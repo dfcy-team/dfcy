@@ -41,7 +41,7 @@ export default {name:'InventoryWarningRisk537',setup(){
   const epoch=childEpoch,current=country.value,run=data.value.run_id;
   const valid=()=>!disposed&&!pending.signal.aborted&&epoch===childEpoch&&childRequests.get(row.spu_id)===pending&&current===country.value&&run===data.value.run_id;
   try{
-   const r=await request({method:'get',url:'/api/internal/alerts/inventory/warnings/',params:{country_id:current,spu_id:row.spu_id},signal:pending.signal});
+   const r=await request({method:'get',url:'/api/internal/alerts/inventory/warnings/',params:{country_id:current,spu_id:row.spu_id,warning_type:kind.value},signal:pending.signal});
    if(!valid())return;
    if(!r?.success)throw Error(r?.message||'明细读取失败');
    if(r.data?.run_id!==run)throw Error('库存预警已更新，请重新查询后展开。');

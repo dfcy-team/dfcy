@@ -44,7 +44,7 @@ def collection(request):
         job = jobs.first()
         if job is None:
             raise PermissionDenied("任务不存在或超出权限范围。")
-        return success_response(warehouse_history_data(job))
+        return success_response(warehouse_history_data(job, request.user))
     ids = list(jobs.values_list("pk", flat=True))
     editable_ids = manageable_ids(request.user)
     if request.method == "POST":
@@ -130,7 +130,7 @@ def action(request, pk):
     return success_response(batch_data(batch, ids, manageable_ids(request.user)))
 
 
-def warehouse_history_data(job):
+def warehouse_history_data(job, user=None):
     """Read-only frozen-window summary; discovery exhaustion is not coverage."""
     from .models import SyncCursor, SyncRun
     if job.resource_type != "warehouse_order_history_lookup":
@@ -156,4 +156,46 @@ def warehouse_history_data(job):
             "budget_seconds": schedule.get("execution_budget_seconds"),
             "discovery": {key: state.get(key) for key in ("last_pk", "scan_exhausted", "blocked_in_pass", "last_pass_blocked", "last_scanned_at")},
             "runs": [{key: getattr(run, key) for key in ("id", "status", "started_at", "finished_at", "fetched_count", "failed_count", "error_code")} for run in runs],
+            "warehouse_progress": warehouse_history_progress(job, user),
             "coverage_certified": False, "can_manage": False, "batches": [], "jobs": []}
+
+
+def warehouse_history_progress(job, user):
+    """Bounded metadata sample, filtered by warehouse visibility, never package payloads."""
+    from collections import Counter
+    from .models import WarehouseAuthorization
+    from apps.sales_management.warehouse_order_models import OrderWarehouseLookup
+    from apps.sales_management.warehouse_unified import lookup_window
+    from apps.permissions.services import check_stored_business_read_permission, get_stored_business_read_scopes
+    from apps.permissions.ui_p6_scopes import integration_values_allowed
+    from django.utils import timezone
+    if user is None or not check_stored_business_read_permission(user, 'integrations.warehouse.view'):
+        return {'warehouses': [], 'sampled_orders': 0, 'sample_limit': 5000, 'coverage_certified': False}
+    auth = job.warehouse_authorization
+    visible = {}
+    if auth:
+        for a in WarehouseAuthorization.objects.filter(tenant_id=job.tenant_id, status='active',
+                warehouse__tenant_id=job.tenant_id, warehouse__status='active',
+                warehouse__country_code__iexact=auth.warehouse.country_code).select_related('warehouse','integration_config'):
+            if integration_values_allowed(user, 'integrations.warehouse.view', platform=a.provider,
+                    environment=a.integration_config.environment, regions=[a.external_warehouse_region],
+                    config_id=a.integration_config_id, warehouse_id=a.warehouse_id,
+                    scope_resolver=get_stored_business_read_scopes):
+                visible[a.pk] = a
+    scope = job.sync_scope or {};window=scope.get('warehouse_window') or {}
+    start,end,_ = lookup_window(window, timezone.now())
+    rows = list(OrderWarehouseLookup.objects.filter(order__tenant_id=job.tenant_id,
+        order__store_id__in=window.get('store_ids',[]),order__created_at_utc__gte=start,
+        order__created_at_utc__lt=end).order_by('-checked_at','-id').values_list('checks',flat=True)[:5000])
+    counts={pk:Counter() for pk in visible}
+    for checks in rows:
+        seen=set()
+        for check in checks if isinstance(checks,list) else []:
+            if not isinstance(check,dict): continue
+            pk=check.get('authorization_id')
+            if pk not in counts or pk in seen:continue
+            seen.add(pk);state=check.get('status')
+            if state in {'matched','not_found','unshipped','failed','blocked','cooling'}:counts[pk][state]+=1
+    return {'warehouses':[{'authorization_id':pk,'warehouse_code':a.warehouse.code,
+        'provider':a.provider,'counts':dict(counts[pk])} for pk,a in visible.items()],
+        'sampled_orders':len(rows),'sample_limit':5000,'coverage_certified':False}

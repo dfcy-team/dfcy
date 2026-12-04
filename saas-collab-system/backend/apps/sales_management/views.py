@@ -1889,6 +1889,100 @@ def _inventory_snapshot_groups(request, queryset, *, page, page_size, ordering):
     return paginated_data(request, groups, InventorySnapshotGroupSerializer, page=page, page_size=page_size)
 
 
+
+
+def _inventory_analysis_source(request, permission_code):
+    return filter_inventory_queryset(
+        request.user, permission_code,
+        InventorySnapshot.objects.filter(
+            tenant=request.user.tenant,
+            source_run__tenant=request.user.tenant,
+            source_run__sync_job__integration_config__platform="jifeng_wms",
+            source_run__sync_job__resource_type="inventory_snapshot",
+        ),
+        getattr(request, "_permission_resolution_cache", None),
+    ).order_by()
+
+
+def _inventory_analysis_latest_daily(source):
+    from django.db import connections
+    from django.core.exceptions import EmptyResultSet
+    from django.db.models.expressions import RawSQL
+    ranked = prefer_inventory_cover(source).order_by().annotate(
+        latest_id=F('pk'),latest_site=F('site_code'),latest_warehouse=F('warehouse_id'),
+        latest_sku=F('source_sku'),latest_at=F('snapshot_at_utc'),
+        latest_day=TruncDate('snapshot_at_utc',tzinfo=UTC),
+    ).values('latest_id','latest_site','latest_warehouse','latest_sku','latest_at','latest_day')
+    try:sql,params=ranked.query.get_compiler(using=source.db).as_sql()
+    except EmptyResultSet:return source.none()
+    statement=('WITH scoped AS ('+sql+'), newest AS ('
+        'SELECT latest_site,latest_warehouse,latest_sku,latest_day,MAX(latest_at) AS newest_at '
+        'FROM scoped GROUP BY latest_site,latest_warehouse,latest_sku,latest_day) '
+        'SELECT MAX(s.latest_id) FROM scoped s JOIN newest n ON '
+        's.latest_site=n.latest_site AND s.latest_warehouse=n.latest_warehouse '
+        'AND s.latest_sku=n.latest_sku AND s.latest_day=n.latest_day AND s.latest_at=n.newest_at '
+        'GROUP BY s.latest_site,s.latest_warehouse,s.latest_sku,s.latest_day')
+    return source.filter(pk__in=RawSQL(statement,params))
+
+
+def _inventory_analysis_trend_uncached(source, filtered):
+    # Bound ranking by complete UTC days, not row-sensitive filters. Continue
+    # backwards until 14 matching days, so sparse filters retain old semantics.
+    from django.db.models.expressions import RawSQL
+    days = list(prefer_inventory_cover(source).order_by().annotate(
+        day=TruncDate('snapshot_at_utc',tzinfo=UTC)).values_list('day',flat=True).distinct().order_by('-day'))
+    result=[]
+    for offset in range(0,len(days),14):
+        batch=days[offset:offset+14]
+        bounds={'snapshot_at_utc__gte':datetime.combine(min(batch),time.min,tzinfo=UTC),
+                }
+        if max(batch)<date.max:
+            bounds['snapshot_at_utc__lt']=datetime.combine(max(batch)+timedelta(days=1),time.min,tzinfo=UTC)
+        scoped=prefer_inventory_cover(source).filter(**bounds)
+        ranked=_inventory_analysis_latest_daily(scoped)
+        identity=next(n.rhs for n in ranked.query.where.children if isinstance(getattr(n,'rhs',None),RawSQL))
+        from django.db import connections
+        with connections[source.db].cursor() as cursor:
+            cursor.execute(identity.sql,identity.params)
+            replacement=[row[0] for row in cursor.fetchall()]
+        query=filtered.filter(**bounds)
+        def replace(node):
+            for index,child in enumerate(node.children):
+                if hasattr(child,'children'):replace(child)
+                elif isinstance(getattr(child,'rhs',None),RawSQL) and 'latest_day' in child.rhs.sql:
+                    import copy
+                    node.children[index]=copy.copy(child)
+                    node.children[index].rhs=replacement
+        replace(query.query.where)
+        result.extend(query.values('date').annotate(total=Coalesce(Sum('on_hand_qty'),0),
+            available_qty=Coalesce(Sum('available_qty'),0),reserved=Coalesce(Sum('reserved_qty'),0)).order_by('-date')[:14-len(result)])
+        if len(result)>=14:break
+    return list(reversed(result))
+
+
+def _inventory_analysis_trend(source, filtered):
+    # Reauthorize and build the exact scoped queries before each lookup. Never
+    # share across different tenant/warehouse/row scopes or search parameters.
+    from .inventory_queries import is_broad_inventory_source
+    if not is_broad_inventory_source(source):
+        return _inventory_analysis_trend_uncached(source,filtered)
+    import hashlib
+    from django.core.cache import cache
+    from django.core.exceptions import EmptyResultSet
+    try:
+        parts=[query.order_by().query.get_compiler(using=query.db).as_sql() for query in (source,filtered)]
+    except EmptyResultSet:return []
+    key='inventory-analysis-trend-r2:'+hashlib.sha256(repr((source.db,parts)).encode()).hexdigest()
+    try:
+        cached=cache.get(key)
+        if cached is not None:return cached
+    except Exception:pass
+    result=_inventory_analysis_trend_uncached(source,filtered)
+    try:cache.set(key,result,timeout=20)
+    except Exception:pass
+    return result
+
+
 def commerce_inventory_payload(request, permission_code):
     include_virtual = str(request.query_params.get("include_virtual", "true")).lower()
     if include_virtual not in ("true", "false"):
@@ -2037,16 +2131,13 @@ def commerce_inventory_payload(request, permission_code):
     mapped_count = aggregates["mapped_count"]
     out_of_stock = aggregates["out_of_stock"]
     low_stock = aggregates["low_stock"]
-    trend = list(
-        trend_queryset.values("date")
-        .annotate(
-            total=Coalesce(Sum("on_hand_qty"), 0),
-            available_qty=Coalesce(Sum("available_qty"), 0),
-            reserved=Coalesce(Sum("reserved_qty"), 0),
-        )
-        .order_by("-date")[:14]
-    )
-    trend.reverse()
+    if request.query_params.get('sku_mode') == 'related':
+        trend=list(trend_queryset.values('date').annotate(total=Coalesce(Sum('on_hand_qty'),0),
+            available_qty=Coalesce(Sum('available_qty'),0),reserved=Coalesce(Sum('reserved_qty'),0)).order_by('-date')[:14])
+        trend.reverse()
+    else:
+        trend = _inventory_analysis_trend(trend_source, trend_queryset)
+
     if detail_view == "spu":
         data = _inventory_snapshot_groups(request, queryset, page=page, page_size=page_size, ordering=ordering)
     else:

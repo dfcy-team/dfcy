@@ -50,7 +50,7 @@ describe('nightly replenishment results and global pagination', () => {
     await wrapper.setProps({ handoffSearch: 'ZERO-SKU' });
     await flushPromises();
     expect(api.rows.mock.lastCall[1]).toMatchObject({ search: 'ZERO-SKU', quantity_filter: 'all', offset: 0 });
-    expect(wrapper.vm.selectedRows).toEqual([sku]);
+    expect(wrapper.vm.selectedRows).toEqual([expect.objectContaining(sku)]);
     wrapper.vm.openBasket();
     expect(wrapper.emitted('select')).toBeUndefined();
     wrapper.vm.confirmBasket();

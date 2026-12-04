@@ -379,8 +379,9 @@ def prepare_target_financials(kind, rows):
         prepare_receipt_adjustments(rows)
         taxes = dict(PurchaseContract.objects.filter(tenant_id=rows[0].tenant_id, shipment_id__in=ids,
             status='issued').values_list('shipment_id', 'settlement_tax_amount'))
-        confirmed_taxes = dict(ShipmentPayableTax.objects.filter(
-            tenant_id=rows[0].tenant_id, shipment_id__in=ids).values_list('shipment_id', 'added_tax_amount'))
+        from .historical_tax_projection import latest_tax_rows
+        confirmed_taxes = {pk: tax.added_tax_amount for pk, tax in latest_tax_rows(
+            rows[0].tenant_id, ids).items()}
         listed_tax = {**confirmed_taxes, **taxes}
         from .monthly_nature_balances import corporate_tax_breakdown
         payable_tax_details = corporate_tax_breakdown(rows[0].tenant_id, ids)
@@ -513,8 +514,10 @@ def allocate(amount, rows, method, volume_percent):
         volume_ratio = Decimal(1) if method == 'volume' else (ZERO if method == 'weight' else percent / 100)
         weight_ratio = 1 - volume_ratio
         for dimension, ratio, label in [('volume_cbm', volume_ratio, '体积'), ('weight_kg', weight_ratio, '重量')]:
-            if ratio and any(row[dimension] is None or Decimal(row[dimension]) <= 0 for row in participating):
-                raise ValidationError(f'分摊需要每个参与商品的正数{label}；请完善商品档案或填写本次实测总量。')
+            missing = [row for row in participating if row[dimension] is None or Decimal(row[dimension]) <= 0]
+            if ratio and missing:
+                sku_list = '、'.join(dict.fromkeys(str(row.get('sku') or row.get('product_name') or row['shipment_line_id']) for row in missing))
+                raise ValidationError(f'分摊需要每个参与商品的正数{label}；缺少：{sku_list}。请完善商品档案或填写本次实测总量。')
         volume_total = sum((Decimal(row['volume_cbm']) for row in participating), ZERO) if volume_ratio else ZERO
         weight_total = sum((Decimal(row['weight_kg']) for row in participating), ZERO) if weight_ratio else ZERO
         units = int(amount / MONEY)
@@ -640,7 +643,14 @@ def save_fee(actor, kind, pk, payload, key, *, initial_batch_estimate=False):
     if cost_exchange:
         allocation_amount = money(fee_cost_exchange.to_cny(allocation_amount, cost_exchange))
         cost_exchange['allocated_cny'] = text_number(allocation_amount)
-    allocations = [] if initial_estimate else allocate(allocation_amount, rows, payload['method'], payload['volume_percent'])
+    try:
+        allocations = allocate(allocation_amount, rows, payload['method'], payload['volume_percent'])
+    except ValidationError as error:
+        # An initial estimate may be saved before product measurements are ready.
+        # Keep it explicitly pending so the user can complete the fee record later.
+        if not initial_estimate or '分摊需要每个参与商品的正数' not in str(error):
+            raise
+        allocations = []
     cbm = decimal(payload.get('billed_cbm'), places=6, nullable=True)
     if kind == 'shipment' and cbm is not None:
         raise ValidationError('到集货点费用不设置货运或清货计费方数。')
@@ -769,7 +779,13 @@ def fee_amounts(kind, owner, revision, issues):
             issues.append(f'{owner.number}：有外币付款，请在费用维护中确认费用币种和折算汇率。')
             return {line.pk: None for line in source_lines(kind, owner)}
     if kind == 'batch' and revision.state == 'estimated' and not revision.allocations:
-        issues.append(f'{owner.number}：批次运费已暂估，待维护费用分摊。')
+        rows = measurements(kind, owner)
+        method = getattr(revision, 'method', 'volume')
+        percent = getattr(revision, 'volume_percent', Decimal('50'))
+        needed = ({'volume_cbm'} if method == 'volume' else {'weight_kg'} if method == 'weight' else ({'volume_cbm'} if percent > ZERO else set()) | ({'weight_kg'} if percent < Decimal('100') else set())) if method in ('volume', 'weight', 'mixed') else set()
+        missing = [str(row.get('sku') or row.get('product_name') or row.get('shipment_line_id')) for row in rows if row.get('quantity') is not None and Decimal(row['quantity']) > ZERO and any(row.get(field) is None or Decimal(row[field]) <= 0 for field in needed)]
+        detail = f"缺少计量资料 SKU：{'、'.join(dict.fromkeys(missing))}。" if missing else '费用分摊尚未生成。'
+        issues.append(f'{owner.number}：批次运费已暂估，待维护费用分摊。{detail}')
         return {line.pk: None for line in source_lines(kind, owner)}
     if kind == 'shipment' and revision.state == 'confirmed' and revision.amount > ZERO and not revision.allocations:
         # Imported fee totals may intentionally have no allocation snapshot.
@@ -978,7 +994,8 @@ def contract_payable_tax(obj, field='settlement_tax_amount'):
 
 
 def shipment_payable_tax(obj):
-    return ShipmentPayableTax.objects.filter(tenant_id=obj.tenant_id, shipment=obj).first()
+    from .historical_tax_projection import current_tax
+    return current_tax(obj)
 
 
 def shipment_added_tax(obj):
@@ -1879,6 +1896,14 @@ def context(actor, kind, pk):
         target['calculation_allowed'] = False
     record = fee_record(owner_kind, obj)
     fee = fee_data(record.current_revision) if record else None
+    if fee and Decimal(fee['amount']) > ZERO and not fee['allocations']:
+        revision = record.current_revision
+        rows = measurements(owner_kind, obj)
+        method = getattr(revision, 'method', 'volume')
+        percent = getattr(revision, 'volume_percent', Decimal('50'))
+        needed = ({'volume_cbm'} if method == 'volume' else {'weight_kg'} if method == 'weight' else ({'volume_cbm'} if percent > ZERO else set()) | ({'weight_kg'} if percent < Decimal('100') else set())) if method in ('volume', 'weight', 'mixed') else set()
+        missing = [str(row.get('sku') or row.get('product_name') or row.get('shipment_line_id')) for row in rows if row.get('quantity') is not None and Decimal(row['quantity']) > ZERO and any(row.get(field) is None or Decimal(row[field]) <= 0 for field in needed)]
+        target['allocation_pending_reason'] = (f"费用已保存，以下 SKU 缺少分摊计量资料：{'、'.join(dict.fromkeys(missing))}。补齐资料后保存费用即可生成分摊。" if missing else '费用已保存，但商品分摊尚未生成。请检查计量资料并重新保存费用。')
     fee_history = [fee_data(row) for row in record.revisions.order_by('-sequence')[:100]] if record else []
     settlement, settlement_history = (None, []) if domestic_kind else settlement_data(kind, obj)
     current_measurements = measurements(owner_kind, obj)

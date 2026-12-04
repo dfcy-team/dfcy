@@ -543,3 +543,35 @@ class SupplierPurchaseFile(PurchaseFile):
 
 class SupplierPurchaseLabels(SupplierPurchaseFile):
     labels = True
+
+
+class HistoricalTaxInput(serializers.Serializer):
+    expected_source_version = serializers.IntegerField(min_value=1)
+    expected_version = serializers.IntegerField(min_value=0)
+    taxable_amount = serializers.DecimalField(max_digits=24, decimal_places=4, min_value=0)
+    personal_amount = serializers.DecimalField(max_digits=24, decimal_places=4, min_value=0)
+    tax_rate = serializers.DecimalField(max_digits=6, decimal_places=3, min_value=0, max_value=100)
+    reason = serializers.CharField(max_length=1000)
+
+
+class HistoricalShipmentTax(InternalAPI):
+    def get(self, request, pk):
+        from . import historical_tax, costs
+        from .cost_models import HistoricalShipmentTaxRevision
+        obj = costs._payment_owner(request.user, 'shipment', pk, VIEW)
+        history = list(HistoricalShipmentTaxRevision.objects.filter(
+            tenant_id=request.user.tenant_id, shipment=obj
+        ).order_by('-sequence').values('id', 'sequence', 'taxable_amount', 'personal_amount',
+            'tax_rate', 'added_tax_amount', 'reason', 'created_at')[:20])
+        return Response({'data': {'source_version': obj.version,
+            'version': history[0]['sequence'] if history else 0, 'history': history,
+            **historical_tax.eligibility(request.user, pk),
+            'summary': costs.payment_summary(request.user, 'shipment', pk)['summary']}})
+
+    def post(self, request, pk):
+        from . import historical_tax
+        payload = validated(HistoricalTaxInput, request)
+        if request.query_params.get('preview') == '1':
+            return Response({'data': historical_tax.preview(request.user, pk, payload)})
+        historical_tax.save(request.user, pk, payload, key(request))
+        return self.get(request, pk)

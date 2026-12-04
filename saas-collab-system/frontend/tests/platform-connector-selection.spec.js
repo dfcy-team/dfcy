@@ -15,7 +15,7 @@ it('offers explicit warehouse connectors and submits the original edit version',
  expect(connector.visible({platform_type:'warehouse_third_party',warehouse_connector_state:'selected'})).toBe(true);
  expect(connector.visible({platform_type:'shopee',warehouse_connector_state:'selected'})).toBe(false);
  expect(connector.visible({platform_type:'warehouse_third_party',warehouse_connector_state:'pending'})).toBe(false);
- expect(connector.options.map(o=>o.value)).toEqual(['best_ecapi','jifeng_wms']);
+ expect(connector.options.map(o=>o.value)).toEqual(['best_ecapi','jifeng_wms','hualei_wms']);
  const payload={warehouse_connector_state:'selected',warehouse_connector_key:'best_ecapi'};
  await page.props('editHandler')(16,payload,{id:16,version:3});
  expect(updateMasterData).toHaveBeenCalledWith('platforms',16,{...payload,version:3});

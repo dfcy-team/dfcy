@@ -34,8 +34,9 @@ describe('Vue decision routing', () => {
   it('places inventory alerts and replenishment under the dedicated inventory menu', () => {
     const inventory = menuItems.find((item) => item.label === '库存管理');
     const visibleInventoryPaths = inventory.children.filter((item) => !item.sidebarHidden).map((item) => item.path);
-    expect(visibleInventoryPaths.filter((path) => path !== '/inventory/cost-ledger')).toEqual(inventoryRoutes.map(([path]) => path));
+    expect(visibleInventoryPaths.filter((path) => path !== '/inventory/cost-ledger' && path !== '/inventory/age-turnover')).toEqual(inventoryRoutes.map(([path]) => path));
     expect(visibleInventoryPaths).toContain('/inventory/cost-ledger');
+    expect(visibleInventoryPaths[1]).toBe('/inventory/age-turnover');
     expect(inventory.permissions).toEqual(['sales_management.view', 'alerts.view', 'replenishment.view', 'products.cost.view']);
 
     for (const [path] of inventoryRoutes) {

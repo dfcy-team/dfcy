@@ -29,13 +29,25 @@ from apps.commerce.inventory_sales import sales_windows
 from apps.commerce.models import InventorySnapshot
 from apps.integrations.models import SyncRun
 from apps.masterdata.models import CountrySiteMaster, StoreMaster
-from apps.permissions.services import check_user_permission
+from apps.permissions.services import check_user_permission as check_action_permission, get_user_permission_codes
 from apps.supply_chain.models import InternalStockReceiptLine, InboundOrder, DocumentNumberRule
 from .inventory_age_math import estimate_age, turnover_metrics, forecast_metrics
 from .inventory_age_dates import receipt_age_time
 from .inventory_batches import published_inventory_filter
 
 MENU_PERMISSION = 'menu.sales_management.inventory_age_turnover.view'
+
+
+def check_user_permission(actor, code):
+    # This read-only report is explicitly authorized by its menu grant. Do not
+    # change the global action-permission evaluator or grant any new roles.
+    if code != MENU_PERMISSION:
+        return check_action_permission(actor, code)
+    if not actor or not actor.is_active or not actor.tenant_id or actor.user_type != 'internal':
+        return False
+    if actor.is_superuser:
+        return True
+    return code in get_user_permission_codes(actor, permission_type='menu')
 
 
 class ReportMenuPermission(BasePermission):

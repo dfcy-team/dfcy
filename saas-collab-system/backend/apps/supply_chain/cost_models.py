@@ -14,6 +14,25 @@ class AppendOnlyRecord(Record):
         return super().save(*args, **kwargs)
 
 
+class HistoricalShipmentTaxRevision(AppendOnlyRecord):
+    shipment = models.ForeignKey('supply_chain.SupplierShipment', on_delete=models.PROTECT, related_name='historical_tax_revisions')
+    sequence = models.PositiveIntegerField()
+    taxable_amount = models.DecimalField(max_digits=24, decimal_places=4)
+    personal_amount = models.DecimalField(max_digits=24, decimal_places=4)
+    tax_rate = models.DecimalField(max_digits=6, decimal_places=3)
+    added_tax_amount = models.DecimalField(max_digits=24, decimal_places=4)
+    source_version = models.PositiveIntegerField()
+    reason = models.CharField(max_length=1000)
+    request_key = models.CharField(max_length=128)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['shipment', 'sequence'], name='sc2_hist_tax_sequence'),
+            models.UniqueConstraint(fields=['tenant', 'request_key'], name='sc2_hist_tax_request'),
+            models.CheckConstraint(condition=models.Q(tax_rate__gte=0, tax_rate__lte=100, taxable_amount__gte=0, personal_amount__gte=0, added_tax_amount__gte=0), name='sc2_hist_tax_range'),
+        ]
+
+
 class FeeRecord(Record):
     shipment = models.OneToOneField('supply_chain.SupplierShipment', on_delete=models.PROTECT, null=True, blank=True, related_name='collection_fee_record')
     batch = models.OneToOneField('supply_chain.DispatchBatch', on_delete=models.PROTECT, null=True, blank=True, related_name='freight_fee_record')

@@ -3,7 +3,7 @@ from collections import defaultdict
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 
-from .cost_models import ShipmentPayableTax
+from .cost_models import ShipmentPayableTax, HistoricalShipmentTaxRevision
 from .models import PurchaseContract
 from .cost_models import (PayableClassificationRecord, PaymentClassification, PaymentPlanRecord,
                           FeeRecord, SettlementRecord, PaymentCurrencyConfirmation)
@@ -53,6 +53,12 @@ def corporate_tax_breakdown(tenant_id, shipment_ids):
             tenant_id=tenant_id, shipment_id__in=shipment_ids
         ).values_list('shipment_id', 'added_tax_amount', 'taxable_amount', 'tax_rate')
     }
+    for pk, tax, basis, rate in HistoricalShipmentTaxRevision.objects.filter(
+        tenant_id=tenant_id, shipment_id__in=shipment_ids
+    ).order_by('shipment_id', 'sequence').values_list(
+        'shipment_id', 'added_tax_amount', 'taxable_amount', 'tax_rate'
+    ):
+        taxes[pk] = (tax if basis > ZERO or rate == ZERO else None, True)
     for pk, nature, tax, payload in PurchaseContract.objects.filter(
         tenant_id=tenant_id, shipment_id__in=shipment_ids, status='issued'
     ).values_list('shipment_id', 'nature', 'settlement_tax_amount', 'payload'):

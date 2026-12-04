@@ -12,7 +12,7 @@
             <button v-for="task in taskCards" :key="task.key" type="button" class="task-card" @click="openQueue(task.key,task.label)"><span>{{ task.label }}</span><strong>{{ number(task.value) }}</strong><small>{{ task.unit }} · 查看明细 →</small></button>
           </section>
           <section class="cockpit-panel"><div class="panel-heading"><h3>供应链数量进度</h3><span>各阶段独立查看，累计采购与发货不相加</span></div>
-            <div class="stage-grid"><div v-for="stage in stageCards" :key="stage.key"><span>{{ stage.label }}</span><strong>{{ number(operations.totals?.[stage.key]) }}<small> 件</small></strong></div></div>
+            <div class="stage-grid"><div v-for="stage in stageCards" :key="stage.key"><span>{{ stage.label }}</span><el-button v-if="reportStages[stage.key] && operations.totals?.[stage.key]>0" link type="primary" @click="showReport(stage.key)">{{ number(operations.totals?.[stage.key]) }} 件</el-button><strong v-else>{{ number(operations.totals?.[stage.key]) }}<small> 件</small></strong></div></div>
             <p class="hint">待拆采购 {{ number(operations.totals?.open_demand_quantity) }} 件，包含有效采购草稿预留；采购单 {{ number(operations.totals?.purchase_orders) }} 张，已提交发货 {{ number(operations.totals?.submitted_shipments) }} 张。</p>
           </section>
           <section class="cockpit-panel"><div class="panel-heading"><h3>{{ countryId ? '国家进度' : '国家对比' }}</h3><span>国家信息来自基础档案</span></div>
@@ -40,6 +40,7 @@
     </el-tabs>
     <p v-if="loading&&!operations&&!costs&&!inventory" class="hint" role="status">正在读取驾驶舱…</p>
     <el-drawer v-model="queueOpen" :title="queueTitle" size="min(1000px,96vw)" class="sc2-ui"><el-alert v-if="queueError" :title="queueError" type="error" :closable="false"/><el-table :data="queueRows" border v-loading="queueLoading"><el-table-column prop="number" label="单号" min-width="170"/><el-table-column label="国家" min-width="130"><template #default="{row}"><CountryFlagV2 :code="row.country_code" :label="row.country_name"/></template></el-table-column><el-table-column prop="party_name" label="供应商 / 货运商" min-width="170"/><el-table-column v-if="['supplier','carrier'].includes(queueKind)" label="已知未结" min-width="130"><template #default="{row}">{{ row.unsettled==null?'待核对':amount(row.unsettled) }}</template></el-table-column><el-table-column label="操作" width="105"><template #default="{row}"><el-button link type="primary" @click="visit(row.href)">前往处理</el-button></template></el-table-column></el-table><el-pagination layout="total,prev,pager,next" :total="queueTotal" :current-page="queuePage" :page-size="20" @current-change="changeQueuePage"/></el-drawer>
+    <DashboardDetailReport ref="detailReport" :request="reportRequest" endpoint="/api/internal/supply-chain/v2/dashboard/report/" :countries="countryOptions" @open-document="visit" />
   </AppPage>
 </template>
 <script setup>
@@ -49,6 +50,8 @@ import { useRouter } from 'vue-router';
 import AppPage from '../../components/AppPage.vue';
 import SettlementOverviewV2 from '../../components/supply-chain/SettlementOverviewV2.vue';
 import CountryFlagV2 from '../../components/supply-chain/CountryFlagV2.vue';
+import DashboardDetailReport from './DashboardDetailReport.vue';
+import { requestApi, fetchApiFile } from '../../api/request';
 import { fetchDashboard, fetchDashboardQueue } from '../../api/supplyDashboardV2';
 import { useAuthStore } from '../../stores/auth';
 import { cockpitActorKey } from '../../utils/cockpitDraft';
@@ -66,6 +69,9 @@ const taskCards=computed(()=>{const t=operations.value?.totals||{};return [
   {key:'collection',label:'待确认到达集货中心',value:t.waiting_collection,unit:'张发货单'},
   {key:'loading',label:'上门装载待分配',value:t.waiting_factory_loading,unit:'张发货单'},
   {key:'inbounds',label:'待入库核对',value:t.pending_inbounds,unit:'张入库单'}];});
+const detailReport=ref(null); async function reportRequest(config){const result=config.responseType==='blob'?await fetchApiFile(`${config.url}?${new URLSearchParams(config.params)}`):await requestApi(config);if(result.success===false)throw new Error(result.message||'请求失败');return result.blob?{data:result.blob}:result;}
+const reportStages={unshipped_quantity:'purchase_unshipped',unallocated_quantity:'shipment_unallocated',awaiting_departure_quantity:'allocated_unshipped',in_transit_quantity:'in_transit',at_port_quantity:'arrived_port',at_warehouse_quantity:'pending_receipt',pending_inbounds:'pending_inbound_orders',overdue_batches:'overdue_eta',undated_batches:'missing_eta'};
+function showReport(key,country=countryId.value){if(reportStages[key])detailReport.value?.open(reportStages[key],country);}
 const stageCards=[{key:'purchase_quantity',label:'已下单采购累计'},{key:'unshipped_quantity',label:'采购未发货'},{key:'unallocated_quantity',label:'发货未分配'},{key:'awaiting_departure_quantity',label:'已分配未发运'},{key:'in_transit_quantity',label:'运输中'},{key:'at_port_quantity',label:'已到港'},{key:'at_warehouse_quantity',label:'到仓待核对'}];
 async function load(){if(section.value==='replenishment')return;const token=++generation,requested=section.value;loading.value=true;error.value='';try{const response=await fetchDashboard({section:requested,...(countryId.value?{country_id:countryId.value}:{})});if(token!==generation)return;if(!response?.success)throw new Error(response?.message||'驾驶舱读取失败');countryOptions.value=response.data.country_options||[];generatedAt.value=response.data.generated_at;if(requested==='operations')operations.value=response.data;else if(requested==='costs')costs.value=response.data;else inventory.value=response.data;}catch(e){if(token===generation)error.value=e.message||'驾驶舱读取失败';}finally{if(token===generation)loading.value=false;}}
 function changeCountry(){++generation;loading.value=false;operations.value=null;costs.value=null;inventory.value=null;queueOpen.value=false;++queueGeneration;return load();}

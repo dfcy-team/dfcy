@@ -133,6 +133,10 @@ def _country_group(query, path, **metrics):
 
 def operations_data(actor, scoped):
     countries, orders, demands, shipments, batches, inbounds = scoped
+    shipment_ids=list(shipments.values_list('pk',flat=True))
+    batch_ids=list(batches.values_list('pk',flat=True))
+    shipments=shipments.model.objects.filter(tenant_id=actor.tenant_id,pk__in=shipment_ids)
+    batches=batches.model.objects.filter(tenant_id=actor.tenant_id,pk__in=batch_ids)
     fields = ('purchase_orders', 'purchase_quantity', 'unshipped_quantity', 'submitted_shipments',
         'waiting_collection', 'waiting_factory_loading', 'unallocated_quantity', 'awaiting_departure_quantity',
         'in_transit_quantity', 'at_port_quantity', 'at_warehouse_quantity', 'pending_inbounds',
@@ -147,30 +151,33 @@ def operations_data(actor, scoped):
                 row.update({k: int(data[k] or 0) for k in metrics})
 
     merge(orders, 'country_id', purchase_orders=Count('pk'))
-    merge(_lines(orders), 'order__country_id', purchase_quantity=Sum('quantity'), unshipped_quantity=Sum('remaining'))
+    purchase_lines = PurchaseLine.objects.filter(order__in=orders, is_active=True)
+    sent = dict(ShipmentLine.objects.filter(purchase_line__in=purchase_lines, is_active=True, shipment__status='submitted').order_by().values('purchase_line_id').annotate(n=Sum('quantity')).values_list('purchase_line_id','n'))
+    for line_id, country, quantity in purchase_lines.values_list('pk','order__country_id','quantity').iterator(chunk_size=2000):
+        if country in rows:
+            rows[country]['purchase_quantity'] += quantity
+            rows[country]['unshipped_quantity'] += max(quantity-sent.get(line_id,0),0)
     merge(shipments, 'order__country_id', submitted_shipments=Count('pk'),
         waiting_collection=Count('pk', filter=Q(delivery_mode='collection_center', collection_arrived=False)))
-    lines = _shipment_lines(shipments)
-    merge(lines, 'shipment__order__country_id', unallocated_quantity=Sum('remaining'))
-    # Factory loading has no collection arrival state; use unallocated lines instead.
-    merge(shipments.filter(delivery_mode='factory_loading', pk__in=lines.filter(remaining__gt=0).values('shipment_id')),
-        'order__country_id', waiting_factory_loading=Count('pk'))
+    lines = ShipmentLine.objects.filter(shipment__in=shipments, is_active=True)
+    allocated = dict(DispatchAllocation.objects.filter(shipment_line__in=lines, membership__active_guard=True, membership__batch__status='active').order_by().values('shipment_line_id').annotate(n=Sum('quantity')).values_list('shipment_line_id','n'))
+    waiting = set()
+    for line_id,country,quantity,shipment_id,mode in lines.values_list('pk','shipment__order__country_id','quantity','shipment_id','shipment__delivery_mode').iterator(chunk_size=2000):
+        remaining=max(quantity-allocated.get(line_id,0),0)
+        if country in rows:
+            rows[country]['unallocated_quantity'] += remaining
+            if remaining and mode=='factory_loading':waiting.add((country,shipment_id))
+    for country,shipment_id in waiting:rows[country]['waiting_factory_loading'] += 1
     allocations = DispatchAllocation.objects.filter(membership__batch__in=batches,
         membership__active_guard=True, shipment_line__is_active=True, shipment_line__shipment__status='submitted')
-    received = InboundLine.objects.filter(inbound__batch_id=OuterRef('membership__batch_id'),
-        shipment_line_id=OuterRef('shipment_line_id'), inbound__status='confirmed',
-        received_quantity__isnull=False).values('shipment_line_id').annotate(
-            total=Sum(Least('received_quantity','expected_quantity'))).values('total')
-    terminated = InboundShortageTermination.objects.filter(batch_id=OuterRef('membership__batch_id'),
-        shipment_line_id=OuterRef('shipment_line_id')).values('shipment_line_id').annotate(total=Sum('quantity')).values('total')
-    allocations = allocations.annotate(_pending_receipt=Greatest(F('quantity')-
-        Coalesce(Subquery(received,output_field=IntegerField()),Value(0))-
-        Coalesce(Subquery(terminated,output_field=IntegerField()),Value(0)),Value(0)))
-    merge(allocations, 'membership__batch__country_id',
-        awaiting_departure_quantity=Sum('quantity', filter=Q(membership__batch__stage='unmarked')),
-        in_transit_quantity=Sum('quantity', filter=Q(membership__batch__stage='departed')),
-        at_port_quantity=Sum('quantity', filter=Q(membership__batch__stage='arrived_port')),
-        at_warehouse_quantity=Sum('_pending_receipt', filter=Q(membership__batch__stage='arrived_warehouse')))
+    warehouse_batches=batches.filter(stage='arrived_warehouse')
+    received={(batch,line):quantity for batch,line,quantity in InboundLine.objects.filter(inbound__batch__in=warehouse_batches,inbound__status='confirmed',received_quantity__isnull=False).order_by().values('inbound__batch_id','shipment_line_id').annotate(n=Sum(Least('received_quantity','expected_quantity'))).values_list('inbound__batch_id','shipment_line_id','n')}
+    terminated={(batch,line):quantity for batch,line,quantity in InboundShortageTermination.objects.filter(batch__in=warehouse_batches).order_by().values('batch_id','shipment_line_id').annotate(n=Sum('quantity')).values_list('batch_id','shipment_line_id','n')}
+    stages={'unmarked':'awaiting_departure_quantity','departed':'in_transit_quantity','arrived_port':'at_port_quantity','arrived_warehouse':'at_warehouse_quantity'}
+    for country,batch,line,stage,quantity in allocations.values_list('membership__batch__country_id','membership__batch_id','shipment_line_id','membership__batch__stage','quantity').iterator(chunk_size=2000):
+        if country in rows and stage in stages:
+            if stage=='arrived_warehouse':quantity=max(quantity-received.get((batch,line),0)-terminated.get((batch,line),0),0)
+            rows[country][stages[stage]] += quantity
     merge(inbounds.filter(status='draft'), 'batch__country_id', pending_inbounds=Count('pk'))
     merge(InboundLine.objects.filter(inbound__in=inbounds, received_quantity__isnull=False).exclude(
         received_quantity=F('expected_quantity')), 'inbound__batch__country_id', inbound_difference_lines=Count('pk'))
@@ -205,10 +212,14 @@ def _money_targets(kind, scoped):
             missing=Subquery(missing, output_field=IntegerField()))
         if kind == 'supplier':
             discounts = ShipmentDiscountAdjustment.objects.filter(shipment_id=OuterRef('pk')).order_by().values('shipment_id').annotate(total=Sum('amount')).values('total')
+            from .cost_models import HistoricalShipmentTaxRevision
+            historical_taxes = HistoricalShipmentTaxRevision.objects.filter(
+                tenant_id=OuterRef('tenant_id'), shipment_id=OuterRef('pk')
+            ).order_by('-sequence').values('added_tax_amount')[:1]
             confirmed_taxes = ShipmentPayableTax.objects.filter(
                 shipment_id=OuterRef('pk')).values('added_tax_amount')[:1]
             query = query.annotate(discount_amount=Coalesce(Subquery(discounts, output_field=MONEY), ZERO)).annotate(
-                due=Case(When(missing=0, then=F('known_amount') + Case(When(purchase_contract__status='issued', then=F('purchase_contract__settlement_tax_amount')), default=Coalesce(Subquery(confirmed_taxes, output_field=MONEY), ZERO), output_field=MONEY) - F('discount_amount')), default=Value(None), output_field=MONEY))
+                due=Case(When(missing=0, then=F('known_amount') + Case(When(purchase_contract__status='issued', then=F('purchase_contract__settlement_tax_amount')), default=Coalesce(Subquery(historical_taxes, output_field=MONEY), Subquery(confirmed_taxes, output_field=MONEY), ZERO), output_field=MONEY) - F('discount_amount')), default=Value(None), output_field=MONEY))
             from .receipt_payable_adjustments import annotate_receipt_shortage
             query = annotate_receipt_shortage(query).annotate(
                 due=Case(

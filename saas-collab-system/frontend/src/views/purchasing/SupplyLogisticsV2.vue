@@ -183,9 +183,11 @@ const pending=new Map();
 function closeDrawer(done){if(!busy.value && !savingCombined.value)done();}
 async function closeBatchDrawer(done){
   if(busy.value || savingCombined.value)return;
-  if(batchFeePanel.value?.dirty){
-    try{await ElMessageBox.confirm('费用修改尚未保存，关闭后本次输入会丢失。','未保存的费用',{type:'warning',confirmButtonText:'放弃并关闭',cancelButtonText:'继续编辑'});}
-    catch{return;}
+  const panel=batchFeePanel.value;
+  const pendingFee=Number(panel?.context?.fee?.amount)>0&&!(panel?.context?.fee?.allocations||[]).length;
+  if(panel?.dirty||pendingFee){
+    try{await ElMessageBox.confirm('费用有未保存修改或待补分摊。确认=保存并关闭；取消=放弃修改；关闭提示=继续编辑。','未保存的费用',{type:'warning',confirmButtonText:'保存并关闭',cancelButtonText:'放弃修改',distinguishCancelAndClose:true,closeOnClickModal:false});if(!await saveTransportAndFee())return;}
+    catch(action){if(action==='cancel'){if(panel?.dirty){panel.fee.reason='放弃未保存费用修改';} }else return;}
   }
   if(typeof done==='function')done();
   else batchOpen.value=false;
@@ -249,7 +251,7 @@ async function saveTransportAndFee() {
   if (busy.value || savingCombined.value || !currentBatch.value) return;
   const panel = batchFeePanel.value;
   if (panel?.loading) return;
-  const saveFees = panel?.editable && panel.dirty;
+  const saveFees = panel?.editable && (panel.dirty || Number(panel.context?.fee?.amount)>0 && !(panel.context?.fee?.allocations||[]).length);
   if (saveFees && !panel.validateForm('fee')) {
     formError.value = '费用未保存。请查看费用校验提示后重试。';
     return;
@@ -259,9 +261,11 @@ async function saveTransportAndFee() {
   try {
     const transportChanged = batchTransportEditable.value && batchEditFingerprint() !== savedBatchFingerprint();
     if (transportChanged && !await saveBatch()) return;
-    if (saveFees && !await panel.saveFee(transportChanged ? Number(currentBatch.value.version) : undefined) && transportChanged) {
-      formError.value = '运输信息已保存，费用未保存。请查看费用提示后重试。';
+    if (saveFees && !await panel.saveFee(transportChanged ? Number(currentBatch.value.version) : undefined)) {
+      formError.value = transportChanged ? '运输信息已保存，费用保存或回读失败。请查看费用提示后重试。' : '费用保存或回读失败，请查看费用提示后重试。';
+      return false;
     }
+    return true;
   } finally {
     savingCombined.value = false;
   }

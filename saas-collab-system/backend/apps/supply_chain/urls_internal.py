@@ -15,6 +15,7 @@ from . import shipment_api as sa
 from . import logistics_api as la
 from . import cost_api as ca
 from . import dashboard
+from .drilldown import DashboardReport
 from .monthly_payables import MonthlyPayables
 from .payment_reminders import PaymentReminders
 from . import notification_api as na
@@ -67,6 +68,7 @@ urlpatterns = [
     path('payment-reminders/', PaymentReminders.as_view(), name='sc2-payment-reminders'),
     path('', include('apps.supply_chain.urls_payment_vouchers')),
     path('dashboard/', dashboard.Dashboard.as_view(), name='sc2-dashboard'),
+    path('dashboard/report/', DashboardReport.as_view(), name='sc2-dashboard-report'),
     path('dashboard/monthly/', MonthlyPayables.as_view(), name='sc2-dashboard-monthly'),
     path('dashboard/queue/', dashboard.DashboardQueue.as_view(), name='sc2-dashboard-queue'),
     path('replenishment-strategies/', rp.ReplenishmentStrategies.as_view(), name='sc2-replenishment-strategies'),
@@ -115,6 +117,7 @@ urlpatterns = [
     path('costs/<str:kind>/<int:pk>/classifications/<str:entry_type>/<int:entry_id>/', ca.CostPaymentClassification.as_view(), name='sc2-cost-payment-classification'),
     path('costs/<str:kind>/<int:pk>/payment-currencies/<str:entry_type>/<int:entry_id>/', ca.CostPaymentCurrency.as_view(), name='sc2-cost-payment-currency'),
     path('costs/<str:kind>/<int:pk>/payments/', ca.CostPayments.as_view(), name='sc2-cost-payments'),
+    path('costs/shipment/<int:pk>/historical-tax/', api.HistoricalShipmentTax.as_view(), name='sc2-historical-shipment-tax'),
     path('costs/shipment/<int:pk>/discount-adjustments/', ca.CostShipmentDiscountAdjustment.as_view(), name='sc2-cost-shipment-discount-adjustments'),
     path('costs/<str:kind>/<int:pk>/payments/<int:payment_id>/reverse/', ca.CostPaymentReverse.as_view(), name='sc2-cost-payment-reverse'),
     path('costs/shipment/<int:pk>/prepayment-applications/', ca.CostPrepaymentApplications.as_view(), name='sc2-cost-prepayment-applications'),

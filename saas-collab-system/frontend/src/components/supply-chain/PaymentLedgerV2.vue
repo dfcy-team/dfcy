@@ -11,6 +11,7 @@
         <div><small>{{kind==='purchase'?'预付款余额':'剩余应付'}}</small><strong>{{display(kind==='purchase'?data.summary.available_prepayment:data.summary.remaining_amount)}}</strong></div>
       </div>
       <section v-if="kind==='shipment'" class="hint" aria-label="关联采购预付款">
+        <HistoricalTaxEditor v-if="editable&&!disabled" :id="Number(id)" :can-manage="editable" :request="historicalTaxRequest" @updated="load();emit('updated')" />
         <p>关联采购可用预付款：{{display(data.summary.available_prepayment)}} · 本单已抵扣：{{display(data.summary.applied_amount)}}</p>
         <p>{{prepaymentStatus}}可用余额不代表已抵扣，也不是新增付款；请勿重复登记付款。</p>
         <el-button v-if="Number(data.summary.available_prepayment)>0" :disabled="!editable||loading||busy||disabled" @click="openPrepaymentApplication">前往抵扣采购预付款</el-button>
@@ -122,16 +123,18 @@ import PaymentTermsPanelV2 from './PaymentTermsPanelV2.vue';
 import PaymentPlansPanelV2 from './PaymentPlansPanelV2.vue';
 import PaymentCurrencyV2 from './PaymentCurrencyV2.vue';
 import PaymentClassificationV2 from './PaymentClassificationV2.vue';
+import HistoricalTaxEditor from './HistoricalTaxEditor.vue';
 import {computed,nextTick,onUnmounted,reactive,ref,watch} from 'vue';
 import {ElMessage,ElMessageBox} from 'element-plus';
 import {useAuthStore} from '../../stores/auth';
 import * as api from '../../api/supplyCostsV2';
-import {downloadApiFile} from '../../api/request';
+import {downloadApiFile,requestApi} from '../../api/request';
 import {amountUnits,natureLabel} from '../../utils/payeeSettlement';
 import PayeeSettlementFieldsV2 from './PayeeSettlementFieldsV2.vue';
 const props=defineProps({kind:{type:String,required:true},id:{type:[String,Number],required:true},disabled:Boolean,refreshVersion:[String,Number]});
 const emit=defineEmits(['updated']);
 const auth=useAuthStore(),editable=computed(()=>!auth.authorizationStale&&auth.hasPermission('supply.v2.manage'));
+const historicalTaxRequest=(url,config={})=>requestApi({url,method:config.method||'GET',data:config.data,headers:config.headers});
 const historyPage=ref(1);
 const data=ref(null),error=ref(''),loading=ref(false),busy=ref(false),accounts=ref([]),paymentEntryDetails=ref(null),applicationSection=ref(null),applicationPaymentSelect=ref(null);
 const currencyTarget=ref(null);

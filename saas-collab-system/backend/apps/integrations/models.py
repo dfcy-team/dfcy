@@ -1377,6 +1377,7 @@ class WarehouseAuthorization(models.Model):
 class SyncJob(models.Model):
     class ResourceType(models.TextChoices):
         ADVERTISING_REPORT = "advertising_report", "Advertising report"
+        GMV_MAX_REPORT = "gmv_max_report", "TikTok GMV Max"
         PLATFORM_PRODUCT = "platform_product", "Platform product"
         SALES_ORDER = "sales_order", "Sales order"
         AFFILIATE_ORDER = "affiliate_order", "Affiliate order"
@@ -1387,6 +1388,8 @@ class SyncJob(models.Model):
         WAREHOUSE_INBOUND_DOCUMENTS = "warehouse_inbound_documents", "Warehouse inbound documents"
         WAREHOUSE_PLATFORM_SHIPMENTS = "warehouse_platform_shipments", "Warehouse platform shipments"
         WAREHOUSE_ORDER_LOOKUP = "warehouse_order_lookup", "Order warehouse lookup"
+        WAREHOUSE_ORDER_HISTORY_LOOKUP = "warehouse_order_history_lookup", "Historical order warehouse lookup"
+        WAREHOUSE_CATALOGUE = "warehouse_catalogue", "Warehouse catalogue"
         INBOUND = "inbound", "Inbound"
         SHIPMENT = "shipment", "Shipment"
         SETTLEMENT_BILL = "settlement_bill", "Settlement bill"
