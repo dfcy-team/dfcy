@@ -219,6 +219,39 @@ def test_creator_lookup_saves_projection_but_does_not_rewrite_identity(marketpla
     assert filter_display_market(rows, legacy_market, record.tenant_id).exists()
 
 
+def test_handle_candidate_keeps_metrics_without_verified_fetch(marketplace_callback, monkeypatch):
+    _, store, _, record, binding = _tiktok_context(marketplace_callback)
+    creator = Influencer.objects.create(
+        tenant=record.tenant, code="candidate-metrics", name="Candidate", platform="TikTok",
+        handle="creator.one", follower_count=7,
+    )
+    monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.get_runtime_platform_config", lambda platform: {
+        "creator_query_bindings": [binding],
+    })
+    monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.check_user_permission", lambda *args: True)
+    monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.integration_values_allowed", lambda *args, **kwargs: True)
+    monkeypatch.setattr("apps.integrations.readonly_clients.get_custody_backend", Mock())
+    search = Mock(return_value=[{
+        "username": "creator.one", "selection_region": record.region,
+        "avg_ec_video_view_count": 0, "gmv": {"amount": "120.30", "currency": "MYR"},
+    }])
+    monkeypatch.setattr(TikTokReadonlyClient, "search_marketplace_creator_handle", search)
+    fetch = Mock(side_effect=AssertionError("Candidate search must not fetch a trusted profile"))
+    monkeypatch.setattr(TikTokReadonlyClient, "fetch_marketplace_creator", fetch)
+    monkeypatch.setattr(TikTokReadonlyClient, "fetch_verified_marketplace_creator", fetch)
+    result = lookup_tiktok_creator(
+        actor=record.updated_by, influencer_id=creator.pk, store_id=store.pk, search_handle=True,
+    )
+    assert result["reason"] == "handle_only_unverified"
+    assert result["candidate"]["avg_ec_video_view_count"] == 0
+    assert result["candidate"]["gmv"] == {"amount": "120.30", "currency": "MYR"}
+    search.assert_called_once_with("creator.one")
+    fetch.assert_not_called()
+    assert not TikTokCreatorProfileSnapshot.objects.exists()
+    creator.refresh_from_db()
+    assert creator.follower_count == 7
+
+
 def test_batch_creator_write_requires_paired_shop_evidence(marketplace_callback, monkeypatch):
     from apps.influencers.models import TikTokShopVideo
 

@@ -19,6 +19,7 @@ from apps.tenants.models import Tenant
 from .models import Influencer, InfluencerProfile, TikTokCreatorProfileSnapshot, TikTokShopVideo, normalize_tiktok_username
 from .tiktok_creator_rotation import PAIRED_CREATOR_SOURCE
 from .username_rename import verified_rename_preview
+from .creator_candidate_fields import creator_candidate_metrics
 
 
 def _snapshot_data(snapshot):
@@ -133,8 +134,11 @@ def lookup_tiktok_creator(*, actor, influencer_id, store_id, commit_receipt=None
         if len(matches) != 1:
             return {"status": "candidate", "reason": "ambiguous" if matches else "not_on_first_page"}
         return {"status": "candidate", "reason": "handle_only_unverified",
-                "candidate": {key: str(matches[0].get(key) or "")[:255]
-                              for key in ("username", "creator_open_id", "selection_region")}}
+                "candidate": {
+                    **{key: str(matches[0].get(key) or "")[:255]
+                       for key in ("username", "creator_open_id", "selection_region")},
+                    **creator_candidate_metrics(matches[0]),
+                }}
     observed_at = timezone.now()
     if verified_version is None:
         creator = client.fetch_marketplace_creator(creator_id)
