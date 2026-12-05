@@ -35,13 +35,28 @@ jobs:
   validate:
     name: Validate exact V656 source, controller, and production proofs
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.PRODUCTION_RUNNER_LABEL || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      actions: read
     outputs:
       release_sha: ${{ steps.admit.outputs.release_sha }}
       controller_sha: ${{ steps.admit.outputs.controller_sha }}
       redis_image: ${{ steps.admit.outputs.redis_image }}
       preflight_sha256: ${{ steps.admit.outputs.preflight_sha256 }}
     steps:
+      - name: Verify deployment runner toolchain before quality and image builds
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($tool in @('python','git','ssh','pwsh','bash')){
+            if(-not (Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue)){
+              throw "Required deployment runner tool missing: $tool"
+            }
+          }
+          python -I -B -c "import ssl,sys,urllib.request; assert sys.version_info >= (3,12); ssl.create_default_context(); print('Python stdlib TLS/API and deployment tools available; gh CLI is not required.')"
+          if($LASTEXITCODE -ne 0){throw 'Deployment runner Python/TLS prerequisite failed.'}
       - name: Check out exact frozen source
         uses: actions/checkout@v4
         with:
@@ -56,6 +71,7 @@ jobs:
           persist-credentials: false
       - name: Admit exact source and installed control proofs
         id: admit
+        timeout-minutes: 5
         shell: bash
         env:
           REQUESTED_SOURCE: ${{ inputs.release_sha }}
@@ -71,7 +87,7 @@ jobs:
           [[ "$V656_PROOF_RECEIPTS_JSON" != '' ]]
           [[ "$REDIS_IMAGE" = redis@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99 ]]
           git fetch --no-tags origin "$V656_CANDIDATE_SOURCE_SHA"
-          python .v656-controller/saas-collab-system/deploy/production-control/ci/verify_v656_cumulative_source.py
+          python -I -B .v656-controller/saas-collab-system/deploy/production-control/ci/verify_v656_cumulative_source.py
           printf 'release_sha=%s\ncontroller_sha=%s\nredis_image=%s\npreflight_sha256=%s\n' \
             "$V656_CANDIDATE_SOURCE_SHA" "$GITHUB_SHA" "$REDIS_IMAGE" "$V656_PREFLIGHT_SHA256" >> "$GITHUB_OUTPUT"
 
@@ -161,6 +177,7 @@ jobs:
           path: .v656-build-control
           persist-credentials: false
       - name: Recheck source and production proof gate before image publication
+        timeout-minutes: 5
         shell: bash
         env:
           V656_PREFLIGHT_SHA256: ${{ needs.validate.outputs.preflight_sha256 }}
@@ -170,7 +187,7 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --no-tags origin 84bd0f9a01e8f0e484625b0fe0ec5014e7deee14
-          python .v656-build-control/saas-collab-system/deploy/production-control/ci/verify_v656_cumulative_source.py
+          python -I -B .v656-build-control/saas-collab-system/deploy/production-control/ci/verify_v656_cumulative_source.py
       - name: Apply exact V656 frontend metadata and retain its original artifact bytes
         run: python .v656-build-control/saas-collab-system/deploy/production-control/ci/prepare_v656_release_notes.py --source-root "$GITHUB_WORKSPACE" --artifact
       - uses: docker/setup-buildx-action@v3
@@ -337,12 +354,13 @@ jobs:
           path: .v656-deploy-control
           persist-credentials: false
       - name: Recheck exact source and proof gate before VM connection
+        timeout-minutes: 5
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
           git fetch --no-tags origin $env:RELEASE_SHA
           if($LASTEXITCODE -ne 0){throw 'Frozen source fetch failed.'}
-          python .v656-deploy-control/saas-collab-system/deploy/production-control/ci/verify_v656_cumulative_source.py --production-only
+          python -I -B .v656-deploy-control/saas-collab-system/deploy/production-control/ci/verify_v656_cumulative_source.py --production-only
           if($LASTEXITCODE -ne 0){throw 'Exact source/control proof gate failed.'}
       - uses: actions/download-artifact@v4
         with:
@@ -371,7 +389,7 @@ jobs:
               assert '@sha256:' in v[key]
           assert re.fullmatch('[a-f0-9]{64}',v['migration_sha256'])
           '@
-          $verify | python -
+          $verify | python -I -B -
           if($LASTEXITCODE -ne 0){throw 'THISrun manifest identity differs.'}
       - name: Fixed-command binding and deployment protocol
         shell: pwsh
