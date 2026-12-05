@@ -8,6 +8,7 @@ import v656_images as images656
 import v656_data_readonly as data656
 PARENT='0f02d918cde6d6bce4ea02e04ca8eb5a2eb6dde5'
 SOURCE='84bd0f9a01e8f0e484625b0fe0ec5014e7deee14'
+FRONTEND_NOTES_SHA256='4c2d28dd3914706dad3e1b10a7c9d8e0dc058ae1870713ecb0282ae8391dd009'
 NEW=['celery-public-inventory','celery-inventory-notifications','celery-sales-export']
 PARENT_APPS={'backend','frontend','celery','celery-background','celery-beat','celery-video','celery-credentials','celery-realtime-board','celery-control','celery-history','celery-finance-summary','celery-warehouse-fees','celery-inventory-reports'}
 
@@ -33,6 +34,7 @@ def load(path,expected):
  manifest=json.loads(P(c['manifest_path']).read_bytes())
  required={'repository':'dfcy-team/dfcy','git_sha':SOURCE,'source_tree':'5b91dad36c48bb5497659afde984781c9528e18f','parent_sha':PARENT,'official_run_id':c['official_run'],'attempt':1,'controller_sha':c['control_sha'],'included_versions':list(range(630,657)),'migration_sha256':c['migration_sha256'],'backend_image':c['candidate_refs']['backend'],'frontend_image':c['candidate_refs']['frontend'],'backend_image_id':c['candidate_images']['backend'],'frontend_image_id':c['candidate_images']['frontend'],'redis_image':c['redis_ref']}
  if any(manifest.get(k)!=v for k,v in required.items()):raise ValueError('THISrun manifest fields')
+ if manifest.get('frontend_release_version')!='2.44.656' or manifest.get('frontend_release_notes_sha256')!=FRONTEND_NOTES_SHA256 or manifest.get('frontend_release_metadata_control_sha')!=c['control_sha']:raise ValueError('exact frontend release metadata')
  for service in ('backend','frontend'):
   if not c['candidate_refs'][service].startswith('ghcr.io/dfcy-team/dfcy/saas-collab-'+service+'@sha256:'):raise ValueError('approved image repository')
  if c['redis_ref']!='redis@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99':raise ValueError('protected Redis digest')
@@ -123,6 +125,11 @@ def candidate_image_gate(c,token=None):
  for image in images:
   x=json.loads(run(['docker','image','inspect',image],30))[0]
   if x['Id']!=image or x['Config'].get('Labels',{}).get('org.opencontainers.image.revision')!=SOURCE:raise RuntimeError('immutable image source revision')
+  if image==c['candidate_images']['frontend']:
+   labels=x['Config'].get('Labels',{})
+   if labels.get('org.opencontainers.image.version')!='2.44.656' or labels.get('com.saas.release-notes-sha256')!=FRONTEND_NOTES_SHA256:raise RuntimeError('frontend metadata image labels')
+ frontend_notes=run(['docker','run','--rm','--network','none','--read-only','--memory','64m','--pids-limit','32','--entrypoint','cat',c['candidate_images']['frontend'],'/usr/share/nginx/html/v656-release-notes.json'],30)
+ if hashlib.sha256(frontend_notes).hexdigest()!=FRONTEND_NOTES_SHA256:raise RuntimeError('frontend immutable release notes bytes')
  expected=c['migration_files_sha256']
  if not expected or any(not k.startswith('apps/') or '/migrations/' not in k or not k.endswith('.py') or '..' in pathlib.PurePosixPath(k).parts for k in expected):raise RuntimeError('migration byte map coverage')
  # Transfer the potentially large map through stdin, never through one argv.

@@ -123,6 +123,8 @@ jobs:
           python -m pytest -q
       - name: V656 control, runtime, snapshot, and request tests
         run: sudo "$(command -v python)" -I -B -m unittest discover -s .v656-quality-control/saas-collab-system/deploy/production-control/tests -p 'test_v656_*.py' -v
+      - name: Apply reviewed frontend release metadata without changing application source identity
+        run: python .v656-quality-control/saas-collab-system/deploy/production-control/ci/prepare_v656_release_notes.py --source-root "$GITHUB_WORKSPACE"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -169,6 +171,8 @@ jobs:
           set -euo pipefail
           git fetch --no-tags origin 84bd0f9a01e8f0e484625b0fe0ec5014e7deee14
           python .v656-build-control/saas-collab-system/deploy/production-control/ci/verify_v656_cumulative_source.py
+      - name: Apply exact V656 frontend metadata and retain its original artifact bytes
+        run: python .v656-build-control/saas-collab-system/deploy/production-control/ci/prepare_v656_release_notes.py --source-root "$GITHUB_WORKSPACE" --artifact
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -203,6 +207,8 @@ jobs:
           labels: |
             org.opencontainers.image.revision=${{ needs.validate.outputs.release_sha }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=2.44.656
+            com.saas.release-notes-sha256=4c2d28dd3914706dad3e1b10a7c9d8e0dc058ae1870713ecb0282ae8391dd009
           provenance: mode=max
           sbom: true
       - name: Calculate frozen migration tree fingerprint
@@ -267,6 +273,10 @@ jobs:
           d=lambda x: bool(re.fullmatch(r'sha256:[0-9a-f]{64}',x))
           assert d(os.environ['BACKEND_DIGEST']) and d(os.environ['FRONTEND_DIGEST'])
           assert d(os.environ['BACKEND_IMAGE_ID']) and d(os.environ['FRONTEND_IMAGE_ID'])
+          notes=Path('v656-release-notes.json').read_bytes()
+          notes_sha=hashlib.sha256(notes).hexdigest()
+          assert notes_sha=='4c2d28dd3914706dad3e1b10a7c9d8e0dc058ae1870713ecb0282ae8391dd009'
+          assert json.loads(notes)[0]['version']=='2.44.656'
           v={'schema_version':1,'repository':os.environ['GITHUB_REPOSITORY'],'git_sha':os.environ['RELEASE_SHA'],
              'source_tree':'5b91dad36c48bb5497659afde984781c9528e18f','parent_sha':'0f02d918cde6d6bce4ea02e04ca8eb5a2eb6dde5',
              'included_versions':list(range(630,657)),'official_run_id':int(os.environ['GITHUB_RUN_ID']),
@@ -274,7 +284,9 @@ jobs:
              'backend_image':'ghcr.io/'+os.environ['GITHUB_REPOSITORY']+'/saas-collab-backend@'+os.environ['BACKEND_DIGEST'],
              'frontend_image':'ghcr.io/'+os.environ['GITHUB_REPOSITORY']+'/saas-collab-frontend@'+os.environ['FRONTEND_DIGEST'],
              'backend_image_id':os.environ['BACKEND_IMAGE_ID'],'frontend_image_id':os.environ['FRONTEND_IMAGE_ID'],
-             'redis_image':os.environ['REDIS_IMAGE'],'migration_sha256':os.environ['MIGRATION_SHA']}
+             'redis_image':os.environ['REDIS_IMAGE'],'migration_sha256':os.environ['MIGRATION_SHA'],
+             'frontend_release_version':'2.44.656','frontend_release_notes_sha256':notes_sha,
+             'frontend_release_metadata_control_sha':os.environ['GITHUB_SHA']}
           raw=(json.dumps(v,sort_keys=True,separators=(',',':'))+'\n').encode()
           Path('v656-release-manifest.json').write_bytes(raw)
           print('sha256='+hashlib.sha256(raw).hexdigest()+'\n',end='')
@@ -283,7 +295,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: v656-production-manifest-${{ github.run_id }}-1
-          path: v656-release-manifest.json
+          path: |
+            v656-release-manifest.json
+            v656-release-notes.json
           if-no-files-found: error
           retention-days: 30
 
@@ -340,8 +354,13 @@ jobs:
           $hash=(Get-FileHash -Algorithm SHA256 -LiteralPath 'v656-release-manifest.json').Hash.ToLowerInvariant()
           if($hash -ne $env:MANIFEST_SHA256){throw 'Original manifest byte hash differs.'}
           $verify=@'
-          import json,os,re
+          import hashlib,json,os,re
+          from pathlib import Path
           v=json.load(open('v656-release-manifest.json'))
+          notes=Path('v656-release-notes.json').read_bytes()
+          assert hashlib.sha256(notes).hexdigest()==v['frontend_release_notes_sha256']=='4c2d28dd3914706dad3e1b10a7c9d8e0dc058ae1870713ecb0282ae8391dd009'
+          assert json.loads(notes)[0]['version']==v['frontend_release_version']=='2.44.656'
+          assert v['frontend_release_metadata_control_sha']==os.environ['GITHUB_SHA']
           assert v['git_sha']==os.environ['RELEASE_SHA'] and v['controller_sha']==os.environ['CONTROLLER_SHA']==os.environ['GITHUB_SHA']
           assert v['official_run_id']==int(os.environ['GITHUB_RUN_ID']) and v['attempt']==1 and os.environ['GITHUB_RUN_ATTEMPT']=='1'
           assert v['source_tree']=='5b91dad36c48bb5497659afde984781c9528e18f' and v['parent_sha']=='0f02d918cde6d6bce4ea02e04ca8eb5a2eb6dde5'
