@@ -50,6 +50,23 @@ it('preview and precheck never create, confirmation creates disabled manual only
   expect(api.createSyncJob).toHaveBeenCalledWith({ integration_config_id: 6, store_authorization_id: 2, resource_type: 'sales_order', schedule_type: 'manual', is_enabled: false });
   expect(wrapper.emitted('created')).toEqual([[{ count: 1, ids: [7] }]]);
 });
+it('requires an owned platform warehouse and WB token profile, then submits immutable inventory scope as disabled manual job', async () => {
+  const wb = { ...item, platform: 'wildberries', resource_type: 'inventory_snapshot', warehouse_options: [
+    { id: 81, code: 'WB-1', name: 'WB warehouse', existing_job_id: null },
+  ] };
+  api.requestApi.mockResolvedValue({ success: true, data: { items: [wb] } });
+  const wrapper = shallowMount(CreateSyncJob); await flushPromises();
+  wrapper.vm.subjectKey = 'store:3'; wrapper.vm.selectedResources = ['inventory_snapshot'];
+  wrapper.vm.sourceIds.inventory_snapshot = 2; wrapper.vm.warehouseIds.inventory_snapshot = 81;
+  await wrapper.vm.check();
+  expect(wrapper.vm.error).toContain('Token');
+  wrapper.vm.tokenProfiles.inventory_snapshot = 'service';
+  await wrapper.vm.check(); await wrapper.vm.create();
+  expect(api.createSyncJob).toHaveBeenCalledWith(expect.objectContaining({
+    store_authorization_id: 2, resource_type: 'inventory_snapshot', warehouse_id: 81,
+    wb_token_profile: 'service', schedule_type: 'manual', is_enabled: false,
+  }));
+});
 it.each([{ existing_job_id: 7 }, { blockers: ['授权过期'] }])('blocks existing or unready creation: %j', async override => {
   api.requestApi.mockResolvedValue({ success: true, data: { items: [{ ...item, ...override }] } });
   const wrapper = shallowMount(CreateSyncJob); await flushPromises();

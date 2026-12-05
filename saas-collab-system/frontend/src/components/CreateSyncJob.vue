@@ -10,7 +10,7 @@
     <el-form-item v-if="subjectKey" label="2. 同步内容（可多选）">
       <el-checkbox-group v-model="selectedResources" @change="checked = false">
         <div v-for="resource in contents" :key="resource" class="resource-row">
-          <el-checkbox :value="resource" :disabled="Boolean(existingJob(resource)) || !availableSources(resource).length">
+          <el-checkbox :value="resource" :disabled="resourceFullyExisting(resource) || !availableSources(resource).length">
             {{ resources[resource] || resource }}
           </el-checkbox>
           <el-button v-if="existingJob(resource)" link type="primary" @click="$emit('existing', existingJob(resource))">已有任务 #{{ existingJob(resource) }}</el-button>
@@ -21,6 +21,15 @@
               :label="`${item.config_name} · 授权 #${item.authorization_id}`" />
           </el-select>
           <small v-else-if="selectedResources.includes(resource)" class="resource-hint">来源：{{ selectedSource(resource)?.config_name }}</small>
+          <template v-if="selectedResources.includes(resource) && isStaticStoreInventory(resource)">
+            <el-select v-model="warehouseIds[resource]" placeholder="选择该店铺的平台仓" @change="checked = false">
+              <el-option v-for="warehouse in platformWarehouses(resource)" :key="warehouse.id" :value="warehouse.id" :label="`${warehouse.code} · ${warehouse.name}${warehouse.existing_job_id ? ` · 已有任务 #${warehouse.existing_job_id}` : ''}`" />
+            </el-select>
+            <el-select v-if="isWbInventory(resource)" v-model="tokenProfiles[resource]" placeholder="WB Token 策略" @change="checked = false">
+              <el-option label="个人令牌" value="personal" /><el-option label="服务令牌" value="service" />
+              <el-option label="基础令牌（含密钥）" value="base_with_secret" /><el-option label="基础令牌" value="base" />
+            </el-select>
+          </template>
         </div>
       </el-checkbox-group>
       <el-checkbox-group v-model="selectedAdsMappingIds" @change="checked = false">
@@ -51,6 +60,7 @@ const emit = defineEmits(['created', 'existing']);
 const items = ref([]), subjectKey = ref(''), selectedResources = ref([]), checked = ref(false);
 const selectedAdsMappingIds = ref([]);
 const sourceIds = reactive({});
+const warehouseIds = reactive({}), tokenProfiles = reactive({});
 const loading = ref(false), saving = ref(false), error = ref('');
 const key = item => `${item.subject_type}:${item.subject_id}`;
 const subjects = computed(() => [...new Map(items.value.map(item => [key(item), { key: key(item), ...item }])).values()]);
@@ -59,10 +69,18 @@ const contents = computed(() => [...new Set(subjectItems.value.filter(item => it
 const adsItems = computed(() => subjectItems.value.filter(item => item.resource_type === 'advertising_report' && item.ads_mapping_id));
 const plannedCount = computed(() => selectedResources.value.length + selectedAdsMappingIds.value.length);
 const candidates = resource => subjectItems.value.filter(item => item.resource_type === resource);
-const existingJob = resource => candidates(resource).find(item => item.existing_job_id)?.existing_job_id;
+const existingJob = resource => isStaticStoreInventory(resource)
+  ? platformWarehouses(resource).find(warehouse => Number(warehouse.id) === Number(warehouseIds[resource]))?.existing_job_id || null
+  : candidates(resource).find(item => item.existing_job_id)?.existing_job_id;
 const availableSources = resource => candidates(resource).filter(item => !item.blockers.length && !item.existing_job_id);
 const selectedSource = resource => availableSources(resource).find(item => item.authorization_id === sourceIds[resource])
   || (availableSources(resource).length === 1 ? availableSources(resource)[0] : null);
+const isWbInventory = resource => resource === 'inventory_snapshot' && selectedSource(resource)?.platform === 'wildberries';
+const isStaticStoreInventory = resource => resource === 'inventory_snapshot' && ['wildberries', 'ozon'].includes(selectedSource(resource)?.platform);
+const platformWarehouses = resource => selectedSource(resource)?.warehouse_options || [];
+const resourceFullyExisting = resource => isStaticStoreInventory(resource)
+  ? platformWarehouses(resource).length > 0 && platformWarehouses(resource).every(warehouse => warehouse.existing_job_id)
+  : Boolean(candidates(resource).find(item => item.existing_job_id));
 
 function resetSelection() {
   selectedResources.value = [];
@@ -70,6 +88,8 @@ function resetSelection() {
   checked.value = false;
   error.value = '';
   Object.keys(sourceIds).forEach(resource => { delete sourceIds[resource]; });
+  Object.keys(warehouseIds).forEach(resource => { delete warehouseIds[resource]; });
+  Object.keys(tokenProfiles).forEach(resource => { delete tokenProfiles[resource]; });
 }
 async function load() {
   loading.value = true; error.value = '';
@@ -86,12 +106,22 @@ async function check() {
   const checkedSubject = subjectKey.value;
   const priorAds = [...selectedAdsMappingIds.value];
   const prior = Object.fromEntries(selectedResources.value.map(resource => [resource, selectedSource(resource)?.authorization_id]));
+  const priorWarehouses = Object.fromEntries(selectedResources.value.map(resource => [resource, warehouseIds[resource]]));
+  const priorProfiles = Object.fromEntries(selectedResources.value.map(resource => [resource, tokenProfiles[resource]]));
   await load();
   if (error.value || checkedSubject !== subjectKey.value) return;
   for (const resource of selectedResources.value) {
     if (!prior[resource]) {
       error.value = `请为${resources[resource] || resource}选择 API 来源。`;
       return;
+    }
+    if (isStaticStoreInventory(resource)) {
+      if (!priorWarehouses[resource] || (isWbInventory(resource) && !priorProfiles[resource])
+          || !platformWarehouses(resource).some(warehouse => Number(warehouse.id) === Number(priorWarehouses[resource]))) {
+        error.value = isWbInventory(resource) ? '请选择该 Wildberries 店铺所属的平台仓和 Token 策略。' : '请选择该 Ozon 店铺所属的平台仓。';
+        return;
+      }
+      if (existingJob(resource)) { error.value = `所选店铺平台仓已有同步任务 #${existingJob(resource)}，请改选其他仓库。`; return; }
     }
     const item = candidates(resource).find(candidate => candidate.authorization_id === prior[resource]);
     if (!item || item.existing_job_id || item.blockers.length || existingJob(resource)) {
@@ -122,6 +152,8 @@ async function create() {
         ...(item.ads_mapping_id ? { ads_mapping_id: item.ads_mapping_id, execution_mode: 'live_readonly', query_mode: 'incremental', lookback_days: 7 }
           : { [`${item.subject_type}_authorization_id`]: item.authorization_id }),
         resource_type: item.resource_type, schedule_type: 'manual', is_enabled: false,
+        ...(item.resource_type === 'inventory_snapshot' && ['wildberries', 'ozon'].includes(item.platform)
+          ? { warehouse_id: warehouseIds[item.resource_type], ...(item.platform === 'wildberries' ? { wb_token_profile: tokenProfiles[item.resource_type] } : {}) } : {}),
       });
       if (!response.success) throw new Error(response.message);
       ids.push(response.data.job?.id || response.data.id);
