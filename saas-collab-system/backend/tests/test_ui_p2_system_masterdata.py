@@ -797,7 +797,7 @@ def test_parent_business_scope_includes_platform_site_store_and_warehouse_descen
     )
     warehouse = WarehouseMaster.objects.create(
         tenant=tenant, service_platform=platform, code="parent-warehouse", name="Warehouse",
-        country_code="SG", warehouse_type="platform",
+        country_code="SG", warehouse_type="platform", owner_store=store,
     )
     grant(
         manager,

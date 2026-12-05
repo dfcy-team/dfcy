@@ -16,6 +16,14 @@ class CountsTests(unittest.TestCase):
  def test_real_zero(self):
   c,n,u=m.classify_decisions([{'category':'hidden','requires_expedite':False}]);self.assertEqual(m.covered_counts(c,n,u,1),(dict.fromkeys(m.CATEGORIES,0),None))
  def test_failure_does_not_abort_core(self):
-  source=(path.parent/'inventory_dashboard_precompute_enrichment.py').read_text(encoding='utf-8')
-  self.assertIn('daily.update(business_counts_for',source);self.assertNotIn('business_counts_build_failed',source)
+  from types import SimpleNamespace
+  from unittest.mock import patch
+  from apps.supply_chain.models import ReplenishmentCalculationJob
+  with patch.object(ReplenishmentCalculationJob.objects, 'filter', side_effect=RuntimeError('private database details')):
+   result=m.business_counts_for(SimpleNamespace(tenant_id=1),1,'00000000-0000-0000-0000-000000000001')
+  self.assertEqual(result['business_counts'],dict.fromkeys(m.CATEGORIES,None))
+  self.assertEqual(result['business_counts_meta']['status'],'failed')
+  self.assertEqual(result['business_counts_meta']['failed_stage'],'job_metadata')
+  self.assertEqual(result['business_counts_meta']['reason'],'RuntimeError')
+  self.assertNotIn('private database details',str(result))
 if __name__=='__main__':unittest.main()

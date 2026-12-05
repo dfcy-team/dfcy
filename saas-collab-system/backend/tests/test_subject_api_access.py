@@ -250,12 +250,14 @@ def test_subject_api_access_resolves_warehouse_service_platform_and_fail_closes_
         platform_type="warehouse_platform",
         status=StatusChoices.ACTIVE,
     )
+    owner_store = StoreMaster.objects.create(tenant=tenant, platform=unknown_platform, code="unknown-owner", name="Owner", country_code="MY", currency="MYR")
     unknown_warehouse = WarehouseMaster.objects.create(
         tenant=tenant,
         code="warehouse-unknown-01",
         name="Unknown warehouse",
         country_code="MY",
         warehouse_type=WarehouseMaster.WarehouseType.PLATFORM,
+        owner_store=owner_store,
         service_platform=unknown_platform,
         status=StatusChoices.ACTIVE,
     )

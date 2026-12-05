@@ -29,8 +29,12 @@ def test_only_logistics_metadata_is_saved_and_prior_snapshot_is_backed_up():
     order.source_details['platform_logistics'] = {'status': 'previous'}
     order.save(update_fields=['source_details'])
     before = business_hash(order)
+    before_fields = {field.name: getattr(order, field.attname) for field in order._meta.concrete_fields}
     assert save_snapshot(actor, batch, order.external_order_id, facts) == 'saved'
     order.refresh_from_db()
+    after_fields = {field.name: getattr(order, field.attname) for field in order._meta.concrete_fields}
+    changed_fields = {name for name in before_fields if before_fields[name] != after_fields[name]}
+    assert changed_fields == {'source_details', 'has_platform_package_identifiers'}
     assert business_hash(order) == before
     assert order.source_details['unrelated_metadata'] == 'keep'
     assert 'PRIVATE-PIN' not in str(order.source_details)
@@ -38,6 +42,37 @@ def test_only_logistics_metadata_is_saved_and_prior_snapshot_is_backed_up():
     assert audit.before_data['snapshot'] == {'status': 'previous'}
     assert save_snapshot(actor, batch, order.external_order_id, facts) == 'already_saved'
     assert OperationLog.objects.filter(action='logistics_snapshot_saved').count() == 1
+
+
+@pytest.mark.django_db
+def test_business_hash_excludes_only_generated_source_details_projection():
+    actor, order, batch, facts = batch_fixture()
+    original_hash = business_hash(order)
+    order.source_details = {**order.source_details, 'platform_logistics': {
+        'packages': [{'tracking_number': 'SYNTHETIC-TRACK'}]}}
+    order.save(update_fields=['source_details'])
+    order.refresh_from_db()
+    assert business_hash(order) == original_hash
+
+    original_amount = order.order_total_amount
+    order.order_total_amount += 1
+    order.save(update_fields=['order_total_amount'])
+    assert business_hash(order) != original_hash
+    order.order_total_amount = original_amount
+    order.save(update_fields=['order_total_amount'])
+    order.refresh_from_db()
+    assert business_hash(order) == original_hash
+
+    line = order.items.get()
+    original_quantity = line.quantity
+    line.quantity += 1
+    line.save(update_fields=['quantity'])
+    order.refresh_from_db()
+    assert business_hash(order) != original_hash
+    with pytest.raises(ValidationError):
+        save_snapshot(actor, batch, order.external_order_id, facts)
+    line.quantity = original_quantity
+    line.save(update_fields=['quantity'])
 
 
 @pytest.mark.django_db

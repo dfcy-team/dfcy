@@ -112,24 +112,39 @@ def country_cards(actor, params):
             'coverage': dict(rows=len(warnings), expected_rows=len(warnings) if country_wide else expected),
             'updated_at': run.completed_at.isoformat() if warnings else None,
             'source_generated_at': run.completed_at.isoformat() if warnings else None})
-        job = _latest_daily(actor, country, now)
-        rows = list((job.rows.all() if country_wide else job.rows.filter(sku_id__in=sku_ids)).order_by('sku_id')) if job else []
-        expected = job.total if job and country_wide else expected
-        counts, n, missing = classify_decisions(
-            row.payload.get('business_decision') if isinstance(row.payload, dict) else None for row in rows)
-        complete, known = covered_counts(counts, n, missing, expected)
-        matched = bool(rows)
-        full = country_wide and matched and complete is not None
-        metadata = dict(status='ready' if full else 'partial' if matched else 'unavailable', scope=base['scope'],
-            unit='SKU', country_metrics_allocated=False, generated_at=now.isoformat(),
-            source_generated_at=job.updated_at.isoformat() if matched else None,
-            coverage=dict(rows=n, classified_rows=n-missing, missing_category_rows=missing,
-                expected_rows=expected, missing_result_rows=max(0, expected-n)),
-            known_counts=None if full else complete if complete is not None else known,
-            basis='persisted_business_decision_v1',
-            reason='正式国家结果；仓库和分类筛选不分摊国家公式。' if country_wide else '按当前可见SKU与正式国家结果求交集，未把国家公式按仓库或分类分摊。')
-        replenishment.append({**base, 'status': 'available' if full else 'partial' if matched else 'unavailable',
-            'source_status': 'completed' if matched else None,
-            'job_id': str(job.pk) if matched else None,
-            'business_counts': complete if full else None, 'business_counts_meta': metadata})
+        # Identity and scope checks above fail closed. Only optional persisted
+        # replenishment-source reads/classification are isolated here, after alerts
+        # have already been materialized for this country.
+        try:
+            job = _latest_daily(actor, country, now)
+            rows = list((job.rows.all() if country_wide else job.rows.filter(sku_id__in=sku_ids)).order_by('sku_id')) if job else []
+            expected = job.total if job and country_wide else expected
+            counts, n, missing = classify_decisions(
+                row.payload.get('business_decision') if isinstance(row.payload, dict) else None for row in rows)
+            complete, known = covered_counts(counts, n, missing, expected)
+            matched = bool(rows)
+            full = country_wide and matched and complete is not None
+            metadata = dict(status='ready' if full else 'partial' if matched else 'unavailable', scope=base['scope'],
+                unit='SKU', country_metrics_allocated=False, generated_at=now.isoformat(),
+                source_generated_at=job.updated_at.isoformat() if matched else None,
+                coverage=dict(rows=n, classified_rows=n-missing, missing_category_rows=missing,
+                    expected_rows=expected, missing_result_rows=max(0, expected-n)),
+                known_counts=None if full else complete if complete is not None else known,
+                basis='persisted_business_decision_v1',
+                reason='正式国家结果；仓库和分类筛选不分摊国家公式。' if country_wide else '按当前可见SKU与正式国家结果求交集，未把国家公式按仓库或分类分摊。')
+            replenishment.append({**base, 'status': 'available' if full else 'partial' if matched else 'unavailable',
+                'source_status': 'completed' if matched else None,
+                'job_id': str(job.pk) if matched else None,
+                'business_counts': complete if full else None, 'business_counts_meta': metadata})
+        except Exception as exc:
+            from django.core.exceptions import PermissionDenied as DjangoPermissionDenied, ValidationError as DjangoValidationError
+            from rest_framework.exceptions import PermissionDenied, ValidationError
+            if isinstance(exc, (PermissionDenied, ValidationError, DjangoPermissionDenied, DjangoValidationError)):
+                raise
+            replenishment.append({**base, 'status': 'unavailable', 'source_status': None, 'job_id': None,
+                'business_counts': None, 'business_counts_meta': dict(status='unavailable', scope=base['scope'],
+                    unit='SKU', country_metrics_allocated=False, generated_at=now.isoformat(), source_generated_at=None,
+                    coverage=dict(rows=0, classified_rows=0, missing_category_rows=None,
+                        expected_rows=expected, missing_result_rows=None), known_counts=None,
+                    basis='persisted_business_decision_v1', reason='补货业务计数来源暂不可用。')})
     return alerts, replenishment

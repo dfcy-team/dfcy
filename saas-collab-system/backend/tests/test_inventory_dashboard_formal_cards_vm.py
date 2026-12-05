@@ -85,6 +85,38 @@ def test_menu_only_formal_rows_intersect_country_sku_without_source_action_grant
     assert data['replenishment']['items'][0]['business_counts_meta']['known_counts']['purchase'] == 1
     assert 'must-not-leak' not in json.dumps(data, default=str)
 
+    # A country-count source failure leaves the already-built core and alerts intact.
+    from unittest.mock import patch
+    failure_spec = {**spec, 'cache': LocMemCache('formal-card-core-flow-failure', {})}
+    with patch('apps.sales_management.inventory_dashboard_formal_cards.classify_decisions',
+               side_effect=RuntimeError('private source detail')):
+        failed_counts = build_core(**failure_spec)
+    assert failed_counts['status'] == 'ready'
+    degraded = read_core(**failure_spec, result_id=failed_counts['result_key'])
+    assert degraded['alerts']['items'][0]['summary']['forecast_stockout'] == 1
+    item = degraded['replenishment']['items'][0]
+    assert item['business_counts'] is None
+    assert item['business_counts_meta']['status'] == 'unavailable'
+    assert item['business_counts_meta']['known_counts'] is None
+    assert 'private source detail' not in json.dumps(degraded, default=str)
+
+
+@pytest.mark.django_db
+def test_country_count_permission_errors_fail_closed(scoped_formal_cards):
+    from unittest.mock import patch
+    from rest_framework.exceptions import PermissionDenied
+    from apps.sales_management.inventory_dashboard_formal_cards import country_cards
+    _, actor, _ = scoped_formal_cards
+    with patch('apps.sales_management.inventory_dashboard_formal_cards._latest_daily',
+               side_effect=PermissionDenied('scope revoked')):
+        with pytest.raises(PermissionDenied):
+            country_cards(actor, {'site_code': 'US'})
+    from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
+    with patch('apps.sales_management.inventory_dashboard_formal_cards._latest_daily',
+               side_effect=DjangoPermissionDenied('scope revoked')):
+        with pytest.raises(DjangoPermissionDenied):
+            country_cards(actor, {'site_code': 'US'})
+
 
 @pytest.mark.django_db
 @pytest.mark.parametrize('invalid', ['expired', 'unprocessed', 'missing_row', 'platform', 'strategy_version', 'daily_day', 'private_key'])

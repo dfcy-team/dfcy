@@ -23,8 +23,11 @@ def require_actor(actor):
 
 
 def business_hash(order):
+    # This generated virtual column is computed from source_details, the only
+    # field this operation is allowed to update. Keep all persisted business
+    # fields and line items in the manifest hash.
     value = {field.attname: getattr(order, field.attname) for field in order._meta.concrete_fields
-             if field.name != 'source_details'}
+             if field.name not in {'source_details', 'has_platform_package_identifiers'}}
     value['items'] = [{field.attname: getattr(line, field.attname) for field in line._meta.concrete_fields}
                       for line in sorted(order.items.all(), key=lambda line: line.pk)]
     return hashlib.sha256(json.dumps(value, sort_keys=True,

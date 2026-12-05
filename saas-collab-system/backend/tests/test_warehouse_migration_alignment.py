@@ -7,7 +7,7 @@ from django.db.migrations.loader import MigrationLoader
 def test_warehouse_and_main_histories_have_one_integration_leaf():
     loader = MigrationLoader(None)
     assert not loader.detect_conflicts()
-    target = ('integrations','0077_alter_syncjob_resource_type')
+    target = ('integrations','0080_syncjob_gmv_subject_vm')
     assert loader.graph.leaf_nodes('integrations') == [target]
     ancestors = loader.graph.forwards_plan(target)
     assert ('integrations','0074_v551_webhook_order_identity_vm') in ancestors

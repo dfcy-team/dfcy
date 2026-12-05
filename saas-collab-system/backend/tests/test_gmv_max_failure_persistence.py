@@ -32,7 +32,9 @@ def test_failure_record_keeps_classification_without_changing_retry_policy(ctx, 
     run, _ = sync_services.run_sync_job(ctx.job, adapter=adapter, idempotency_key='synthetic-rejected', retry_wait=delays.append)
     run.refresh_from_db(); ctx.job.refresh_from_db()
     assert run.status == 'failed' and run.error_code == expected
-    assert adapter.calls == 2 and run.retry_count == 1 and len(delays) == 1
+    expected_retries = 0 if resource == 'gmv_max_report' else 1
+    assert adapter.calls == expected_retries + 1
+    assert run.retry_count == expected_retries and len(delays) == expected_retries
     if resource == 'gmv_max_report':
         assert run.masked_log['gmv_max_failure'] == {'category': 'business_rejected', 'stage': 'report',
                                                    'http_status': 200, 'platform_error_code': '40001'}

@@ -111,6 +111,7 @@ def test_index_existing_metadata_and_reverse_preserve_index_sqlite():
                 cursor.execute(original_sql[0])
 
 
+@pytest.mark.django_db
 def test_cancelled_sync_result_is_not_reported_as_queried():
     eligible = Mock()
     eligible.annotate.return_value.select_for_update.return_value.order_by.return_value.filter.return_value.values_list.return_value.first.return_value = 55
