@@ -24,7 +24,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Run Linux lifecycle, proof and rollback tests
-        run: python -I -B -m unittest discover -s saas-collab-system/deploy/production-control/tests -p 'test_v656_*.py' -v
+        run: sudo "$(command -v python)" -I -B -m unittest discover -s saas-collab-system/deploy/production-control/tests -p 'test_v656_*.py' -v
       - name: Check fixed shell entrypoints
         run: |
           set -euo pipefail

@@ -122,7 +122,7 @@ jobs:
           python manage.py sync_permissions --check --report-json
           python -m pytest -q
       - name: V656 control, runtime, snapshot, and request tests
-        run: python -m unittest discover -s .v656-quality-control/saas-collab-system/deploy/production-control/tests -p 'test_v656_*.py' -v
+        run: sudo "$(command -v python)" -I -B -m unittest discover -s .v656-quality-control/saas-collab-system/deploy/production-control/tests -p 'test_v656_*.py' -v
       - uses: actions/setup-node@v4
         with:
           node-version: 22
