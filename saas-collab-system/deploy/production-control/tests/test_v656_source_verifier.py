@@ -2,6 +2,12 @@ import importlib.util,pathlib,unittest,json,os
 from unittest.mock import patch
 p=pathlib.Path(__file__).parents[1]/'ci/verify_v656_cumulative_source.py';sp=importlib.util.spec_from_file_location('verify656',p);m=importlib.util.module_from_spec(sp);sp.loader.exec_module(m)
 class Tests(unittest.TestCase):
+ def test_exact_frontend_metadata_preserves_frozen_source_history(self):
+  import copy
+  v=json.loads(m.IDENTITY.read_bytes());notes=json.loads(m.IDENTITY.with_name('v656-release-notes.json').read_bytes());base=(json.dumps(notes[1:],ensure_ascii=False,indent=2)+'\n').encode()
+  self.assertTrue(m.verify_frontend_build_metadata(v,lambda *a:base))
+  bad=copy.deepcopy(v);bad['frontend_release_metadata']['notes_sha256']='0'*64
+  with self.assertRaisesRegex(ValueError,'raw bytes'):m.verify_frontend_build_metadata(bad,lambda *a:base)
  def test_actual_frozen_merge_policy_and_tamper_rejection(self):
   import copy
   v=json.loads(m.IDENTITY.read_bytes());policy,pin=m.verify_merge_policy(v)

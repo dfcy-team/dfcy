@@ -1414,5 +1414,13 @@
     "canonical_sha256": "b066a0488ce15b9e4ac59fc7462bc6516681c7dcc758b2e40ed8b559e41166aa",
     "observed_at": "2026-12-05T08:59:17.043788+00:00",
     "scope": "read-only API capture; normal protected merge and fresh pre-dispatch producer must independently recheck identical live policy"
+  },
+  "frontend_release_metadata": {
+    "version": "2.44.656",
+    "base_notes_git_sha256": "914ef70c45a157004eb6c51ff1ac0d054fa6e56cb1d5f1296aa334e300dd7498",
+    "notes_sha256": "4c2d28dd3914706dad3e1b10a7c9d8e0dc058ae1870713ecb0282ae8391dd009",
+    "controller_path": "ci/v656-release-notes.json",
+    "public_path": "/v656-release-notes.json",
+    "scope": "deterministic version metadata overlay only; frozen application commit remains unchanged"
   }
 }

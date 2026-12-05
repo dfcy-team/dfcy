@@ -8,6 +8,15 @@ RUNS={47481140414:'.github/workflows/phase2-ci.yml',47481143901:'.github/workflo
 def require(value,message):
  if not value:raise ValueError(message)
 def git(*args):return subprocess.check_output(['git',*args])
+
+def verify_frontend_build_metadata(v,read=git):
+ meta=v.get('frontend_release_metadata',{})
+ require(meta.get('version')=='2.44.656' and meta.get('public_path')=='/v656-release-notes.json' and meta.get('controller_path')=='ci/v656-release-notes.json','frontend version metadata scope')
+ base=read('show',SOURCE+':saas-collab-system/frontend/src/data/releaseNotes.json');raw=IDENTITY.with_name('v656-release-notes.json').read_bytes()
+ require(hashlib.sha256(base).hexdigest()==meta.get('base_notes_git_sha256') and hashlib.sha256(raw).hexdigest()==meta.get('notes_sha256'),'frontend metadata raw bytes')
+ notes=json.loads(raw)
+ require(notes[0]['version']=='2.44.656' and notes[1:]==json.loads(base),'frontend metadata preserves application history')
+ return True
 def verify_source(v,read=git):
  require(v['source_sha']==SOURCE and v['source_tree']==TREE and v['parent_source']==PARENT,'frozen identity')
  require(v['included_versions']==list(range(630,657)),'cumulative scope')
@@ -18,6 +27,7 @@ def verify_source(v,read=git):
  migrations=v['migration_files'];require(len(migrations)==29,'migration count')
  for row in migrations:require(hashlib.sha256(read('show',SOURCE+':'+row['path'])).hexdigest()==row['sha256'],'migration bytes')
  require(not read('diff','--name-only','--diff-filter=M',PARENT,SOURCE,'--','saas-collab-system/backend/apps/*/migrations/*.py').strip(),'historical migration changed')
+ verify_frontend_build_metadata(v,read)
 def api(path):
  token=os.environ.get('GH_TOKEN') or os.environ.get('GITHUB_TOKEN');require(token,'GitHub token')
  return json.loads(subprocess.check_output(['gh','api','repos/dfcy-team/dfcy/'+path],timeout=45))

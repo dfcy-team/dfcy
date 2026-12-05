@@ -32,6 +32,25 @@ class Tests(unittest.TestCase):
  def test_parent_chain_and_new_chain_distinct(self):
   c={'project':'app','project_dir':'/control','env_file':'private','parent_env_file':'parent-private','parent_compose_files':['parent'],'compose_files':['parent','inventory','exports']}
   self.assertEqual(m.compose(c,True)[-2:],['-f','parent']);self.assertEqual(m.compose(c)[-2:],['-f','exports'])
+ def test_frontend_metadata_tamper_refused_before_migration(self):
+  c={'candidate_images':{'backend':'b','frontend':'f'},'candidate_refs':{'backend':'bref','frontend':'fref'}}
+  def execute(args,*a,**kw):
+   if args[:2]==['docker','run']:return b'wrong version metadata'
+   ref=args[3];bid='b'if ref in('b','bref')else'f'
+   return json.dumps([{'Id':bid,'RepoDigests':['bref'if bid=='b'else'fref'],'Config':{'Labels':{'org.opencontainers.image.revision':m.SOURCE,'org.opencontainers.image.version':'2.44.656','com.saas.release-notes-sha256':m.FRONTEND_NOTES_SHA256}}}]).encode()
+  with patch.object(m,'run',side_effect=execute):
+   with self.assertRaisesRegex(RuntimeError,'release notes bytes'):m.candidate_image_gate(c)
+ def test_frontend_notes_and_backend_map_checked_without_business_mounts(self):
+  c={'candidate_images':{'backend':'b','frontend':'f'},'candidate_refs':{'backend':'bref','frontend':'fref'},'migration_files_sha256':{'apps/example/migrations/0001.py':'a'*64}}
+  notes=(p.parent/'v656-release-notes.json').read_bytes()
+  def execute(args,*a,**kw):
+   if args[:2]==['docker','run']:
+    self.assertIn('--read-only',args);self.assertIn('none',args);self.assertNotIn('-v',args);return notes
+   ref=args[3];bid='b'if ref in('b','bref')else'f'
+   return json.dumps([{'Id':bid,'RepoDigests':['bref'if bid=='b'else'fref'],'Config':{'Labels':{'org.opencontainers.image.revision':m.SOURCE,'org.opencontainers.image.version':'2.44.656','com.saas.release-notes-sha256':m.FRONTEND_NOTES_SHA256}}}]).encode()
+  with patch.object(m,'run',side_effect=execute),patch.object(m.subprocess,'run')as proc:
+   m.candidate_image_gate(c)
+   self.assertIn('none',proc.call_args.args[0]);self.assertEqual(json.loads(proc.call_args.kwargs['input']),c['migration_files_sha256'])
  def test_public_redirect_is_not_accepted_as_health(self):
   flags=['LIVE_READONLY_SYNC_ENABLED','INVENTORY_REMINDERS_ENABLED','OUTREACH_CYCLE_PILOT_ENABLED','MONTHLY_AFFILIATE_REFRESH_ENABLED']
   c={'app_services':['backend'],'candidate_images':{'backend':'image'},'candidate_commands':{'backend':['server']},'project':'application','health_url':'http://localhost/health'}
