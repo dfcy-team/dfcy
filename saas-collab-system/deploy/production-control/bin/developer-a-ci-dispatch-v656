@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+REQUEST_BIN="$SCRIPT_DIR/production-ci-request-v656"
+reject() { printf 'V656 request rejected.\n' >&2; exit 1; }
+original=${SSH_ORIGINAL_COMMAND:-}
+[[ -n "$original" && ${#original} -le 1024 && "$original" != *$'\n'* && "$original" != *$'\r'* ]] || reject
+[[ "$original" =~ ^[a-z0-9-]+([[:space:]]+--[a-z0-9-]+=[A-Za-z0-9._-]+){4,5}$ ]] || reject
+read -r -a argv <<< "$original"
+case "${argv[0]}" in
+  binding-v656) action=binding ;;
+  ready-v656) action=ready ;;
+  deploy-v656) action=deploy ;;
+  health-v656) action=health ;;
+  rollback-v656) action=rollback ;;
+  *) reject ;;
+esac
+if [[ "$action" = binding ]]; then [[ ${#argv[@]} -eq 5 ]] || reject; else [[ ${#argv[@]} -eq 6 ]] || reject; fi
+unset 'argv[0]'
+declare -A seen=()
+for arg in "${argv[@]}"; do
+  key=${arg%%=*}
+  case "$key" in --run-id|--attempt|--control-sha|--manifest-sha256|--binding-sha256) ;; *) reject ;; esac
+  [[ -z "${seen[$key]:-}" ]] || reject
+  seen[$key]=1
+done
+if [[ "$action" = binding ]]; then [[ ${#seen[@]} -eq 4 && -z "${seen[--binding-sha256]:-}" ]] || reject; else [[ ${#seen[@]} -eq 5 ]] || reject; fi
+if [[ -f "$SCRIPT_DIR/../use-sudo" || -f "$SCRIPT_DIR/../config/use-sudo" ]]; then
+  exec sudo -n "$REQUEST_BIN" "${original%% *}" "${argv[@]}"
+fi
+exec "$REQUEST_BIN" "${original%% *}" "${argv[@]}"

@@ -1,0 +1,54 @@
+name: V656 control validation
+
+on:
+  push:
+    branches: ['codex/v656-control-*']
+  pull_request:
+    paths:
+      - '.github/workflows/v656-*.yml'
+      - 'saas-collab-system/deploy/production-control/**v656*'
+      - 'saas-collab-system/deploy/production-control/**/test_v656_*.py'
+
+permissions:
+  contents: read
+
+jobs:
+  control:
+    name: V656 Linux controller and workflow checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run Linux lifecycle, proof and rollback tests
+        run: python -I -B -m unittest discover -s saas-collab-system/deploy/production-control/tests -p 'test_v656_*.py' -v
+      - name: Check fixed shell entrypoints
+        run: |
+          set -euo pipefail
+          for script in saas-collab-system/deploy/production-control/bin/*-v656; do bash -n "$script"; done
+      - name: Validate workflow YAML and embedded shell syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install PyYAML
+          python - <<'PY'
+          import pathlib,subprocess,tempfile,yaml
+          with tempfile.TemporaryDirectory() as td:
+              for file in pathlib.Path('.github/workflows').glob('v656-*.yml'):
+                  workflow=yaml.safe_load(file.read_text())
+                  for job in workflow['jobs'].values():
+                      for index,step in enumerate(job.get('steps', [])):
+                          if 'run' not in step: continue
+                          shell=step.get('shell', 'bash')
+                          path=pathlib.Path(td)/(file.stem+'-'+str(index)+('.ps1' if shell=='pwsh' else '.sh'))
+                          path.write_text(step['run'])
+                          if shell=='bash': subprocess.run(['bash','-n',str(path)],check=True)
+                          elif shell=='pwsh':
+                              parser=pathlib.Path(td)/'parse.ps1'
+                              parser.write_text('param([string]$File)\n$t=$null;$e=$null;[System.Management.Automation.Language.Parser]::ParseFile($File,[ref]$t,[ref]$e)|Out-Null;if($e.Count){exit 1}')
+                              subprocess.run(['pwsh','-NoProfile','-File',str(parser),str(path)],check=True)
+                          else: raise ValueError('unreviewed workflow shell')
+          PY
