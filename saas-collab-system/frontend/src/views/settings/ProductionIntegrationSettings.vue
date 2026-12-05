@@ -208,6 +208,11 @@
               <el-button link :disabled="!auth.hasPermission('integrations.view')" @click="router.push('/integrations/readiness')">前往生产准入审批仓库只读网络</el-button>
               <el-button link :disabled="!auth.hasPermission('masterdata.view')" @click="router.push('/master-data/warehouses')">仓库档案 · API 接入</el-button>
             </div>
+            <div v-else-if="['wildberries', 'ozon'].includes(platform)" class="warehouse-settings">
+              <el-form-item label="库存只读合同"><el-switch v-model="form.platforms[platform].inventory_contract_approved" active-text="已批准" inactive-text="未批准" /></el-form-item>
+              <p class="section-note">使用店铺静态 API 凭据，不使用 OAuth 回调或令牌续期。凭据验证与库存任务仍受只读网络准入约束。</p>
+              <el-button link :disabled="!auth.hasPermission('integrations.view')" @click="router.push({ path: '/integrations/authorization-center', query: { platform } })">店铺凭据绑定</el-button>
+            </div>
             <div v-else-if="platform === 'hualei_wms'" class="warehouse-settings">
               <p class="section-note">华磊使用客户代码和 API 访问密钥签名，无需 OAuth 回调或令牌续期。客户代码、托管密钥和 KIT05/KIT07/KIT09 仓库绑定在仓库档案的 API 接入中维护。</p>
               <p class="section-note">合同审批随页面底部统一提交，由另一位管理员审批后与本版本其他配置一起生效；审批和回滚记录统一显示在下方。</p>
@@ -231,7 +236,7 @@
               <el-form-item label="market *"><el-input v-model="form.platforms[platform].market" maxlength="40" placeholder="SG" /></el-form-item>
               <el-form-item v-if="platform === 'shopee'" label="region"><el-input v-model="form.platforms[platform].region" maxlength="40" placeholder="SG" /></el-form-item>
             </div>
-            <details v-if="!['jifeng_wms', 'best_ecapi', 'hualei_wms'].includes(platform)" class="advanced-endpoints" :open="openEndpointPlatform === platform">
+            <details v-if="!['jifeng_wms', 'best_ecapi', 'hualei_wms', 'wildberries', 'ozon'].includes(platform)" class="advanced-endpoints" :open="openEndpointPlatform === platform">
               <summary>高级 endpoint / path 配置（{{ platformEndpointFields[platform].length }} 项）</summary>
               <div class="form-grid compact endpoint-grid">
                 <el-form-item v-for="field in platformEndpointFields[platform]" :key="field.key" :label="field.label">
@@ -391,9 +396,9 @@ const writeOverview = ref(null);
 const platformSectionRefs = ref({});
 const openEndpointPlatform = ref('');
 
-const platformKeys = ['lazada', 'shopee', 'tiktok', 'jifeng_wms', 'best_ecapi', 'hualei_wms'];
-const platformLabels = { lazada: 'Lazada', shopee: 'Shopee', tiktok: 'TikTok Shop', jifeng_wms: '极风 WMS · 仓库', best_ecapi: '百世海外仓 · 仓库', hualei_wms: '华磊 WMS · 仓库' };
-const platformDescriptions = { lazada: 'Lazada Open Platform', shopee: 'Shopee Partner API', tiktok: 'TikTok Shop Open API', jifeng_wms: '仓库独立授权与库存只读接入', best_ecapi: 'GLINK 签名认证与仓库只读接入', hualei_wms: '合同审批后绑定仓库并进行库存只读校验' };
+const platformKeys = ['lazada', 'shopee', 'tiktok', 'jifeng_wms', 'best_ecapi', 'hualei_wms', 'wildberries', 'ozon'];
+const platformLabels = { lazada: 'Lazada', shopee: 'Shopee', tiktok: 'TikTok Shop', jifeng_wms: '极风 WMS · 仓库', best_ecapi: '百世海外仓 · 仓库', hualei_wms: '华磊 WMS · 仓库', wildberries: 'Wildberries · 店铺', ozon: 'Ozon Seller · 店铺' };
+const platformDescriptions = { lazada: 'Lazada Open Platform', shopee: 'Shopee Partner API', tiktok: 'TikTok Shop Open API', jifeng_wms: '仓库独立授权与库存只读接入', best_ecapi: 'GLINK 签名认证与仓库只读接入', hualei_wms: '合同审批后绑定仓库并进行库存只读校验', wildberries: '店铺令牌与 FBW 区域库存报告', ozon: 'Ozon Seller 店铺凭据与只读库存' };
 const platformEndpointFields = {
   lazada: [
     { key: 'auth_url', label: '授权地址 auth_url', kind: 'url', placeholder: 'https://auth.lazada.com/oauth/authorize' },
@@ -445,6 +450,8 @@ const platformPayloadKeys = {
   jifeng_wms: ['contract_approved', 'auto_refresh_enabled'],
   hualei_wms: ['contract_approved'],
   best_ecapi: ['contract_approved'],
+  wildberries: ['contract_approved', 'inventory_contract_approved'],
+  ozon: ['contract_approved', 'inventory_contract_approved'],
   lazada: ['contract_approved', 'auto_refresh_enabled', 'app_id', 'redirect_uri', 'auth_url', 'api_host', 'token_path', 'refresh_path', 'order_list_path', 'order_items_path', 'finance_transaction_path', 'market'],
   shopee: ['contract_approved', 'auto_refresh_enabled', 'product_contract_approved', 'app_id', 'redirect_uri', 'auth_url', 'api_host', 'token_path', 'refresh_path', 'revoke_path', 'shop_path', 'order_list_path', 'order_detail_path', 'return_list_path', 'return_detail_path', 'product_list_path', 'product_base_info_path', 'product_model_list_path', 'finance_list_path', 'finance_detail_path', 'market', 'region'],
   tiktok: ['shop_direct_callback_url', 'ads_direct_callback_url', 'contract_approved', 'auto_refresh_enabled', 'product_contract_approved', 'app_id', 'service_id', 'redirect_uri', 'market', 'auth_url', 'api_host', 'auth_urls', 'api_hosts', 'token_host', 'token_path', 'refresh_path', 'revoke_path', 'authorized_shops_path', 'metadata_path', 'creator_query_bindings', 'order_list_path', 'order_detail_path', 'return_list_path', 'product_search_path', 'product_detail_path', 'finance_statement_path', 'finance_transaction_path']
@@ -478,7 +485,7 @@ function createEmptyConfig() {
       max_batch_size: 20
     },
     platforms: Object.fromEntries(platformKeys.map((platform) => [platform, {
-      contract_approved: false, auto_refresh_enabled: false, product_contract_approved: false, app_id: '', service_id: '', redirect_uri: '', market: '', region: '',
+      contract_approved: false, inventory_contract_approved: false, auto_refresh_enabled: false, product_contract_approved: false, app_id: '', service_id: '', redirect_uri: '', market: '', region: '',
       auth_url: '', api_host: '', auth_urls: {}, api_hosts: {}, token_host: '', token_path: '', refresh_path: '',
       revoke_path: '', shop_path: '', authorized_shops_path: '', metadata_path: '', creator_query_bindings: [], order_list_path: '', order_items_path: '', finance_transaction_path: '',
       order_detail_path: '', return_list_path: '', return_detail_path: '', product_list_path: '', product_base_info_path: '',
@@ -561,7 +568,7 @@ function runtimeReady(config, maskedStatus = {}) {
       && custody.backend && custody.backend !== 'refuse'
       && custody.service_url && custody.service_host
       && custodyMask.token_available
-      && platformKeys.filter(platform => !['best_ecapi', 'hualei_wms'].includes(platform)).every((platform) => {
+      && platformKeys.filter(platform => !['best_ecapi', 'hualei_wms', 'wildberries', 'ozon'].includes(platform)).every((platform) => {
         const item = platforms[platform] || {};
         if (['jifeng_wms', 'best_ecapi', 'hualei_wms'].includes(platform)) return item.contract_approved;
         return item.contract_approved && item.app_id && item.redirect_uri && (item.api_host || Object.keys(item.api_hosts || {}).length) && item.market;

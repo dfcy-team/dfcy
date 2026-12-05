@@ -72,13 +72,17 @@
               <el-table :data="row.configs || []" size="small" empty-text="尚未创建接入配置">
                 <el-table-column label="配置名称" prop="account_alias" min-width="150" />
                 <el-table-column label="环境" min-width="90"><template #default="scope">{{ environmentLabel(scope.row.environment) }}</template></el-table-column>
-                <el-table-column v-if="!['jifeng_wms', 'best_ecapi', 'hualei_wms'].includes(row.platform_code)" label="合同版本" prop="contract_version" min-width="110" />
-                <el-table-column v-if="!['jifeng_wms', 'best_ecapi', 'hualei_wms'].includes(row.platform_code)" label="回调地址" min-width="260"><template #default="scope"><span class="callback">{{ scope.row.callback_url || '未填写' }}</span></template></el-table-column>
-                <el-table-column v-else label="仓库接口合同" min-width="180"><template #default="scope">
+                <el-table-column v-if="!['jifeng_wms', 'best_ecapi', 'hualei_wms', 'wildberries', 'ozon'].includes(row.platform_code)" label="合同版本" prop="contract_version" min-width="110" />
+                <el-table-column v-if="!['jifeng_wms', 'best_ecapi', 'hualei_wms', 'wildberries', 'ozon'].includes(row.platform_code)" label="回调地址" min-width="260"><template #default="scope"><span class="callback">{{ scope.row.callback_url || '未填写' }}</span></template></el-table-column>
+                <el-table-column v-if="['jifeng_wms', 'best_ecapi', 'hualei_wms'].includes(row.platform_code)" label="仓库接口合同" min-width="180"><template #default="scope">
                   <el-tag :type="scope.row.contract_approved ? 'success' : 'warning'">{{ scope.row.contract_approved ? '已审批' : '未审批' }}</el-tag>
                   <el-button link :disabled="!systemConfigAccess.allowed" @click="router.push({ path: '/integrations/production-settings', query: { platform: row.platform_code } })">管理合同</el-button>
                 </template></el-table-column>
-                <el-table-column label="只读审批" min-width="110"><template #default="scope"><el-tag :type="scope.row.readonly_approved ? 'success' : 'info'">{{ scope.row.readonly_approved ? '已审批' : '未审批' }}</el-tag></template></el-table-column>
+                <el-table-column v-if="['wildberries', 'ozon'].includes(row.platform_code)" label="授权 / 发货方式" min-width="210"><template #default="scope">
+                  <span>{{ scope.row.static_api_key_authorization ? '静态 API 凭据 + 店铺授权' : '静态 API 凭据' }}</span>
+                  <small v-if="scope.row.fulfillment_hint" class="resource-hint">{{ scope.row.fulfillment_hint }}</small>
+                </template></el-table-column>
+                <el-table-column :label="['wildberries', 'ozon'].includes(row.platform_code) ? '只读状态' : '只读审批'" min-width="110"><template #default="scope"><el-tag :type="scope.row.readonly_approved ? 'success' : 'info'">{{ ['wildberries', 'ozon'].includes(row.platform_code) ? (scope.row.readonly_approved ? '已启用' : '未启用') : (scope.row.readonly_approved ? '已审批' : '未审批') }}</el-tag></template></el-table-column>
                 <el-table-column label="待处理项" min-width="360">
                   <template #default="scope">
                     <ul v-if="blockerItems(scope.row).length" class="blocker-list" :aria-label="`待处理项：${scope.row.blocker_summary || '无'}`">
@@ -92,10 +96,10 @@
                 </el-table-column>
                 <el-table-column label="操作" fixed="right" min-width="310">
                   <template #default="scope">
-                    <el-button v-if="scope.row.can_repair_contract" link type="warning" :loading="repairingId === scope.row.id" :disabled="!canRepair || saving" @click="repairContract(scope.row)">修复合同版本</el-button>
-                    <el-button v-if="!scope.row.readonly_approved" link type="primary" :disabled="!canApprove || !scope.row.can_approve_readonly" @click="openApproval(scope.row, true)">审批生产只读</el-button>
-                    <el-button v-else link type="danger" :disabled="!canApprove" @click="openApproval(scope.row, false)">撤销只读审批</el-button>
-                    <el-button v-if="!['jifeng_wms', 'best_ecapi', 'hualei_wms'].includes(row.platform_code) && scope.row.callback_url" link @click="copyCallback(scope.row.callback_url)">复制回调地址</el-button>
+                    <el-button v-if="!['wildberries', 'ozon'].includes(row.platform_code) && scope.row.can_repair_contract" link type="warning" :loading="repairingId === scope.row.id" :disabled="!canRepair || saving" @click="repairContract(scope.row)">修复合同版本</el-button>
+                    <el-button v-if="!['wildberries', 'ozon'].includes(row.platform_code) && !scope.row.readonly_approved" link type="primary" :disabled="!canApprove || !scope.row.can_approve_readonly" @click="openApproval(scope.row, true)">审批生产只读</el-button>
+                    <el-button v-else-if="!['wildberries', 'ozon'].includes(row.platform_code) && scope.row.readonly_approved" link type="danger" :disabled="!canApprove" @click="openApproval(scope.row, false)">撤销只读审批</el-button>
+                    <el-button v-if="!['jifeng_wms', 'best_ecapi', 'hualei_wms', 'wildberries', 'ozon'].includes(row.platform_code) && scope.row.callback_url" link @click="copyCallback(scope.row.callback_url)">复制回调地址</el-button>
                   </template>
                 </el-table-column>
               </el-table>
@@ -108,6 +112,7 @@
               <p v-if="row.platform_code === 'best_ecapi'" class="resource-gate-note">百世使用 GLINK 签名；客户编码和密钥在仓库档案维护，验证并绑定仓库后再审批读取。不使用极风一次性 Token。</p>
               <p v-if="row.platform_code === 'hualei_wms'" class="resource-gate-note">华磊配置在仓库档案维护；仅支持 RU 仓库库存只读校验，不开放订单读取或仓库写入。</p>
               <p v-if="row.platform_code === 'jifeng_wms'" class="resource-gate-note">此处审批公共配置的网络与只读能力；Email、一次性 Token 和选填外部仓库编码在仓库档案 → API 接入维护。审批就绪不代表授权或连接校验通过；读取指定仓库库存前须补齐外部仓库编码。</p>
+              <p v-if="['wildberries', 'ozon'].includes(row.platform_code)" class="resource-gate-note">使用店铺静态 API 凭据，不使用 OAuth 回调或令牌续期；请到店铺档案绑定凭据、验证连接并选择库存仓库。此处不执行通用 OAuth 只读审批。</p>
             </section>
           </template>
         </el-table-column>
