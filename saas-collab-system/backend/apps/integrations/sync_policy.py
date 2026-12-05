@@ -78,6 +78,19 @@ def _successful_proof(job):
 
 
 def resolve_job_scope(job):
+    if job.integration_config.platform in {"wildberries", "ozon"} and job.resource_type == "inventory_snapshot":
+        frozen = getattr(job, "_frozen_sync_scope", None)
+        source = frozen if isinstance(frozen, dict) else (job.sync_scope or {})
+        warehouse_id = source.get("warehouse_id")
+        if type(warehouse_id) is not int or warehouse_id <= 0:
+            raise ValidationError({"warehouse_id": "平台仓库存必须冻结有效所属仓库。"})
+        resolved = {"warehouse_id": warehouse_id}
+        if job.integration_config.platform == "wildberries":
+            profile = source.get("wb_token_profile", "personal")
+            if profile not in {"personal", "service", "base_with_secret", "base"}:
+                raise ValidationError({"wb_token_profile": "Token 策略无效。"})
+            resolved["wb_token_profile"] = profile
+        return resolved
     if getattr(job, "resource_type", None) in {"warehouse_inbound_documents", "warehouse_platform_shipments"}:
         from .hualei_document_contract import document_scope
         resource = job.resource_type

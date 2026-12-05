@@ -23,7 +23,7 @@
 </template>
 <script setup>
 import { computed, ref } from 'vue'
-import DocumentProductImageV2 from './DocumentProductImageV2.vue'
+import DocumentProductImageV2 from '../../components/supply-chain/DocumentProductImageV2.vue'
 const props = defineProps({ request: {type: Function, required:true}, endpoint: {type:String,required:true}, countries:{type:Array,default:()=>[]}, suppliers:{type:Array,default:()=>[]}, supplierSearch:{type:Function} })
 const supplierChoices=ref([]),supplierLoading=ref(false);let supplierGeneration=0;
 async function searchSuppliers(search=''){const token=++supplierGeneration;supplierLoading.value=true;try{const list=props.supplierSearch?await props.supplierSearch(search):props.suppliers;if(token===supplierGeneration)supplierChoices.value=list}catch(e){if(token===supplierGeneration)error.value=e.message||'供应商加载失败'}finally{if(token===supplierGeneration)supplierLoading.value=false}}

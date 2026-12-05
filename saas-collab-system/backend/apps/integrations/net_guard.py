@@ -337,6 +337,8 @@ class PlatformHttpClient:
                     from email.utils import parsedate_to_datetime
                     import math
                     raw_delay = response.headers.get("Retry-After") or response.headers.get("retry-after")
+                    if diagnostic_platform == "wildberries":
+                        raw_delay = response.headers.get("X-Ratelimit-Retry") or response.headers.get("x-ratelimit-retry") or raw_delay
                     try:
                         seconds = float(raw_delay)
                     except (TypeError, ValueError):

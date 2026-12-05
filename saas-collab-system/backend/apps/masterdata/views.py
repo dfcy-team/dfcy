@@ -336,7 +336,14 @@ class MasterDataCollectionView(APIView):
             store_facets = _store_facets(queryset)
             queryset = queryset.select_related("platform", "platform_site", "category", "operator", "bd", "leader")
         if resource == "warehouses":
-            queryset = queryset.select_related("service_platform")
+            queryset = queryset.select_related("service_platform", "owner_store")
+        if resource == "platform-warehouse-locations":
+            queryset = queryset.select_related("warehouse", "warehouse__owner_store")
+            warehouse_id = request.query_params.get("warehouse_id", "").strip()
+            if warehouse_id:
+                if not warehouse_id.isdecimal() or len(warehouse_id) > 19 or not 0 < int(warehouse_id) <= 9223372036854775807:
+                    raise ValidationError({"warehouse_id": "Warehouse ID must be a positive integer."})
+                queryset = queryset.filter(warehouse_id=int(warehouse_id))
         if resource == "platform-sites":
             queryset = queryset.select_related("platform")
         search = request.query_params.get("search", "").strip()

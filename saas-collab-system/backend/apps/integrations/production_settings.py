@@ -251,6 +251,13 @@ _PLATFORM_KEYS_BY_NAME = {
 }
 
 
+# Compatible schema for registered Russian platforms; approval stays off by default.
+for _platform in ("ozon", "wildberries"):
+    SAFE_DEFAULTS["platforms"][_platform] = {"contract_approved": False, "inventory_contract_approved": False}
+    _PLATFORM_KEYS.add(_platform)
+    _PLATFORM_KEYS_BY_NAME[_platform] = {"contract_approved", "inventory_contract_approved"}
+
+
 def _raise(path: str, message: str):
     raise ValidationError({path: message})
 

@@ -329,6 +329,7 @@ INSTALLED_APPS = [
     "apps.influencers",
     "apps.workflows",
     "apps.issue_tracking",
+    "apps.inventory_notifications",
     "apps.governance",
     "apps.pilot",
     "apps.releases",
@@ -471,6 +472,10 @@ INVENTORY_COMPLETE_BATCH_READS_ENABLED = env_bool("INVENTORY_COMPLETE_BATCH_READ
 INVENTORY_SNAPSHOT_MAINTENANCE_TENANT_ID = int(os.getenv("INVENTORY_SNAPSHOT_MAINTENANCE_TENANT_ID", "0"))
 REPLENISHMENT_MAINTENANCE_ENABLED = env_bool("REPLENISHMENT_MAINTENANCE_ENABLED", False)
 CELERY_TASK_ROUTES = {
+    "commerce.publish_verified_inventory_batch": {"queue": "public-inventory-batches"},
+    "commerce.repair_verified_inventory_batches": {"queue": "public-inventory-batches"},
+    "sales_management.build_inventory_dashboard_core": {"queue": "public-inventory-batches"},
+    "inventory_notifications.dispatch": {"queue": "inventory-notifications"},
     "apps.flash_sales.tasks.dispatch": {"queue": "shopee-flash-control"},
     "apps.integrations.tasks.dispatch_due_flash_sales_plans": {"queue": "shopee-flash-control"},
     "apps.flash_sales.tasks.execute": {"queue": "shopee-flash"},
@@ -741,3 +746,37 @@ AUTOMATION_OBSERVATIONS_FILE = os.environ.get("AUTOMATION_OBSERVATIONS_FILE", "/
 
 FINANCE_SUMMARY_SCHEDULED_READS_ENABLED = env_bool("FINANCE_SUMMARY_SCHEDULED_READS_ENABLED", True)
 FINANCE_SUMMARY_DAILY_TIMES = ("02:00", "12:30")
+
+# Explicit opt-in: packaging/VM environments never dispatch business reminders by default.
+INVENTORY_REMINDERS_ENABLED = os.getenv("INVENTORY_REMINDERS_ENABLED", "false").lower() == "true"
+if INVENTORY_REMINDERS_ENABLED:
+    CELERY_BEAT_SCHEDULE["inventory-automatic-reminders"] = {
+        "task": "inventory_notifications.dispatch", "schedule": 60.0,
+        "options": {"queue": "inventory-notifications", "expires": 55},
+    }
+
+# Explicit enrollment only; VM packaging leaves live outreach capture disabled.
+OUTREACH_CYCLE_PILOT_ENABLED = env_bool("OUTREACH_CYCLE_PILOT_ENABLED", False)
+OUTREACH_CYCLE_PILOT_TASKS = os.getenv("OUTREACH_CYCLE_PILOT_TASKS", "")
+if OUTREACH_CYCLE_PILOT_ENABLED:
+    CELERY_BEAT_SCHEDULE["capture-due-outreach-cycles"] = {
+        "task": "influencers.capture_due_outreach_cycles",
+        "schedule": 60.0,
+        "options": {"expires": 55},
+    }
+
+# Internal derived-batch tasks require explicit deployment configuration.
+INVENTORY_PUBLIC_BATCH_BUILD_ENABLED = env_bool("INVENTORY_PUBLIC_BATCH_BUILD_ENABLED", False)
+INVENTORY_PUBLIC_BATCH_REPAIR_ENABLED = env_bool("INVENTORY_PUBLIC_BATCH_REPAIR_ENABLED", False)
+INVENTORY_PUBLIC_BATCH_REPAIR_TENANT_IDS = [int(value) for value in os.getenv("INVENTORY_PUBLIC_BATCH_REPAIR_TENANT_IDS", "").split(",") if value.strip().isdigit()]
+
+INVENTORY_DASHBOARD_PRECOMPUTE_ENABLED = env_bool("INVENTORY_DASHBOARD_PRECOMPUTE_ENABLED", False)
+INVENTORY_DASHBOARD_PRECOMPUTE_TENANT_IDS = [int(value) for value in os.getenv("INVENTORY_DASHBOARD_PRECOMPUTE_TENANT_IDS", "").split(",") if value.strip().isdigit()]
+
+MONTHLY_AFFILIATE_REFRESH_ENABLED = env_bool('MONTHLY_AFFILIATE_REFRESH_ENABLED', False)
+MONTHLY_AFFILIATE_REFRESH_ACTORS = os.getenv('MONTHLY_AFFILIATE_REFRESH_ACTORS', '').strip()
+if MONTHLY_AFFILIATE_REFRESH_ENABLED and MONTHLY_AFFILIATE_REFRESH_ACTORS:
+    CELERY_BEAT_SCHEDULE['advance-monthly-affiliate-refresh'] = {
+        'task': 'influencers.advance_monthly_affiliate_refresh', 'schedule': 900.0,
+        'options': {'queue': 'celery', 'expires': 840},
+    }

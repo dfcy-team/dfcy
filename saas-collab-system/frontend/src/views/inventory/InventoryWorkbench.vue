@@ -1,8 +1,10 @@
 <template>
   <nav v-if="!warehouseDetails" class="inventory-view-switch" aria-label="库存数据视图">
     <el-button v-if="auth.hasPermission('sales_management.skus.view')" :type="viewMode === 'operations' ? 'primary' : 'default'" @click="viewMode='operations'">库存经营</el-button>
+    <el-button v-if="auth.hasPermission('sales_management.view')" :type="viewMode === 'platform' ? 'primary' : 'default'" @click="viewMode='platform'">店铺平台仓</el-button>
   </nav>
-  <CountryInventoryDecisions v-if="viewMode === 'operations' && auth.hasPermission('sales_management.skus.view')" mode="operations" />
+  <PlatformWarehouseStockBrowser v-if="viewMode === 'platform' && auth.hasPermission('sales_management.view')" />
+  <CountryInventoryDecisions v-else-if="viewMode === 'operations' && auth.hasPermission('sales_management.skus.view')" mode="operations" />
   <CountryInventoryDecisions v-else-if="viewMode === 'summary' && auth.hasPermission('sales_management.skus.view')" />
   <InventoryPeriodComparison v-else-if="viewMode === 'comparison' && auth.hasPermission('reports.view')" />
   <main v-else class="inventory-workbench">
@@ -131,6 +133,7 @@
 </template>
 
 <script setup>
+import PlatformWarehouseStockBrowser from '../../components/inventory/PlatformWarehouseStockBrowser.vue';
 import BusinessDashboardLink from '../reports/BusinessDashboardLink.vue';
 import CountryInventoryDecisions from '../../components/inventory/CountryInventoryDecisions.vue';
 import InventoryPeriodComparison from '../../components/inventory/InventoryPeriodComparison.vue';
@@ -141,9 +144,9 @@ import { canAccessPath } from '../../router/menu';
 import { useAuthStore } from '../../stores/auth';
 import { pinia } from '../../stores';
 
-const props = defineProps({ warehouseDetails: Boolean });
+const props = defineProps({ warehouseDetails: Boolean, snapshotOnly: Boolean });
 const auth = useAuthStore(pinia);
-const initialView = () => !props.warehouseDetails && auth.hasPermission('sales_management.skus.view') ? 'operations' : 'snapshot';
+const initialView = () => !props.warehouseDetails && !props.snapshotOnly && auth.hasPermission('sales_management.skus.view') ? 'operations' : 'snapshot';
 const viewMode = ref(initialView());
 const perspective = ref('operations');
 const includeVirtual = ref(false);

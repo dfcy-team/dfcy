@@ -29,6 +29,7 @@
     :operation-width="240"
   >
     <template #row-actions="{ row }">
+      <el-button v-if="row.warehouse_type === 'platform'" link type="primary" @click="openRegions(row)">区域仓位</el-button>
       <el-button
         v-if="apiAccess.visible && row.api_access_available"
         link
@@ -54,6 +55,7 @@
       :row="selectedWarehouse"
       @changed="handleApiAccessChanged"
     />
+    <PlatformWarehouseRegions v-model="regionsOpen" :warehouse="regionalWarehouse" />
   </AdminResourcePage>
   </section>
 </template>
@@ -65,12 +67,14 @@ import AdminResourcePage from '../../components/AdminResourcePage.vue';
 import AppPage from '../../components/AppPage.vue';
 import SupplyWarehouseArchiveV2 from '../../components/supply-chain/SupplyWarehouseArchiveV2.vue';
 import SubjectApiAccessDialog from '../../components/SubjectApiAccessDialog.vue';
+import PlatformWarehouseRegions from '../../components/PlatformWarehouseRegions.vue';
 import {
   createMasterData,
   deleteMasterData,
   fetchCountrySites,
   fetchPlatforms,
   fetchWarehouses,
+  fetchStores,
   updateMasterData,
   updateMasterDataStatus,
 } from '../../api/masterData';
@@ -82,6 +86,23 @@ const canMaster = computed(() => !auth.authorizationStale && (auth.hasPermission
 const canSupply = computed(() => !auth.authorizationStale && (auth.hasPermission('supply.v2.view') || auth.hasRouteViewPermission?.('supply.v2.view')));
 const surface = ref(auth.hasPermission('supply.v2.manage') ? 'supply' : 'basic');
 const countryRows = ref([]);
+const storeRows = ref([]);
+const regionsOpen = ref(false);
+const regionalWarehouse = ref(null);
+function openRegions(row) { regionalWarehouse.value = row; regionsOpen.value = true; }
+async function loadStoreOptions() {
+  let page = 1;
+  const rows = [];
+  while (true) {
+    const response = await fetchStores({ status: 'active', page, page_size: 100 });
+    if (!response?.success) throw new Error(response?.message || '店铺选项加载失败');
+    rows.push(...(response.data?.results || []));
+    if (!response.data?.next) break;
+    page += 1;
+  }
+  storeRows.value = rows;
+}
+
 const platformRows = ref([]);
 const resourcePage = ref(null);
 const apiAccessOpen = ref(false);
@@ -124,6 +145,7 @@ const columns = [
   { prop: 'name', label: '仓库名称', width: 200 },
   { prop: 'country_code', label: '国家', width: 100 },
   { prop: 'warehouse_type', label: '仓库类型', width: 150, options: warehouseTypes },
+  { prop: 'owner_store_name', label: '所属店铺', width: 180 },
   { prop: 'service_platform_name', label: '仓储服务平台', width: 180 },
   { prop: 'address', label: '仓库地址', width: 220 },
   { prop: 'region', label: '区域', width: 140 },
@@ -148,7 +170,7 @@ const formFields = computed(() => [
   { key: 'region', label: '区域' },
   { key: 'legacy_codes', label: '飞书旧编码（逗号或换行分隔）', placeholder: '仅用于展示和搜索，不参与 WMS 身份匹配' },
   { key: 'notes', label: '备注' },
-  { key: 'country_code', label: '国家代码', type: 'select', required: true, options: countryOptions.value },
+  { key: 'country_code', label: '国家代码', type: 'select', required: true, options: countryOptions.value, onChange: (_value, form) => { form.owner_store_id = null; } },
   {
     key: 'warehouse_type', label: '仓库类型', type: 'select', required: true, default: 'owned', options: warehouseTypes,
     onChange: clearMismatchedServicePlatform,
@@ -161,6 +183,7 @@ const formFields = computed(() => [
     placeholder: '请选择与仓库类型匹配的启用平台',
     options: (form) => servicePlatformOptions(form.warehouse_type),
   },
+  { key: 'owner_store_id', label: '所属店铺', type: 'select', clearable: true, visible: form => form.warehouse_type === 'platform', options: form => storeRows.value.filter(row => row.country_code === form.country_code).map(row => ({ label: `${row.name}（${row.code}）`, value: row.id })) },
   { key: 'status', label: '状态', type: 'select', required: true, default: 'active', filterable: false, options: [
     { label: '启用', value: 'active' }, { label: '停用', value: 'inactive' },
   ] },
@@ -168,6 +191,7 @@ const formFields = computed(() => [
 
 function warehousePayload(form) {
   const payload = Object.fromEntries(Object.entries(form).filter(([key]) => !key.startsWith('api_')));
+  if (payload.owner_store_id === '') delete payload.owner_store_id;
   if (typeof payload.legacy_codes === 'string') {
     payload.legacy_codes = payload.legacy_codes.split(/[\n,，]/).map((value) => value.trim()).filter(Boolean);
   }
@@ -191,6 +215,7 @@ function servicePlatformOptions(warehouseType) {
 }
 
 function clearMismatchedServicePlatform(warehouseType, form) {
+  if (warehouseType !== 'platform') form.owner_store_id = null;
   const expectedType = servicePlatformTypeByWarehouseType[warehouseType];
   const selected = platformRows.value.find((row) => row.id === form.service_platform_id);
   if (!selected || selected.platform_type !== expectedType) form.service_platform_id = '';
@@ -230,7 +255,7 @@ async function handleApiAccessChanged() {
 
 function loadBasicOptions() {
   if (canMaster.value && (!canSupply.value || surface.value === 'basic')) {
-    Promise.all([loadCountryOptions(), loadPlatformOptions()]);
+    Promise.all([loadCountryOptions(), loadPlatformOptions(), loadStoreOptions()]).catch(error => ElMessage.error(error.message || '仓库选项加载失败'));
   }
 }
 

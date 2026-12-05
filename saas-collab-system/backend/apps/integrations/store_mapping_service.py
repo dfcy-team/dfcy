@@ -18,7 +18,7 @@ from .models import (
 )
 
 
-ALLOWED_MAPPING_PLATFORMS = {"shopee", "tiktok"}
+ALLOWED_MAPPING_PLATFORMS = {"shopee", "tiktok", "wildberries", "ozon"}
 
 
 def _validate_actor_tenant(actor, tenant_id):

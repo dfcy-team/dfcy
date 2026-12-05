@@ -1,3 +1,4 @@
+from . import static_store_access
 from django.urls import path
 
 from . import views
@@ -23,6 +24,8 @@ from . import developer_apps
 
 
 urlpatterns = [
+    path("store-authorizations/static/bind/", static_store_access.bind, name="static-store-authorization-bind"),
+    path("store-authorizations/static/<int:pk>/verify/", static_store_access.verify, name="static-store-authorization-verify"),
     path("warehouse-documents/", warehouse_document_api.collection, name="warehouse-document-collection"),
     path("warehouse-documents/<int:pk>/", warehouse_document_api.detail, name="warehouse-document-detail"),
     path("sync-jobs/<int:pk>/document-query/", warehouse_document_api.query_scope, name="warehouse-document-query"),

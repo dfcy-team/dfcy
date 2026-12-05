@@ -4,6 +4,13 @@ services:
     image: ${PRODUCTION_BACKEND_IMAGE:?immutable backend digest required}
     env_file:
       - ${PRODUCTION_RUNTIME_ENV_FILE:?runtime environment required}
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings.prod
+      LIVE_READONLY_SYNC_ENABLED: 'false'
+      INVENTORY_REMINDERS_ENABLED: 'false'
+      OUTREACH_CYCLE_PILOT_ENABLED: 'false'
+      MONTHLY_AFFILIATE_REFRESH_ENABLED: 'false'
+      MONTHLY_AFFILIATE_REFRESH_ACTORS: ''
     command: celery -A config worker --queues=sales-exports --pool=solo --concurrency=1 --prefetch-multiplier=1 --hostname=sales-export@%h --loglevel=info
     restart: unless-stopped
     cpus: '0.5'

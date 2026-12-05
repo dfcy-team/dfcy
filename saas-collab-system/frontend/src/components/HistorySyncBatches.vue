@@ -7,6 +7,7 @@
     <el-alert v-if="loadError" type="error" :closable="false" :title="loadError" />
     <el-empty v-if="!loading && !loadError && !batches.length" description="暂无历史同步批次" />
     <article v-for="batch in batches" :key="batch.id" class="batch">
+      <p v-if="batch.month_close_stage"><small>联盟月结：{{ monthCloseStage(batch.month_close_stage) }}</small></p>
       <div class="batch-heading"><div><strong>{{ batch.name || `历史同步 #${batch.id}` }}</strong><small>{{ batch.start_date }} 至 {{ batch.end_date }} · {{ statusText(batch.status) }}</small></div>
         <div v-if="canManage" class="actions">
           <el-button size="small" :disabled="!!busy || !batch.range_adjustment?.allowed || batch.status === 'running'" :title="batch.range_adjustment?.blocked_reason || (batch.status === 'running' ? '请先暂停批次再调整范围' : '')" @click="openRangeAdjustment(batch)">调整补采范围</el-button>
@@ -71,8 +72,17 @@ let loadRequestSequence = 0;
 let unmounted = false;
 function disableFutureDate(date) { return date.getTime() > new Date(`${today}T23:59:59+08:00`).getTime(); }
 const resourceTypes = ['sales_order', 'refund_return', 'settlement_bill'];
-const resourceLabels = { sales_order: '销售订单', refund_return: '退货退款', settlement_bill: '财务流水', advertising_report: '广告报表' };
+const resourceLabels = { sales_order: '销售订单', refund_return: '退货退款', settlement_bill: '财务流水', advertising_report: '广告报表', affiliate_order: '联盟订单' };
 function resourceLabel(value) { return resourceLabels[value] || value || '未知类型'; }
+function monthCloseStage(value) {
+  return ({ orders_pending: '联盟订单补采中，等待全部店铺完成',
+    orders_failed: '联盟订单有失败分段，暂不刷新 BD',
+    order_coverage_incomplete: '联盟订单覆盖不完整，暂不刷新 BD',
+    attribution_pending: '联盟订单已完成，待刷新 BD 归属',
+    performance_pending: 'BD 归属已刷新，待复核绩效',
+    performance_incomplete: '绩效已重算，部分来源仍不完整',
+    complete: 'BD 归属已刷新，绩效复核已完成' })[value] || '待核验';
+}
 const eligibleJobs = computed(() => jobs.value.filter(job => job.is_enabled && !job.blocked_reason && resourceTypes.includes(job.resource_type)));
 const missingResourceTypes = computed(() => resourceTypes.filter(type => !eligibleJobs.value.some(job => job.resource_type === type)));
 const validForm = computed(() => form.job_ids.length > 0 && form.job_ids.length <= 100 && form.start_date && form.end_date && form.start_date <= form.end_date && form.end_date <= today);

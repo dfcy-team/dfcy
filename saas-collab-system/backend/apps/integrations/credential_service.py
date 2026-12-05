@@ -343,7 +343,7 @@ def rotate_config_secrets(
                 locked.platform_config = platform_config
             if callback_url is not None:
                 locked.callback_url = callback_url
-            if locked.platform not in {"best_ecapi", "hualei_wms"}:
+            if locked.platform not in {"best_ecapi", "hualei_wms", "wildberries", "ozon"}:
                 locked.sync_read_enabled = True
             locked.config_version += 1
             with authorization_service_write():

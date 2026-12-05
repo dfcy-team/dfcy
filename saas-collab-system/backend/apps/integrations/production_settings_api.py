@@ -81,6 +81,7 @@ class ProductionRuntimeVersionCreateSerializer(serializers.Serializer):
         from .production_settings_extensions import split_hualei_runtime_value
         runtime_value, hualei_value = split_hualei_runtime_value(value)
         attrs["value"] = validate_runtime_config(runtime_value)
+        attrs["submitted_runtime_value"] = runtime_value
         attrs["hualei_contract_approved"] = hualei_value
         return attrs
 
@@ -122,6 +123,29 @@ class ProductionRuntimeApprovalSerializer(serializers.Serializer):
 
 def _definition():
     return SystemConfigDefinition.objects.get(config_key=CONFIG_KEY)
+
+
+def _preserve_omitted_runtime_fields(submitted, effective_config):
+    """Inherit omitted fields, while preserving explicit False, [], {} and clears."""
+    from copy import deepcopy
+    result = deepcopy(effective_config)
+    # Module release state belongs to its independent stream, not runtime versions.
+    result.pop("modules", None)
+    # HuaLei approval is version-bound sidecar metadata. The raw runtime snapshot
+    # only carries a safe default (False), so inheriting it here would turn an
+    # unrelated runtime edit into an implicit contract revocation.
+    if isinstance(result.get("platforms"), dict):
+        result["platforms"].pop("hualei_wms", None)
+    for section, value in submitted.items():
+        if section == "platforms" and isinstance(value, dict):
+            platforms = result.setdefault("platforms", {})
+            for platform, fields in value.items():
+                platforms[platform] = {**platforms.get(platform, {}), **deepcopy(fields)}
+        elif section in {"network", "connection", "custody", "listing_write"} and isinstance(value, dict):
+            result[section] = {**result.get(section, {}), **deepcopy(value)}
+        else:
+            result[section] = deepcopy(value)
+    return result
 
 
 def _preserve_omitted_tiktok_refresh_policy(value, effective_config):
@@ -365,7 +389,7 @@ def production_settings_collection(request):
         with transaction.atomic():
             definition = SystemConfigDefinition.objects.select_for_update().get(config_key=CONFIG_KEY)
             current_config = runtime_snapshot()["config"]
-            value = _preserve_omitted_tiktok_refresh_policy(serializer.validated_data["value"], current_config)
+            value = _preserve_omitted_runtime_fields(serializer.validated_data["submitted_runtime_value"], current_config)
             version = create_config_version(
                 definition=definition,
                 actor=request.user,

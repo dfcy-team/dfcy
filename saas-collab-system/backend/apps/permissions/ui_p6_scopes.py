@@ -36,7 +36,7 @@ INTEGRATION_SCOPE_KEYS = {
     "store_ids",
     "warehouse_ids",
 }
-MARKETPLACE_PLATFORMS = {"lazada", "shopee", "tiktok"}
+MARKETPLACE_PLATFORMS = {"lazada", "shopee", "tiktok", "wildberries", "ozon"}
 WAREHOUSE_AUTHORIZATION_RESOURCE_TYPE = "inventory_snapshot"
 
 

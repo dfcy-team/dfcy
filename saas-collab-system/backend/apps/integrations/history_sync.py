@@ -1,6 +1,7 @@
 """Durable one-shot Shopee history outbox, isolated from incremental watermarks."""
 import hashlib
 import json
+import unicodedata
 from copy import copy
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -18,6 +19,15 @@ from .history_schedule import blocking_runs, history_task_gate, history_authoriz
 from .security import sanitize_text
 from .sync_services import _run_id, validate_manual_sync_job
 
+AFFILIATE_MONTH_KEY = "tk-affiliate-month-close-vm-v1:"
+
+
+def _is_reserved_month_key(key):
+    # MySQL's deployed case/accent-insensitive collations must not allow a
+    # manual spelling variant to occupy the reserved namespace first.
+    folded = ''.join(c for c in unicodedata.normalize('NFKD', key).casefold()
+        if not unicodedata.combining(c))
+    return folded.startswith(AFFILIATE_MONTH_KEY)
 
 def scoped_jobs(user, permission_codes):
     queryset = SyncJob.objects.filter(tenant_id=user.tenant_id).select_related(
@@ -122,6 +132,11 @@ def validate_tiktok_history_plan(adapter, candidate):
 
 def history_validation_job(job, segment):
     candidate = copy(job)
+    monthly_batch = getattr(segment, 'batch', None)
+    if monthly_batch and monthly_batch.idempotency_key.startswith(AFFILIATE_MONTH_KEY):
+        if job.resource_type != 'affiliate_order' or job.integration_config.platform != 'tiktok':
+            raise ValidationError('Monthly history only accepts TikTok affiliate orders.')
+        candidate._monthly_affiliate_history = True
     if job.resource_type == "advertising_report":
         query = segment.scope.get("history_query")
         if not isinstance(query, dict):
@@ -352,7 +367,7 @@ def adjust_history_range(batch, user, payload):
         return batch
 
 
-def create_history_batch(user, payload):
+def create_history_batch(user, payload, *, affiliate_month=False):
     if not is_module_enabled("api_integrations"):
         raise ValidationError("API 数据接入模块已停用，不能创建历史补采。")
     if not isinstance(payload, dict) or set(payload) - {"name", "job_ids", "start_date", "end_date", "idempotency_key", "execution_policy", "advertising_datasets", "refund_page_size", "refund_segment_days"}:
@@ -373,8 +388,14 @@ def create_history_batch(user, payload):
     name = str(payload.get("name") or "Shopee 历史补采").strip()
     if not key or len(key) > 100 or not name or len(name) > 120:
         raise ValidationError("批次名称或幂等键无效。")
+    if _is_reserved_month_key(key) != bool(affiliate_month):
+        raise ValidationError('Invalid reserved monthly affiliate batch key.')
     now = timezone.now()
     start_day, end_day, start, end = _history_range(payload, now)
+    if affiliate_month and (start_day.day != 1 or (end_day + timedelta(days=1)).day != 1
+            or start_day.year != end_day.year or start_day.month != end_day.month
+            or key != AFFILIATE_MONTH_KEY + start_day.strftime('%Y-%m')):
+        raise ValidationError('Monthly history must cover one exact completed calendar month.')
     normalized = {"job_ids": ids, "start_date": str(start_day), "end_date": str(end_day), "name": name}
     policy = validate_execution_policy(payload.get("execution_policy", {}))
     if "execution_policy" in payload:
@@ -393,6 +414,13 @@ def create_history_batch(user, payload):
                     .filter(pk__in=ids).select_for_update().order_by("pk"))
         if len(jobs) != len(ids):
             raise PermissionDenied("所选任务超出权限范围或不存在。")
+        if affiliate_month:
+            for job in jobs:
+                approved = _affiliate_history_window(job)
+                if (job.integration_config.platform != 'tiktok' or job.resource_type != 'affiliate_order'
+                        or not job.is_enabled or job.status == 'disabled' or not approved
+                        or approved['start_date'] > start_day.isoformat() or approved['end_date'] < end_day.isoformat()):
+                    raise ValidationError('Monthly history requires enabled TikTok affiliate jobs and an explicit approved full-month window.')
         if "advertising_datasets" in payload and any(job.resource_type != "advertising_report" for job in jobs):
             raise ValidationError("广告报表参数只能用于广告任务。")
         if refund_policy_requested and any(job.resource_type != "refund_return" for job in jobs):
@@ -775,6 +803,12 @@ def batch_data(batch, visible_job_ids, manageable_job_ids=None):
             batch__status__in=["running", "paused"]).exclude(batch=batch).exists():
         adjustment.update(allowed=False, blocked_reason="所选店铺已有其他未结束的历史补采批次，请先处理该批次。")
     result["range_adjustment"] = adjustment
+    if batch.idempotency_key.startswith(AFFILIATE_MONTH_KEY):
+        adjustment.update(allowed=False, blocked_reason='联盟月结批次的完整月份与冻结分段不可调整。')
+        cohort = set(batch.task_controls.values_list('sync_job_id', flat=True))
+        if cohort and cohort.issubset(set(visible_job_ids)):
+            from apps.influencers.monthly_affiliate import month_close_stage
+            result['month_close_stage'] = month_close_stage(batch)
     for field in ["total_segments", "success_segments", "failed_segments", "superseded_segments", "fetched_count"]:
         result[field] = sum(item[field] for item in shops.values())
     return result

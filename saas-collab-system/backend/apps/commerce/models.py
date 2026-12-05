@@ -682,3 +682,51 @@ class WarehouseCatalogueItem(models.Model):
 # Keep warehouse observation models in a focused module while preserving the
 # established apps.commerce.models import surface used by the application.
 from .warehouse_document_models import WarehouseDocument, WarehouseDocumentLine  # noqa: E402,F401
+
+
+class PlatformStockBatch(models.Model):
+    """A complete store warehouse snapshot published atomically with its regional rows."""
+    tenant = models.ForeignKey(Tenant, on_delete=models.PROTECT)
+    warehouse = models.ForeignKey("masterdata.WarehouseMaster", on_delete=models.PROTECT)
+    source_run = models.ForeignKey("integrations.SyncRun", on_delete=models.PROTECT)
+    snapshot_at_utc = models.DateTimeField()
+    is_published = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["warehouse", "source_run"], name="uniq_platform_stock_batch")]
+        indexes = [models.Index(fields=["tenant", "warehouse", "-snapshot_at_utc", "-id"], name="idx_platform_stock_latest")]
+
+
+
+class PlatformRegionalStock(models.Model):
+    batch = models.ForeignKey(PlatformStockBatch, on_delete=models.CASCADE, related_name="rows")
+    location = models.ForeignKey("masterdata.PlatformWarehouseLocation", on_delete=models.PROTECT)
+    source_sku = models.CharField(max_length=191)
+    internal_sku = models.ForeignKey("products.ProductSKU", on_delete=models.PROTECT, null=True, blank=True)
+    on_hand_qty = models.PositiveBigIntegerField(null=True, blank=True)
+    available_qty = models.PositiveBigIntegerField(null=True, blank=True)
+    reserved_qty = models.PositiveBigIntegerField(null=True, blank=True)
+    in_transit_qty = models.PositiveBigIntegerField(null=True, blank=True)
+    defective_qty = models.PositiveBigIntegerField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["batch", "location", "source_sku"], name="uniq_platform_region_stock")]
+
+
+
+class PlatformStockCatalogItem(models.Model):
+    """Durable catalog coverage, including products without regional stock rows."""
+    batch = models.ForeignKey(PlatformStockBatch, on_delete=models.CASCADE, related_name="catalog_items")
+    source_product_id = models.CharField(max_length=160)
+    source_sku = models.CharField(max_length=191)
+    page_key = models.CharField(max_length=64)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["batch", "source_product_id"], name="uniq_stock_catalog_product"),
+            models.UniqueConstraint(fields=["batch", "source_sku"], name="uniq_stock_catalog_sku"),
+        ]
+
+
+from .published_inventory_models import InventoryPublishedBatch, InventoryPublishedRow, InventoryBatchBuildAttempt

@@ -6,6 +6,8 @@ returns credential material.
 """
 
 from collections import defaultdict
+from django.utils import timezone
+from urllib.parse import urlparse
 
 from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -25,6 +27,8 @@ MARKETPLACE_PLATFORMS = (
     ("jifeng_wms", "极风 WMS · 仓库"),
     ("best_ecapi", "百世海外仓 · 仓库"),
     ("hualei_wms", "华磊 WMS · 仓库"),
+    ("ozon", "Ozon Seller · 店铺"),
+    ("wildberries", "Wildberries · 店铺"),
 )
 
 BLOCKER_LABELS = {
@@ -51,6 +55,10 @@ BLOCKER_LABELS = {
     "public_app_id_missing": "平台应用 ID 未填写",
     "readonly_not_approved": "生产只读能力尚未审批",
     "product_contract_not_approved": "平台商品只读接口合同尚未单独审批",
+    "store_authorization_missing": "没有有效的店铺授权绑定",
+    "store_authorization_mismatch": "店铺授权与当前配置或店铺档案不匹配",
+    "static_platform_fulfillment_unknown": "店铺发货模式未维护",
+    "inventory_contract_not_approved": "平台仓库存只读接口合同尚未审批",
 }
 
 READINESS_ACTION_LABELS = {
@@ -63,7 +71,7 @@ READINESS_ACTION_LABELS = {
 def _expected_contract(config):
     """Return the currently approved contract for a marketplace config."""
     platform = str(getattr(config, "platform", "") or "").lower()
-    if platform not in {"lazada", "shopee", "tiktok"}:
+    if platform not in {"lazada", "shopee", "tiktok", "wildberries", "ozon"}:
         return ""
     return str(
         get_platform_schema(platform, environment=getattr(config, "environment", None))["contract_versions"][0]
@@ -90,14 +98,158 @@ def _supported_readonly_resources(platform):
     )
 
 
-def _resource_readiness(platform):
-    """Expose resource-level gates without making order approval contagious."""
+STATIC_MARKETPLACE_PLATFORMS = {"ozon", "wildberries"}
+
+PLATFORM_API_HOSTS = {
+    "ozon": {"api-seller.ozon.ru"},
+    "wildberries": {"common-api.wildberries.ru", "marketplace-api.wildberries.ru"},
+}
+
+WB_ANALYTICS_HOST = "seller-analytics-api.wildberries.ru"
+
+def _allowed_host_names():
+    values = get_runtime_setting("network", "allowed_hosts", default=[]) or []
+    hosts = set()
+    for value in values:
+        candidate = str(value or "").strip().lower()
+        if not candidate:
+            continue
+        parsed = urlparse(candidate if "://" in candidate else f"//{candidate}")
+        host = (parsed.hostname or "").rstrip(".")
+        if host:
+            hosts.add(host)
+    return hosts
+
+def _static_store_access(config):
+    """Validate current store bindings without returning their identities."""
+    from .models import MarketplaceStoreAuthorization
+
+    platform = str(getattr(config, "platform", "") or "").lower()
+    config_regions = {str(item or "").strip().upper() for item in (getattr(config, "regions", None) or [])}
+    valid = []
+    mismatched = False
+    authorizations = getattr(config, "store_authorizations", None)
+    records = authorizations.filter(status=MarketplaceStoreAuthorization.Status.ACTIVE).select_related("store__platform").all() if authorizations is not None else []
+    for auth in records:
+        store = getattr(auth, "store", None)
+        region = str(getattr(auth, "region", "") or "").strip().upper()
+        store_region = str(getattr(store, "country_code", "") or "").strip().upper()
+        modes = set(getattr(store, "fulfillment_modes", None) or [])
+        refs_match = bool(
+            getattr(config, "credential_id", "")
+            and getattr(config, "token_id", "")
+            and auth.credential_id == config.credential_id
+            and auth.token_id == config.token_id
+            and auth.credential_reference_version == config.credential_reference_version
+        )
+        identity_match = bool(
+            store
+            and getattr(store, "status", "") == "active"
+            and str(getattr(auth, "platform_store_id", "") or "").strip()
+            and auth.platform_store_id == getattr(store, "external_store_id", None)
+            and region
+            and region == store_region
+            and region in config_regions
+            and str(getattr(auth, "platform", "")).lower() == platform
+            and str(getattr(getattr(store, "platform", None), "platform_type", "")).lower() == platform
+            and auth.tenant_id == config.tenant_id == store.tenant_id
+            and auth.integration_config_id == config.id
+        )
+        if platform == "ozon":
+            client_id = str((getattr(config, "platform_config", None) or {}).get("client_id") or "").strip()
+            identity_match = identity_match and bool(client_id.isascii() and client_id.isdigit() and int(client_id) > 0 and client_id == auth.platform_store_id)
+        if getattr(auth, "expires_at", None) and auth.expires_at <= timezone.now():
+            identity_match = False
+        if refs_match and identity_match:
+            valid.append(modes)
+        else:
+            mismatched = True
+    if not valid:
+        return {"blocker_codes": ["store_authorization_mismatch" if mismatched else "store_authorization_missing"], "fulfillment_modes": set()}
+    modes = set().union(*valid)
+    if platform == "wildberries" and not modes.intersection({"third_party_warehouse", "platform_fulfillment", "hybrid"}):
+        return {"blocker_codes": ["static_platform_fulfillment_unknown"], "fulfillment_modes": modes}
+    return {"blocker_codes": [], "fulfillment_modes": modes}
+
+def _static_platform_readiness(config):
+    platform = str(getattr(config, "platform", "") or "").lower()
+    runtime = get_runtime_platform_config(platform)
+    blockers = []
+    if platform not in STATIC_MARKETPLACE_PLATFORMS:
+        blockers.append("platform_mismatch")
+    if getattr(config, "environment", "") not in {"pilot", "production"}:
+        blockers.append("environment_not_live")
+    if getattr(config, "status", "") not in {"verified", "active"}:
+        blockers.append("config_not_approved")
+    if getattr(config, "credential_status", "") != "configured":
+        blockers.append("credential_not_configured")
+    if getattr(config, "credential_revoked_at", None):
+        blockers.append("credential_not_configured")
+    if getattr(config, "credential_expires_at", None) and config.credential_expires_at <= timezone.now():
+        blockers.append("credential_not_configured")
+    if not getattr(config, "credential_id", "") or not getattr(config, "token_id", ""):
+        blockers.append("credential_reference_missing")
+    if not _contract_approved(platform):
+        blockers.append("platform_contract_not_enabled")
+    if not getattr(config, "network_enabled", False) or not getattr(config, "sync_read_enabled", False):
+        blockers.append("network_not_approved")
+    if getattr(config, "sync_write_enabled", False):
+        blockers.append("write_sync_enabled")
+    if not live_network_mode_enabled() or bool(getattr(settings, "DEBUG", False)):
+        blockers.append("platform_network_mode_disabled")
+    if not get_runtime_setting("network", "security_approved", default=False):
+        blockers.append("platform_security_not_approved")
+    if not approved_custody_configured():
+        blockers.append("credential_custody_not_approved")
+    if not get_runtime_setting("network", "readonly_sync_enabled", default=False):
+        blockers.append("readonly_sync_feature_disabled")
+    hosts = _allowed_host_names()
+    required_hosts = set(PLATFORM_API_HOSTS[platform])
+    binding = _static_store_access(config)
+    blockers.extend(binding["blocker_codes"])
+    modes = binding["fulfillment_modes"]
+    wb_platform_fulfillment = platform == "wildberries" and bool(modes.intersection({"platform_fulfillment", "hybrid"}))
+    if wb_platform_fulfillment:
+        required_hosts.add(WB_ANALYTICS_HOST)
+    if not required_hosts.issubset(hosts):
+        blockers.append("outbound_host_allowlist_missing")
+    if platform == "ozon" or wb_platform_fulfillment:
+        if not runtime.get("inventory_contract_approved", False):
+            blockers.append("inventory_contract_not_approved")
     resources = _supported_readonly_resources(platform)
+    if platform == "wildberries" and modes and not wb_platform_fulfillment:
+        resources = [resource for resource in resources if resource != "inventory_snapshot"]
+    return {
+        "blocker_codes": list(dict.fromkeys(blockers)),
+        "supported_readonly_resources": resources,
+        "fulfillment_hint": (
+            "Ozon FBO" if platform == "ozon" and "platform_fulfillment" in modes else
+            "平台仓 FBO/FBW"
+            if wb_platform_fulfillment else
+            "三方仓 FBS，共用三方仓库存" if platform == "wildberries" and "third_party_warehouse" in modes else
+            "店铺仓库/平台仓"
+        ),
+        "static_api_key_authorization": True,
+        "is_third_party_fbs_only": bool(
+            platform == "wildberries"
+            and "third_party_warehouse" in modes
+            and not modes.intersection({"platform_fulfillment", "hybrid"})
+        ),
+    }
+
+
+def _resource_readiness(platform, resources=None):
+    """Expose resource-level gates without making order approval contagious."""
+    resources = _supported_readonly_resources(platform) if resources is None else list(resources)
     runtime_platform = get_runtime_platform_config(platform)
     base_contract_approved = _contract_approved(platform) if resources else False
     result = {}
     for resource in resources:
-        if resource == "platform_product":
+        if resource == "inventory_snapshot" and platform in {"wildberries", "ozon"}:
+            approved = bool(runtime_platform.get("inventory_contract_approved", False))
+            result[resource] = {"contract_approved": approved,
+                "blocker_codes": [] if approved else ["inventory_contract_not_approved"]}
+        elif resource == "platform_product":
             approved = bool(runtime_platform.get("product_contract_approved", False))
             blockers = [] if approved else ["product_contract_not_approved"]
             result[resource] = {
@@ -140,9 +292,11 @@ def _config_action(code, config, *, available, blocker_codes=()):
 
 def _config_readiness(config):
     """Build a non-secret, actionable readiness row for one config."""
-    provider_blockers = warehouse_config_blockers(config) if config.platform in {"jifeng_wms", "best_ecapi", "hualei_wms"} else list(
+    platform = str(getattr(config, "platform", "") or "").lower()
+    static = _static_platform_readiness(config) if platform in STATIC_MARKETPLACE_PLATFORMS else None
+    provider_blockers = static["blocker_codes"] if static else warehouse_config_blockers(config) if platform in {"jifeng_wms", "best_ecapi", "hualei_wms"} else list(
         integration_config_oauth_blockers(
-            str(getattr(config, "platform", "") or "").lower(),
+            platform,
             config,
         )
     )
@@ -158,7 +312,7 @@ def _config_readiness(config):
 
     target_contract = _expected_contract(config)
     repair_available = bool(
-        str(getattr(config, "platform", "") or "").lower() in {"lazada", "shopee", "tiktok"}
+        platform in {"lazada", "shopee", "tiktok"}
         and target_contract
         and str(getattr(config, "contract_version", "") or "") != target_contract
     )
@@ -168,14 +322,14 @@ def _config_readiness(config):
         if code not in {"network_not_approved", "readonly_not_approved"}
     ]
     approve_available = bool(
-        str(getattr(config, "platform", "") or "").lower() in {"lazada", "shopee", "tiktok", "jifeng_wms", "best_ecapi", "hualei_wms"}
+        not static and platform in {"lazada", "shopee", "tiktok", "jifeng_wms", "best_ecapi", "hualei_wms"}
         and not readonly_approved
         and not approval_blockers
     )
-    revoke_available = bool(
+    revoke_available = bool(not static and (
         getattr(config, "network_enabled", False)
         or getattr(config, "sync_read_enabled", False)
-    )
+    ))
     actions = [
         _config_action(
             "repair_contract",
@@ -198,8 +352,8 @@ def _config_readiness(config):
     return {
         "id": config.id,
         "platform_code": config.platform,
-        "subject_type": "warehouse" if config.platform in {"jifeng_wms", "best_ecapi", "hualei_wms"} else "store",
-        "contract_approved": bool(get_runtime_platform_config(config.platform).get("contract_approved", False)),
+        "subject_type": "warehouse" if platform in {"jifeng_wms", "best_ecapi", "hualei_wms"} else "store",
+        "contract_approved": _contract_approved(config.platform),
         "account_alias": config.account_alias,
         "environment": config.environment,
         "status": config.status,
@@ -209,8 +363,11 @@ def _config_readiness(config):
         "sync_read_enabled": bool(config.sync_read_enabled),
         "sync_write_enabled": bool(config.sync_write_enabled),
         "readonly_approved": readonly_approved,
-        "supported_readonly_resources": _supported_readonly_resources(config.platform),
-        "readonly_resource_readiness": _resource_readiness(config.platform),
+        "supported_readonly_resources": static["supported_readonly_resources"] if static else _supported_readonly_resources(platform),
+        "readonly_resource_readiness": _resource_readiness(platform, static["supported_readonly_resources"]) if static else _resource_readiness(platform),
+        "static_api_key_authorization": static["static_api_key_authorization"] if static else False,
+        "fulfillment_hint": static["fulfillment_hint"] if static else "",
+        "is_third_party_fbs_only": static["is_third_party_fbs_only"] if static else False,
         "config_version": config.config_version,
         "blocker_codes": blocker_codes,
         "blocker_summary": "；".join(BLOCKER_LABELS.get(code, code) for code in blocker_codes),

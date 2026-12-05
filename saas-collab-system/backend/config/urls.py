@@ -9,6 +9,7 @@ from apps.accounts import automation
 
 urlpatterns = [
     path("api/internal/issue-tracking/", include("apps.issue_tracking.urls")),
+    path("api/internal/inventory/", include("apps.inventory_notifications.urls")),
     path("api/internal/marketing/flash-sales/", include("apps.flash_sales.urls")),
     path("api/internal/automation/tasks/overview/", automation.Overview.as_view()),
     path("api/internal/automation/tasks/", automation.TaskList.as_view()),

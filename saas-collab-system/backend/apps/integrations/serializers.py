@@ -1,3 +1,4 @@
+from apps.masterdata.models import WarehouseMaster
 import ipaddress
 from urllib.parse import urlsplit
 
@@ -483,8 +484,17 @@ class PlatformIntegrationConfigSerializer(serializers.ModelSerializer):
             and get_runtime_setting("network", "security_approved", default=False)
         ):
             raise serializers.ValidationError({"network_enabled": "Live network approval is not active."})
-        if attrs.get("sync_read_enabled") or attrs.get("sync_write_enabled"):
+        if attrs.get("sync_write_enabled"):
             raise serializers.ValidationError("Marketplace synchronization is outside this task and must remain disabled.")
+        if attrs.get("sync_read_enabled"):
+            can_preserve_verified_static_read = (
+                self.instance is not None
+                and self.instance.platform in {PlatformChoices.WILDBERRIES, PlatformChoices.OZON}
+                and self.instance.status == PlatformIntegrationConfig.Status.VERIFIED
+                and self.instance.sync_read_enabled
+            )
+            if not can_preserve_verified_static_read:
+                raise serializers.ValidationError("Marketplace synchronization is outside this task and must remain disabled.")
         status = attrs.get("status", getattr(self.instance, "status", PlatformIntegrationConfig.Status.DISABLED))
         if (
             environment == PlatformIntegrationConfig.Environment.PRODUCTION
@@ -978,6 +988,8 @@ class SyncJobSerializer(serializers.ModelSerializer):
 
     is_enabled = serializers.BooleanField(default=False)
     warehouse_order_limit = serializers.IntegerField(min_value=1, max_value=100, required=False, write_only=True)
+    warehouse_id = serializers.IntegerField(min_value=1, required=False, write_only=True)
+    wb_token_profile = serializers.ChoiceField(choices=["personal", "service", "base_with_secret", "base"], required=False, write_only=True)
     include_logistics = serializers.SerializerMethodField()
 
     def get_include_logistics(self, job):
@@ -1053,7 +1065,7 @@ class SyncJobSerializer(serializers.ModelSerializer):
         return f"store:{store_id}" if store_id else (f"warehouse:{obj.warehouse_authorization.warehouse_id}" if obj.warehouse_authorization_id else f"unbound:{obj.pk}")
 
     def create(self, validated_data):
-        policy = {k: validated_data.pop(k) for k in ("execution_mode", "query_mode", "lookback_days", "range_start_at", "range_end_at", "execution_budget_seconds", "warehouse_order_limit") if k in validated_data}
+        policy = {k: validated_data.pop(k) for k in ("execution_mode", "query_mode", "lookback_days", "range_start_at", "range_end_at", "execution_budget_seconds", "warehouse_order_limit", "warehouse_id", "wb_token_profile") if k in validated_data}
         if validated_data.get('resource_type') == 'warehouse_order_lookup':
             validated_data['sync_scope'] = {'execution_mode': 'live_readonly',
                 'warehouse_order_limit': policy.get('warehouse_order_limit', 50),
@@ -1102,6 +1114,8 @@ class SyncJobSerializer(serializers.ModelSerializer):
             "execution_mode", "query_mode", "lookback_days", "range_start_at", "range_end_at",
             "execution_budget_seconds",
             "warehouse_order_limit",
+            "warehouse_id",
+            "wb_token_profile",
             "document_query", "document_query_scope",
             "platform",
             "config_alias",
@@ -1154,6 +1168,34 @@ class SyncJobSerializer(serializers.ModelSerializer):
         if not config_id or not resource_type:
             return attrs
         config = PlatformIntegrationConfig.objects.get(id=config_id, tenant=request.user.tenant)
+        if self.instance and any(field in attrs for field in ("warehouse_id", "wb_token_profile")):
+            raise serializers.ValidationError("WB 库位范围和 Token 策略创建后不可修改，请停用原任务并新建。")
+        static_inventory_scope = config.platform in {"wildberries", "ozon"} and resource_type == "inventory_snapshot"
+        if "warehouse_id" in attrs and not static_inventory_scope:
+            raise serializers.ValidationError("warehouse_id 仅用于 WB/Ozon 库存任务。")
+        if "wb_token_profile" in attrs and not (config.platform == "wildberries" and resource_type == "inventory_snapshot"):
+            raise serializers.ValidationError("wb_token_profile 仅用于 Wildberries 库存任务。")
+        if static_inventory_scope and self.instance is None:
+            warehouse_id = attrs.get("warehouse_id")
+            auth_id = attrs.get("store_authorization_id")
+            if warehouse_id is None or auth_id is None:
+                raise serializers.ValidationError({"warehouse_id": "WB/Ozon 库存任务必须指定该授权店铺所属的平台仓。"})
+            authorization = MarketplaceStoreAuthorization.objects.filter(
+                pk=auth_id, tenant=request.user.tenant, integration_config_id=config_id,
+                platform=config.platform, status=MarketplaceStoreAuthorization.Status.ACTIVE,
+            ).select_related("store").first()
+            if authorization and authorization.store.fulfillment_modes and not (set(authorization.store.fulfillment_modes) & {"platform_fulfillment", "hybrid"}):
+                raise serializers.ValidationError("当前店铺采用三方仓或卖家发货，不创建 FBO/FBW 平台仓库存任务。")
+            warehouse = WarehouseMaster.objects.filter(
+                pk=warehouse_id, tenant=request.user.tenant, warehouse_type=WarehouseMaster.WarehouseType.PLATFORM,
+                owner_store_id=authorization.store_id if authorization else None, status="active",
+            ).first()
+            if authorization is None or warehouse is None or warehouse.country_code.upper() != authorization.store.country_code.upper():
+                raise serializers.ValidationError({"warehouse_id": "平台仓必须属于当前租户内已授权 WB/Ozon 店铺，且国家一致。"})
+            if attrs.get("schedule_type", "manual") != "manual" or attrs.get("is_enabled", False):
+                raise serializers.ValidationError("新建 WB/Ozon 库存任务必须为手动且默认停用。")
+            if config.platform == "wildberries":
+                attrs.setdefault("wb_token_profile", "personal")
         from .hualei_document_contract import DOCUMENT_RESOURCES, document_scope
         if resource_type in DOCUMENT_RESOURCES:
             if config.platform != "hualei_wms" or config.environment != "production":

@@ -18,6 +18,16 @@ from .services import SAMPLE_TIMEOUT_CANDIDATE_STATUSES, mark_overdue_sample_ful
 logger = logging.getLogger(__name__)
 
 
+@shared_task(name='influencers.advance_monthly_affiliate_refresh')
+def advance_monthly_affiliate_refresh_task():
+    from django.conf import settings
+    if not getattr(settings, 'MONTHLY_AFFILIATE_REFRESH_ENABLED', False):
+        return {'status': 'disabled'}
+    from .monthly_affiliate import enrollments, run_monthly_refresh
+    return {tenant: run_monthly_refresh(tenant, actor)
+        for tenant, actor in enrollments(settings.MONTHLY_AFFILIATE_REFRESH_ACTORS)}
+
+
 @shared_task(name="influencers.reconcile_sample_videos")
 def reconcile_sample_videos_task(tenant_id, store_id, video_ids=None):
     from collections import Counter

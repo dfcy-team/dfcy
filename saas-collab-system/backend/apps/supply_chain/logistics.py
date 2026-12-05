@@ -124,12 +124,12 @@ def candidates(actor):
     return accessible_shipments(orders).filter(tenant=actor.tenant, status='submitted').annotate(has_remaining=Exists(available)).filter(has_remaining=True).select_related('order__supplier')
 
 
-def batch_data(obj):
+def batch_data(obj, *, summary=False):
     prepared = getattr(obj, '_read_batch', None)
     members = prepared['members'] if prepared is not None else obj.memberships.filter(active_guard=True).select_related('shipment__order__supplier')
-    shipment_data = [shipments.snapshot(m.shipment, internal=True) for m in members]
+    shipment_data = ([dict(id=m.shipment_id) for m in members] if summary else [shipments.snapshot(m.shipment, internal=True) for m in members])
     quantities = prepared['quantities'] if prepared is not None else dispatch_allocations.batch_quantities(obj)
-    for shipment in shipment_data:
+    for shipment in ([] if summary else shipment_data):
         shipment['allocation_lines'] = [{**line, 'current_batch_quantity': quantities.get(line['id'], 0),
             'available_quantity': line['remaining_quantity'] + quantities.get(line['id'], 0)} for line in shipment['lines']]
         shipment['lines'] = [line for line in shipment['lines'] if line['id'] in quantities]
@@ -143,6 +143,8 @@ def batch_data(obj):
         shipment['total_quantity'] = sum(line['quantity'] for line in shipment['lines'])
     from .inbound_split import progress
     inbound_progress_data = progress(obj)
+    if summary:
+        inbound_progress_data.pop('inbound_candidates', None)
     active_inbounds = [row for row in inbound_progress_data['inbounds'] if row['status'] != 'cancelled']
     inbound_id = active_inbounds[0]['id'] if len(active_inbounds) == 1 else None
     return {'id': obj.pk, 'number': obj.number, 'country_code': obj.country_code_snapshot,

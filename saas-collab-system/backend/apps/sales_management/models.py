@@ -48,3 +48,6 @@ __all__ = [
     "SyncRun",
     "SyncSource",
 ]
+
+from .inventory_followup_models import InventoryFollowup
+from .inventory_lot_models import InventoryLotEvidence

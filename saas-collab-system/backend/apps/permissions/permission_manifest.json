@@ -2512,6 +2512,54 @@
       "owner": "integrations"
     },
     {
+      "code": "inventory.followup.manage",
+      "name": "管理库存处理跟踪",
+      "module": "inventory",
+      "action": "followup.manage",
+      "permission_type": "action",
+      "description": "在当前租户及库存数据范围内登记和更新库存处理跟踪。",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "",
+      "menu_code": "inventory.followup.manage",
+      "resource_code": "legacy_resource",
+      "scope_adapter": "existing_business_adapter",
+      "allowed_dimensions": [],
+      "owner": "inventory"
+    },
+    {
+      "code": "inventory.lot.manage",
+      "name": "管理真实库存批次证据",
+      "module": "inventory",
+      "action": "lot.manage",
+      "permission_type": "action",
+      "description": "提交经核对的仓库SKU完整批次余额证据",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "",
+      "menu_code": "inventory.lot.manage",
+      "resource_code": "legacy_resource",
+      "scope_adapter": "existing_business_adapter",
+      "allowed_dimensions": [],
+      "owner": "inventory"
+    },
+    {
+      "code": "inventory.settings.manage",
+      "name": "维护库存自动提醒设置",
+      "module": "sales_management",
+      "action": "settings.manage",
+      "permission_type": "action",
+      "description": "维护库存自动提醒设置",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "/inventory/settings",
+      "menu_code": "inventory.settings.manage",
+      "resource_code": "inventory_settings",
+      "scope_adapter": "existing_business_adapter",
+      "allowed_dimensions": [],
+      "owner": "sales_management"
+    },
+    {
       "code": "issue_tracking.configure",
       "name": "配置事项跟踪",
       "module": "system",
@@ -3750,6 +3798,22 @@
       "scope_adapter": "existing_business_adapter",
       "allowed_dimensions": [],
       "owner": "integrations"
+    },
+    {
+      "code": "menu.inventory.settings.view",
+      "name": "库存设置",
+      "module": "inventory",
+      "action": "settings.view",
+      "permission_type": "menu",
+      "description": "显示库存设置入口",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "/inventory/settings",
+      "menu_code": "menu.inventory.settings.view",
+      "resource_code": "inventory_settings",
+      "scope_adapter": "existing_business_adapter",
+      "allowed_dimensions": [],
+      "owner": "inventory"
     },
     {
       "code": "menu.listings.listings_attribute_mappings.view",
@@ -25985,6 +26049,158 @@
       "risk": "normal"
     },
     {
+      "route": "api/internal/commerce/inventory/dashboard/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsInternalUser"
+      ],
+      "owner": "sales_management",
+      "guard_source_sha256": "1ea5c0bdad05578c98ad871f96a28efcb099bb67ef066c4871eb6c5ec2898a52"
+    },
+    {
+      "route": "api/internal/commerce/inventory/dashboard/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsInternalUser"
+      ],
+      "owner": "sales_management",
+      "guard_source_sha256": "1ea5c0bdad05578c98ad871f96a28efcb099bb67ef066c4871eb6c5ec2898a52"
+    },
+    {
+      "route": "api/internal/commerce/inventory/dashboard/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsInternalUser"
+      ],
+      "owner": "sales_management"
+    },
+    {
+      "route": "api/internal/commerce/inventory/followups/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "sales_management.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/commerce/inventory/followups/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "sales_management.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/commerce/inventory/followups/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management"
+    },
+    {
+      "route": "api/internal/commerce/inventory/followups/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "inventory.followup.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/commerce/inventory/followups/<int:pk>/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management"
+    },
+    {
+      "route": "api/internal/commerce/inventory/followups/<int:pk>/",
+      "method": "PATCH",
+      "action": "update",
+      "permission_code": "inventory.followup.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/commerce/inventory/lot-evidence/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "sales_management.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/commerce/inventory/lot-evidence/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "sales_management.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/commerce/inventory/lot-evidence/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management"
+    },
+    {
+      "route": "api/internal/commerce/inventory/lot-evidence/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "inventory.lot.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
       "route": "api/internal/commerce/inventory/workbench/",
       "method": "GET",
       "action": "read",
@@ -35520,6 +35736,56 @@
       "risk": "high"
     },
     {
+      "route": "api/internal/integrations/store-authorizations/static/<int:pk>/verify/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsMarketplaceStoreAuthorizer"
+      ],
+      "owner": "integrations"
+    },
+    {
+      "route": "api/internal/integrations/store-authorizations/static/<int:pk>/verify/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "integrations.store.authorize",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsMarketplaceStoreAuthorizer"
+      ],
+      "owner": "integrations",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "f1b24dcedb4993576ab15f674dda9ecf927148e1a524f8512198958117d1cb00",
+      "risk": "high"
+    },
+    {
+      "route": "api/internal/integrations/store-authorizations/static/bind/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsMarketplaceStoreAuthorizer"
+      ],
+      "owner": "integrations"
+    },
+    {
+      "route": "api/internal/integrations/store-authorizations/static/bind/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "integrations.store.authorize",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsMarketplaceStoreAuthorizer"
+      ],
+      "owner": "integrations",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "f1b24dcedb4993576ab15f674dda9ecf927148e1a524f8512198958117d1cb00",
+      "risk": "high"
+    },
+    {
       "route": "api/internal/integrations/store-capability-matrix/<int:store_id>/",
       "method": "GET",
       "action": "read",
@@ -37329,6 +37595,274 @@
         "IsIntegrationViewer"
       ],
       "owner": "integrations"
+    },
+    {
+      "route": "api/internal/inventory/reminder-reports/<uuid:report_id>/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [],
+      "owner": "inventory_notifications",
+      "guard_source_sha256": "4d5d856e95948b649102f207006ffb6ed1c88d652d99bd619e221b008723ed78"
+    },
+    {
+      "route": "api/internal/inventory/reminder-reports/<uuid:report_id>/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [],
+      "owner": "inventory_notifications",
+      "guard_source_sha256": "4d5d856e95948b649102f207006ffb6ed1c88d652d99bd619e221b008723ed78"
+    },
+    {
+      "route": "api/internal/inventory/reminder-reports/<uuid:report_id>/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [],
+      "owner": "inventory_notifications"
+    },
+    {
+      "route": "api/internal/inventory/reminder-reports/<uuid:report_id>/issues/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [],
+      "owner": "inventory_notifications",
+      "guard_source_sha256": "b67977a2df1d4501cf7ce99496af73ee2be70d706bcaeb1a03f4f2faa3259422"
+    },
+    {
+      "route": "api/internal/inventory/reminder-reports/<uuid:report_id>/issues/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [],
+      "owner": "inventory_notifications",
+      "guard_source_sha256": "b67977a2df1d4501cf7ce99496af73ee2be70d706bcaeb1a03f4f2faa3259422"
+    },
+    {
+      "route": "api/internal/inventory/reminder-reports/<uuid:report_id>/issues/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [],
+      "owner": "inventory_notifications"
+    },
+    {
+      "route": "api/internal/inventory/reminder-reports/<uuid:report_id>/issues/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [],
+      "owner": "inventory_notifications",
+      "guard_source_sha256": "3157021fea9d17929a2d8ddd2350b8355d79556a09bc8a24f0ee1e0fcb8a3169"
+    },
+    {
+      "route": "api/internal/inventory/settings/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "inventory_notifications",
+      "guard_source_sha256": "b4d782b21db8f3e2444629758b59cedd578242f8169fc1b0ff86c1cb96764f24"
+    },
+    {
+      "route": "api/internal/inventory/settings/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "inventory_notifications",
+      "guard_source_sha256": "b4d782b21db8f3e2444629758b59cedd578242f8169fc1b0ff86c1cb96764f24"
+    },
+    {
+      "route": "api/internal/inventory/settings/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "inventory_notifications"
+    },
+    {
+      "route": "api/internal/inventory/settings/",
+      "method": "PATCH",
+      "action": "update",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "inventory_notifications",
+      "guard_source_sha256": "df2d4d35b885b21bbddcd900539490b4933eb78e1685225e5b41945d52f8d9de"
+    },
+    {
+      "route": "api/internal/inventory/settings/reminders/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "inventory_notifications",
+      "guard_source_sha256": "39933da6222b01dc12d52f47f68d59b394217f1c577c9bc3694aab2a6f1f77fd"
+    },
+    {
+      "route": "api/internal/inventory/settings/reminders/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "inventory_notifications",
+      "guard_source_sha256": "39933da6222b01dc12d52f47f68d59b394217f1c577c9bc3694aab2a6f1f77fd"
+    },
+    {
+      "route": "api/internal/inventory/settings/reminders/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "inventory_notifications"
+    },
+    {
+      "route": "api/internal/inventory/settings/reminders/",
+      "method": "PATCH",
+      "action": "update",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "inventory_notifications",
+      "guard_source_sha256": "39978cde5f1610b0a3b995f7bbd588e8403b73af90b1b08400de13266b1307e0"
+    },
+    {
+      "route": "api/internal/inventory/settings/reminders/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "inventory_notifications",
+      "guard_source_sha256": "4e0eafccbbce5cd47fe8df84316c10143cfcd2561561f65087fef2eccf91a2a7"
+    },
+    {
+      "route": "api/internal/inventory/settings/reminders/<int:pk>/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "inventory_notifications",
+      "guard_source_sha256": "39933da6222b01dc12d52f47f68d59b394217f1c577c9bc3694aab2a6f1f77fd"
+    },
+    {
+      "route": "api/internal/inventory/settings/reminders/<int:pk>/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "inventory_notifications",
+      "guard_source_sha256": "39933da6222b01dc12d52f47f68d59b394217f1c577c9bc3694aab2a6f1f77fd"
+    },
+    {
+      "route": "api/internal/inventory/settings/reminders/<int:pk>/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "inventory_notifications"
+    },
+    {
+      "route": "api/internal/inventory/settings/reminders/<int:pk>/",
+      "method": "PATCH",
+      "action": "update",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "inventory_notifications",
+      "guard_source_sha256": "39978cde5f1610b0a3b995f7bbd588e8403b73af90b1b08400de13266b1307e0"
+    },
+    {
+      "route": "api/internal/inventory/settings/reminders/<int:pk>/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "inventory_notifications",
+      "guard_source_sha256": "4e0eafccbbce5cd47fe8df84316c10143cfcd2561561f65087fef2eccf91a2a7"
+    },
+    {
+      "route": "api/internal/inventory/settings/reminders/options/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "inventory_notifications",
+      "guard_source_sha256": "6148ed962a160cd352fedbd3771788d294a5932265371df73900cd2586e0c46b"
+    },
+    {
+      "route": "api/internal/inventory/settings/reminders/options/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "inventory_notifications",
+      "guard_source_sha256": "6148ed962a160cd352fedbd3771788d294a5932265371df73900cd2586e0c46b"
+    },
+    {
+      "route": "api/internal/inventory/settings/reminders/options/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "inventory_notifications"
     },
     {
       "route": "api/internal/issue-tracking/",
@@ -39665,6 +40199,41 @@
       "risk": "normal"
     },
     {
+      "route": "api/internal/master-data/platform-stock-warehouses/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "sales_management.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "masterdata",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/master-data/platform-stock-warehouses/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "sales_management.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "masterdata",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/master-data/platform-stock-warehouses/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "masterdata"
+    },
+    {
       "route": "api/internal/master-data/platforms/catalog/",
       "method": "GET",
       "action": "read",
@@ -39725,6 +40294,41 @@
     },
     {
       "route": "api/internal/master-data/store-person-options/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "masterdata"
+    },
+    {
+      "route": "api/internal/master-data/warehouses/<int:pk>/regional-stock/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "sales_management.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "masterdata",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/master-data/warehouses/<int:pk>/regional-stock/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "sales_management.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "masterdata",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/master-data/warehouses/<int:pk>/regional-stock/",
       "method": "OPTIONS",
       "action": "exempt",
       "permission_code": null,
@@ -46316,6 +46920,158 @@
       "permission_classes": [
         "IsAuthenticated",
         "IsNonMiniAppChannel",
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/sales-management/inventory/dashboard/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsInternalUser"
+      ],
+      "owner": "sales_management",
+      "guard_source_sha256": "1ea5c0bdad05578c98ad871f96a28efcb099bb67ef066c4871eb6c5ec2898a52"
+    },
+    {
+      "route": "api/internal/sales-management/inventory/dashboard/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsInternalUser"
+      ],
+      "owner": "sales_management",
+      "guard_source_sha256": "1ea5c0bdad05578c98ad871f96a28efcb099bb67ef066c4871eb6c5ec2898a52"
+    },
+    {
+      "route": "api/internal/sales-management/inventory/dashboard/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsInternalUser"
+      ],
+      "owner": "sales_management"
+    },
+    {
+      "route": "api/internal/sales-management/inventory/followups/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "sales_management.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/sales-management/inventory/followups/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "sales_management.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/sales-management/inventory/followups/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management"
+    },
+    {
+      "route": "api/internal/sales-management/inventory/followups/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "inventory.followup.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/sales-management/inventory/followups/<int:pk>/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management"
+    },
+    {
+      "route": "api/internal/sales-management/inventory/followups/<int:pk>/",
+      "method": "PATCH",
+      "action": "update",
+      "permission_code": "inventory.followup.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/sales-management/inventory/lot-evidence/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "sales_management.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/sales-management/inventory/lot-evidence/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "sales_management.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/sales-management/inventory/lot-evidence/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management"
+    },
+    {
+      "route": "api/internal/sales-management/inventory/lot-evidence/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "inventory.lot.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
         "DeclaredApplicationPermission"
       ],
       "owner": "sales_management",
@@ -61245,5 +62001,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "2d4be72e58de3f32f8607360c1df41c13d3ae30d7c2a04769c7c99fac43e0517"
+  "catalog_hash": "a5c32f706dab1cdd052209f5d26b2a0b92c1d734ceaf0ad4b5bf040cf7e621b8"
 }

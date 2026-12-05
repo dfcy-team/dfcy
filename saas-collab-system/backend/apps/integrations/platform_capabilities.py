@@ -11,6 +11,9 @@ class PlatformCapability:
 
 
 CAPABILITY_REGISTRY = {
+    'wildberries': PlatformCapability(api_types=("marketplace",), authorization="store_token",
+        resources={"inventory_snapshot": ("live_readonly",)}),
+    'ozon': PlatformCapability(api_types=("marketplace",), authorization="store_token", resources={"inventory_snapshot": ("live_readonly",)}),
     "hualei_wms": PlatformCapability(api_types=("inventory",), authorization="warehouse_signature", resources={
         "inventory_snapshot": ("live_readonly",),
         "warehouse_inbound_documents": ("live_readonly",),

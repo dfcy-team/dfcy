@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from datetime import datetime, timezone as dt_timezone
 import json
 import time
 import uuid
@@ -71,6 +72,25 @@ class RedisWarehouseFailureGuard:
                                  str(self.ttl), str(self.cooldown), str(self.threshold), token, str(generation))
         return [x.decode() if isinstance(x, bytes) else str(x) for x in result]
 
+    def cooldown_until(self, *, tenant_id, warehouse_id, authorization_version, config_version):
+        """Read active cooldown without acquiring a probe or changing shared state."""
+        key = self._key(tenant_id, warehouse_id, authorization_version, config_version)
+        try:
+            raw = self.redis.get(key)
+            if raw is None:
+                return None
+            if isinstance(raw, bytes):
+                raw = raw.decode('utf-8')
+            until_at = float(json.loads(raw).get('until_at', 0))
+            if not (until_at > self.clock()):
+                return None
+            return datetime.fromtimestamp(until_at, tz=dt_timezone.utc)
+        except Exception as exc:
+            stopped = CircuitOpen('state_unavailable: warehouse cycle unfinished')
+            stopped.error_code = 'state_unavailable'
+            stopped.retry_at = datetime.fromtimestamp(self.clock() + 300, tz=dt_timezone.utc)
+            raise stopped from exc
+
     def before_call(self, *, tenant_id, warehouse_id, authorization_version, config_version,
                     order_id, authorize):
         # Always revalidate ACL, country, authorization and revocation immediately before admission.
@@ -84,7 +104,12 @@ class RedisWarehouseFailureGuard:
             stopped.error_code = 'state_unavailable'
             raise stopped from exc
         if state == "open":
-            raise CircuitOpen("circuit_open: unfinished work remains for this bounded cycle")
+            stopped = CircuitOpen("circuit_open: unfinished work remains for this bounded cycle")
+            try:
+                stopped.retry_at = datetime.fromtimestamp(float(generation), tz=dt_timezone.utc)
+            except (TypeError, ValueError, OverflowError):
+                pass
+            raise stopped
         return (key, token, int(generation)), state == "probe"
 
     def record(self, key, *, order_id, error_code=None):

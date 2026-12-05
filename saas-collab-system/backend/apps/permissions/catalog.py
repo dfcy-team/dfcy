@@ -1147,7 +1147,27 @@ FIELD_PERMISSION_DEFINITIONS = (
 # is loaded by ``runtime_permission_definitions`` below.  Keeping the static
 # tuple available also lets historical migrations and package consumers import
 # the catalog without executing JavaScript during Django app startup.
-BASE_PERMISSION_DEFINITIONS = PERMISSION_DEFINITIONS + FIELD_PERMISSION_DEFINITIONS
+INVENTORY_ACTION_PERMISSION_DEFINITIONS = (
+    {
+        "code": "inventory.settings.manage", "name": "维护库存自动提醒设置",
+        "module": "sales_management", "action": "settings.manage",
+        "permission_type": "action", "description": "维护库存自动提醒设置",
+        "metadata": {"path": "/inventory/settings", "route": "/inventory/settings",
+                     "resource": "inventory_settings", "parent": "库存管理",
+                     "action_codes": [], "source": "frontend/src/router/menu.js", "status": "active"},
+    },
+    {
+        "code": "inventory.followup.manage", "name": "管理库存处理跟踪",
+        "module": "inventory", "action": "followup.manage", "permission_type": "action",
+        "description": "在当前租户及库存数据范围内登记和更新库存处理跟踪。", "metadata": {},
+    },
+    {
+        "code": "inventory.lot.manage", "name": "管理真实库存批次证据",
+        "module": "inventory", "action": "lot.manage", "permission_type": "action",
+        "description": "提交经核对的仓库SKU完整批次余额证据", "metadata": {},
+    },
+)
+BASE_PERMISSION_DEFINITIONS = PERMISSION_DEFINITIONS + FIELD_PERMISSION_DEFINITIONS + INVENTORY_ACTION_PERMISSION_DEFINITIONS
 ALL_PERMISSION_DEFINITIONS = PERMISSION_DEFINITIONS + MENU_PERMISSION_DEFINITIONS + FIELD_PERMISSION_DEFINITIONS
 
 

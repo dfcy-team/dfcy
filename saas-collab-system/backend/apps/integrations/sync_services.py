@@ -28,7 +28,7 @@ def _freeze_adapter_scope(adapter_scope):
         "advertiser_id", "advertiser_timezone", "report_scope", "collection_plan",
         "warehouse_order_limit", "warehouse_country_code", "_tiktok_history_policy", "store_id",
         "store_timezone", "local_dates", "_frozen_adapter_plan",
-        "sku_codes", "gmv_max_plan",
+        "sku_codes", "gmv_max_plan", "warehouse_id", "wb_token_profile",
         "tiktok_day_history",
         "documents",
     )
@@ -759,6 +759,12 @@ def run_sync_job(sync_job, adapter=None, idempotency_key=None, retry_wait=None, 
                     ]
                 )
                 _save_run(run)
+                after_success = getattr(adapter, "after_run_success", None)
+                if run.status == SyncRun.Status.SUCCESS and callable(after_success):
+                    after_success(sync_job)
+                if run.status == SyncRun.Status.SUCCESS and sync_job.resource_type == SyncJob.ResourceType.INVENTORY_SNAPSHOT:
+                    from apps.commerce.inventory_batch_tasks import enqueue_after_complete_run
+                    enqueue_after_complete_run(run)
                 if partial_identity or warehouse_incomplete:
                     upsert_sync_failure_alert(sync_job, sync_run=run)
                 elif not global_partial_identity:

@@ -708,6 +708,25 @@
       }
     },
     {
+      "code": "menu.inventory.settings.view",
+      "name": "库存设置",
+      "module": "inventory",
+      "action": "settings.view",
+      "description": "显示库存设置入口",
+      "permission_type": "menu",
+      "metadata": {
+        "path": "/inventory/settings",
+        "route": "/inventory/settings",
+        "resource": "inventory_settings",
+        "parent": "库存管理",
+        "action_codes": [
+          "inventory.settings.manage"
+        ],
+        "source": "frontend/src/router/menu.js",
+        "status": "active"
+      }
+    },
+    {
       "code": "menu.sales_management.warehouse_details.view",
       "name": "仓库库存明细",
       "module": "sales_management",
@@ -2919,6 +2938,28 @@
       ]
     },
     {
+      "path": "/inventory/settings",
+      "exact": true,
+      "permissions": [
+        "inventory.settings.manage"
+      ],
+      "menuPermissions": [
+        "menu.inventory.settings.view"
+      ],
+      "userTypes": [
+        "internal"
+      ]
+    },
+    {
+      "path": "/inventory/reminder-reports",
+      "label": "库存提醒报表",
+      "internal": true,
+      "permissions": [],
+      "userTypes": [
+        "internal"
+      ]
+    },
+    {
       "path": "/inventory/workbench",
       "permissions": [
         "sales_management.view"
@@ -2928,6 +2969,30 @@
       ],
       "menuPermissions": [
         "menu.sales_management.inventory_workbench.view"
+      ]
+    },
+    {
+      "path": "/inventory/snapshots",
+      "permissions": [
+        "sales_management.view"
+      ],
+      "menuPermissions": [
+        "menu.sales_management.inventory_workbench.view"
+      ],
+      "userTypes": [
+        "internal"
+      ]
+    },
+    {
+      "path": "/inventory/operations",
+      "permissions": [
+        "sales_management.skus.view"
+      ],
+      "menuPermissions": [
+        "menu.sales_management.inventory_workbench.view"
+      ],
+      "userTypes": [
+        "internal"
       ]
     },
     {

@@ -182,6 +182,11 @@ def filter_assignable_roles(user, queryset, permission_code, permission_cache=No
 
 
 def filter_master_data(user, queryset, permission_code, resource):
+    if resource == "platform-warehouse-locations":
+        from apps.masterdata.models import WarehouseMaster
+        warehouses = filter_master_data(
+            user, WarehouseMaster.objects.filter(tenant=user.tenant), permission_code, "warehouses")
+        return queryset.filter(warehouse_id__in=warehouses.values("pk"))
     scopes = _permission_scopes(user, permission_code, resource_code=f"masterdata.{resource}")
     if _has_all_scope(scopes):
         return queryset

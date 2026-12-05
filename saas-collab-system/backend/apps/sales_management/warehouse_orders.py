@@ -291,6 +291,23 @@ def _fetch_packages_window(actor, authorization, order, is_current, start, end):
     raise ValidationError('仓库返回页数超过单订单查询上限，需核查。', code='warehouse_page_limit_exceeded')
 
 
+def _cooling_retry_at(exc, *, now=None):
+    """Use Redis' actual UTC deadline; unavailable state gets a bounded short retry."""
+    retry_at = getattr(exc, 'retry_at', None)
+    if retry_at is not None:
+        if timezone.is_naive(retry_at):
+            retry_at = retry_at.replace(tzinfo=dt_timezone.utc)
+        return retry_at.astimezone(dt_timezone.utc)
+    return (now or timezone.now()) + timedelta(minutes=5)
+
+def _partial_retry_at(base_due, cooldown_due):
+    """Cooling must never be scheduled early; absent cooling keeps the fast retry."""
+    if cooldown_due is None:
+        return base_due
+    if base_due is None:
+        return cooldown_due
+    return max(base_due, cooldown_due)
+
 def synchronize(pk, revision, *, run_guard=None):
     with transaction.atomic():
         row = OrderWarehouseLookup.objects.select_for_update(of=('self',)).select_related(
@@ -375,7 +392,7 @@ def synchronize(pk, revision, *, run_guard=None):
                 check.update(status='cooling', message='仓库查询暂处于冷却期，将在后续续跑。',
                              error_code='warehouse_circuit_open')
                 try:
-                    check['next_query_at'] = (timezone.now() + timedelta(minutes=10)).isoformat()
+                    check['next_query_at'] = _cooling_retry_at(exc).isoformat()
                     cooling.append((check, check['next_query_at']))
                 except Exception:
                     cooling.append((check, None))
@@ -497,8 +514,9 @@ def synchronize(pk, revision, *, run_guard=None):
         changes['next_query_at'], changes['retry_count'] = next_refresh(latest, order, state, checks, matches[0][1] if state == 'matched' else [])
         if state == 'partial' and changes['next_query_at'] is not None:
             cooldowns = [parse_datetime(c['next_query_at']) for c in checks if c.get('status') == 'cooling' and c.get('next_query_at')]
-            progress_due = min(cooldowns) if cooldowns else timezone.now() + timedelta(minutes=5)
-            changes['next_query_at'] = min(changes['next_query_at'], progress_due)
+            progress_due = max(cooldowns) if cooldowns else timezone.now() + timedelta(minutes=5)
+            changes['next_query_at'] = (_partial_retry_at(changes['next_query_at'], progress_due)
+                                        if cooldowns else min(changes['next_query_at'], progress_due))
         OrderWarehouseLookup.objects.filter(pk=pk).update(**changes)
         if state == 'matched':
             from .outbound_movements import replace_shipment_lines

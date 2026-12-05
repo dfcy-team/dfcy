@@ -40,7 +40,9 @@ def sanitize_payload(payload):
     sanitized = {}
     for key, value in payload.items():
         key_text = str(key).lower()
-        if any(sensitive in key_text for sensitive in SENSITIVE_KEYS):
+        if key_text == "wb_token_profile" and isinstance(value, str) and value in {"personal", "service", "base_with_secret", "base"}:
+            sanitized[key] = value
+        elif any(sensitive in key_text for sensitive in SENSITIVE_KEYS):
             sanitized[key] = "***"
         else:
             sanitized[key] = sanitize_payload(value)

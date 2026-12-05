@@ -1,0 +1,75 @@
+# Additive VM overlay. Tenant enrollment is frozen by the release controller.
+# Internal derived reads are enabled; external collection and sending stay off.
+x-v656-inventory-environment: &v656-inventory-environment
+  INVENTORY_PUBLIC_BATCH_BUILD_ENABLED: 'true'
+  INVENTORY_PUBLIC_BATCH_REPAIR_ENABLED: 'true'
+  INVENTORY_PUBLIC_BATCH_REPAIR_TENANT_IDS: ${V656_INVENTORY_TENANT_IDS:?explicit verified VM tenant IDs required}
+  INVENTORY_DASHBOARD_PRECOMPUTE_ENABLED: 'true'
+  INVENTORY_DASHBOARD_PRECOMPUTE_TENANT_IDS: ${V656_INVENTORY_TENANT_IDS:?explicit verified VM tenant IDs required}
+  INVENTORY_REMINDERS_ENABLED: 'false'
+  OUTREACH_CYCLE_PILOT_ENABLED: 'false'
+  MONTHLY_AFFILIATE_REFRESH_ENABLED: 'false'
+  MONTHLY_AFFILIATE_REFRESH_ACTORS: ''
+  LIVE_READONLY_SYNC_ENABLED: 'false'
+
+services:
+  backend:
+    environment: *v656-inventory-environment
+  celery:
+    environment: *v656-inventory-environment
+  celery-background:
+    environment: *v656-inventory-environment
+  celery-beat:
+    environment: *v656-inventory-environment
+  celery-video:
+    environment: *v656-inventory-environment
+  celery-credentials:
+    environment: *v656-inventory-environment
+  celery-realtime-board:
+    environment: *v656-inventory-environment
+  celery-control:
+    environment: *v656-inventory-environment
+  celery-history:
+    environment: *v656-inventory-environment
+  celery-finance-summary:
+    environment: *v656-inventory-environment
+  celery-warehouse-fees:
+    environment: *v656-inventory-environment
+  celery-inventory-reports:
+    environment: *v656-inventory-environment
+
+  celery-public-inventory:
+    image: ${PRODUCTION_BACKEND_IMAGE:?immutable backend digest required}
+    env_file:
+      - ${PRODUCTION_RUNTIME_ENV_FILE:?runtime environment required}
+    command: celery -A config worker --queues=public-inventory-batches --pool=solo --concurrency=1 --prefetch-multiplier=1 --hostname=public-inventory@%h --loglevel=info
+    environment:
+      <<: *v656-inventory-environment
+      DJANGO_SETTINGS_MODULE: config.settings.prod
+    restart: unless-stopped
+    networks: [pilot-internal]
+    extra_hosts: [host.docker.internal:host-gateway]
+    depends_on:
+      redis:
+        condition: service_healthy
+    cpus: '0.5'
+    mem_limit: 768m
+    memswap_limit: 768m
+
+  celery-inventory-notifications:
+    image: ${PRODUCTION_BACKEND_IMAGE:?immutable backend digest required}
+    env_file:
+      - ${PRODUCTION_RUNTIME_ENV_FILE:?runtime environment required}
+    command: celery -A config worker --queues=inventory-notifications --pool=solo --concurrency=1 --prefetch-multiplier=1 --hostname=inventory-notifications@%h --loglevel=info
+    environment:
+      <<: *v656-inventory-environment
+      DJANGO_SETTINGS_MODULE: config.settings.prod
+    restart: unless-stopped
+    networks: [pilot-internal]
+    extra_hosts: [host.docker.internal:host-gateway]
+    depends_on:
+      redis:
+        condition: service_healthy
+    cpus: '0.25'
+    mem_limit: 384m
+    memswap_limit: 384m

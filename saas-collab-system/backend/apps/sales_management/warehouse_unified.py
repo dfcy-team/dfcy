@@ -9,6 +9,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from apps.integrations.models import SyncJob
+from .warehouse_failure_guard import CircuitOpen, shared_guard
 from .warehouse_order_models import OrderWarehouseLookup
 
 
@@ -36,6 +37,26 @@ def managed_for_order_id(order_id):
     return bool(pair and (pair[0], (pair[1] or "").upper()) in managed_country_pairs())
 
 
+def _raise_if_all_warehouses_cooling(authorizations, *, tenant_id, now, guard_factory):
+    """Stop before discovery/selection only when every active source is cooling."""
+    if not authorizations:
+        return
+    deadlines = []
+    for authorization in authorizations:
+        try:
+            deadline = guard_factory().cooldown_until(
+                tenant_id=tenant_id, warehouse_id=authorization.warehouse_id,
+                authorization_version=str(authorization.pk) + ':' + str(getattr(authorization, 'updated_at', '')),
+                config_version=str(authorization.integration_config_id) + ':' + str(getattr(authorization.integration_config, 'updated_at', '')))
+        except CircuitOpen as exc:
+            deadline = getattr(exc, 'retry_at', None) or now + timedelta(minutes=5)
+        if deadline is None or deadline <= now:
+            return
+        deadlines.append(deadline)
+    stopped = CircuitOpen('circuit_open: all same-country warehouses are cooling')
+    stopped.retry_at = min(deadlines)
+    raise stopped
+
 def process_next_lookup(job, *, run_guard=None, readiness=None, permission_cache=None,
                         cleanup_expired_polling=True, daily_slot=0):
     """Process at most one eligible requested order for this job's authorization."""
@@ -53,6 +74,13 @@ def process_next_lookup(job, *, run_guard=None, readiness=None, permission_cache
     country = (auth.warehouse.country_code or "").upper()
     if not country:
         return None
+    from apps.integrations.models import WarehouseAuthorization
+    active_sources = list(WarehouseAuthorization.objects.filter(
+        tenant_id=job.tenant_id, status='active', warehouse__tenant_id=job.tenant_id,
+        warehouse__status='active', warehouse__country_code__iexact=country
+    ).select_related('integration_config').order_by('warehouse_id', 'pk'))
+    _raise_if_all_warehouses_cooling(active_sources, tenant_id=job.tenant_id, now=now,
+                                     guard_factory=shared_guard)
     window_start, window_end, window_allowed = lookup_window(policy, now)
     if not window_allowed:
         return None

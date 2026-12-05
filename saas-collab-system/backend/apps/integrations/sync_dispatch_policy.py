@@ -3,6 +3,8 @@ from collections import defaultdict, deque
 from datetime import UTC, datetime, timedelta
 
 from django.conf import settings
+from django.db.models import CharField, F, OuterRef, Subquery, Value
+from django.db.models.functions import Cast, Concat
 from django.utils.dateparse import parse_datetime
 
 from .models import SyncJob, SyncRun, SyncScheduleDispatch, SyncSchedulerHeartbeat
@@ -55,14 +57,25 @@ def fair_resource_order(resources, lane):
 
 
 def fair_job_ids(queryset, lane, limit):
-    """Each resource supplies its own bounded FIFO so blocked IDs cannot monopolize a tick."""
+    """Each resource supplies a bounded FIFO; history jobs rotate across the full queryset."""
     per_resource = min(500, max(100, limit * 5))
     groups = {}
-    for resource in SyncJob.ResourceType.values:
-        ids = list(queryset.filter(resource_type=resource).order_by("next_run_at", "pk")
-                   .values_list("pk", flat=True)[:per_resource])
-        if ids:
-            groups[resource] = deque(ids)
+    if lane == "history":
+        heartbeat_key = Concat(Value("fairjob:history:"), Cast(OuterRef("pk"), CharField()))
+        last_served = SyncSchedulerHeartbeat.objects.filter(key=heartbeat_key).values("last_seen_at")[:1]
+        for resource in SyncJob.ResourceType.values:
+            ids = list(queryset.filter(resource_type=resource)
+                       .annotate(_history_last_served=Subquery(last_served))
+                       .order_by(F("_history_last_served").asc(nulls_first=True), "next_run_at", "pk")
+                       .values_list("pk", flat=True)[:per_resource])
+            if ids:
+                groups[resource] = deque(ids)
+    else:
+        for resource in SyncJob.ResourceType.values:
+            ids = list(queryset.filter(resource_type=resource).order_by("next_run_at", "pk")
+                       .values_list("pk", flat=True)[:per_resource])
+            if ids:
+                groups[resource] = deque(ids)
     ordered = fair_resource_order(groups, lane)
     result = []
     while groups:
@@ -74,9 +87,14 @@ def fair_job_ids(queryset, lane, limit):
     return result
 
 
+
 def mark_served(job, lane, now):
     SyncSchedulerHeartbeat.objects.update_or_create(
         key=f"fair:{lane}:{job.resource_type}", defaults={"last_seen_at": now})
+    if lane == "history":
+        SyncSchedulerHeartbeat.objects.update_or_create(
+            key=f"fairjob:history:{job.pk}", defaults={"last_seen_at": now})
+
 
 
 class DispatchAdmission:

@@ -1,3 +1,6 @@
+from .inventory_dashboard import dashboard as inventory_dashboard
+from .inventory_followup_api import InventoryFollowups, InventoryFollowupDetail
+from .inventory_lot_api import InventoryLots
 from .inventory_age_turnover import InventoryAgeTurnoverView
 from django.urls import path
 from .abc_api import InventoryABCView
@@ -35,6 +38,10 @@ from .views import (
 from .warehouse_order_api import OrderWarehouseView
 
 urlpatterns = [
+    path("inventory/dashboard/", inventory_dashboard, name="inventory-dashboard"),
+    path("inventory/followups/", InventoryFollowups.as_view(), name="inventory-followups"),
+    path("inventory/followups/<int:pk>/", InventoryFollowupDetail.as_view(), name="inventory-followup-detail"),
+    path("inventory/lot-evidence/", InventoryLots.as_view(), name="inventory-lot-evidence"),
     path("inventory/age-turnover/", InventoryAgeTurnoverView.as_view(), name="inventory-age-turnover"),
     path("inventory/abc/", InventoryABCView.as_view(), name="inventory-abc"),
     path('orders/<int:pk>/events/', OrderEventView.as_view(), name='sales-order-events'),

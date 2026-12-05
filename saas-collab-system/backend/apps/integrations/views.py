@@ -1282,7 +1282,7 @@ def store_authorization_collection(request):
     queryset = MarketplaceStoreAuthorization.objects.filter(tenant=request.user.tenant).select_related("store", "integration_config").prefetch_related("connection_capabilities")
     if request.query_params.get("platform"):
         platform = request.query_params["platform"]
-        if platform not in {"lazada", "shopee", "tiktok"}:
+        if platform not in {"lazada", "shopee", "tiktok", "wildberries", "ozon"}:
             raise ValidationError("Unsupported marketplace platform filter.")
         queryset = queryset.filter(platform=platform)
     if request.query_params.get("status"):
@@ -1764,7 +1764,7 @@ def store_mapping_options(request):
     if set(request.query_params) - allowed_query:
         raise ValidationError("Unknown store mapping option query parameter.")
     platform = str(request.query_params.get("platform") or "").strip().lower()
-    if platform and platform not in {"shopee", "tiktok", "lazada"}:
+    if platform and platform not in {"shopee", "tiktok", "lazada", "wildberries", "ozon"}:
         raise ValidationError("Unsupported marketplace platform filter.")
     store_id = positive_int(request.query_params.get("store_id"), default=0) if request.query_params.get("store_id") else None
     search = str(request.query_params.get("search") or "").strip()
@@ -1881,7 +1881,7 @@ def product_mapping_options(request):
     if set(request.query_params) - allowed_query:
         raise ValidationError("Unknown product mapping option query parameter.")
     platform = str(request.query_params.get("platform") or "").strip().lower()
-    if platform and platform not in {"shopee", "tiktok", "lazada"}:
+    if platform and platform not in {"shopee", "tiktok", "lazada", "wildberries", "ozon"}:
         raise ValidationError("Unsupported marketplace platform filter.")
     store_id = positive_int(request.query_params.get("store_id"), default=0) if request.query_params.get("store_id") else None
     detail_id = positive_int(request.query_params.get("platform_detail_id"), default=0) if request.query_params.get("platform_detail_id") else None
@@ -2099,7 +2099,7 @@ def store_mapping_collection(request):
         queryset = MarketplaceStoreMapping.objects.filter(tenant=request.user.tenant).select_related("store")
         if request.query_params.get("platform"):
             platform = request.query_params["platform"]
-            if platform not in {"shopee", "tiktok"}:
+            if platform not in {"shopee", "tiktok", "wildberries", "ozon"}:
                 raise ValidationError("Unsupported marketplace platform filter.")
             queryset = queryset.filter(platform=platform)
         if request.query_params.get("status"):
@@ -2192,7 +2192,7 @@ def product_mapping_collection(request):
         )
         if request.query_params.get("platform"):
             platform = request.query_params["platform"]
-            if platform not in {"shopee", "tiktok"}:
+            if platform not in {"shopee", "tiktok", "wildberries", "ozon"}:
                 raise ValidationError("Unsupported marketplace platform filter.")
             queryset = queryset.filter(platform=platform)
         if request.query_params.get("status"):
@@ -2695,6 +2695,8 @@ def sync_job_collection(request):
             tenant=request.user.tenant,
             pk=warehouse_authorization_id,
         ).values_list("warehouse_id", "warehouse__country_code").first() or (None, None)
+    if serializer.validated_data.get("warehouse_id"):
+        warehouse_id = serializer.validated_data["warehouse_id"]
     if store_authorization_id:
         store_id, store_region = MarketplaceStoreAuthorization.objects.filter(
             tenant=request.user.tenant,
@@ -2747,10 +2749,15 @@ def sync_job_collection(request):
                 {"idempotent": True, "sync_job": payload, "job": payload},
                 status=200,
             )
+    sync_scope = {"execution_mode": "live_readonly" if integration_config.environment in {"pilot", "production"} else "simulation"}
+    if integration_config.platform in {"wildberries", "ozon"} and serializer.validated_data["resource_type"] == "inventory_snapshot":
+        sync_scope["warehouse_id"] = serializer.validated_data["warehouse_id"]
+        if integration_config.platform == "wildberries":
+            sync_scope["wb_token_profile"] = serializer.validated_data["wb_token_profile"]
     job = serializer.save(
         tenant=request.user.tenant,
         status=SyncJob.Status.IDLE if serializer.validated_data.get("is_enabled", False) else SyncJob.Status.DISABLED,
-        sync_scope={"execution_mode": "live_readonly" if integration_config.environment in {"pilot", "production"} else "simulation"},
+        sync_scope=sync_scope,
     )
     return success_response(SyncJobSerializer(job, context={"request": request}).data, status=201)
 

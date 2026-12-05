@@ -73,6 +73,19 @@
             </el-tag>
           </div>
 
+          <section v-if="props.subjectType === 'store' && apiType === 'marketplace' && ['wildberries', 'ozon'].includes(access.subject.platform) && storeAuthorizeAccess.visible" class="config-form">
+            <p>{{ access.subject.platform === 'wildberries' ? 'Wildberries 凭据绑定/只读验证；这不是 OAuth。绑定后需单独执行 seller-info 身份核验，不会启用同步。' : 'Ozon Seller 凭据绑定/只读验证；使用已托管的 Client-Id 与 Token，需满足 Ozon 库存合同和只读网络准入，不会启用同步。' }}</p>
+            <el-select v-model="staticConfigId" placeholder="选择 Wildberries / Ozon 配置" :disabled="storeAuthorizeAccess.disabled">
+              <el-option v-for="config in staticConfigs" :key="config.id" :label="config.account_alias" :value="config.id" />
+            </el-select>
+            <el-input v-model="staticPlatformStoreId" placeholder="平台店铺 ID" maxlength="120" />
+            <el-button type="primary" :disabled="!staticConfigId || !staticPlatformStoreId.trim() || Boolean(busy) || storeAuthorizeAccess.disabled" :loading="busy === 'static-bind'" @click="bindStaticStore">绑定为待验证</el-button>
+            <div v-for="binding in staticPendingBindings" :key="binding.id" class="section-actions">
+              <span>待验证绑定 #{{ binding.id }} · {{ binding.account_alias || '静态凭据' }}</span>
+              <el-button :disabled="Boolean(busy) || storeAuthorizeAccess.disabled" :loading="busy === `static-verify-${binding.id}`" @click="verifyStaticStore(binding)">执行只读身份验证</el-button>
+            </div>
+          </section>
+
           <div v-if="isTikTokAdsApi(apiType)" class="advertiser-list tiktok-ads-mappings">
             <template v-if="storeAuthorizeAccess.visible">
               <el-select v-model="adsConfigId" placeholder="选择 TikTok Ads 配置" :disabled="storeAuthorizeAccess.disabled">
@@ -515,6 +528,8 @@ import { tiktokTokenFailure } from '../utils/tiktokTokenFailure';
 import { tiktokCallbackFeedback } from '../utils/tiktokCallbackFeedback';
 import {
   bindWarehouseAuthorization,
+  bindStaticStoreAuthorization,
+  verifyStaticStoreAuthorization,
   checkIntegrationReadonlyConnection,
   completeSyntheticStoreAuthorization,
   completeManualStoreCallback,
@@ -543,6 +558,8 @@ const busy = ref('');
 const error = ref('');
 const access = ref(null);
 const adsConfigId = ref(null);
+const staticConfigId = ref(null);
+const staticPlatformStoreId = ref('');
 const adsManualUrl = ref('');
 const adsCallbackUrl = ref('');
 const shopManualUrl = ref('');
@@ -875,6 +892,33 @@ const storeApiViewAccess = computed(() => {
   };
 });
 const storeAuthorizeAccess = computed(() => getActionAccess(auth, { permission: 'integrations.store.authorize', unauthorizedBehavior: 'disable' }));
+const staticConfigs = computed(() => configsFor('marketplace').filter(config => ['wildberries', 'ozon'].includes(config.platform) && config.credential_configured));
+const staticPendingBindings = computed(() => allBindings('marketplace').filter(binding => binding.platform === access.value?.subject?.platform && binding.status === 'pending'));
+async function verifyStaticStore(binding) {
+  if (!storeAuthorizeAccess.value.allowed || !binding?.id || !['wildberries', 'ozon'].includes(access.value?.subject?.platform)) return;
+  busy.value = `static-verify-${binding.id}`;
+  try {
+    const response = await verifyStaticStoreAuthorization(binding.id);
+    if (!response?.success) throw new Error(response?.message || '只读身份验证失败');
+    ElMessage.success('平台身份已核验并激活授权；同步任务仍保持停用。');
+    await load(); emit('changed');
+  } catch (cause) { ElMessage.error(cause?.message || '只读身份验证失败'); }
+  finally { busy.value = ''; }
+}
+async function bindStaticStore() {
+  if (!storeAuthorizeAccess.value.allowed || props.subjectType !== 'store' || !access.value?.subject?.id) return;
+  const config = staticConfigs.value.find(item => String(item.id) === String(staticConfigId.value));
+  if (!config) return ElMessage.warning('请选择凭据已托管的接入配置。');
+  busy.value = 'static-bind';
+  try {
+    const response = await bindStaticStoreAuthorization({ config_id: config.id, store_id: access.value.subject.id, platform_store_id: staticPlatformStoreId.value.trim(), region: access.value.subject.country_code || 'RU' });
+    if (!response?.success) throw new Error(response?.message || '静态店铺绑定失败');
+    ElMessage.success(response.data?.idempotent ? '绑定已存在，状态仍为待验证。' : '已绑定为待验证状态。');
+    staticPlatformStoreId.value = '';
+    await load(); emit('changed');
+  } catch (cause) { ElMessage.error(cause?.message || '静态店铺绑定失败'); }
+  finally { busy.value = ''; }
+}
 const storeRevokeAccess = computed(() => getActionAccess(auth, { permission: 'integrations.store.revoke', unauthorizedBehavior: 'disable' }));
 const readonlyCheckAccess = computed(() => getActionAccess(auth, { permission: 'integrations.run_live_readonly', unauthorizedBehavior: 'disable' }));
 const configViewAccess = computed(() => getActionAccess(auth, { permission: 'integrations.config.view', unauthorizedBehavior: 'disable' }));

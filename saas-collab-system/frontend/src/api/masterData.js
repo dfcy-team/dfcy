@@ -119,3 +119,16 @@ export const importStores = (file, { dryRun = false } = {}) => {
     'masterdata.stores.import'
   );
 };
+
+export const fetchPlatformWarehouseLocations = (params = {}) => requestWithMockFallback(
+  { method: 'get', url: '/api/internal/master-data/platform-warehouse-locations/', params, noMockFallback: true },
+  undefined, 'masterdata.platform-warehouse-locations'
+);
+export const fetchPlatformWarehouseStock = (warehouseId, params = {}) => requestWithMockFallback(
+  { method: 'get', url: `/api/internal/master-data/warehouses/${warehouseId}/regional-stock/`, params, noMockFallback: true },
+  undefined, 'masterdata.platform-warehouse-stock'
+);
+export const fetchPlatformStockWarehouses = (params = {}) => requestWithMockFallback(
+  { method: 'get', url: '/api/internal/master-data/platform-stock-warehouses/', params, noMockFallback: true },
+  undefined, 'inventory.platform-stock-warehouses'
+);

@@ -40,6 +40,24 @@ describe('Shopee history sync batch UI', () => {
     expect(wrapper.find('el-alert-stub').attributes('title')).toContain('平台可能不会保留所选日期的全部数据');
     wrapper.unmount();
   });
+  it('renders monthly stages from the API without creating or advancing business work', async () => {
+    access.manage = true; access.live = true;
+    fetchHistorySyncBatches.mockReset().mockResolvedValue({ success: true, data: {
+      batches: [{ id: 61, name: '月结', status: 'completed', shops: [],
+        month_close_stage: 'performance_incomplete', range_adjustment: { allowed: false } }], jobs: []
+    } });
+    createHistorySyncBatch.mockClear(); actOnHistorySyncBatch.mockClear();
+    const wrapper = shallowMount((await import('../src/components/HistorySyncBatches.vue')).default);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(wrapper.text()).toContain('绩效已重算，部分来源仍不完整');
+    wrapper.vm.batches = [{ id: 61, status: 'completed', shops: [], month_close_stage: 'complete' }];
+    await wrapper.vm.$nextTick();
+    expect(wrapper.text()).toContain('BD 归属已刷新，绩效复核已完成');
+    expect(wrapper.text()).not.toContain('部分来源仍不完整');
+    expect(createHistorySyncBatch).not.toHaveBeenCalled();
+    expect(actOnHistorySyncBatch).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
   it('ignores an older failed load after the latest load succeeds', async () => {
     const older = deferred(), newer = deferred();
     fetchHistorySyncBatches.mockReset().mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);

@@ -13,7 +13,7 @@ def attach_warehouse_summaries(user, rows):
         return
     lookups = list(OrderWarehouseLookup.objects.filter(
         order__tenant_id=user.tenant_id, order_id__in=[row['id'] for row in rows]))
-    ids = {lookup.snapshot.get('authorization_id') for lookup in lookups if lookup.snapshot}
+    ids = {_public_snapshot(lookup.snapshot).get('authorization_id') for lookup in lookups if _public_snapshot(lookup.snapshot)}
     visible = set()
     for auth in WarehouseAuthorization.objects.filter(tenant_id=user.tenant_id, pk__in=ids).select_related('integration_config'):
         if integration_values_allowed(user, 'integrations.warehouse.view', platform=auth.provider,
@@ -28,9 +28,10 @@ def attach_warehouse_summaries(user, rows):
         if lookup:
             summary = {'status': lookup.status, 'status_label': LABELS.get(lookup.status, lookup.status),
                        'checked_at': lookup.checked_at, 'snapshot_at': lookup.snapshot_at}
-            if lookup.snapshot and lookup.snapshot.get('authorization_id') in visible:
-                summary['snapshot'] = _public_snapshot(lookup.snapshot)
+            public_snapshot = _public_snapshot(lookup.snapshot)
+            if public_snapshot and public_snapshot.get('authorization_id') in visible:
+                summary['snapshot'] = public_snapshot
                 summary['stale'] = lookup.status != 'matched'
-            elif lookup.snapshot:
+            elif public_snapshot:
                 summary = {'status': 'forbidden', 'status_label': '关联仓库不在查看范围内'}
         row['warehouse_summary'] = summary

@@ -267,7 +267,7 @@ class ReadonlyClientBase:
         return str(value or fallback)
 
     @runtime_snapshot_scope()
-    def preflight(self):
+    def preflight(self, *, allow_unverified_config=False):
         if getattr(self.authorization, "last_error_code", "") in {
             "AUTO_REFRESH_VALIDATION_PENDING", "AUTO_REFRESH_VALIDATION_FAILED",
         }:
@@ -279,7 +279,7 @@ class ReadonlyClientBase:
             raise ValidationError("系统尚未启用真实只读同步，请在生产环境配置中完成只读同步审批。")
         if self.config.environment not in {"pilot", "production"}:
             raise ValidationError("Readonly production synchronization requires pilot or production environment.")
-        if self.config.status not in {"verified", "active"}:
+        if self.config.status not in ({"verified", "active", "configured"} if allow_unverified_config else {"verified", "active"}):
             raise ValidationError("Integration config is not verified and active.")
         if self.config.platform == "jifeng_wms":
             from .readiness_service import BLOCKER_LABELS
@@ -292,7 +292,13 @@ class ReadonlyClientBase:
                 raise ValidationError({"detail": "极风接入配置尚未就绪：" + "、".join(blockers)
                     + "。请联系接入配置管理员完成审批后重试；本次未调用极风接口。"})
             return
-        if not self.config.network_enabled or not self.config.sync_read_enabled:
+        pending_static_verification = (
+            allow_unverified_config
+            and self.config.platform in {"wildberries", "ozon"}
+            and self.authorization is not None
+            and self.authorization.status == "pending"
+        )
+        if not self.config.network_enabled or (not self.config.sync_read_enabled and not pending_static_verification):
             raise ValidationError("Integration config readonly network capability is disabled.")
         contract_key = (
             "affiliate_seller_creator_read_approved" if self.resource_type == "affiliate_creator_profile"
@@ -304,7 +310,7 @@ class ReadonlyClientBase:
         # Other providers retain their existing order/return contract policy.
         approval_config = (
             get_runtime_platform_config(str(getattr(self.config, "platform", "") or "").lower())
-            if contract_key == "product_contract_approved" or self.config.platform in {"lazada", "shopee", "tiktok"}
+            if contract_key == "product_contract_approved" or self.config.platform in {"lazada", "shopee", "tiktok", "wildberries", "ozon"}
             else self.platform_config
         )
         if not approval_config.get(contract_key):

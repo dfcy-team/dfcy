@@ -209,7 +209,9 @@ class Dispatches(InternalAPI):
                 Q(number__icontains=search) | Q(freight_number__icontains=search)
                 | Q(freight_company__name__icontains=search) | Q(notes__icontains=search)
                 | Q(_search_product_match=True)).distinct()
-        return _page(request, rows, logistics.batch_data, prepare=prepare_batches)
+        summary = request.query_params.get('summary') == '1'
+        return _page(request, rows, lambda obj: logistics.batch_data(obj, summary=summary),
+            prepare=lambda page: prepare_batches(page, summary=summary))
 
     def post(self, request):
         obj = logistics.create_batch(request.user, validated(BatchCreateInput, request), key(request))

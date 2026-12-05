@@ -100,7 +100,7 @@ def prepare_shipments(rows, *, summary=False):
                 'used': used, 'distribution': distribution(row, rows=allocations[row.pk])}
 
 
-def prepare_batches(rows):
+def prepare_batches(rows, *, summary=False):
     if not rows:
         return
     for tenant_id in {row.tenant_id for row in rows}:
@@ -109,7 +109,8 @@ def prepare_batches(rows):
         groups = defaultdict(list)
         members = list(DispatchMembership.objects.filter(tenant_id=tenant_id, batch_id__in=ids,
             active_guard=True).select_related('shipment__order__supplier').order_by('batch_id', 'shipment_id'))
-        prepare_shipments([member.shipment for member in members])
+        if not summary:
+            prepare_shipments([member.shipment for member in members])
         for member in members:
             groups[member.batch_id].append(member)
         quantities = defaultdict(dict)

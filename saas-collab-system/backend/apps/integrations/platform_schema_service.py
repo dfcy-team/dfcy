@@ -53,6 +53,20 @@ COMMON_SECRET_FIELDS = [
 ]
 
 SCHEMAS = {
+    'wildberries': {
+        "label": "Wildberries", "contract_versions": ["wb-fbw-stock-v1"],
+        "regions": [{"value": "RU", "label": "Russia (RU)"}],
+        "fields": [{"key": "account_reference", "label": "卖家账号标识", "type": "text", "required": False}],
+        "scope_options": [{"value": "analytics", "label": "库存分析（只读）"}],
+        "secret_fields": [{"key": "access_token", "label": "Analytics API Token", "type": "password", "secret": True, "required": True}],
+    },
+    'ozon': {
+        "label": "Ozon Seller", "contract_versions": ["ozon-stock-contract-pending"],
+        "regions": [{"value": "RU", "label": "Russia (RU)"}],
+        "fields": [{"key": "client_id", "label": "Client-Id", "type": "text", "required": True}],
+        "scope_options": [],
+        "secret_fields": [{"key": "access_token", "label": "Seller Api-Key", "type": "password", "secret": True, "required": True}],
+    },
     "lazada": {
         "label": "Lazada",
         "contract_versions": ["open-platform-v1"],

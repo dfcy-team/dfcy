@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "catalog_hash": "2d4be72e58de3f32f8607360c1df41c13d3ae30d7c2a04769c7c99fac43e0517",
+  "catalog_hash": "a5c32f706dab1cdd052209f5d26b2a0b92c1d734ceaf0ad4b5bf040cf7e621b8",
   "references": [
     {
       "file": "src/components/HistorySyncBatches.vue",
@@ -53,6 +53,14 @@
     {
       "file": "src/components/OrderWarehouseInfo.vue",
       "permission_code": "sales_management.orders.view"
+    },
+    {
+      "file": "src/components/PlatformWarehouseRegions.vue",
+      "permission_code": "masterdata.manage"
+    },
+    {
+      "file": "src/components/PlatformWarehouseRegions.vue",
+      "permission_code": "sales_management.view"
     },
     {
       "file": "src/components/ProductMappingPanel.vue",
@@ -420,6 +428,10 @@
     },
     {
       "file": "src/router/menu.js",
+      "permission_code": "inventory.settings.manage"
+    },
+    {
+      "file": "src/router/menu.js",
       "permission_code": "issue_tracking.configure"
     },
     {
@@ -653,6 +665,10 @@
     {
       "file": "src/router/menu.js",
       "permission_code": "menu.integrations.settings_platform_readiness.view"
+    },
+    {
+      "file": "src/router/menu.js",
+      "permission_code": "menu.inventory.settings.view"
     },
     {
       "file": "src/router/menu.js",
@@ -1403,6 +1419,10 @@
       "permission_code": "replenishment.view"
     },
     {
+      "file": "src/views/inventory/InventoryDashboard.vue",
+      "permission_code": "sales_management.view"
+    },
+    {
       "file": "src/views/inventory/InventoryWarningRisk537.vue",
       "permission_code": "alerts.evaluate"
     },
@@ -1417,6 +1437,10 @@
     {
       "file": "src/views/inventory/InventoryWorkbench.vue",
       "permission_code": "sales_management.skus.view"
+    },
+    {
+      "file": "src/views/inventory/InventoryWorkbench.vue",
+      "permission_code": "sales_management.view"
     },
     {
       "file": "src/views/inventory/ReplenishmentSuggestionList.vue",
@@ -1935,5 +1959,5 @@
       "permission_code": "workflow.exceptions.view"
     }
   ],
-  "surface_hash": "c1154db04b668902e84e0c8baef4252a2e1d2c2aa5b0877082f5490e1a35cbe2"
+  "surface_hash": "a92b944de444d1ed03c8f9e6e40c2e9841773c4725024fccf178a52ef0de2d7f"
 }

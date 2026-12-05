@@ -730,3 +730,15 @@ export const fetchAuthorizationSubjectCandidates = (params = {}) => requestWithM
     return { ...response, data: { count: rows.length, results: rows.slice((page - 1) * size, page * size).map(({ id, code, name, api_access_available }) => ({ id, code, name, api_access_available })) } };
   }, 'integrations.subject_candidates'
 );
+
+export const bindStaticStoreAuthorization = (payload) => requestWithMockFallback(
+  { method: 'post', url: '/api/internal/integrations/store-authorizations/static/bind/', data: payload, noMockFallback: true },
+  () => ({ success: false, code: 'LIVE_API_REQUIRED', message: '静态店铺绑定需要真实服务。', data: null }),
+  'integrations.store.authorize'
+);
+
+export const verifyStaticStoreAuthorization = (id) => requestWithMockFallback(
+  { method: 'post', url: `/api/internal/integrations/store-authorizations/static/${id}/verify/`, data: {}, noMockFallback: true },
+  () => ({ success: false, code: 'LIVE_API_REQUIRED', message: '凭据验证需要真实服务。', data: null }),
+  'integrations.store.authorize'
+);

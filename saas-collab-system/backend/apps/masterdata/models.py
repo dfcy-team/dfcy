@@ -395,6 +395,10 @@ class WarehouseMaster(models.Model):
         null=True,
         blank=True,
     )
+    owner_store = models.ForeignKey(
+        StoreMaster, on_delete=models.PROTECT, related_name="platform_warehouses",
+        null=True, blank=True,
+    )
     address = models.CharField(max_length=500, blank=True)
     region = models.CharField(max_length=80, blank=True)
     legacy_codes = models.JSONField(default=list, blank=True)
@@ -411,10 +415,26 @@ class WarehouseMaster(models.Model):
     def save(self, *args, **kwargs):
         # The legacy master-data editor and procurement archive share one version.
         with transaction.atomic():
+            previous = None
             if self.pk:
                 previous = type(self).objects.select_for_update().get(pk=self.pk)
                 if self.supply_version != previous.supply_version:
                     raise ValidationError("仓库资料已改变，请刷新后再编辑。")
+            if self.warehouse_type == self.WarehouseType.PLATFORM:
+                if self.owner_store_id is None and (previous is None or previous.warehouse_type != self.WarehouseType.PLATFORM or previous.owner_store_id is not None):
+                    raise ValidationError({"owner_store": "平台仓必须绑定所属店铺。"})
+            elif self.owner_store_id is not None:
+                raise ValidationError({"owner_store": "仅平台仓可以绑定所属店铺。"})
+            if self.owner_store_id:
+                owner = self.owner_store
+                if owner.tenant_id != self.tenant_id or owner.country_code.strip().upper() != self.country_code.strip().upper():
+                    raise ValidationError({"owner_store": "所属店铺必须与仓库属于同一租户和国家。"})
+            if previous and self.regional_locations.exists() and (
+                    previous.owner_store_id != self.owner_store_id
+                    or previous.warehouse_type != self.warehouse_type
+                    or previous.country_code.upper() != self.country_code.upper()):
+                raise ValidationError("已有区域仓位的平台仓不能变更所属店铺、类型或国家。")
+            if previous:
                 self.supply_version += 1
                 if kwargs.get("update_fields") is not None:
                     kwargs["update_fields"] = set(kwargs["update_fields"]) | {"supply_version"}
@@ -547,3 +567,34 @@ class InventoryABCEntry(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["run", "entity_type", "entity_id"], name="abc_entry_run_entity_uniq")]
+
+
+class PlatformWarehouseLocation(models.Model):
+    tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE, related_name="platform_warehouse_locations")
+    warehouse = models.ForeignKey(WarehouseMaster, on_delete=models.CASCADE, related_name="regional_locations")
+    code = models.SlugField(max_length=80)
+    name = models.CharField(max_length=120)
+    country_code = models.CharField(max_length=8)
+    external_warehouse_id = models.CharField(max_length=160, null=True, blank=True, default=None)
+    external_warehouse_code = models.CharField(max_length=160, null=True, blank=True, default=None)
+    provider_location_type = models.CharField(max_length=40, blank=True, default="")
+    status = models.CharField(max_length=20, choices=StatusChoices.choices, default=StatusChoices.ACTIVE)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["warehouse_id", "code"]
+        constraints = [
+            models.UniqueConstraint(fields=["warehouse", "code"], name="uniq_platform_wh_location_code"),
+            models.UniqueConstraint(fields=["warehouse", "external_warehouse_id"], name="uniq_platform_wh_location_external_id"),
+            models.UniqueConstraint(fields=["warehouse", "external_warehouse_code"], name="uniq_platform_wh_location_external_code"),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self.pk and type(self).objects.filter(pk=self.pk).exclude(warehouse_id=self.warehouse_id).exists():
+            raise ValidationError("区域仓位不能移至其他店铺仓。")
+        if (self.warehouse.tenant_id != self.tenant_id or self.warehouse.warehouse_type != WarehouseMaster.WarehouseType.PLATFORM or
+                self.warehouse.owner_store_id is None or self.country_code.strip().upper() != self.warehouse.country_code.strip().upper() or
+                self.warehouse.owner_store.country_code.strip().upper() != self.country_code.strip().upper()):
+            raise ValidationError("区域库位必须属于已绑定同国家店铺的平台仓。")
+        return super().save(*args, **kwargs)

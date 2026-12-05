@@ -1,3 +1,4 @@
+from .platform_stock_views import PlatformWarehouseStockView, PlatformWarehouseStockOptionsView
 from django.urls import path
 from .inventory_observation_views import InventoryObservationSettingsView
 
@@ -6,6 +7,8 @@ from .views import MasterDataCollectionView, MasterDataDetailView, MasterDataSta
 
 
 urlpatterns = [
+    path("platform-stock-warehouses/", PlatformWarehouseStockOptionsView.as_view(), name="platform-stock-warehouse-options"),
+    path("warehouses/<int:pk>/regional-stock/", PlatformWarehouseStockView.as_view(), name="platform-warehouse-stock"),
     path("inventory-observation-settings/", InventoryObservationSettingsView.as_view(), name="inventory-observation-settings"),
     path("archive-code-rules/", ArchiveCodeRuleView.as_view(), name="archive-code-rules"),
     path("platforms/catalog/", PlatformCatalogView.as_view(), name="platform-catalog"),

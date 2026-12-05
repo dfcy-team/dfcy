@@ -8,7 +8,7 @@ from apps.products.models import ProductCategory
 
 from .models import (
     CountrySiteMaster, PlatformMaster, PlatformSiteMaster, StatusChoices, StoreMaster,
-    SupplierMaster, WarehouseMaster, WAREHOUSE_SERVICE_PLATFORM_TYPES, WAREHOUSE_TYPE_TO_PLATFORM_TYPE,
+    SupplierMaster, WarehouseMaster, PlatformWarehouseLocation, WAREHOUSE_SERVICE_PLATFORM_TYPES, WAREHOUSE_TYPE_TO_PLATFORM_TYPE,
 )
 from .platform_catalog import normalize_platform_code, platform_catalog_item, resolve_platform_connector
 
@@ -436,6 +436,8 @@ class WarehouseMasterSerializer(TenantOwnedSerializer):
         required=False,
         allow_null=True,
     )
+    owner_store_id = serializers.PrimaryKeyRelatedField(source="owner_store", queryset=StoreMaster.objects.none(), required=False, allow_null=True)
+    owner_store_name = serializers.CharField(source="owner_store.name", read_only=True, allow_null=True)
     service_platform_name = serializers.CharField(source="service_platform.name", read_only=True, allow_null=True)
     service_platform_type = serializers.CharField(source="service_platform.platform_type", read_only=True, allow_null=True)
     service_platform_integration_key = serializers.SerializerMethodField()
@@ -450,7 +452,7 @@ class WarehouseMasterSerializer(TenantOwnedSerializer):
         list_serializer_class = WarehouseMasterListSerializer
         fields = (
             "id", "tenant_id", "code", "name", "country_code", "warehouse_type", "status", "address", "region", "legacy_codes", "notes", "supply_version", "created_at", "updated_at",
-            "service_platform_id", "service_platform_name", "service_platform_type", "service_platform_integration_key",
+            "service_platform_id", "service_platform_name", "service_platform_type", "service_platform_integration_key", "owner_store_id", "owner_store_name",
             "api_access_available", "api_connected", "site_code", "last_sync_at", "last_sync_status",
             "api_integration_config_id", "api_email", "api_token", "api_external_warehouse_code",
         )
@@ -464,6 +466,7 @@ class WarehouseMasterSerializer(TenantOwnedSerializer):
         request = self.context.get("request")
         tenant_id = getattr(getattr(request, "user", None), "tenant_id", None)
         if tenant_id:
+            self.fields["owner_store_id"].queryset = StoreMaster.objects.filter(tenant_id=tenant_id, status=StatusChoices.ACTIVE)
             self.fields["service_platform_id"].queryset = PlatformMaster.objects.filter(
                 tenant_id=tenant_id,
                 status=StatusChoices.ACTIVE,
@@ -534,10 +537,20 @@ class WarehouseMasterSerializer(TenantOwnedSerializer):
     def validate(self, attrs):
         attrs = super().validate(attrs)
         warehouse_type = attrs.get("warehouse_type", getattr(self.instance, "warehouse_type", None))
+        owner_store = attrs.get("owner_store", getattr(self.instance, "owner_store", None))
         service_platform = attrs.get("service_platform", getattr(self.instance, "service_platform", None))
         expected_platform_type = WAREHOUSE_TYPE_TO_PLATFORM_TYPE.get(warehouse_type)
         if expected_platform_type is None:
             raise serializers.ValidationError({"warehouse_type": "仓库类型无效。"})
+        if owner_store and owner_store.tenant_id != self.context["request"].user.tenant_id:
+            raise serializers.ValidationError({"owner_store_id": "所属店铺必须属于当前租户。"})
+        country_code = attrs.get("country_code", getattr(self.instance, "country_code", "")).strip().upper()
+        if owner_store and owner_store.country_code.strip().upper() != country_code:
+            raise serializers.ValidationError({"owner_store_id": "所属店铺国家必须与仓库国家一致。"})
+        if warehouse_type == WarehouseMaster.WarehouseType.PLATFORM and owner_store is None and (self.instance is None or self.instance.warehouse_type != WarehouseMaster.WarehouseType.PLATFORM or "owner_store" in attrs):
+            raise serializers.ValidationError({"owner_store_id": "平台仓必须绑定所属店铺。"})
+        if warehouse_type != WarehouseMaster.WarehouseType.PLATFORM and owner_store is not None:
+            raise serializers.ValidationError({"owner_store_id": "仅平台仓可以绑定所属店铺。"})
         if service_platform:
             request = self.context["request"]
             if service_platform.tenant_id != request.user.tenant_id:
@@ -676,6 +689,42 @@ class WarehouseMasterSerializer(TenantOwnedSerializer):
         return snapshot.source_run.status if snapshot and snapshot.source_run else "pending"
 
 
+class PlatformWarehouseLocationSerializer(TenantOwnedSerializer):
+    tenant_id = serializers.IntegerField(read_only=True)
+    warehouse_id = serializers.PrimaryKeyRelatedField(source="warehouse", queryset=WarehouseMaster.objects.none())
+    external_warehouse_id = serializers.CharField(required=False, allow_blank=True, allow_null=True, default=None)
+    external_warehouse_code = serializers.CharField(required=False, allow_blank=True, allow_null=True, default=None)
+
+    class Meta:
+        model = PlatformWarehouseLocation
+        fields = ("id", "tenant_id", "warehouse_id", "code", "name", "country_code", "external_warehouse_id", "external_warehouse_code", "provider_location_type", "status", "created_at", "updated_at")
+        read_only_fields = ("id", "tenant_id", "provider_location_type", "created_at", "updated_at")
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        tenant_id = getattr(getattr(self.context.get("request"), "user", None), "tenant_id", None)
+        if tenant_id:
+            self.fields["warehouse_id"].queryset = WarehouseMaster.objects.filter(tenant_id=tenant_id, warehouse_type=WarehouseMaster.WarehouseType.PLATFORM)
+
+    def validate(self, attrs):
+        warehouse = attrs.get("warehouse", getattr(self.instance, "warehouse", None))
+        if warehouse and warehouse.tenant_id != self.context["request"].user.tenant_id:
+            raise serializers.ValidationError({"warehouse_id": "仓库必须属于当前租户。"})
+        if warehouse and (warehouse.warehouse_type != WarehouseMaster.WarehouseType.PLATFORM or not warehouse.owner_store_id):
+            raise serializers.ValidationError({"warehouse_id": "区域库位要求已绑定店铺的平台仓。"})
+        country = attrs.get("country_code", getattr(self.instance, "country_code", "")).strip().upper()
+        if warehouse and (country != warehouse.country_code.strip().upper() or warehouse.owner_store.country_code.strip().upper() != country):
+            raise serializers.ValidationError({"country_code": "区域库位国家必须与仓库及店铺一致。"})
+        return attrs
+
+    def validate_external_warehouse_id(self, value):
+        return value or None
+
+    def validate_external_warehouse_code(self, value):
+        return value or None
+
+
+
 class SupplierMasterSerializer(TenantOwnedSerializer):
     code = serializers.SlugField(max_length=80, required=False, allow_blank=True)
     contact_email_masked = serializers.SerializerMethodField()
@@ -742,6 +791,7 @@ SERIALIZER_BY_RESOURCE = {
     "stores": StoreMasterSerializer,
     "sites": CountrySiteMasterSerializer,
     "warehouses": WarehouseMasterSerializer,
+    "platform-warehouse-locations": PlatformWarehouseLocationSerializer,
     "suppliers": SupplierMasterSerializer,
 }
 
@@ -751,5 +801,6 @@ MODEL_BY_RESOURCE = {
     "stores": StoreMaster,
     "sites": CountrySiteMaster,
     "warehouses": WarehouseMaster,
+    "platform-warehouse-locations": PlatformWarehouseLocation,
     "suppliers": SupplierMaster,
 }

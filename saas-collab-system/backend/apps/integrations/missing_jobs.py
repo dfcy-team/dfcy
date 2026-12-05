@@ -3,6 +3,7 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from apps.permissions.ui_p6_scopes import integration_values_allowed
+from apps.permissions.ui_p6_scopes import filter_sync_jobs
 
 from .capability_gate import require_sync_read_capability
 from .models import MarketplaceStoreAuthorization, SyncJob, WarehouseAuthorization
@@ -20,9 +21,22 @@ def preview_missing_jobs(user, include_existing=False):
          .exclude(status=WarehouseAuthorization.Status.REVOKED)
          .select_related("integration_config", "warehouse")),
     )
-    existing = {tuple(values[:3]): values[3] for values in SyncJob.objects.filter(tenant=user.tenant).values_list(
-        "store_authorization_id", "warehouse_authorization_id", "resource_type", "id",
-    )}
+    from apps.masterdata.models import WarehouseMaster
+    visible_jobs = filter_sync_jobs(user, SyncJob.objects.filter(tenant=user.tenant).select_related(
+        "integration_config", "store_authorization"), "integrations.manage")
+    existing = {}
+    static_existing = {}
+    for job in visible_jobs:
+        key = (job.store_authorization_id, job.warehouse_authorization_id, job.resource_type)
+        if job.integration_config.platform in {"wildberries", "ozon"} and job.resource_type == "inventory_snapshot" and job.store_authorization_id:
+            warehouse_id = (job.sync_scope or {}).get("warehouse_id")
+            if (isinstance(warehouse_id, int) and not isinstance(warehouse_id, bool) and warehouse_id > 0
+                    and WarehouseMaster.objects.filter(pk=warehouse_id, tenant=user.tenant,
+                        owner_store_id=job.store_authorization.store_id,
+                        warehouse_type=WarehouseMaster.WarehouseType.PLATFORM, status="active").exists()):
+                static_existing[(job.store_authorization_id, job.resource_type, warehouse_id)] = job.pk
+            continue
+        existing[key] = job.pk
     for kind, authorizations in subjects:
         for authorization in authorizations.order_by("id"):
             config = authorization.integration_config
@@ -43,9 +57,35 @@ def preview_missing_jobs(user, include_existing=False):
                     continue  # Ads accounts are not Marketplace authorization subjects.
                 if "live_readonly" not in modes:
                     continue
-                if (kind == "warehouse") != (resource == "inventory_snapshot"):
+                store_stock = kind == "store" and config.platform in {"wildberries", "ozon"} and resource == "inventory_snapshot"
+                if store_stock and subject.fulfillment_modes and not (set(subject.fulfillment_modes) & {"platform_fulfillment", "hybrid"}):
                     continue
-                if not integration_values_allowed(
+                if not store_stock and (kind == "warehouse") != (resource == "inventory_snapshot"):
+                    continue
+                warehouse_options = []
+                if store_stock:
+                    owned_warehouses = WarehouseMaster.objects.filter(tenant=user.tenant, owner_store_id=store_id,
+                        warehouse_type="platform", status="active").order_by("code", "id")
+                    for warehouse in owned_warehouses:
+                        if integration_values_allowed(user, "integrations.manage", platform=config.platform,
+                                environment=config.environment, regions=regions, config_id=config.id,
+                                resource_type=resource, store_id=store_id, warehouse_id=warehouse.pk):
+                            existing_job_id = static_existing.get((authorization.pk, resource, warehouse.pk))
+                            if existing_job_id and not include_existing:
+                                continue
+                            warehouse_options.append({"id": warehouse.pk, "name": warehouse.name, "code": warehouse.code,
+                                                      "owner_store_id": store_id, "existing_job_id": existing_job_id})
+                    # Store scoped roles may see the subject without a warehouse
+                    # restriction; warehouse-only roles see it only when one of
+                    # their own scoped warehouses is actually attached.
+                    store_visible = integration_values_allowed(user, "integrations.manage", platform=config.platform,
+                        environment=config.environment, regions=regions, config_id=config.id,
+                        resource_type=resource, store_id=store_id, warehouse_id=None)
+                    if not store_visible and not warehouse_options:
+                        continue
+                    if not warehouse_options:
+                        continue
+                elif not integration_values_allowed(
                     user, "integrations.manage", platform=config.platform,
                     environment=config.environment, regions=regions, config_id=config.id,
                     resource_type=resource, store_id=store_id, warehouse_id=warehouse_id,
@@ -56,6 +96,8 @@ def preview_missing_jobs(user, include_existing=False):
                 if key in existing and not include_existing:
                     continue
                 blockers = []
+                if store_stock and not warehouse_options:
+                    blockers.append("缺少可管理的店铺平台仓")
                 if subject.status != "active":
                     blockers.append("店铺或仓库档案未启用")
                 if config.status not in ("active", "verified") or not config.sync_read_enabled:
@@ -86,11 +128,12 @@ def preview_missing_jobs(user, include_existing=False):
                         blockers.append("仓库凭据不完整或尚未通过只读校验")
                 rows.append({
                     "platform": config.platform, "config_name": config.account_alias,
-                    "existing_job_id": existing.get(key),
+                    "existing_job_id": None if store_stock else existing.get(key),
                     "subject_type": kind, "subject_id": subject.id, "subject_name": subject.name,
                     "authorization_id": authorization.id, "integration_config_id": config.id,
                     "resource_type": resource, "status": "blocked" if blockers else "missing",
                     "blockers": blockers,
+                    **({"warehouse_options": warehouse_options} if store_stock else {}),
                 })
     from .ads_subject import mapping_allowed, subject as ads_subject
     from .ads_sync import validate_mapping

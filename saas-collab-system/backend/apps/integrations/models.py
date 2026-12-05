@@ -68,6 +68,8 @@ class PlatformChoices(models.TextChoices):
     JIFENG_WMS = "jifeng_wms", "Jifeng WMS"
     BEST_ECAPI = "best_ecapi", "百世仓配 API (2.0)"
     HUALEI_WMS = "hualei_wms", "华磊 WMS"
+    WILDBERRIES = "wildberries", "Wildberries"
+    OZON = "ozon", "Ozon"
     MOCK = "mock", "Mock"
     OTHER = "other", "Other"
 
@@ -520,8 +522,8 @@ class MarketplaceStoreAuthorization(models.Model):
 
     def clean(self):
         errors = {}
-        if self.platform not in {PlatformChoices.LAZADA, PlatformChoices.SHOPEE, PlatformChoices.TIKTOK}:
-            errors["platform"] = "Store authorization only supports Lazada, Shopee or TikTok Shop."
+        if self.platform not in {PlatformChoices.LAZADA, PlatformChoices.SHOPEE, PlatformChoices.TIKTOK, PlatformChoices.WILDBERRIES, PlatformChoices.OZON}:
+            errors["platform"] = "Unsupported store authorization platform."
         if self.store_id:
             if self.tenant_id != self.store.tenant_id:
                 errors["store"] = "Store tenant must match authorization tenant."
@@ -1008,8 +1010,8 @@ class MarketplaceStoreMapping(models.Model):
 
     def clean(self):
         errors = {}
-        if self.platform not in {PlatformChoices.SHOPEE, PlatformChoices.TIKTOK}:
-            errors["platform"] = "Store mappings only support Shopee or TikTok Shop."
+        if self.platform not in {PlatformChoices.SHOPEE, PlatformChoices.TIKTOK, PlatformChoices.WILDBERRIES, PlatformChoices.OZON}:
+            errors["platform"] = "Unsupported store mapping platform."
         if self.store_id and self.store.tenant_id != self.tenant_id:
             errors["store"] = "Store mapping store must belong to the mapping tenant."
         if self.store_id and self.store.platform.platform_type != self.platform:
@@ -1149,8 +1151,8 @@ class MarketplaceProductMapping(models.Model):
 
     def clean(self):
         errors = {}
-        if self.platform not in {PlatformChoices.SHOPEE, PlatformChoices.TIKTOK}:
-            errors["platform"] = "Product mappings only support Shopee or TikTok Shop."
+        if self.platform not in {PlatformChoices.SHOPEE, PlatformChoices.TIKTOK, PlatformChoices.WILDBERRIES, PlatformChoices.OZON}:
+            errors["platform"] = "Unsupported product mapping platform."
         if self.store_mapping_id:
             if self.store_mapping.tenant_id != self.tenant_id:
                 errors["store_mapping"] = "Product mapping store mapping must belong to the mapping tenant."
