@@ -248,7 +248,7 @@ def enqueue_sync_run(sync_job, idempotency_key=None):
         ), now).exists():
             raise ValidationError("任务正在排队或运行，请勿重复提交。")
         ads_log = {}
-        if locked_job.ads_mapping_id:
+        if locked_job.ads_mapping_id and locked_job.resource_type == "advertising_report":
             from .ads_sync import resolve_scope
             ads_log = {"runtime_budget": {"resolved_scope": resolve_scope(locked_job.ads_mapping, locked_job.sync_scope)}}
         run = SyncRun.objects.create(
@@ -404,7 +404,8 @@ def run_sync_job(sync_job, adapter=None, idempotency_key=None, retry_wait=None, 
             tenant=locked_job.tenant,
             sync_job=locked_job,
             cursor_key=(f"history:{history_segment.pk}" if history_segment else
-                        creator_cursor_key if creator_job else "default"),
+                        creator_cursor_key if creator_job else
+                        "gmv:" + hashlib.sha256(str(idempotency_key or f"{locked_job.id}:initial").encode()).hexdigest() if gmv_job else "default"),
             defaults={"cursor_value": str(checkpoint_cursor or "")},
         )
         idempotency_key = idempotency_key or f"{locked_job.id}:{cursor.cursor_value or 'initial'}"
@@ -513,11 +514,11 @@ def run_sync_job(sync_job, adapter=None, idempotency_key=None, retry_wait=None, 
     runtime_budget = dict((run.masked_log or {}).get("runtime_budget") or {})
     # A resumed provider cursor must address the identical query window, even
     # when the continuation starts after midnight or the policy was refreshed.
-    if not (history_segment and sync_job.resource_type in {"affiliate_order", "video_metrics"}) and (resume_sequence or (sync_job.ads_mapping_id and runtime_budget.get("resolved_scope"))):
+    if not (history_segment and sync_job.resource_type in {"affiliate_order", "video_metrics"}) and (resume_sequence or (sync_job.resource_type == "advertising_report" and sync_job.ads_mapping_id and runtime_budget.get("resolved_scope"))):
         frozen_scope = runtime_budget.get("resolved_scope")
         if hasattr(adapter, "scope"):
             adapter.scope = dict(frozen_scope)
-    if sync_job.ads_mapping_id and dispatch and dispatch.schedule_snapshot.get("ads_scope"):
+    if sync_job.resource_type == "advertising_report" and sync_job.ads_mapping_id and dispatch and dispatch.schedule_snapshot.get("ads_scope"):
         adapter.scope = dict(dispatch.schedule_snapshot["ads_scope"])
     adapter_scope = getattr(adapter, "scope", {})
     # Live clients expose only these provider-neutral query controls. Never
@@ -905,7 +906,7 @@ def run_sync_job(sync_job, adapter=None, idempotency_key=None, retry_wait=None, 
             retry_available = _database_page_retry_allowed(
                 sync_job.resource_type, cached_page, cursor.cursor_value, database_page_retries
             ) if lock_error else run.retry_count < sync_job.max_retry_count
-            if not ads_contention and not ads_stopped and not configuration_error and not timed_out and retry_available:
+            if not ads_contention and not ads_stopped and not configuration_error and not timed_out and not gmv_failure and retry_available:
                 with transaction.atomic():
                     delay_seconds = calculate_backoff_seconds(
                         database_page_retries if lock_error else run.retry_count,

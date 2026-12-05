@@ -50,6 +50,7 @@ CAPABILITY_REGISTRY = {
         authorization="oauth_store",
         resources={
             "advertising_report": ("live_readonly",),
+            "gmv_max_report": ("live_readonly",),
             "platform_product": ("live_readonly",),
             "sales_order": ("live_readonly",),
             "affiliate_order": ("live_readonly",),

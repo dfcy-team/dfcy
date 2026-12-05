@@ -250,3 +250,43 @@ def test_frozen_plan_and_expected_shop_identity_cannot_be_rebound(gmv, official)
             day=timezone.now().date()-timedelta(days=1), commit=True,
             expected_shop_authorization_id=gmv.auth.pk+1)
     assert not official
+
+
+def test_manual_enqueue_preserves_gmv_plan_not_basic_ads_scope(gmv, official, monkeypatch):
+    from apps.integrations.tasks import run_readonly_sync_job
+    from apps.integrations.models import SyncRun
+    basic = Mock(side_effect=AssertionError('manual GMV must not resolve BASIC Ads scope'))
+    monkeypatch.setattr(ads_sync, 'resolve_scope', basic)
+    sync_services.enqueue_sync_run(gmv.job, 'test-manual-gmv-plan')
+    result = run_readonly_sync_job.run(gmv.job.pk, 'test-manual-gmv-plan')
+    run = SyncRun.objects.get(pk=result['run_id'])
+    assert run.status == 'success', run.masked_error_message
+    assert 'gmv_max_plan' in run.masked_log['runtime_budget']['resolved_scope']
+    basic.assert_not_called()
+
+
+@pytest.mark.parametrize('status,retry_after,expected_requests', [(401, None, 1), (429, 300, 1), (503, None, 3)])
+def test_worker_does_not_stack_generic_retries_on_upstream_budget(gmv, official, monkeypatch, status, retry_after, expected_requests):
+    from functools import partial
+    from apps.integrations import gmv_max_sync
+    from apps.integrations.tasks import run_readonly_sync_job
+    from apps.integrations.models import SyncRun
+    from apps.integrations.oauth_errors import OAuthFlowError, OAUTH_PROVIDER_ERROR, OAUTH_AUTH_REJECTED, OAUTH_RATE_LIMITED
+    original = gmv_max_sync.pilot.PlatformHttpClient.request
+    requests, waits = [], []
+    def rejected(self, method, url, **kwargs):
+        if urlparse(url).path == gmv_max_sync.REPORT_PATH:
+            requests.append(True)
+            error = OAuthFlowError(OAUTH_AUTH_REJECTED if status == 401 else OAUTH_RATE_LIMITED if status == 429 else OAUTH_PROVIDER_ERROR, 'SYNTHETIC_PRIVATE')
+            error.http_status = status
+            if retry_after is not None:error.retry_after = retry_after
+            raise error
+        return original(self, method, url, **kwargs)
+    monkeypatch.setattr(gmv_max_sync.pilot.PlatformHttpClient, 'request', rejected)
+    monkeypatch.setattr(gmv_max_sync, 'bounded_official_get', partial(gmv_max_sync.bounded_official_get, wait=waits.append))
+    result = run_readonly_sync_job.run(gmv.job.pk, 'test-upstream-budget-'+str(status))
+    run = SyncRun.objects.get(pk=result['run_id'])
+    assert run.status == 'failed' and run.retry_count == 0
+    assert len(requests) == expected_requests
+    assert waits == ([1, 2] if status == 503 else [])
+    assert not CollectionUnitReceipt.objects.filter(sync_run=run).exists()

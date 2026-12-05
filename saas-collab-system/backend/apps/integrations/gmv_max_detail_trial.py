@@ -132,7 +132,7 @@ def verified_reader(*, actor, mapping_id, day, max_requests):
         requests_left -= 1
         sleep(2)
         guard()
-        endpoint = 'account' if path == g.pilot.INFO_PATH else 'report' if path == g.REPORT_PATH else 'relationship'
+        endpoint = g.official_stage(path)
         response = http.request('GET', g.pilot.HOST + path + '?' + urlencode(params),
                                 headers={'Access-Token': token}, retry=False, connect_timeout=5,
                                 read_timeout=10, diagnostic_platform='tiktok_ads')

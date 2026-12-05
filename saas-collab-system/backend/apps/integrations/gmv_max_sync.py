@@ -1,7 +1,9 @@
 """Single-day GMV Max evidence ingestion, separate from BASIC spend and reports."""
 import hashlib
 import json
+import math
 import re
+from time import sleep
 from datetime import date, timedelta
 from decimal import Decimal
 from urllib.parse import urlencode
@@ -20,10 +22,50 @@ from .models import (TikTokAdsAdvertiserMapping, MarketplaceStoreAuthorization,
                      SharedAdvertisingRawPayload, IntegrationAuditLog, TikTokAdsSyncLease)
 from .tiktok_ads_oauth import account_timezone
 from .production_settings import runtime_snapshot_scope
+from .gmv_max_errors import GmvMaxUpstreamError, failure_metadata, read_response
+from .oauth_errors import OAuthFlowError
 
 STORE_PATH = '/open_api/v1.3/gmv_max/store/list/'
 REPORT_PATH = '/open_api/v1.3/gmv_max/report/get/'
 PAGE_SIZE = 100
+
+
+def official_response(response, stage):
+    """Use bounded, redacted diagnostics on the existing official reader."""
+    stage = 'advertiser_info' if stage == 'account' else stage
+    return read_response(response, stage)
+
+
+def official_stage(path):
+    from .gmv_max_relationship import EXCLUSIVE_PATH
+    return ('advertiser_info' if path == pilot.INFO_PATH else 'report' if path == REPORT_PATH
+            else 'exclusive_authorization' if path == EXCLUSIVE_PATH else 'store_list')
+
+
+def bounded_official_get(request, guard, stage, wait=sleep):
+    """Retry only uncertain read failures, with a fresh approval/lease guard."""
+    waited = 0
+    for attempt in range(3):
+        guard()  # Permission/lease failures must never enter retry handling.
+        try:
+            return official_response(request(), stage)
+        except (GmvMaxUpstreamError, OAuthFlowError) as exc:
+            metadata = failure_metadata(exc) or {}
+            status = metadata.get('http_status')
+            category = metadata.get('category', 'http_rejected')
+            if type(status) is int and 500 <= status <= 599:
+                category = 'service_uncertain'
+            error = GmvMaxUpstreamError(category, stage, status)
+            if isinstance(exc, GmvMaxUpstreamError):
+                error = exc
+            delay = 2 ** attempt
+            if status == 429:
+                retry_after = getattr(exc, 'retry_after', None)
+                delay = retry_after if type(retry_after) in (int, float) and math.isfinite(retry_after) and 0 <= retry_after <= 3 else 4
+            if status not in {429, 502, 503, 504} or attempt == 2 or delay > 3 - waited:
+                raise error from None
+            wait(delay)
+            waited += delay
 
 
 def _mapping_snapshot(mapping, *, lock=False):
@@ -137,14 +179,11 @@ def run_day(*, actor, mapping_id, day, commit=False, guard_job=None, commit_rece
                 raise ValidationError('Shop binding changed.')
             pilot._renew_lease(mapping.tenant_id, *lease)
         def get(path, params):
-            guard()
-            response = http.request('GET', pilot.HOST + path + '?' + urlencode(params),
+            stage = official_stage(path)
+            return bounded_official_get(lambda: http.request(
+                'GET', pilot.HOST + path + '?' + urlencode(params),
                 headers={'Access-Token':token}, retry=False, connect_timeout=5,
-                read_timeout=15, diagnostic_platform='tiktok_ads')
-            p = response.json()
-            if response.status_code != 200 or p.get('code') not in (0, '0') or not isinstance(p.get('data'), dict):
-                raise ValidationError('GMV Max official read rejected; no data committed.')
-            return p['data']
+                read_timeout=15, diagnostic_platform='tiktok_ads'), guard, stage)
         accounts = get(pilot.INFO_PATH, {'advertiser_ids':json.dumps([mapping.advertiser_id])}).get('list', [])
         if (len(accounts) != 1 or str(accounts[0].get('advertiser_id')) != mapping.advertiser_id
                 or accounts[0].get('currency') != mapping.currency

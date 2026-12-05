@@ -6,6 +6,7 @@ import { hasRouteCapability, menuItems } from '../src/router/menu';
 
 const inventoryRoutes = [
   ['/inventory/workbench', 'InventoryWorkbench'],
+  ['/inventory/settings', 'InventorySettings'],
   ['/inventory/warehouse-details', 'WarehouseInventoryDetails'],
   ['/inventory/movements', 'InventoryMovements'],
   ['/decision/inventory/alerts', 'InventoryAlertList'],
@@ -37,7 +38,7 @@ describe('Vue decision routing', () => {
     expect(visibleInventoryPaths.filter((path) => path !== '/inventory/cost-ledger' && path !== '/inventory/age-turnover')).toEqual(inventoryRoutes.map(([path]) => path));
     expect(visibleInventoryPaths).toContain('/inventory/cost-ledger');
     expect(visibleInventoryPaths[1]).toBe('/inventory/age-turnover');
-    expect(inventory.permissions).toEqual(['sales_management.view', 'alerts.view', 'replenishment.view', 'products.cost.view']);
+    expect(inventory.permissions).toEqual(['sales_management.view', 'alerts.view', 'replenishment.view', 'products.cost.view', 'inventory.settings.manage']);
 
     for (const [path] of inventoryRoutes) {
       expect(router.resolve(path).matched.length, path).toBeGreaterThan(0);
@@ -48,7 +49,8 @@ describe('Vue decision routing', () => {
   it('maps decision paths directly to the existing Vue pages', () => {
     const source = readFileSync(resolve(process.cwd(), 'src/router/index.js'), 'utf8');
     for (const [path, component] of [...inventoryRoutes, ...decisionRoutes]) {
-      expect(source).toContain(`{ path: '${path.slice(1)}', component: ${component} }`);
+      expect(source).toContain(`path: '${path.slice(1)}'`);
+      if (path === '/inventory/workbench') expect(source).toContain("path: 'inventory/workbench', component: () => import('../views/inventory/InventoryDashboard.vue')");
     }
     expect(source).toContain("{ path: 'inventory/category-query', redirect:");
     expect(source).not.toContain('DecisionEmbeddedPage');

@@ -341,6 +341,8 @@ class PlatformHttpClient:
                         raw_delay = response.headers.get("X-Ratelimit-Retry") or response.headers.get("x-ratelimit-retry") or raw_delay
                     try:
                         seconds = float(raw_delay)
+                        if seconds < 0:
+                            seconds = 300  # Negative delta-seconds is not a valid Retry-After.
                     except (TypeError, ValueError):
                         try:
                             seconds = parsedate_to_datetime(raw_delay).timestamp() - time.time()
