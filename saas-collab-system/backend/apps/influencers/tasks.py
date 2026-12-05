@@ -78,6 +78,30 @@ def dispatch_nightly_sample_video_reconciliation_task():
     return {"queued_stores": queued}
 
 
+@shared_task(name="influencers.capture_due_outreach_cycles", ignore_result=True, time_limit=300)
+def capture_due_outreach_cycles_task():
+    import redis
+    from django.conf import settings
+
+    from .outreach_cycle_scheduler import pilot_entries, run_one_due_capture
+
+    if not settings.OUTREACH_CYCLE_PILOT_ENABLED:
+        return {"status": "disabled"}
+    try:
+        entries = pilot_entries(settings.OUTREACH_CYCLE_PILOT_TASKS)
+    except ValueError:
+        logger.warning("Outreach cycle pilot configuration rejected")
+        return {"status": "invalid_configuration"}
+    if not entries:
+        return {"status": "no_enrollment"}
+    try:
+        with redis.Redis.from_url(settings.CELERY_BROKER_URL, socket_connect_timeout=2, socket_timeout=2) as client:
+            return run_one_due_capture(entries, redis_client=client, now=timezone.now(), use_completed_window=True)
+    except (redis.RedisError, ValueError, OSError):
+        logger.warning("Outreach cycle pilot coordinator unavailable")
+        return {"status": "coordination_unavailable"}
+
+
 HISTORICAL_ATTRIBUTION_SOURCE = "bd_settlement_v2_history"
 HISTORICAL_ATTRIBUTION_BATCH_SIZE = 5000
 

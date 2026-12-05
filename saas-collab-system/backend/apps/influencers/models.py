@@ -573,6 +573,48 @@ class OutreachTask(StateMachineTenantModel):
         })
 
 
+class OutreachCycleSnapshot(TenantValidatedModel):
+    task = models.ForeignKey(OutreachTask, on_delete=models.PROTECT, related_name="cycle_snapshots")
+    store = models.ForeignKey(StoreMaster, on_delete=models.PROTECT)
+    product_id = models.CharField(max_length=160)
+    cycle_started_at = models.DateTimeField()
+    window_completed_at = models.DateTimeField(null=True, blank=True)
+    business_date = models.DateField()
+    captured_at = models.DateTimeField()
+    kind = models.CharField(max_length=12, choices=(
+        ("baseline", "Baseline"), ("periodic", "Periodic"), ("final", "Final"),
+        ("window_final", "Window final"), ("review", "Window review"),
+    ))
+    applications = models.JSONField(default=list, blank=True)
+    tenant_relation_fields = ("task", "store")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["task", "cycle_started_at", "store", "product_id", "business_date", "kind"],
+                                    name="uniq_outreach_cycle_snapshot"),
+        ]
+
+
+class OutreachCycleSentEvidence(TenantValidatedModel):
+    task = models.ForeignKey(OutreachTask, on_delete=models.PROTECT, related_name="cycle_sent_evidence")
+    store = models.ForeignKey(StoreMaster, on_delete=models.PROTECT)
+    product_id = models.CharField(max_length=160)
+    cycle_started_at = models.DateTimeField()
+    coverage_ends_at = models.DateTimeField()
+    imported_at = models.DateTimeField(auto_now_add=True)
+    imported_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    evidence_digest = models.CharField(max_length=64)
+    source_channels = models.JSONField(default=list)
+    creator_digests = models.JSONField(default=list, blank=True)
+    tenant_relation_fields = ("task", "store", "imported_by")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["task", "cycle_started_at", "store", "product_id", "coverage_ends_at"],
+                                    name="uniq_outreach_sent_evidence"),
+        ]
+
+
 class OutreachTarget(StateMachineTenantModel):
     """A tenant-scoped influencer link owned by one outreach task."""
 
