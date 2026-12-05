@@ -106,7 +106,12 @@ def health(c,parent=False):
    for key in ('LIVE_READONLY_SYNC_ENABLED','INVENTORY_REMINDERS_ENABLED','OUTREACH_CYCLE_PILOT_ENABLED','MONTHLY_AFFILIATE_REFRESH_ENABLED'):
     if env.get(key,'').lower()not in ('false','0','no','off'):raise RuntimeError('external business task switch is not disabled')
    if env.get('MONTHLY_AFFILIATE_REFRESH_ACTORS','')!='':raise RuntimeError('monthly external actors enabled')
- run(['curl','--fail','--silent','--max-time','10',c['health_url']],20)
+ backend=run(compose(c,parent)+['ps','-q','backend']).decode().strip()
+ probe='import urllib.request;r=urllib.request.Request("http://127.0.0.1:8000/api/internal/health/",headers={"Host":"localhost","X-Forwarded-Proto":"https"});raise SystemExit(0 if urllib.request.urlopen(r,timeout=8).status==200 else 1)'
+ run(['docker','exec',backend,'python','-I','-B','-c',probe],20)
+ if c.get('health_url'):
+  status=run(['curl','--fail','--silent','--max-time','10','--output','/dev/null','--write-out','%{http_code}',c['health_url']],20).decode().strip()
+  if status!='200':raise RuntimeError('public health endpoint must return exact200')
 def candidate_image_gate(c,token=None):
  if token is not None:images656.pull_and_verify(c,token,run)
  else:

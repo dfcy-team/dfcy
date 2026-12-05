@@ -32,4 +32,13 @@ class Tests(unittest.TestCase):
  def test_parent_chain_and_new_chain_distinct(self):
   c={'project':'app','project_dir':'/control','env_file':'private','parent_env_file':'parent-private','parent_compose_files':['parent'],'compose_files':['parent','inventory','exports']}
   self.assertEqual(m.compose(c,True)[-2:],['-f','parent']);self.assertEqual(m.compose(c)[-2:],['-f','exports'])
+ def test_public_redirect_is_not_accepted_as_health(self):
+  flags=['LIVE_READONLY_SYNC_ENABLED','INVENTORY_REMINDERS_ENABLED','OUTREACH_CYCLE_PILOT_ENABLED','MONTHLY_AFFILIATE_REFRESH_ENABLED']
+  c={'app_services':['backend'],'candidate_images':{'backend':'image'},'candidate_commands':{'backend':['server']},'project':'application','health_url':'http://localhost/health'}
+  x={'Image':'image','State':{'Running':True},'Config':{'Labels':{'com.docker.compose.project':'application','com.docker.compose.service':'backend'},'Cmd':['server'],'Env':[key+'=false'for key in flags]}}
+  def commands(args,*a,**kw):
+   if args[0]=='curl':return b'301'
+   return b'cid'if 'ps'in args else b''
+  with patch.object(m,'protected'),patch.object(m,'compose',return_value=['compose']),patch.object(m,'inspect',return_value=x),patch.object(m,'run',side_effect=commands):
+   with self.assertRaisesRegex(RuntimeError,'exact200'):m.health(c)
 if __name__=='__main__':unittest.main()
