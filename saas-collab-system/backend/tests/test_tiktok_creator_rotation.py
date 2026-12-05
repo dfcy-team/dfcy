@@ -115,11 +115,11 @@ def test_rotation_fences_each_receipt_and_next_run_selects_new_candidates(monkey
     )
     job = SyncJob.objects.create(
         tenant=tenant, integration_config=config, resource_type="creator_profile", status="running",
-        lock_token="first", lock_expires_at=timezone.now() + timedelta(minutes=5),
+        lock_token="test-rotation-first", lock_expires_at=timezone.now() + timedelta(minutes=5),
         sync_scope={"collection": {"actor_id": actor.pk,
                                    "market_rotation": {"batch_size": 2, "shard_count": 1, "shard_index": 0}}},
     )
-    run = SyncRun.objects.create(tenant=tenant, sync_job=job, run_id="first", idempotency_key="first")
+    run = SyncRun.objects.create(tenant=tenant, sync_job=job, run_id="test-rotation-first", idempotency_key="test-rotation-first")
     ids = []
     for i in range(4):
         person = Influencer.objects.create(tenant=tenant, code=f"rotation-{i}", name=f"Creator {i}",
