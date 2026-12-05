@@ -120,12 +120,16 @@ def execute(c,release_fd,expected_sha):
  if c['formal_pointer'] not in c['protected_files'] or c['backup_program'] not in c['protected_files']:raise ValueError('protected program/pointer')
  inherited_release_lock(release_fd,c['release_lock'],c['release_lock_identity'])
  if c['backup_lock']==c['release_lock']:raise ValueError('separate backup lock required')
- backup_fd=os.open(c['backup_lock'],os.O_RDONLY|os.O_NOFOLLOW)
+ if len(c['locks'])!=3 or len(set(c['locks']))!=3 or c['release_lock']not in c['locks'] or c['backup_lock']not in c['locks']:raise ValueError('complete original three-lock scope required')
+ additional_fds=[]
  try:
-  st=os.fstat(backup_fd);pin=c['backup_lock_identity']
-  if not stat.S_ISREG(st.st_mode) or (st.st_dev,st.st_ino)!=(pin['dev'],pin['inode']):raise ValueError('backup lock identity')
-  fcntl.flock(backup_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-  locks=[release_fd,backup_fd]
+  for name in c['locks']:
+   if name==c['release_lock']:continue
+   fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW);additional_fds.append(fd)
+   st=os.fstat(fd);pin=c['lock_identities'][name]
+   if not stat.S_ISREG(st.st_mode) or (st.st_dev,st.st_ino)!=(pin['dev'],pin['inode']):raise ValueError('backup shared lock identity')
+   fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+  locks=[release_fd,*additional_fds]
   for path, h in c['protected_files'].items():
       assert digest(path) == h, path
   assert json.loads(P(c['formal_pointer']).read_bytes())['release_sha'] == c['formal_parent']
@@ -183,4 +187,5 @@ def execute(c,release_fd,expected_sha):
       publish(receipt, {'status': 'FAILED_DO_NOT_RETRY', 'error_type': type(e).__name__, 'config_sha256': expected_sha})
       raise
   return json.loads(receipt.read_bytes())
- finally:os.close(backup_fd)
+ finally:
+  for fd in reversed(additional_fds):os.close(fd)
