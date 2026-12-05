@@ -9,10 +9,12 @@ import stat
 import selectors
 import time
 import sys
+import subprocess
 
 HERE = pathlib.Path(__file__).resolve().parent
 RUNTIME = HERE / "v656_runtime.py"
 BINDING = pathlib.Path("/opt/saas-collab/release-control/unified/ci-control/v656/runtime-binding.json")
+CONTROL = BINDING.parent.parent
 SHA40 = re.compile(r"[0-9a-f]{40}\Z")
 SHA64 = re.compile(r"[0-9a-f]{64}\Z")
 RUN_ID = re.compile(r"[1-9][0-9]{0,19}\Z")
@@ -50,8 +52,15 @@ def read_binding(path, expected_sha):
         raise ValueError("binding path is fixed")
     for directory in reversed(path.parents):
         info = os.lstat(directory)
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) & 0o022:
+        allowed={0}
+        if not directory.is_relative_to(CONTROL) and info.st_uid!=0:
+            import pwd
+            allowed.add(pwd.getpwnam('dfcy01').pw_uid)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid not in allowed or stat.S_IMODE(info.st_mode) & 0o022:
             raise ValueError("binding directory ownership or mode")
+        writable=subprocess.run(['sudo','-u','dfcy-ci','test','-w',str(directory)],capture_output=True,timeout=10)
+        if writable.returncode not in (0,1) or writable.returncode==0:
+            raise ValueError('CI-writable or unknown binding ancestor')
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
         info = os.fstat(fd)

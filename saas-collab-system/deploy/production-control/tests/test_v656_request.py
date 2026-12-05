@@ -1,5 +1,6 @@
 import importlib.util
 import pathlib
+import os,json,hashlib,stat,tempfile,types,sys
 import unittest
 from unittest.mock import Mock, patch
 
@@ -59,6 +60,26 @@ class RequestTests(unittest.TestCase):
         action,values=m.parse_request(query)
         self.assertEqual(action,'binding');self.assertNotIn('binding-sha256',values)
         with self.assertRaises(ValueError):m.parse_request(query+[GOOD[-1]])
+
+    @unittest.skipUnless(os.name=='posix'and os.geteuid()==0,'Linux root private-file semantics')
+    def test_trusted_operator_ancestor_allowed_but_control_owner_must_be_root(self):
+        with tempfile.TemporaryDirectory()as td:
+            outer=pathlib.Path(td);control=outer/'control';private=control/'v656';private.mkdir(parents=True,mode=0o700)
+            binding=private/'runtime-binding.json';raw=json.dumps(BINDING).encode();binding.write_bytes(raw);binding.chmod(0o600)
+            original=os.lstat
+            def info(path,*a,**kw):
+                p=pathlib.Path(path);s=original(path,*a,**kw)
+                if p==outer:return types.SimpleNamespace(st_mode=stat.S_IFDIR|0o750,st_uid=1000)
+                if p==outer.parent:return types.SimpleNamespace(st_mode=stat.S_IFDIR|0o755,st_uid=0)
+                return s
+            fakepwd=types.SimpleNamespace(getpwnam=lambda name:types.SimpleNamespace(pw_uid=1000))
+            with patch.object(m,'BINDING',binding),patch.object(m,'CONTROL',control),patch.object(m.os,'lstat',side_effect=info),patch.object(m.subprocess,'run',return_value=types.SimpleNamespace(returncode=1)),patch.dict(sys.modules,{'pwd':fakepwd}):
+                self.assertEqual(m.read_binding(binding,hashlib.sha256(raw).hexdigest()),BINDING)
+                def untrusted(path,*a,**kw):
+                    if pathlib.Path(path)==control:return types.SimpleNamespace(st_mode=stat.S_IFDIR|0o750,st_uid=1000)
+                    return info(path,*a,**kw)
+                with patch.object(m.os,'lstat',side_effect=untrusted):
+                    with self.assertRaisesRegex(ValueError,'directory ownership'):m.read_binding(binding,hashlib.sha256(raw).hexdigest())
 
 
 if __name__ == "__main__":
