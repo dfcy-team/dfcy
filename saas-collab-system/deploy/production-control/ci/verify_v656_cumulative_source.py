@@ -21,6 +21,20 @@ def verify_source(v,read=git):
 def api(path):
  token=os.environ.get('GH_TOKEN') or os.environ.get('GITHUB_TOKEN');require(token,'GitHub token')
  return json.loads(subprocess.check_output(['gh','api','repos/dfcy-team/dfcy/'+path],timeout=45))
+
+def verify_merge_policy(v):
+ receipt=v.get('merge_policy_receipt',{})
+ require(receipt.get('status')=='ACTUAL_READONLY_PROTECTED_MERGE_POLICY' and receipt.get('repository')=='dfcy-team/dfcy' and receipt.get('branch')=='main','frozen protected merge policy receipt')
+ raw=base64.b64decode(receipt.get('api_response_b64',''),validate=True)
+ require(hashlib.sha256(raw).hexdigest()==receipt.get('api_response_sha256'),'protected merge policy original bytes')
+ protection=json.loads(raw)
+ require(protection['required_status_checks']['strict'] is True and protection['enforce_admins']['enabled'] is True and protection['required_linear_history']['enabled'] is True,'protected merge policy')
+ require(protection['allow_force_pushes']['enabled'] is False and protection['allow_deletions']['enabled'] is False,'protected merge force/delete policy')
+ expected={'Repository safety and file guard','Django and pytest','Frontend build observation gate','Docker Compose configuration','RPA samples and required documents','Repository safety and forbidden file guard','Phase 3 Django, data quality, and pytest','Frontend build without dependency lifecycle scripts','Docker Compose placeholder configuration','RPA samples and Phase 3 documents'}
+ require(set(protection['required_status_checks']['contexts'])==expected,'exact protected ten required checks')
+ digest=hashlib.sha256(json.dumps(protection,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+ require(digest==receipt.get('canonical_sha256'),'protected merge canonical policy bytes')
+ return protection,digest
 def verify_github(v,get=api):
  require(os.environ.get('GITHUB_REPOSITORY')=='dfcy-team/dfcy','repository')
  require(v['source_ci_runs']==list(RUNS),'original source CI set')
@@ -32,7 +46,10 @@ def verify_github(v,get=api):
    if len(jobs)>=batch['total_count']:break
   expected_jobs=({'Frontend build observation gate','Docker Compose configuration','Repository safety and file guard','RPA samples and required documents','Django and pytest'} if ident==47481140414 else {'RPA samples and Phase 3 documents','Phase 3 Django, data quality, and pytest','Docker Compose placeholder configuration','Frontend build without dependency lifecycle scripts','Repository safety and forbidden file guard'})
   require(len(jobs)==batch['total_count']==5 and {j['name'] for j in jobs}==expected_jobs and all(j['status']=='completed' and j['conclusion']=='success' for j in jobs),'source CI jobs incomplete')
- protection=get('branches/main/protection');require(protection['required_status_checks']['strict'] is True and protection['enforce_admins']['enabled'] is True and protection['required_linear_history']['enabled'] is True,'protected merge policy')
+ # GITHUB_TOKEN intentionally has no Administration permission. Normal merge
+ # and the dispatch producer perform live policy checks; CI consumes their
+ # exact frozen policy plus the fresh dispatch observation bound below.
+ protection,_=verify_merge_policy(v)
  return protection
 
 def installed_files(v,control,get):
@@ -82,6 +99,10 @@ def verify_production(v,envelope,now=None,get=api):
  runid=os.environ.get('GITHUB_RUN_ID','');require(runid.isdigit() and os.environ.get('GITHUB_RUN_ATTEMPT')=='1','official current run identity')
  run=get('actions/runs/'+runid);require(str(run['id'])==runid and run['event']=='workflow_dispatch' and run['path']=='.github/workflows/v656-production-release.yml' and run['head_sha']==control and run['run_attempt']==1,'official dispatch identity')
  created=datetime.datetime.fromisoformat(run['created_at'].replace('Z','+00:00'));require(created.tzinfo and created<=now and 0<=(created-observed).total_seconds()<=600,'dispatch preflight window')
+ _,policy_pin=verify_merge_policy(v)
+ require(p.get('merge_policy_canonical_sha256')==policy_pin,'fresh dispatch protected policy identity')
+ policy_observed=datetime.datetime.fromisoformat(p.get('merge_policy_observed_at','').replace('Z','+00:00'))
+ require(policy_observed.tzinfo and observed<=policy_observed<=created and (created-policy_observed).total_seconds()<=600,'fresh dispatch protected policy observation')
  return True
 
 def main():
