@@ -2,6 +2,11 @@ import importlib.util,pathlib,unittest,json,os
 from unittest.mock import patch
 p=pathlib.Path(__file__).parents[1]/'ci/verify_v656_cumulative_source.py';sp=importlib.util.spec_from_file_location('verify656',p);m=importlib.util.module_from_spec(sp);sp.loader.exec_module(m)
 class Tests(unittest.TestCase):
+ def test_frozen_changed_map_matches_canonical_migration_blob_map(self):
+  v=json.loads(m.IDENTITY.read_bytes())
+  self.assertEqual(len(v['changed_file_sha256']),400)
+  for row in v['migration_files']:
+   self.assertEqual(v['changed_file_sha256'][row['path']],row['sha256'],row['path'])
  def test_wrong_source_checkout_rejected(self):
   v=json.loads(m.IDENTITY.read_bytes())
   with self.assertRaisesRegex(ValueError,'checkout'):m.verify_source(v,lambda *a:b'wrong')
