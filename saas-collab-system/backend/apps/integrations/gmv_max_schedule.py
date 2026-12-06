@@ -4,6 +4,10 @@ from zoneinfo import ZoneInfo
 
 
 def safe_error_code(exc):
+    from .gmv_max_errors import failure_metadata
+    diagnostic = failure_metadata(exc)
+    if diagnostic:
+        return 'gmv_max_' + diagnostic['category']
     if type(exc).__name__ == 'OperationalError':
         return 'database_operation_failed'
     if type(exc).__name__ == 'OAuthFlowError':
