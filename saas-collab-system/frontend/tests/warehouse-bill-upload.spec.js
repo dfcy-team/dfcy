@@ -326,6 +326,8 @@ it('starts parsing an existing deferred upload when chosen through direct parsin
  await wrapper.vm.upload({target:{files:[new File(['xlsx'],'原账单.xlsx')],value:'selected'}});
  wrapper.vm.settings.country='PH';wrapper.vm.settings.bill_month='2026-09';
  await wrapper.vm.reparse();
+ expect(request.mock.calls.filter(([c])=>c.method)).toHaveLength(1);
+ await wrapper.vm.reparse();
  const writes=request.mock.calls.filter(([c])=>c.method);
  expect(writes).toHaveLength(2);expect(writes[1][0].data.operation).toBe('parse');
 });
@@ -373,4 +375,46 @@ it('requires explicit mixed difference allocation confirmation and sends exact a
   wrapper.vm.allocationReason = '核对仓库明细'; wrapper.vm.allocationConfirmed = true;
   await wrapper.vm.confirmAllocation();
   expect(request).toHaveBeenCalledWith(expect.objectContaining({method:'post',data:expect.objectContaining({operation:'allocate_difference',version:2,allocations:[{warehouse_id:1,amount:'1.25'},{warehouse_id:2,amount:'0.75'}],coverage_confirmed:true,difference_confirmed:true})}));
+});
+
+it('shows an indeterminate read stage and a measured matching percentage', async () => {
+  await mount();
+  wrapper.vm.job = {...structuredClone(ready),status:'parsing',overrides:{country:'MY',bill_month:'2026-10'},summary:{progress:{stage:'reading',scanned:5000}}};
+  await flushPromises();
+  expect(wrapper.vm.parseDeterminate).toBe(false);
+  expect(wrapper.get('[aria-label="账单解析进度"]').text()).toContain('不代表完成百分比');
+  expect(wrapper.text()).toContain('MY · 2026-10');
+  wrapper.vm.job = {...wrapper.vm.job,processed:12000,summary:{progress:{stage:'matching',total:13491}}};
+  await flushPromises();
+  expect(wrapper.vm.parseDeterminate).toBe(true);
+  expect(wrapper.vm.parsePercentage).toBe(88);
+  expect(wrapper.get('[aria-label="账单解析进度"]').text()).toContain('12000 / 13491');
+  wrapper.vm.job = {...wrapper.vm.job,status:'ready'}; await flushPromises();
+  expect(wrapper.find('[aria-label="账单解析进度"]').exists()).toBe(false);
+});
+
+it('shows historical country and month before a reparse request can be submitted', async () => {
+  await mount();
+  wrapper.vm.job = {...structuredClone(ready),counts:{valid:1},overrides:{registration_mode:'file_settlement_v2',order_warehouse:true,country:'MY',bill_month:'2026-10'}};
+  wrapper.vm.settings.country = 'MY'; wrapper.vm.settings.bill_month = '2026-10'; wrapper.vm.settings.order_warehouse = true;
+  request.mockClear(); await wrapper.vm.reparse(); await flushPromises();
+  expect(request).not.toHaveBeenCalled();
+  expect(wrapper.get('[aria-label="重新解析前确认账单归属"]').text()).toContain('上次填写');
+  wrapper.vm.settings.bill_month = '2026-09';
+  await wrapper.vm.reparse();
+  expect(request).toHaveBeenCalledWith(expect.objectContaining({method:'post',data:expect.objectContaining({operation:'parse',options:expect.objectContaining({country:'MY',bill_month:'2026-09'})})}));
+});
+
+it('shows an unavailable difference as pending review instead of zero for incomplete amounts', async () => {
+  await mount();
+  wrapper.vm.job = {...structuredClone(ready),overrides:{registration_mode:'file_settlement_v2'},summary:{file_total:'4634.4',effective_order_total:'4628.4',effective_other_total:'6',processing_difference:null,validation:{blocking:true,items:[{code:'incomplete_amounts',level:'batch',message:'原金额无法完整读取'}]}}};
+  await flushPromises();
+  const formula=wrapper.get('[aria-label="处理费差额核对"]');
+  expect(formula.text()).toContain('订单明细合计（未完整）');
+  expect(formula.findAll('strong').at(-1).text()).toBe('待核对');
+  expect(wrapper.vm.canConfirmFile).toBe(false);
+  wrapper.vm.job.summary.processing_difference='0.000000';await flushPromises();
+  expect(formula.findAll('strong').at(-1).text()).toBe('待核对');
+  wrapper.vm.job.summary.validation.items=[];
+  await flushPromises();expect(formula.findAll('strong').at(-1).text()).toBe('0.00');
 });

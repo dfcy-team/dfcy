@@ -26,7 +26,8 @@ def processing_difference(summary, detail, other=None):
     """Reconcile the complete detail, never the selected or registered subset."""
     total = decimal(summary.get('file_total'))
     other = decimal(summary.get('file_other_total')) if other is None else other
-    value = total - detail - other if all(v is not None for v in (total, detail, other)) else None
+    incomplete = any(i.get('code') == 'incomplete_amounts' for i in summary.get('validation', {}).get('items', []))
+    value = total - detail - other if not incomplete and all(v is not None for v in (total, detail, other)) else None
     summary['processing_difference'] = amount(value)
     summary['net_difference'] = amount(value)
     summary['effective_order_total'] = amount(detail)
