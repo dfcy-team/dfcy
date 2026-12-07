@@ -282,6 +282,7 @@ jobs:
           MIGRATION_SHA: ${{ steps.migration.outputs.sha256 }}
           REDIS_IMAGE: ${{ needs.validate.outputs.redis_image }}
           RELEASE_SHA: ${{ needs.validate.outputs.release_sha }}
+          REGISTRY_USER: ${{ github.actor }}
         run: |
           set -euo pipefail
           python - <<'PY'
@@ -302,6 +303,7 @@ jobs:
              'frontend_image':'ghcr.io/'+os.environ['GITHUB_REPOSITORY']+'/saas-collab-frontend@'+os.environ['FRONTEND_DIGEST'],
              'backend_image_id':os.environ['BACKEND_IMAGE_ID'],'frontend_image_id':os.environ['FRONTEND_IMAGE_ID'],
              'redis_image':os.environ['REDIS_IMAGE'],'migration_sha256':os.environ['MIGRATION_SHA'],
+             'registry_user':os.environ['REGISTRY_USER'],
              'frontend_release_version':'2.44.656','frontend_release_notes_sha256':notes_sha,
              'frontend_release_metadata_control_sha':os.environ['GITHUB_SHA']}
           raw=(json.dumps(v,sort_keys=True,separators=(',',':'))+'\n').encode()
@@ -383,6 +385,7 @@ jobs:
           assert v['official_run_id']==int(os.environ['GITHUB_RUN_ID']) and v['attempt']==1 and os.environ['GITHUB_RUN_ATTEMPT']=='1'
           assert v['source_tree']=='5b91dad36c48bb5497659afde984781c9528e18f' and v['parent_sha']=='0f02d918cde6d6bce4ea02e04ca8eb5a2eb6dde5'
           assert v['included_versions']==list(range(630,657))
+          assert re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,99}',v['registry_user']) and v['registry_user']==os.environ['GITHUB_ACTOR']
           for key in ('backend_image_id','frontend_image_id'):
               assert re.fullmatch(r'sha256:[0-9a-f]{64}',v[key])
           for key in ('backend_image','frontend_image','redis_image'):
