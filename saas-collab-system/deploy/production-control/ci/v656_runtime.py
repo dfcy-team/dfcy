@@ -38,7 +38,17 @@ def load(path,expected):
  if sha(c['manifest_path'])!=c['manifest_sha256']:raise ValueError('original manifest bytes')
  manifest=json.loads(P(c['manifest_path']).read_bytes())
  validate_registry_identity(manifest,c)
- required={'repository':'dfcy-team/dfcy','git_sha':SOURCE,'source_tree':'5b91dad36c48bb5497659afde984781c9528e18f','parent_sha':PARENT,'official_run_id':c['official_run'],'attempt':1,'controller_sha':c['control_sha'],'included_versions':list(range(630,657)),'migration_sha256':c['migration_sha256'],'backend_image':c['candidate_refs']['backend'],'frontend_image':c['candidate_refs']['frontend'],'backend_image_id':c['candidate_images']['backend'],'frontend_image_id':c['candidate_images']['frontend'],'redis_image':c['redis_ref']}
+ for role in ('backend','frontend'):
+  images656.oci_identity(c,role)
+  if manifest.get(role+'_image_manifest_id')!=c['candidate_platform_images'][role]:raise ValueError('manifest platform identity')
+  for field,key in [('oci_index','index_b64'),('oci_manifest','manifest_b64')]:
+   if manifest.get(role+'_'+field)!=c['oci_image_proofs'][role][key]:raise ValueError('manifest OCI proof binding')
+ for key in ('candidate_config_images','candidate_platform_images'):
+  if set(c[key])!=set(c['app_services']):raise ValueError('complete OCI role coverage')
+  for service in c['app_services']:
+   if c[key][service]!=c[key]['frontend' if service=='frontend' else 'backend']:raise ValueError('OCI role assignment')
+
+ required={'repository':'dfcy-team/dfcy','git_sha':SOURCE,'source_tree':'5b91dad36c48bb5497659afde984781c9528e18f','parent_sha':PARENT,'official_run_id':c['official_run'],'attempt':1,'controller_sha':c['control_sha'],'included_versions':list(range(630,657)),'migration_sha256':c['migration_sha256'],'backend_image':c['candidate_refs']['backend'],'frontend_image':c['candidate_refs']['frontend'],'backend_image_id':c['candidate_config_images']['backend'],'frontend_image_id':c['candidate_config_images']['frontend'],'redis_image':c['redis_ref']}
  if any(manifest.get(k)!=v for k,v in required.items()):raise ValueError('THISrun manifest fields')
  if manifest.get('frontend_release_version')!='2.44.656' or manifest.get('frontend_release_notes_sha256')!=FRONTEND_NOTES_SHA256 or manifest.get('frontend_release_metadata_control_sha')!=c['control_sha']:raise ValueError('exact frontend release metadata')
  for service in ('backend','frontend'):
@@ -104,6 +114,7 @@ def health(c,parent=False):
  for service in services:
   cid=run(compose(c,parent)+['ps','-q',service]).decode().strip();x=inspect(cid)
   expected=c['parent_images'][service]if parent else c['candidate_images'][service]
+  if not parent and x.get('ImageManifestDescriptor',{}).get('digest')!=c['candidate_platform_images'][service]:raise RuntimeError('container platform identity')
   if x['Image']!=expected or not x['State']['Running'] or x['State'].get('Health',{}).get('Status','healthy')!='healthy':raise RuntimeError('unhealthy application role')
   labels=x['Config'].get('Labels',{})
   if labels.get('com.docker.compose.project')!=c['project'] or labels.get('com.docker.compose.service')!=service:raise RuntimeError('application role labels changed')
@@ -124,24 +135,24 @@ def candidate_image_gate(c,token=None):
  if token is not None:images656.pull_and_verify(c,token,run)
  else:
   for service,ref in c['candidate_refs'].items():
-   x=json.loads(run(['docker','image','inspect',ref],30))[0]
-   if x['Id']!=c['candidate_images'][service] or ref not in x.get('RepoDigests',[]):raise RuntimeError('cached immutable ref identity')
+   images656.verify_daemon(c,'frontend' if service=='frontend' else 'backend',run)
  images=set(c['candidate_images'].values())
  if len(images)!=2:raise RuntimeError('exact backend/frontend image pair required')
- for image in images:
-  x=json.loads(run(['docker','image','inspect',image],30))[0]
+ for role in ('backend','frontend'):
+  image=c['candidate_images'][role]
+  x=json.loads(run(['docker','image','inspect',c['candidate_refs'][role]],30))[0]
   if x['Id']!=image or x['Config'].get('Labels',{}).get('org.opencontainers.image.revision')!=SOURCE:raise RuntimeError('immutable image source revision')
   if image==c['candidate_images']['frontend']:
    labels=x['Config'].get('Labels',{})
    if labels.get('org.opencontainers.image.version')!='2.44.656' or labels.get('com.saas.release-notes-sha256')!=FRONTEND_NOTES_SHA256:raise RuntimeError('frontend metadata image labels')
- frontend_notes=run(['docker','run','--rm','--network','none','--read-only','--memory','64m','--pids-limit','32','--entrypoint','cat',c['candidate_images']['frontend'],'/usr/share/nginx/html/v656-release-notes.json'],30)
+ frontend_notes=run(['docker','run','--rm','--pull=never','--platform','linux/amd64','--network','none','--read-only','--memory','64m','--pids-limit','32','--entrypoint','cat',c['candidate_refs']['frontend'],'/usr/share/nginx/html/v656-release-notes.json'],30)
  if hashlib.sha256(frontend_notes).hexdigest()!=FRONTEND_NOTES_SHA256:raise RuntimeError('frontend immutable release notes bytes')
  expected=c['migration_files_sha256']
  if not expected or any(not k.startswith('apps/') or '/migrations/' not in k or not k.endswith('.py') or '..' in pathlib.PurePosixPath(k).parts for k in expected):raise RuntimeError('migration byte map coverage')
  # Transfer the potentially large map through stdin, never through one argv.
  code="import sys,json,pathlib,hashlib;v=json.load(sys.stdin);r=pathlib.Path('/app');actual={str(p.relative_to(r)):hashlib.sha256(p.read_bytes()).hexdigest() for p in r.glob('apps/*/migrations/*.py')};\nif actual!=v:raise RuntimeError('migration image bytes differ')"
  raw=json.dumps(expected,sort_keys=True,separators=(',',':')).encode()
- subprocess.run(['docker','run','--rm','--network','none','--memory','256m','--cpus','1','--pids-limit','64','-i','--entrypoint','python',c['candidate_images']['backend'],'-I','-B','-c',code],input=raw,check=True,timeout=120)
+ subprocess.run(['docker','run','--rm','--pull=never','--platform','linux/amd64','--network','none','--memory','256m','--cpus','1','--pids-limit','64','-i','--entrypoint','python',c['candidate_refs']['backend'],'-I','-B','-c',code],input=raw,check=True,timeout=120)
 
 def backup_gate(c,release_fd):
  baseline(c);protected(c)
@@ -221,6 +232,7 @@ def migration_terminal(c,name,cid=None):
  x=inspect(cid or name)
  if cid is not None and x['Id']!=cid:raise RuntimeError('migration CID drift')
  labels=x['Config'].get('Labels',{})
+ if x.get('ImageManifestDescriptor',{}).get('digest')!=c['candidate_platform_images']['backend']:raise RuntimeError('migration platform identity')
  if x['Image']!=c['candidate_images']['backend'] or labels.get('com.docker.compose.project')!=c['project'] or labels.get('com.docker.compose.service')!='backend' or labels.get('com.docker.compose.oneoff')not in ('True','true') or labels.get('com.saas.production.v656-run-id')!=str(c['official_run']):raise RuntimeError('migration identity unknown')
  if x['State']['Running']:raise RuntimeError('migration still running')
  if x['State'].get('OOMKilled',False) or x['State'].get('Status')!='exited' or any(not x['State'].get(k) or x['State'][k].startswith('0001')for k in ('StartedAt','FinishedAt')):raise RuntimeError('migration terminal state invalid')
