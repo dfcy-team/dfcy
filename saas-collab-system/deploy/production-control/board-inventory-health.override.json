@@ -1,0 +1,19 @@
+{
+  "services": {
+    "public-inventory-beat": {
+      "healthcheck": {
+        "test": ["CMD", "python", "-c", "import os,time,glob\nbase='/var/lib/public-inventory-beat'\npid=int(open(base+'/beat.pid').read())\nargs=open('/proc/'+str(pid)+'/cmdline','rb').read().split(bytes([0]))\nfiles=glob.glob(base+'/schedule*')\nassert b'beat' in args and b'public_inventory_beat:app' in args\nassert files and time.time()-max(os.stat(p).st_mtime for p in files)<720\nprint(round(time.time()-max(os.stat(p).st_mtime for p in files)))\n"],
+        "interval": "20s",
+        "timeout": "8s",
+        "retries": 3,
+        "start_period": "30s"
+      }
+    },
+    "realtime-board-refresh": {
+      "environment": {
+        "FLASH_SALES_WORKERS_ENABLED": "false",
+        "LIVE_READONLY_SYNC_ENABLED": "false"
+      }
+    }
+  }
+}
