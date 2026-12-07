@@ -26,6 +26,7 @@ from apps.products.models import ProductSKU, ProductSPU
 from apps.tenants.models import Tenant
 
 from .models import (
+    BDVideoAttribution,
     FulfillmentStatusEvent,
     Influencer,
     InfluencerRestrictEvent,
@@ -41,7 +42,8 @@ from .models import (
     influencer_identity_key,
     influencer_identity_queryset,
 )
-from .attribution import create_sample_attribution_snapshot
+from .attribution import create_sample_attribution_snapshot, influencer_account
+from .scopes import require_object
 from .bd_config import sample_video_overdue_days
 from .sample_costs import (
     COST_FIELDS, CURRENT_COST_SOURCE, UNMATCHED_COST_SOURCE,
@@ -5235,6 +5237,63 @@ def transition_sample_fulfillment(
 
 
 @transaction.atomic
+@transaction.atomic
+def reassign_sample_influencer(*, user, fulfillment, influencer_id, expected_version):
+    """Correct the creator without re-running shipment, costs or status changes."""
+    _lock_tenant(user)
+    influencer = _assert_influencer_not_blacklisted(
+        user=user,
+        influencer=_tenant_influencer(user, influencer_id, for_update=False),
+        message="不能更换为黑名单达人。",
+    )
+    permission = "influencers.fulfillment.manage"
+    require_object(user, influencer, permission)
+    fulfillment = _locked_sample_fulfillment(user=user, fulfillment=fulfillment)
+    require_object(user, fulfillment, permission)
+    if fulfillment.is_deleted or fulfillment.version != expected_version:
+        raise ValidationError({"version": "送样记录已变化，请刷新后重试。"}, code="conflict")
+    if fulfillment.influencer_id == influencer.pk:
+        return fulfillment
+    if fulfillment.outreach_task_id or fulfillment.outreach_target_id:
+        raise ValidationError({"influencer": "已关联建联任务的送样不能单独更换达人。"})
+    if fulfillment.status not in {
+        SampleFulfillment.Status.PENDING,
+        SampleFulfillment.Status.SHIPPED,
+        SampleFulfillment.Status.DELIVERED,
+        SampleFulfillment.Status.OVERDUE,
+    }:
+        raise ValidationError({"influencer": "当前送样状态不允许更换达人。"})
+    if influencer.platform.casefold() != "tiktok" or influencer.name.startswith("待识别达人"):
+        raise ValidationError({"influencer": "请选择有效的 TikTok 达人档案。"})
+
+    snapshot = BdSampleAttributionSnapshot.objects.select_for_update().filter(
+        tenant=user.tenant, fulfillment=fulfillment,
+    ).first()
+    evidence_scope = {"tenant": user.tenant, "sample_fulfillment": fulfillment}
+    if (
+        VideoResult.objects.filter(**evidence_scope).exists()
+        or BDVideoAttribution.objects.filter(**evidence_scope).exists()
+        or (snapshot and snapshot.order_attribution_snapshots.exists())
+    ):
+        raise ValidationError({"influencer": "送样已关联视频或订单归因，不能直接更换达人。"})
+
+    previous_id = fulfillment.influencer_id
+    QuerySet.update(
+        SampleFulfillment.objects.filter(pk=fulfillment.pk, tenant=user.tenant),
+        influencer=influencer, version=fulfillment.version + 1, updated_at=timezone.now(),
+    )
+    if snapshot:
+        snapshot.influencer = influencer
+        snapshot.creator_username = influencer_account(influencer)
+        snapshot.save(update_fields=["influencer", "creator_username"])
+    _audit(
+        user, "sample_influencer_reassigned", "sample_fulfillment", fulfillment,
+        before={"influencer_id": previous_id},
+        after={"influencer_id": influencer.pk, "version": fulfillment.version + 1},
+    )
+    return fulfillment
+
+
 def update_sample_fulfillment(
     *,
     user,

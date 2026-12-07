@@ -132,10 +132,11 @@
         <el-table-column label="建联日期" min-width="155">
           <template #default="{ row }">{{ formatTaskDateTime(outreachDate(row)) }}</template>
         </el-table-column>
-        <el-table-column label="操作" min-width="220" fixed="right">
+        <el-table-column label="操作" min-width="250" fixed="right">
           <template #default="{ row }">
             <el-button link @click.stop="openDetail(row)">详情</el-button>
             <el-button v-if="canManage && !row.is_deleted" link @click.stop="openEdit(row)">编辑</el-button>
+            <el-button v-if="canReassignCreator(row)" link type="primary" @click.stop="openCreatorReplacement(row)">更换达人</el-button>
             <el-button v-if="canManage && !row.is_deleted" link type="danger" @click.stop="removeSample(row)">删除</el-button>
             <el-button v-if="canManage && row.is_deleted" link type="primary" @click.stop="restoreSample(row)">恢复</el-button>
           </template>
@@ -143,6 +144,27 @@
       </el-table>
       <el-pagination v-if="total" v-model:current-page="page" v-model:page-size="pageSize" :total="total" layout="total, sizes, prev, pager, next" :page-sizes="[25, 50, 100, 200]" @size-change="onPageSizeChange" @current-change="load" />
     </el-card>
+
+    <el-dialog v-model="replacementVisible" title="更换达人" width="min(500px, 94vw)" :close-on-click-modal="false" :close-on-press-escape="!replacingCreator" :show-close="!replacingCreator">
+      <p>当前：{{ replacementSample?.influencer_handle || replacementSample?.influencer_name || '未知达人' }}（{{ replacementSample?.fulfillment_no }}）</p>
+      <p>请选择正确的达人档案。只更换达人，不修改订单、SKU、成本或状态。</p>
+      <el-select
+        v-model="replacementCreatorId"
+        aria-label="替换达人"
+        style="width: 100%"
+        filterable remote clearable
+        placeholder="输入达人账号或昵称，选择已有档案"
+        :remote-method="searchReplacementCreators"
+        :loading="replacementLoading"
+        :disabled="replacingCreator"
+      >
+        <el-option v-for="creator in replacementOptions" :key="creator.id" :label="influencerLabel(creator)" :value="creator.id" />
+      </el-select>
+      <template #footer>
+        <el-button :disabled="replacingCreator" @click="replacementVisible = false">取消</el-button>
+        <el-button type="primary" :loading="replacingCreator" :disabled="!replacementCreatorId" @click="saveCreatorReplacement">确认更换</el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog v-model="visible" class="sample-dialog" width="min(900px, 94vw)" @closed="discardDraft">
       <template #header>
@@ -281,6 +303,7 @@
         <el-alert v-if="publishedEvidenceNotice(detailSample)" :title="publishedEvidenceNotice(detailSample)" type="warning" show-icon :closable="false" />
         <div class="drawer-actions">
           <el-button :disabled="!canManage || detailSample.is_deleted" @click="openEdit(detailSample)">编辑</el-button>
+          <el-button v-if="canReassignCreator(detailSample)" @click="openCreatorReplacement(detailSample)">更换达人</el-button>
           <el-button v-if="!detailSample.is_deleted" type="danger" plain :disabled="!canManage" @click="removeSample(detailSample)">删除</el-button>
           <el-button v-else type="primary" :disabled="!canManage" @click="restoreSample(detailSample)">恢复</el-button>
           <el-tag>{{ statusLabel(FULFILLMENT_STATUS_LABELS, detailSample.status) }}</el-tag>
@@ -363,6 +386,13 @@ const importVisible = ref(false);
 const detailVisible = ref(false);
 const detailSample = ref(null);
 const editingSample = ref(null);
+const replacementVisible = ref(false);
+const replacementSample = ref(null);
+const replacementCreatorId = ref(null);
+const replacementOptions = ref([]);
+const replacementLoading = ref(false);
+const replacingCreator = ref(false);
+let replacementSearchSequence = 0;
 const inheritedTask = ref(null);
 const draftKey = ref('');
 const filters = reactive({ search: '', status: [], store: [], owner: [], createdDateFrom: '', createdDateTo: '', includeDeleted: false, ordering: '-created_at' });
@@ -896,6 +926,59 @@ async function openDetail(row) {
   detailSample.value = response.success ? { ...row, ...response.data } : { ...row };
   detailVisible.value = true;
   if (!response.success) ElMessage.error(formatInfluencerError(response, '送样详情加载失败，当前展示列表已有数据'));
+}
+
+const reassignableStatuses = new Set(['pending', 'shipped', 'delivered', 'overdue']);
+
+function canReassignCreator(row) {
+  return canManage.value && !row.is_deleted && !row.outreach_task && !row.outreach_target
+    && reassignableStatuses.has(row.status) && Number.isInteger(row.version);
+}
+
+function openCreatorReplacement(row) {
+  if (!canReassignCreator(row) || replacingCreator.value) return;
+  replacementSearchSequence += 1;
+  replacementSample.value = row;
+  replacementCreatorId.value = null;
+  replacementOptions.value = [];
+  replacementLoading.value = false;
+  replacementVisible.value = true;
+}
+
+async function searchReplacementCreators(search) {
+  const sequence = ++replacementSearchSequence;
+  const query = String(search || '').trim();
+  replacementOptions.value = [];
+  replacementLoading.value = Boolean(query);
+  if (!query) return;
+  try {
+    const response = await fetchInfluencerResolve(query);
+    if (sequence !== replacementSearchSequence || !replacementVisible.value) return;
+    if (!response.success) return ElMessage.error(formatInfluencerError(response, '达人信息查询失败'));
+    replacementOptions.value = (response.data?.candidates || response.data?.results || [])
+      .filter((creator) => String(creator.id) !== String(replacementSample.value.influencer)
+        && !creator.is_blacklisted && !String(creator.name || '').startsWith('待识别达人'));
+  } finally {
+    if (sequence === replacementSearchSequence) replacementLoading.value = false;
+  }
+}
+
+async function saveCreatorReplacement() {
+  const row = replacementSample.value;
+  const id = replacementCreatorId.value;
+  if (!row || !canReassignCreator(row) || replacingCreator.value
+    || !replacementOptions.value.some((creator) => creator.id === id)) return;
+  replacingCreator.value = true;
+  try {
+    const response = await updateSampleFulfillment(row.id, { replacement_influencer_id: id }, row.version);
+    if (!response.success) return ElMessage.error(formatInfluencerError(response, '更换达人失败'));
+    replacementVisible.value = false;
+    if (detailSample.value?.id === row.id) detailSample.value = { ...detailSample.value, ...response.data };
+    ElMessage.success('已更换达人');
+    await load();
+  } finally {
+    replacingCreator.value = false;
+  }
 }
 
 async function openEdit(row) {

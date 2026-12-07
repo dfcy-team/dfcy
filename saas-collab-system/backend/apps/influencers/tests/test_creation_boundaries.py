@@ -1211,6 +1211,61 @@ def test_sample_edit_rejects_manual_intermediate_status():
     assert fulfillment.status == SampleFulfillment.Status.PENDING
 
 
+@pytest.mark.parametrize("scenario", ["success", "stale", "mixed", "foreign", "video", "linked"])
+def test_sample_creator_replacement_is_an_isolated_correction(scenario):
+    tenant, user, store, original = _records(f"sample-reassign-{scenario}")
+    _grant_all_scope(Role.objects.get(tenant=tenant, code="bd"), "influencers.fulfillment.manage")
+    target_tenant = _records("sample-reassign-other")[0] if scenario == "foreign" else tenant
+    replacement = Influencer.objects.create(
+        tenant=target_tenant, code="correct-creator", name="Correct Creator",
+        platform="TikTok", handle="correct.creator",
+    )
+    task = _task(user, store, original, external_product_id="PRODUCT") if scenario == "linked" else None
+    fulfillment, _ = create_sample_fulfillment(
+        user=user, request_key="reassign-key",
+        validated_data={
+            "influencer": original, "store": store, "link_type": "DRJL" if task else "YYJL",
+            "external_product_id": "PRODUCT", "sample_order_no": "SAMPLE-ORDER",
+            **({"outreach_task": task} if task else {}),
+        },
+        item_payloads=[],
+    )
+    if scenario == "video":
+        influencer_models.VideoResult.objects.create(
+            tenant=tenant, influencer=original, sample_fulfillment=fulfillment, store=store,
+            content_type="video", platform="TikTok", external_content_id="sample-video",
+            metric_date=timezone.localdate(), currency="PHP",
+        )
+    snapshot = BdSampleAttributionSnapshot.objects.get(fulfillment=fulfillment)
+    before = SampleFulfillment.objects.filter(pk=fulfillment.pk).values().get()
+    before_items = list(fulfillment.items.order_by("pk").values())
+    client = APIClient()
+    client.force_authenticate(user)
+    response = client.patch(
+        f"/api/internal/influencers/sample-fulfillments/{fulfillment.pk}/",
+        {"replacement_influencer_id": replacement.pk, **({"notes": "should not save"} if scenario == "mixed" else {})},
+        format="json", HTTP_IF_MATCH=str(fulfillment.version - int(scenario == "stale")),
+    )
+    assert response.status_code == {"success": 200, "stale": 409}.get(scenario, 400), response.data
+    fulfillment.refresh_from_db()
+    snapshot.refresh_from_db()
+    after = SampleFulfillment.objects.filter(pk=fulfillment.pk).values().get()
+    if scenario == "success":
+        assert after.pop("influencer_id") == snapshot.influencer_id == replacement.pk
+        assert snapshot.creator_username == "correct.creator"
+        assert after.pop("version") == fulfillment.version
+        assert before.pop("version") + 1 == fulfillment.version
+        before.pop("influencer_id")
+        before.pop("updated_at")
+        after.pop("updated_at")
+        assert OperationLog.objects.filter(tenant=tenant, action="sample_influencer_reassigned").count() == 1
+    else:
+        assert snapshot.influencer_id == original.pk
+        assert not OperationLog.objects.filter(tenant=tenant, action="sample_influencer_reassigned").exists()
+    assert after == before
+    assert list(fulfillment.items.order_by("pk").values()) == before_items
+
+
 @pytest.mark.parametrize(
     "intermediate_status",
     [
