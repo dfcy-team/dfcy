@@ -1,5 +1,5 @@
 """Exact V656 source, original CI, dispatch and installed control proof gate."""
-import argparse,base64,datetime,hashlib,json,os,pathlib,re,subprocess
+import argparse,base64,datetime,hashlib,json,os,pathlib,re,subprocess,time,urllib.error,urllib.request
 IDENTITY=pathlib.Path(__file__).with_name('v656-cumulative-source-identity.json')
 SOURCE='84bd0f9a01e8f0e484625b0fe0ec5014e7deee14'
 TREE='5b91dad36c48bb5497659afde984781c9528e18f'
@@ -29,8 +29,29 @@ def verify_source(v,read=git):
  require(not read('diff','--name-only','--diff-filter=M',PARENT,SOURCE,'--','saas-collab-system/backend/apps/*/migrations/*.py').strip(),'historical migration changed')
  verify_frontend_build_metadata(v,read)
 def api(path):
- token=os.environ.get('GH_TOKEN') or os.environ.get('GITHUB_TOKEN');require(token,'GitHub token')
- return json.loads(subprocess.check_output(['gh','api','repos/dfcy-team/dfcy/'+path],timeout=45))
+ token=os.environ.get('GH_TOKEN') or os.environ.get('GITHUB_TOKEN')
+ require(token and len(token)<=4096 and '\r'not in token and '\n'not in token,'GitHub token')
+ action=re.fullmatch(r'actions/runs/[1-9][0-9]*(?:/jobs\?per_page=100&page=[1-9][0-9]?)?',path)
+ commit=re.fullmatch(r'commits/[0-9a-f]{40}',path)
+ contents=re.fullmatch(r'contents/saas-collab-system/deploy/production-control/((?:bin|ci|lib)/[a-z0-9_.-]+)\?ref=[0-9a-f]{40}',path)
+ installed=contents and contents.group(1)in json.loads(IDENTITY.read_bytes())['server_control_paths']
+ require(action is not None or commit is not None or installed,'fixed read-only GitHub API path')
+ class NoRedirect(urllib.request.HTTPRedirectHandler):
+  def redirect_request(self,*args,**kwargs):return None
+ opener=urllib.request.build_opener(NoRedirect())
+ request=urllib.request.Request('https://api.github.com/repos/dfcy-team/dfcy/'+path,headers={'Authorization':'Bearer '+token,'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'dfcy-v656-readonly-proof-gate'},method='GET')
+ for attempt in range(3):
+  try:
+   with opener.open(request,timeout=45)as response:
+    require(response.status==200,'GitHub read-only API exact HTTP200 required')
+    raw=response.read(16*1024*1024+1)
+   require(len(raw)<=16*1024*1024,'GitHub read-only API response bound')
+   value=json.loads(raw);require(isinstance(value,dict),'GitHub read-only API JSON object required');return value
+  except urllib.error.HTTPError as exc:
+   if exc.code not in (429,500,502,503,504)or attempt==2:raise RuntimeError('GitHub read-only API HTTP '+str(exc.code))from None
+  except (urllib.error.URLError,TimeoutError):
+   if attempt==2:raise RuntimeError('GitHub read-only API TLS/network failure after bounded GET retries')from None
+  time.sleep(attempt+1)
 
 def verify_merge_policy(v):
  receipt=v.get('merge_policy_receipt',{})
