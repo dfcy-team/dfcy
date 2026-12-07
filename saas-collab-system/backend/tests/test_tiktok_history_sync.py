@@ -1,9 +1,9 @@
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import pytest
 from rest_framework.exceptions import ValidationError
-from apps.integrations.history_sync import create_history_batch
+from apps.integrations.history_sync import create_history_batch, dispatch_history_segments
 from apps.integrations.models import HistorySyncBatch, SyncJob, TikTokAdsAdvertiserMapping
 from apps.permissions.models import Permission, Role, UserRole, DataScope
 from tests.test_shopee_tiktok_finance_ingestion import _finance_scope
@@ -78,6 +78,28 @@ def test_tiktok_api_capability_and_job_option(tkctx):
 
 def test_tiktok_outbox_pause_resume(tkctx):
     existing.test_outbox_resubmits_same_key_and_pause_blocks_worker(tkctx)
+
+
+def test_video_history_dispatches_old_day_without_replaying_completed_segment(tkctx):
+    user, job, _ = tkctx
+    job.resource_type = "video_metrics"
+    job.sync_scope["collection"] = {"actor_id": user.pk, "page_size": 10}
+    job.save(update_fields=["resource_type", "sync_scope"])
+    data = {**payload([job]), "start_date": "2026-07-10", "end_date": "2026-07-11"}
+    with patch("apps.integrations.history_sync.validate_manual_sync_job"):
+        batch = create_history_batch(user, data)
+    completed, pending = batch.segments.order_by("sequence")
+    completed.status = "success"
+    completed.save(update_fields=["status"])
+
+    enqueue = Mock()
+    now = datetime(2026, 12, 7, tzinfo=UTC)
+    assert dispatch_history_segments(enqueue, now=now) == 1
+    enqueue.assert_called_once_with(job.pk, f"history:{pending.pk}:1", 0)
+    pending.refresh_from_db()
+    assert pending.status == "queued"
+    assert pending.scope["tiktok_day_history"]["day"] == "2026-07-11"
+    assert not completed.runs.exists()
 
 def test_tiktok_permission_revocation(tkctx):
     existing.test_permission_revocation_blocks_queued_background_execution(tkctx)
