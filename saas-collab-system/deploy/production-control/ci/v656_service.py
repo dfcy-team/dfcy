@@ -1,5 +1,6 @@
 """Durable single-use systemd launcher for official V656 deploy/rollback requests."""
 import hashlib
+import base64
 import json
 import os
 import pathlib
@@ -164,7 +165,9 @@ def _client(argv, token_bytes, unit, observe, timeout=CLIENT_DEADLINE):
                 return {"state": "unknown", "invocation_id": invocation, "_unit_ref": held}
             stdout.seek(0)
             output = stdout.read(MAX_STDOUT + 1)
-            return {"state": "complete", "exit_code": proc.returncode, "invocation_id": invocation, "stdout": output, "_unit_ref": held}
+            stderr.seek(0)
+            error_output = stderr.read(MAX_STDERR + 1)
+            return {"state": "complete", "exit_code": proc.returncode, "invocation_id": invocation, "stdout": output, "stderr": error_output, "_unit_ref": held}
         except BaseException as exc:
             if held is not None:
                 return {"state": "unknown", "invocation_id": invocation, "_unit_ref": held,
@@ -201,6 +204,16 @@ def _write_private(path, value):
     state = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(state)
     state.write(path, json.dumps(value, sort_keys=True, separators=(",", ":")).encode(), exclusive=True)
+
+
+def _stderr_diagnostics(error_output, token_bytes=None):
+    if not isinstance(error_output, bytes) or len(error_output) > MAX_STDERR:
+        raise RuntimeError("client diagnostic bound")
+    sanitized = error_output.replace(token_bytes, b"[REDACTED_REGISTRY_TOKEN]") if token_bytes else error_output
+    return {"stderr_sha256": hashlib.sha256(error_output).hexdigest(),
+            "stderr_bytes": len(error_output),
+            "stderr_redacted": sanitized != error_output,
+            "stderr_tail_b64": base64.b64encode(sanitized[-256 * 1024:]).decode("ascii")}
 
 
 def execute(c, action, binding_path, binding_sha, token_bytes=None, *, runner=None, systemctl=None, timeout=CLIENT_DEADLINE):
@@ -249,6 +262,12 @@ def execute(c, action, binding_path, binding_sha, token_bytes=None, *, runner=No
                     "source_sha": c["source"], "control_sha": c["control_sha"],
                     "manifest_sha256": c["manifest_sha256"], "binding_sha256": binding_sha}
         _write_private(root / f"official-{action}-terminal-observation.json", terminal)
+        if outcome.get("state") == "complete":
+            diagnostic = {"official_run_id": c["official_run"], "action": action,
+                          "control_sha": c["control_sha"], "manifest_sha256": c["manifest_sha256"],
+                          "binding_sha256": binding_sha, "unit": unit, "invocation_id": invocation,
+                          **_stderr_diagnostics(outcome.get("stderr", b""), token_bytes)}
+            _write_private(root / f"official-{action}-client-diagnostics.json", diagnostic)
         if outcome.get("state") != "complete" or outcome.get("exit_code") != 0 or not invocation:
             raise RuntimeError("official systemd operation failed or remains unknown; no retry")
         if original_invocation and observed.get("InvocationID") != original_invocation:

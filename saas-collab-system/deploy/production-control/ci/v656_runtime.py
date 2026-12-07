@@ -18,6 +18,18 @@ def run(args,timeout=600,**kw):
  if 'env'in kw:kw['env']={**os.environ,**kw['env']}
  return subprocess.check_output(args,timeout=timeout,stderr=subprocess.DEVNULL,**kw)
 def inspect(name):return json.loads(run(['docker','inspect',name],30))[0]
+def confirm_migration_absent(c):
+ if type(c.get('official_run'))is not int or c['official_run']<=0:raise RuntimeError('migration run contract')
+ name=c['migration_container']
+ expected=f"saas-v656-migrate-{c['official_run']}"
+ if name!=expected:raise RuntimeError('migration name contract')
+ q=subprocess.run(['docker','inspect',name],capture_output=True,timeout=30)
+ if q.returncode==0 or q.stdout.strip()!=b'[]':raise RuntimeError('migration name not confirmed absent')
+ try:err=q.stderr.decode('utf-8','strict').strip().casefold()
+ except UnicodeDecodeError:raise RuntimeError('migration absence diagnostic encoding')
+ allowed={f'error: no such object: {name}'.casefold(),f'error response from daemon: no such container: {name}'.casefold()}
+ if q.returncode!=1 or err not in allowed:raise RuntimeError('migration name not confirmed absent')
+ return True
 def publish(path,value):
  state656.write(path,json.dumps(value,sort_keys=True).encode())
 def validate_registry_identity(manifest,binding):
@@ -262,7 +274,7 @@ def execute(action,c,token=None):
   if [st.st_dev,st.st_ino]!=c['release_lock_identity']:raise RuntimeError('deploy lock inode')
   fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
   if action=='ready':
-   observation=live_admission(c);candidate_image_gate(c,token)
+   observation=live_admission(c);confirm_migration_absent(c);candidate_image_gate(c,token)
    rendered=images656.verify_rendered(c,compose(c),run)
    publish(root/'artifact-ready.json',dict(status='ARTIFACT_READY_NOT_DEPLOYED',source=SOURCE,**observation,**rendered));return
   if action=='health':health(c);return
@@ -272,14 +284,13 @@ def execute(action,c,token=None):
    if current.get('release_sha')!=SOURCE or current.get('official_run_id')!=c['official_run'] or current.get('manifest_sha256')!=c['manifest_sha256']:raise RuntimeError('rollback requires current THISrun metadata')
    rollback(c);state656.restore(c,metadata)
    publish(root/'rollback-receipt.json',dict(status='PARENT_APPLICATION_RESTORED_NO_REVERSE_MIGRATION',source=SOURCE,parent=PARENT,official_run=c['official_run'],control_sha=c['control_sha'],manifest_sha256=c['manifest_sha256']));return
-  live_admission(c);candidate_image_gate(c,token)
+  live_admission(c);confirm_migration_absent(c);candidate_image_gate(c,token)
   images656.verify_rendered(c,compose(c),run);images656.verify_rendered(c,compose(c,True),run,True)
   metadata=state656.snapshot(c)
   backup=backup_gate(c,fd)
   name=c['migration_container']
   # Unknown Docker states are not absence and never cause automatic retries.
-  q=subprocess.run(['docker','inspect',name],capture_output=True,timeout=30)
-  if q.returncode==0 or 'No such'not in q.stderr.decode() or name not in q.stderr.decode():raise RuntimeError('migration name not confirmed absent')
+  confirm_migration_absent(c)
   cid=None;switch_started=False;quiesced=False;migration_submitted=False
   try:
    quiesced=True;quiesce_workers(c);capture_data(c,'before')
