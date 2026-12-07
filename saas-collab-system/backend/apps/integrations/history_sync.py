@@ -3,7 +3,7 @@ import hashlib
 import json
 from copy import copy
 from datetime import UTC, date, datetime, time, timedelta
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.db import transaction
 from django.utils import timezone
@@ -412,6 +412,54 @@ def batch_action(batch, user, action, payload=None):
     return batch
 
 
+def _expired_video_day(job, scope, now):
+    if job.resource_type != "video_metrics" or not job.store_authorization_id:
+        return None
+    frozen = scope.get("tiktok_day_history")
+    if not isinstance(frozen, dict):
+        return None
+    store = job.store_authorization.store
+    identity = {"authorization": job.store_authorization_id, "store": store.pk, "timezone": store.timezone}
+    if any(frozen.get(key) != value for key, value in identity.items()):
+        return None
+    try:
+        day = date.fromisoformat(frozen["day"])
+        today = now.astimezone(ZoneInfo(store.timezone)).date()
+    except (KeyError, TypeError, ValueError, ZoneInfoNotFoundError):
+        return None
+    return day if day < today - timedelta(days=30) else None
+
+
+def _close_expired_video_history(job, segment, run, delivery, now):
+    day = _expired_video_day(job, segment.scope, now)
+    if day is None or segment.status not in {"pending", "queued"}:
+        return False
+    key = f"history:{segment.pk}:{segment.attempt}"
+    if run is not None:
+        if run.status != "queued" or run.started_at or run.finished_at:
+            return False
+        budget = (run.masked_log or {}).get("runtime_budget") or {}
+        if delivery.state(job.pk, key, int(budget.get("sequence", 0))) != "absent":
+            return False
+    elif segment.status != "pending" or segment.submitted_at is not None:
+        return False
+    values = {
+        "status": "failed", "finished_at": now, "error_code": "VIDEO_HISTORY_DAY_EXPIRED",
+        "masked_error_message": "目标日期已超出店铺当地最近30个完整自然日。",
+    }
+    if run is None:
+        SyncRun.objects.create(tenant_id=job.tenant_id, sync_job=job, history_segment=segment,
+                               idempotency_key=key, run_id=_run_id(), **values)
+    else:
+        for field, value in values.items():
+            setattr(run, field, value)
+        run.save(update_fields=list(values))
+    segment.status = "failed"
+    segment.save(update_fields=["status"])
+    update_batch_status(segment.batch_id)
+    return True
+
+
 def dispatch_history_segments(enqueue, now=None, limit=20, delivery_snapshot=None, admission=None):
     """Retry broker delivery with the same run/sequence, never repeat a completed segment."""
     now = now or timezone.now()
@@ -477,6 +525,8 @@ def dispatch_history_segments(enqueue, now=None, limit=20, delivery_snapshot=Non
                 continue
             run = segment.runs.filter(idempotency_key=f"history:{segment.pk}:{segment.attempt}").first()
             if run and run.status != "queued":
+                continue
+            if _close_expired_video_history(job, segment, run, delivery_snapshot, now):
                 continue
             budget = (run.masked_log or {}).get("runtime_budget", {}) if run else {}
             ready = parse_datetime(str(budget.get("ready_at") or ""))
