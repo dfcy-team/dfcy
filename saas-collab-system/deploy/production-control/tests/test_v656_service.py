@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 import pathlib
 import tempfile
@@ -68,6 +69,56 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(unit, "saas-v656-official-12345-rollback.service")
             self.assertNotIn("--registry-token-stdin", argv)
             self.assertEqual(result["status"], "PARENT_APPLICATION_RESTORED_NO_REVERSE_MIGRATION")
+
+    def test_diagnostic_write_failure_preserves_success_and_unit_reference_cleanup(self):
+        for action in ("deploy", "rollback"):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as d:
+                c, show, runner, receipt = self.setup_case(pathlib.Path(d), action)
+                ref = Mock()
+                runner.return_value["_unit_ref"] = ref
+                runner.return_value["stderr"] = b"diagnostic warning"
+                def write(path, value):
+                    if path.name.endswith("client-diagnostics.json"):
+                        raise OSError("diagnostic filesystem unavailable")
+                    with path.open("xb") as f:f.write(json.dumps(value).encode())
+                with patch.object(m, "validate_binding", return_value=pathlib.Path("/opt/v656_runtime.py")), \
+                     patch.object(m, "_private_root", return_value=pathlib.Path(d)), \
+                     patch.object(m, "_receipt", return_value=receipt) as read_receipt, \
+                     patch.object(m, "_write_private", side_effect=write):
+                    result = m.execute(c, action, str(m.BINDING), "b" * 64,
+                                       b"token" if action == "deploy" else None,
+                                       runner=runner, systemctl=show)
+                self.assertEqual(result["status"], receipt["status"])
+                read_receipt.assert_called_once()
+                ref.close.assert_called_once()
+                self.assertTrue((pathlib.Path(d)/f"official-{action}-terminal-observation.json").is_file())
+
+    def test_optional_stderr_seek_or_read_failure_keeps_known_client_result(self):
+        for fault in ("seek", "read"):
+            with self.subTest(fault=fault):
+                stdout, stderr = tempfile.TemporaryFile(), tempfile.TemporaryFile()
+                class BadDiagnostic:
+                    def __enter__(self):return self
+                    def __exit__(self, *args):stderr.close()
+                    def fileno(self):return stderr.fileno()
+                    def seek(self, offset):
+                        if fault == "seek":raise OSError("diagnostic seek unavailable")
+                        return stderr.seek(offset)
+                    def read(self, limit):raise OSError("diagnostic read unavailable")
+                proc = Mock(returncode=0, stdin=io.BytesIO())
+                proc.poll.return_value = 0
+                reference = Mock()
+                with patch.object(m.tempfile, "TemporaryFile", side_effect=[stdout, BadDiagnostic()]), \
+                     patch.object(m.subprocess, "Popen", return_value=proc), \
+                     patch.object(m, "_UnitReference", return_value=reference):
+                    result = m._client(["systemd-run"], b"", "u.service",
+                                       lambda _: {"LoadState":"loaded", "InvocationID":"i" * 32})
+                self.assertEqual(result["state"], "complete")
+                self.assertEqual(result["exit_code"], 0)
+                self.assertIsNone(result["stderr"])
+                self.assertIs(result["_unit_ref"], reference)
+                proc.kill.assert_not_called()
+                reference.close()
 
     def test_existing_unit_fails_closed_without_launch(self):
         with tempfile.TemporaryDirectory() as d:

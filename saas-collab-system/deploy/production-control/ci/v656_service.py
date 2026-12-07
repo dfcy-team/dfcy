@@ -165,8 +165,11 @@ def _client(argv, token_bytes, unit, observe, timeout=CLIENT_DEADLINE):
                 return {"state": "unknown", "invocation_id": invocation, "_unit_ref": held}
             stdout.seek(0)
             output = stdout.read(MAX_STDOUT + 1)
-            stderr.seek(0)
-            error_output = stderr.read(MAX_STDERR + 1)
+            try:
+                stderr.seek(0)
+                error_output = stderr.read(MAX_STDERR + 1)
+            except OSError:
+                error_output = None  # Missing diagnostics are not an empty stream.
             return {"state": "complete", "exit_code": proc.returncode, "invocation_id": invocation, "stdout": output, "stderr": error_output, "_unit_ref": held}
         except BaseException as exc:
             if held is not None:
@@ -263,11 +266,16 @@ def execute(c, action, binding_path, binding_sha, token_bytes=None, *, runner=No
                     "manifest_sha256": c["manifest_sha256"], "binding_sha256": binding_sha}
         _write_private(root / f"official-{action}-terminal-observation.json", terminal)
         if outcome.get("state") == "complete":
-            diagnostic = {"official_run_id": c["official_run"], "action": action,
-                          "control_sha": c["control_sha"], "manifest_sha256": c["manifest_sha256"],
-                          "binding_sha256": binding_sha, "unit": unit, "invocation_id": invocation,
-                          **_stderr_diagnostics(outcome.get("stderr", b""), token_bytes)}
-            _write_private(root / f"official-{action}-client-diagnostics.json", diagnostic)
+            try:
+                diagnostic = {"official_run_id": c["official_run"], "action": action,
+                              "control_sha": c["control_sha"], "manifest_sha256": c["manifest_sha256"],
+                              "binding_sha256": binding_sha, "unit": unit, "invocation_id": invocation,
+                              **_stderr_diagnostics(outcome.get("stderr", b""), token_bytes)}
+                _write_private(root / f"official-{action}-client-diagnostics.json", diagnostic)
+            except Exception:
+                # Optional private diagnostics cannot override the authoritative
+                # terminal state and exact runtime receipt, on success or failure.
+                pass
         if outcome.get("state") != "complete" or outcome.get("exit_code") != 0 or not invocation:
             raise RuntimeError("official systemd operation failed or remains unknown; no retry")
         if original_invocation and observed.get("InvocationID") != original_invocation:
