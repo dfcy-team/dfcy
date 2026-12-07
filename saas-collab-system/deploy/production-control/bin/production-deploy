@@ -188,6 +188,7 @@ migration_service=${PRODUCTION_MIGRATION_SERVICE:-migrate}
 migration_timeout_seconds=${PRODUCTION_MIGRATION_TIMEOUT_SECONDS:-1200}
 redis_service=${PRODUCTION_REDIS_SERVICE:-redis}
 required_services=$(production_required_services "${PRODUCTION_REQUIRED_SERVICES:-redis,backend,celery,celery-control,celery-beat,frontend}")
+video_history_roles=$(video_history_release_roles "$required_services" "${PRODUCTION_BACKEND_SERVICE:-backend}")
 [[ "$migration_service" =~ ^[A-Za-z0-9_.-]+$ && "$redis_service" =~ ^[A-Za-z0-9_.-]+$ ]] || die 'Compose service names are invalid.'
 [[ "$migration_timeout_seconds" =~ ^[0-9]+$ ]] || die 'migration timeout must be an integer number of seconds.'
 (( migration_timeout_seconds >= 60 && migration_timeout_seconds <= 3600 )) || die 'migration timeout must be between 60 and 3600 seconds.'
@@ -262,6 +263,7 @@ deployment_started=1
 IFS=, read -r -a services_array <<< "$required_services"
 "${COMPOSE[@]}" up --no-build -d --remove-orphans --wait --wait-timeout 180 "${services_array[@]}" >/dev/null
 "$SCRIPT_DIR/production-health-check" --quiet >/dev/null
+verify_video_history_release_runtime "$backend_image" "$video_history_roles"
 
 completed_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 write_json_atomic "$current_file" \

@@ -189,6 +189,48 @@ production_required_services() {
   printf '%s\n' "$configured"
 }
 
+video_history_release_roles() {
+  local required=$1 backend=$2 services service
+  services=$("${COMPOSE[@]}" config --services) || die 'cannot resolve video history release services.'
+  if ! [[ $'\n'"$services"$'\n' = *$'\n'celery-video$'\n'* || ",$required," = *,celery-video,* ]]; then
+    return 0
+  fi
+  for service in "$backend" celery-control celery-beat celery-history celery-video; do
+    [[ $'\n'"$services"$'\n' = *$'\n'"$service"$'\n'* && ",$required," = *,"$service",* ]] \
+      || die "video history release is missing a required role: $service."
+    printf '%s\n' "$service"
+  done
+}
+
+verify_video_history_release_runtime() {
+  local image=$1 roles=$2 expected_id expected_hashes service containers container state hashes
+  local -a sources=(
+    /app/apps/integrations/history_sync.py
+    /app/apps/integrations/history_tiktok_collection.py
+    /app/apps/integrations/tasks.py
+    /app/apps/integrations/collection_sync.py
+    /app/apps/influencers/tiktok_video_sync.py
+  )
+  [[ -n "$roles" ]] || return 0
+  expected_id=$(docker image inspect --format '{{.Id}}' "$image") || die 'cannot resolve the candidate backend image.'
+  [[ -n "$expected_id" ]] || die 'candidate backend image ID is empty.'
+  expected_hashes=$(docker run --rm --network none --entrypoint sha256sum "$image" "${sources[@]}") \
+    || die 'cannot fingerprint the candidate video history sources.'
+  [[ -n "$expected_hashes" ]] || die 'candidate video history fingerprint is empty.'
+  while IFS= read -r service; do
+    containers=$("${COMPOSE[@]}" ps -q "$service") || die "cannot resolve video history runtime: $service."
+    [[ -n "$containers" ]] || die "video history runtime is missing: $service."
+    while IFS= read -r container; do
+      state=$(docker inspect --format '{{.State.Running}} {{.Image}}' "$container") \
+        || die "cannot inspect video history runtime: $service."
+      [[ "$state" = "true $expected_id" ]] || die "video history runtime is not running the candidate image: $service."
+      hashes=$(docker exec "$container" sha256sum "${sources[@]}") \
+        || die "cannot fingerprint video history runtime: $service."
+      [[ "$hashes" = "$expected_hashes" ]] || die "video history runtime source differs from the candidate: $service."
+    done <<< "$containers"
+  done <<< "$roles"
+}
+
 ensure_control_dirs() {
   mkdir -p "$CONTROL_ROOT/locks" "$CONTROL_ROOT/ledger" "$CONTROL_ROOT/releases"
   chmod 700 "$CONTROL_ROOT/locks" "$CONTROL_ROOT/ledger" "$CONTROL_ROOT/releases"

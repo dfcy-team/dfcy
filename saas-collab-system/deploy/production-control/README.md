@@ -135,3 +135,13 @@ bash saas-collab-system/deploy/production-control/bin/production-baseline-check 
 ```
 
 测试不启动 Docker、不连接 VM、不读取生产凭据；它检查 workflow/脚本语法、强制命令拒绝规则、Compose 无 build/特权入口、摘要和频率门禁是否仍存在。
+
+## TikTok 视频历史补采发布验收
+
+启用独立 `celery-video` 的 Compose 部署，发布时须包含后端、control、beat、history 和 video。
+`production-deploy` 在确认发布成功前核对各角色的运行镜像和视频历史补采源码指纹。
+校验不查询数据库、消息队列或 TikTok；自动回滚仍使用常规健康检查，不要求匹配失败候选的指纹。
+
+校验仅覆盖受管的 Compose 项目。上线前另外核对是否有项目外的旧 worker 仍在消费
+`sync-video`、`sync-history` 或 `sync-control`。上线后在同步运行记录验证一个超过 30 天且未完成的店日；
+跳过已完成日期，不批量重试授权、租约或重试耗尽等无关失败。日常自动恢复的 30 天窗口不变。
