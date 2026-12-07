@@ -71,6 +71,7 @@ from .services import (
     create_sample_fulfillment,
     add_outreach_target,
     outreach_task_progress,
+    reassign_sample_influencer,
     restore_outreach_task,
     restore_sample_fulfillment,
     soft_delete_outreach_target,
@@ -1785,6 +1786,23 @@ class SampleFulfillmentDetailView(ScopedInfluencerView):
     def patch(self, request, pk):
         require_scope(request.user, self.write_permission_code)
         fulfillment = self._get(request, pk)
+        if "replacement_influencer_id" in request.data:
+            if set(request.data) != {"replacement_influencer_id"}:
+                raise ValidationError({"influencer": "更换达人请单独保存。"})
+            field = serializers.IntegerField(min_value=1, max_value=9223372036854775807)
+            influencer_id = field.run_validation(request.data["replacement_influencer_id"])
+            try:
+                reassign_sample_influencer(
+                    user=request.user,
+                    fulfillment=fulfillment,
+                    influencer_id=influencer_id,
+                    expected_version=_expected_version(request),
+                )
+            except ValidationError as exc:
+                if "conflict" in str(exc.get_codes()):
+                    raise Conflict(exc.detail) from exc
+                raise
+            return success_response(SampleFulfillmentSerializer(self._get(request, pk)).data)
         initial_status = fulfillment.status
         serializer = SampleFulfillmentUpdateSerializer(data=request.data, partial=True, context={"request": request})
         serializer.is_valid(raise_exception=True)

@@ -63,6 +63,39 @@ beforeEach(() => {
 });
 
 describe('editable task number and sample type', () => {
+  it('replaces a creator from search results without saving other sample fields', async () => {
+    const fallback = request.getMockImplementation();
+    request.mockImplementation(config => config.url.endsWith('/resolve/')
+      ? Promise.resolve({ success: true, data: { candidates: [
+        { id: 7, name: 'Original' },
+        { id: 8, name: 'Blocked', is_blacklisted: true },
+        { id: 9, name: '待识别达人 YPDD99999' },
+        { id: 10, name: 'Correct', handle: 'correct.creator' }
+      ] } })
+      : fallback(config));
+    const wrapper = render(SampleFulfillmentList);
+    await flushPromises();
+    expect(wrapper.vm.canReassignCreator(sample)).toBe(false);
+    const standalone = { ...sample, outreach_task: null };
+    expect(wrapper.vm.canReassignCreator({ ...standalone, status: 'completed' })).toBe(false);
+    wrapper.vm.openCreatorReplacement(standalone);
+    await wrapper.vm.searchReplacementCreators('correct.creator');
+    expect(wrapper.vm.replacementOptions.map(({ id }) => id)).toEqual([10]);
+    wrapper.vm.replacementCreatorId = 25965;
+    await wrapper.vm.saveCreatorReplacement();
+    expect(writes()).toHaveLength(0);
+    wrapper.vm.replacementCreatorId = 10;
+    await wrapper.vm.saveCreatorReplacement();
+    expect(writes()).toHaveLength(1);
+    expect(writes()[0]).toMatchObject({
+      data: { replacement_influencer_id: 10 },
+      headers: { 'If-Match': '"5"' }
+    });
+    expect(wrapper.vm.replacementVisible).toBe(false);
+    expect(request.mock.calls.some(([config]) => config.method === 'post')).toBe(false);
+    wrapper.unmount();
+  });
+
   it('distinguishes writer verification from historical links and renders completion time', () => {
     const wrapper=render(SampleFulfillmentList);
     const at='2026-11-28T02:30:00Z';
