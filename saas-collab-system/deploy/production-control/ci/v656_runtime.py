@@ -20,6 +20,11 @@ def run(args,timeout=600,**kw):
 def inspect(name):return json.loads(run(['docker','inspect',name],30))[0]
 def publish(path,value):
  state656.write(path,json.dumps(value,sort_keys=True).encode())
+def validate_registry_identity(manifest,binding):
+ user=manifest.get('registry_user')
+ if not isinstance(user,str) or images656.USER.fullmatch(user)is None:raise ValueError('registry user contract')
+ if binding.get('registry_user')!=user:raise ValueError('registry user binding mismatch')
+ return user
 def identity(x):
  canon=lambda v:hashlib.sha256(json.dumps(v,sort_keys=True,separators=(',',':')).encode()).hexdigest()
  return dict(cid=x['Id'],image=x['Image'],started_at=x['State']['StartedAt'],pid=x['State']['Pid'],config=canon(x['Config']),host=canon(x['HostConfig']),mounts=canon(sorted(x['Mounts'],key=lambda m:m['Destination'])))
@@ -32,6 +37,7 @@ def load(path,expected):
  if type(c['official_run'])is not int or c['official_run']<=0 or c['attempt']!=1:raise ValueError('THISrun identity')
  if sha(c['manifest_path'])!=c['manifest_sha256']:raise ValueError('original manifest bytes')
  manifest=json.loads(P(c['manifest_path']).read_bytes())
+ validate_registry_identity(manifest,c)
  required={'repository':'dfcy-team/dfcy','git_sha':SOURCE,'source_tree':'5b91dad36c48bb5497659afde984781c9528e18f','parent_sha':PARENT,'official_run_id':c['official_run'],'attempt':1,'controller_sha':c['control_sha'],'included_versions':list(range(630,657)),'migration_sha256':c['migration_sha256'],'backend_image':c['candidate_refs']['backend'],'frontend_image':c['candidate_refs']['frontend'],'backend_image_id':c['candidate_images']['backend'],'frontend_image_id':c['candidate_images']['frontend'],'redis_image':c['redis_ref']}
  if any(manifest.get(k)!=v for k,v in required.items()):raise ValueError('THISrun manifest fields')
  if manifest.get('frontend_release_version')!='2.44.656' or manifest.get('frontend_release_notes_sha256')!=FRONTEND_NOTES_SHA256 or manifest.get('frontend_release_metadata_control_sha')!=c['control_sha']:raise ValueError('exact frontend release metadata')
