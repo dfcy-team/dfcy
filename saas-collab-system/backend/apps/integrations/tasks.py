@@ -159,13 +159,29 @@ def run_readonly_sync_job(self, sync_job_id, idempotency_key=None, resume_sequen
             return {"status": "blocked", "created": False, "error_code": "SYNC_PREFLIGHT_FAILED"}
         raise
     return {"run_id": run.id, "status": run.status, "created": created}
+
+def _flash_history_hold(now):
+    from datetime import timedelta
+    from django.db.models import Q
+    from apps.flash_sales.models import Plan
+
+    window = timedelta(minutes=15)
+    tomorrow = now + timedelta(days=1)
+    return Plan.objects.filter(enabled=True, deleted_at__isnull=True).filter(
+        Q(next_due__range=(now - window, now + window))
+        | Q(kind="daily", next_due__range=(tomorrow - window, tomorrow + window))
+    ).exists()
+
 @shared_task
 def dispatch_due_readonly_sync_jobs(limit=20):
     from .sync_dispatch_policy import DispatchAdmission, fair_resource_order, queue_for_run, lane_capacity
     from .affiliate_sync import dispatch_pending_affiliate_refreshes
     affiliate_refreshed = dispatch_pending_affiliate_refreshes(limit=max(1, min(int(limit), 100)))
     def enqueue(job_id, key, resume_sequence=0):
-        priority = 0 if SyncJob.objects.filter(pk=job_id, resource_type="inventory_snapshot").exists() else 5
+        resource = SyncJob.objects.filter(pk=job_id).values_list("resource_type", flat=True).first()
+        priority = 0 if resource == "inventory_snapshot" or (
+            resource == "video_metrics" and not str(key).startswith("history:")
+        ) else 5
         return run_readonly_sync_job.apply_async(
             args=(job_id,), kwargs={"idempotency_key": key, "resume_sequence": resume_sequence}, priority=priority,
             queue=queue_for_run(job_id, key),
@@ -199,9 +215,11 @@ def dispatch_due_readonly_sync_jobs(limit=20):
     # its own bounded slots; common job locks still prevent same-job overlap.
     history_limit = min(limit, lane_capacity("history"))
     history_admission = DispatchAdmission(delivery_snapshot, now, history_limit)
-    result["history_submitted"] = dispatch_history_segments(
+    history_held = _flash_history_hold(now)
+    result["history_submitted"] = 0 if history_held else dispatch_history_segments(
         enqueue, limit=history_limit, delivery_snapshot=delivery_snapshot, admission=history_admission,
     )
+    result["history_held_for_flash"] = history_held
     result["admission"] = admission.summary()
     result["history_admission"] = history_admission.summary()
     result["affiliate_refresh_submitted"] = affiliate_refreshed
