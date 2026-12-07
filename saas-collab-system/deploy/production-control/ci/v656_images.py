@@ -1,4 +1,5 @@
 """Immutable image pull and rendered Compose admission for V656."""
+import base64
 import hashlib
 import json
 import os
@@ -43,6 +44,57 @@ def _service_contract(c, parent):
     return services, refs, images
 
 
+
+def oci_identity(c, role):
+    need(isinstance(c.get('oci_image_proofs'), dict) and role in c['oci_image_proofs'], 'OCI proofs required')
+    proof = c['oci_image_proofs'][role]
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            need(key not in result, 'duplicate OCI JSON key')
+            result[key] = value
+        return result
+    def decode(key):
+        need(isinstance(proof[key], str) and 0 < len(proof[key]) <= 1400000, 'encoded OCI bound')
+        raw = base64.b64decode(proof[key], validate=True)
+        need(0 < len(raw) <= 1048576, 'OCI proof size')
+        return json.loads(raw, object_pairs_hook=unique), 'sha256:' + hashlib.sha256(raw).hexdigest()
+    index, index_id = decode('index_b64')
+    child, child_id = decode('manifest_b64')
+    need(index.get('schemaVersion') == 2 and child.get('schemaVersion') == 2, 'OCI schema')
+    matches = [m for m in index.get('manifests', []) if m.get('platform', {}).get('os') == 'linux' and m.get('platform', {}).get('architecture') == 'amd64']
+    need(len(matches) == 1 and matches[0]['digest'] == child_id, 'unique amd64 child digest')
+    descriptor = matches[0]
+    need(descriptor.get('platform') == {'os': 'linux', 'architecture': 'amd64'}, 'exact platform')
+    need(index.get('mediaType') == 'application/vnd.oci.image.index.v1+json', 'index media type')
+    need(child.get('mediaType') == descriptor.get('mediaType') == 'application/vnd.oci.image.manifest.v1+json', 'child media type')
+    need(descriptor.get('size') == len(base64.b64decode(proof['manifest_b64'], validate=True)), 'child size')
+    config = child.get('config', {})
+    need(config.get('mediaType') == 'application/vnd.oci.image.config.v1+json' and type(config.get('size')) is int and 0 < config['size'] <= 1048576, 'config descriptor')
+    config_id = child.get('config', {}).get('digest')
+    need(isinstance(config_id, str) and IMAGE_ID.fullmatch(config_id), 'OCI config digest')
+    need(c['candidate_refs'][role].split('@')[1] == index_id == c['candidate_images'][role], 'OCI index binding')
+    need(c['candidate_platform_images'][role] == child_id and c['candidate_config_images'][role] == config_id, 'OCI child/config binding')
+    return index_id, child_id, config_id
+
+
+def verify_daemon(c, role, runner, env=None):
+    index_id, child_id, config_id = oci_identity(c, role)
+    ref = c['candidate_refs'][role]
+    def record(args):
+        rows = json.loads(runner(args, timeout=30, **({'env': env} if env is not None else {})))
+        need(isinstance(rows, list) and len(rows) == 1, 'image inspect cardinality')
+        return rows[0]
+    default = record(['docker', 'image', 'inspect', ref])
+    platform = record(['docker', 'image', 'inspect', '--platform', 'linux/amd64', ref])
+    need(default.get('Id') == index_id and default.get('Descriptor', {}).get('digest') == index_id, 'daemon index identity')
+    need(ref in default.get('RepoDigests', []), 'daemon repo digest mismatch')
+    need(platform.get('Id') == child_id and platform.get('Descriptor', {}).get('digest') == child_id, 'daemon platform identity')
+    need(platform.get('Architecture') == 'amd64' and platform.get('Os') == 'linux', 'daemon platform architecture')
+    need((platform.get('Config', {}).get('Labels') or {}).get('org.opencontainers.image.revision') == SOURCE, 'image source revision mismatch')
+    return index_id, child_id, config_id
+
+
 def pull_and_verify(c, token_bytes, runner):
     """Pull two pinned candidate refs, verify daemon identity, and erase auth config."""
     _, refs, images = _service_contract(c, parent=False)
@@ -63,15 +115,8 @@ def pull_and_verify(c, token_bytes, runner):
             for ref in unique_refs:
                 runner(["docker", "pull", ref], timeout=900, env=env)
             for ref in unique_refs:
-                raw = runner(["docker", "image", "inspect", ref], timeout=30, env=env)
-                records = json.loads(raw)
-                need(isinstance(records, list) and len(records) == 1, "image inspect cardinality")
-                record = records[0]
-                expected_id = {images[s] for s, image_ref in refs.items() if image_ref == ref}
-                need(len(expected_id) == 1 and record.get("Id") in expected_id, "local image ID/ref mismatch")
-                need(ref in record.get("RepoDigests", []), "daemon repo digest mismatch")
-                labels = record.get("Config", {}).get("Labels") or {}
-                need(labels.get("org.opencontainers.image.revision") == SOURCE, "image source revision mismatch")
+                role = 'frontend' if ref == refs['frontend'] else 'backend'
+                verify_daemon(c, role, runner, env)
         finally:
             # TemporaryDirectory removes any docker credential/config material on all paths.
             pass
@@ -101,6 +146,8 @@ def verify_rendered(c, compose_argv, runner, parent=False):
     need(isinstance(actual, dict) and set(actual) == allow, "unexpected rendered Compose service set")
     for service, ref in expected.items():
         need(actual[service].get("image") == ref, "rendered image mismatch: " + service)
+        if not parent and service in services:
+            need(actual[service].get('platform') == 'linux/amd64', 'candidate platform must be linux/amd64: ' + service)
     # Any explicitly approved non-app service must be non-running one-shot migration only.
     extras = allow - set(expected)
     need(extras <= {"migrate"}, "unapproved rendered service")

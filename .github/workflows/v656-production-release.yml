@@ -255,21 +255,22 @@ jobs:
         run: |
           set -euo pipefail
           python - <<'PY'
-          import json,os,re,subprocess
+          import base64,hashlib,json,os,re,subprocess
           def raw(ref): return subprocess.check_output(['docker','buildx','imagetools','inspect','--raw',ref])
           def config(ref):
-              doc=json.loads(raw(ref))
-              if 'manifests' in doc:
-                  matches=[m for m in doc['manifests'] if m.get('platform')=={'architecture':'amd64','os':'linux'}]
-                  if len(matches)!=1: raise SystemExit('Expected one linux/amd64 image manifest.')
-                  doc=json.loads(raw(ref.split('@')[0]+'@'+matches[0]['digest']))
-              value=doc.get('config',{}).get('digest','')
+              index=raw(ref)
+              if 'sha256:'+hashlib.sha256(index).hexdigest()!=ref.split('@')[1]: raise SystemExit('OCI index hash mismatch.')
+              matches=[m for m in json.loads(index)['manifests'] if m.get('platform',{}).get('architecture')=='amd64' and m.get('platform',{}).get('os')=='linux']
+              if len(matches)!=1: raise SystemExit('Expected one linux/amd64 image manifest.')
+              child=raw(ref.split('@')[0]+'@'+matches[0]['digest'])
+              if 'sha256:'+hashlib.sha256(child).hexdigest()!=matches[0]['digest']: raise SystemExit('OCI child hash mismatch.')
+              value=json.loads(child)['config']['digest']
               if not re.fullmatch(r'sha256:[0-9a-f]{64}',value): raise SystemExit('Malformed OCI config digest.')
-              return value
-          b='ghcr.io/'+os.environ['GITHUB_REPOSITORY']+'/saas-collab-backend@'+os.environ['BACKEND_DIGEST']
-          f='ghcr.io/'+os.environ['GITHUB_REPOSITORY']+'/saas-collab-frontend@'+os.environ['FRONTEND_DIGEST']
+              return dict(image_id=value,image_manifest_id=matches[0]['digest'],oci_index=base64.b64encode(index).decode(),oci_manifest=base64.b64encode(child).decode())
           with open(os.environ['GITHUB_OUTPUT'],'a') as out:
-              out.write('backend_image_id='+config(b)+'\nfrontend_image_id='+config(f)+'\n')
+              for role in ('backend','frontend'):
+                  ref='ghcr.io/'+os.environ['GITHUB_REPOSITORY']+'/saas-collab-'+role+'@'+os.environ[role.upper()+'_DIGEST']
+                  for key,value in config(ref).items(): out.write(role+'_'+key+'='+value+'\n')
           PY
       - name: Write exact run manifest
         id: manifest
@@ -278,7 +279,13 @@ jobs:
           BACKEND_DIGEST: ${{ steps.backend.outputs.digest }}
           FRONTEND_DIGEST: ${{ steps.frontend.outputs.digest }}
           BACKEND_IMAGE_ID: ${{ steps.imageids.outputs.backend_image_id }}
+          BACKEND_IMAGE_MANIFEST_ID: ${{ steps.imageids.outputs.backend_image_manifest_id }}
+          BACKEND_OCI_INDEX: ${{ steps.imageids.outputs.backend_oci_index }}
+          BACKEND_OCI_MANIFEST: ${{ steps.imageids.outputs.backend_oci_manifest }}
           FRONTEND_IMAGE_ID: ${{ steps.imageids.outputs.frontend_image_id }}
+          FRONTEND_IMAGE_MANIFEST_ID: ${{ steps.imageids.outputs.frontend_image_manifest_id }}
+          FRONTEND_OCI_INDEX: ${{ steps.imageids.outputs.frontend_oci_index }}
+          FRONTEND_OCI_MANIFEST: ${{ steps.imageids.outputs.frontend_oci_manifest }}
           MIGRATION_SHA: ${{ steps.migration.outputs.sha256 }}
           REDIS_IMAGE: ${{ needs.validate.outputs.redis_image }}
           RELEASE_SHA: ${{ needs.validate.outputs.release_sha }}
@@ -302,6 +309,12 @@ jobs:
              'backend_image':'ghcr.io/'+os.environ['GITHUB_REPOSITORY']+'/saas-collab-backend@'+os.environ['BACKEND_DIGEST'],
              'frontend_image':'ghcr.io/'+os.environ['GITHUB_REPOSITORY']+'/saas-collab-frontend@'+os.environ['FRONTEND_DIGEST'],
              'backend_image_id':os.environ['BACKEND_IMAGE_ID'],'frontend_image_id':os.environ['FRONTEND_IMAGE_ID'],
+             'backend_image_manifest_id':os.environ['BACKEND_IMAGE_MANIFEST_ID'],
+             'backend_oci_index':os.environ['BACKEND_OCI_INDEX'],
+             'backend_oci_manifest':os.environ['BACKEND_OCI_MANIFEST'],
+             'frontend_image_manifest_id':os.environ['FRONTEND_IMAGE_MANIFEST_ID'],
+             'frontend_oci_index':os.environ['FRONTEND_OCI_INDEX'],
+             'frontend_oci_manifest':os.environ['FRONTEND_OCI_MANIFEST'],
              'redis_image':os.environ['REDIS_IMAGE'],'migration_sha256':os.environ['MIGRATION_SHA'],
              'registry_user':os.environ['REGISTRY_USER'],
              'frontend_release_version':'2.44.656','frontend_release_notes_sha256':notes_sha,

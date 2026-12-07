@@ -142,7 +142,7 @@ def main(argv=None):
         import importlib.util
         spec=importlib.util.spec_from_file_location('v656_runtime',RUNTIME);runtime=importlib.util.module_from_spec(spec);spec.loader.exec_module(runtime)
         reviewed=runtime.load(str(BINDING),pin);validate_binding(reviewed,values)
-        print(json.dumps({'status':'RUNTIME_BINDING_AVAILABLE','source_sha':reviewed['source'],'official_run_id':int(values['run-id']),'attempt':1,'control_sha':values['control-sha'],'manifest_sha256':values['manifest-sha256'],'backend_image_id':reviewed['candidate_images']['backend'],'frontend_image_id':reviewed['candidate_images']['frontend'],'binding_sha256':pin},sort_keys=True));return
+        print(json.dumps({'status':'RUNTIME_BINDING_AVAILABLE','source_sha':reviewed['source'],'official_run_id':int(values['run-id']),'attempt':1,'control_sha':values['control-sha'],'manifest_sha256':values['manifest-sha256'],'backend_image_id':reviewed['candidate_config_images']['backend'],'frontend_image_id':reviewed['candidate_config_images']['frontend'],'binding_sha256':pin},sort_keys=True));return
     token=registry_token()if action in ('ready','deploy')else None
     try:execute(action, values, token=token)
     finally:token=None
