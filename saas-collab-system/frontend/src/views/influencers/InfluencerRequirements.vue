@@ -67,6 +67,19 @@
             <button v-if="imageStates[row.id]?.failed" type="button" :disabled="imageStates[row.id]?.loading"
               @click="showImages(row)">重试图片预览</button>
           </fieldset>
+          <fieldset v-if="documentUploadAvailable" class="attachment-panel edit-images">
+            <legend>需求文档（{{ (row.documents?.length || 0) + draftDocuments.length }}/3）</legend>
+            <label>添加文档<input type="file" :accept="documentAccept" multiple
+              :disabled="draftBusy || (row.documents?.length || 0) + draftDocuments.length >= 3"
+              @change="selectDocuments($event, row)" /></label>
+            <small>PDF、DOCX、XLSX、PPTX；单次合计不超过 3 MB。</small>
+            <small v-if="draftDocumentError" role="alert">{{ draftDocumentError }}</small>
+            <ol v-if="draftDocuments.length">
+              <li v-for="(file, index) in draftDocuments" :key="index" class="document-item">
+                <strong>{{ file.name }}</strong><button type="button" :disabled="draftBusy" @click="removeDocument(index, true)">移除</button>
+              </li>
+            </ol>
+          </fieldset>
           <small v-if="contentError" role="alert">{{ contentError }}</small>
           <div class="progress-actions">
             <button type="submit" :disabled="loading || saving || draftBusy || contentOutdated">保存修改</button>
@@ -125,6 +138,14 @@
         <div class="images">
           <a v-for="image in visibleImages(row)" :key="image" :href="image" target="_blank" rel="noopener"><img :src="image" alt="需求反馈附件，点击查看大图" /></a>
         </div>
+        <ul v-if="row.documents?.length" class="document-list" aria-label="需求文档">
+          <li v-for="doc in row.documents" :key="doc.id" class="document-item">
+            <strong>{{ doc.filename }}</strong><small>{{ Math.ceil(doc.size_bytes / 1024) }} KB</small>
+            <button type="button" :disabled="downloadingDocument === doc.id" @click="downloadDocument(row, doc)">
+              {{ downloadingDocument === doc.id ? '下载中…' : '下载文档' }}
+            </button>
+          </li>
+        </ul>
       </article>
       <nav v-if="count > 20" aria-label="需求分页">
         <button :disabled="loading || updatingId !== null || contentEditingId !== null || page <= 1" @click="load(page - 1)">上一页</button>
@@ -162,6 +183,17 @@
           </figure>
         </div>
       </div>
+      <div v-if="documentUploadAvailable" class="attachment-panel edit-images">
+        <label>补充文档<input type="file" :accept="documentAccept" multiple
+          :disabled="saving || selectedDocuments.length >= 3" @change="selectDocuments($event)" /></label>
+        <small>最多 3 份 PDF、DOCX、XLSX、PPTX，单次合计不超过 3 MB。仅提交人和审核人员可下载。</small>
+        <small v-if="documentError" role="alert">{{ documentError }}</small>
+        <ol v-if="selectedDocuments.length">
+          <li v-for="(file, index) in selectedDocuments" :key="index" class="document-item">
+            <strong>{{ file.name }}</strong><button type="button" :disabled="saving" @click="removeDocument(index, false)">移除</button>
+          </li>
+        </ol>
+      </div>
       <button type="submit" :disabled="saving || updatingId !== null || preparingImages || !!attachmentError || !title.trim() || !description.trim()">{{ saving ? '提交中…' : '提交需求' }}</button>
     </form>
     </div>
@@ -184,6 +216,7 @@ const allowed = ref(false);
 const canReview = ref(false);
 const taskDispatchAvailable = ref(false);
 const imageEditAvailable = ref(false);
+const documentUploadAvailable = ref(false);
 const rows = ref([]);
 const page = ref(1);
 const count = ref(0);
@@ -199,6 +232,13 @@ const contentOutdated = ref(false);
 const draftImages = ref([]);
 const draftPreparing = ref(false);
 const draftImageError = ref('');
+const documentAccept = '.pdf,.docx,.xlsx,.pptx';
+const documentMaxUpload = 3 * 1024 * 1024;
+const selectedDocuments = ref([]);
+const draftDocuments = ref([]);
+const documentError = ref('');
+const draftDocumentError = ref('');
+const downloadingDocument = ref(null);
 const draftBusy = computed(() => draftPreparing.value || updatingId.value !== null);
 let draftGeneration = 0;
 let draftKey = 0;
@@ -229,6 +269,50 @@ const objectUrl = file => {
   allocatedUrls.add(value);
   return value;
 };
+
+function selectDocuments(event, row = null) {
+  const files = [...event.target.files];
+  event.target.value = '';
+  if (!files.length || saving.value || updatingId.value !== null || (row && contentEditingId.value !== row.id)) return;
+  const selection = row ? draftDocuments : selectedDocuments;
+  const fieldError = row ? draftDocumentError : documentError;
+  if (selection.value.length + files.length + (row?.documents?.length || 0) > 3 ||
+      [...selection.value, ...files].reduce((size, file) => size + file.size, 0) > documentMaxUpload ||
+      files.some(file => !file.size || file.name.length > 180 || !/\.(pdf|docx|xlsx|pptx)$/i.test(file.name))) {
+    fieldError.value = '请选择有效的 PDF、DOCX、XLSX 或 PPTX，每条最多 3 份，单次合计不超过 3 MB。';
+    return;
+  }
+  fieldError.value = '';
+  selection.value.push(...files);
+}
+
+function removeDocument(index, draft) {
+  (draft ? draftDocuments : selectedDocuments).value.splice(index, 1);
+  (draft ? draftDocumentError : documentError).value = '';
+}
+
+async function downloadDocument(row, doc) {
+  if (downloadingDocument.value === doc.id) return;
+  error.value = '';
+  downloadingDocument.value = doc.id;
+  try {
+    const result = await fetchApiFile(`${url}${row.id}/documents/${doc.id}/`, { timeout: 15000 });
+    if (!result.success) throw new Error('document unavailable');
+    if (disposed) return;
+    const href = objectUrl(result.blob);
+    const link = document.createElement('a');
+    link.href = href;
+    link.download = doc.filename;
+    link.click();
+    setTimeout(() => {
+      if (allocatedUrls.delete(href)) URL.revokeObjectURL(href);
+    }, 1000);
+  } catch {
+    if (!disposed) error.value = '文档暂时无法下载，请确认权限后重试。';
+  } finally {
+    if (downloadingDocument.value === doc.id) downloadingDocument.value = null;
+  }
+}
 function removeImage(index) {
   const [image] = selectedImages.value.splice(index, 1);
   URL.revokeObjectURL(image.url);
@@ -317,6 +401,7 @@ onUnmounted(() => {
   disposed = true;
   for (const request of imageRequests.values()) request.abort();
   for (const value of allocatedUrls) URL.revokeObjectURL(value);
+  allocatedUrls.clear();
 });
 const formatter = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'short' });
 const time = value => formatter.format(new Date(value));
@@ -334,6 +419,7 @@ async function load(next = 1) {
     allowed.value = true;
     taskDispatchAvailable.value = result.data.task_dispatch_available === true;
     imageEditAvailable.value = result.data.image_edit_available === true;
+    documentUploadAvailable.value = result.data.document_upload_available === true;
     canReview.value = taskDispatchAvailable.value && result.data.can_review;
     rows.value = result.data.results;
     page.value = result.data.page;
@@ -361,6 +447,9 @@ async function submit(event) {
       if (minutesSaved.value !== '') data.append('estimated_minutes_saved', String(minutesSaved.value));
     }
     for (const image of selectedImages.value) data.append('images', image.file);
+    if (documentUploadAvailable.value) {
+      for (const document of selectedDocuments.value) data.append('documents', document);
+    }
     const result = await requestApi({ method: 'post', url, data });
     if (!result.success) {
       error.value = '未能确认提交结果，请先刷新需求列表核对，再决定是否重试。';
@@ -372,6 +461,8 @@ async function submit(event) {
     priority.value = 'normal';
     minutesSaved.value = '';
     while (selectedImages.value.length) removeImage(0);
+    selectedDocuments.value = [];
+    documentError.value = '';
     notice.value = '需求已提交。';
     await load();
   } catch {
@@ -401,6 +492,8 @@ function closeEditContent() {
   draftGeneration += 1;
   for (const image of draftImages.value) releaseDraftPreview(image);
   draftImages.value = [];
+  draftDocuments.value = [];
+  draftDocumentError.value = '';
   draftPreparing.value = false;
   draftImageError.value = '';
   contentEditingId.value = null;
@@ -451,17 +544,22 @@ async function selectDraftImages(event) {
 
 function contentPayload(row, data) {
   const ids = row.image_ids || [];
-  if (!imageEditAvailable.value || (draftImages.value.length === ids.length &&
-      draftImages.value.every((image, index) => image.id === ids[index]))) return data;
+  const imagesChanged = imageEditAvailable.value && (draftImages.value.length !== ids.length ||
+      draftImages.value.some((image, index) => image.id !== ids[index]));
+  const documents = documentUploadAvailable.value ? draftDocuments.value : [];
+  if (!imagesChanged && !documents.length) return data;
   const form = new FormData();
   for (const [key, value] of Object.entries(data)) form.append(key, value);
-  let uploadIndex = 0;
-  const order = draftImages.value.map(image => {
-    if (image.id != null) return image.id;
-    form.append('images', image.file);
-    return `new:${uploadIndex++}`;
-  });
-  form.append('image_order', JSON.stringify(order));
+  for (const document of documents) form.append('documents', document);
+  if (imagesChanged) {
+    let uploadIndex = 0;
+    const order = draftImages.value.map(image => {
+      if (image.id != null) return image.id;
+      form.append('images', image.file);
+      return `new:${uploadIndex++}`;
+    });
+    form.append('image_order', JSON.stringify(order));
+  }
   return form;
 }
 
@@ -495,7 +593,7 @@ async function saveContent(row) {
     notice.value = '需求已修改。';
     await load(page.value);
     const refreshed = rows.value.find(item => item.id === row.id);
-    if (payload instanceof FormData && refreshed) {
+    if (payload instanceof FormData && payload.has('image_order') && refreshed) {
       imageRequests.get(row.id)?.abort();
       imageRequests.delete(row.id);
       delete imageStates.value[row.id];
@@ -636,6 +734,9 @@ button:disabled { opacity: .55; cursor: default; }
 .edit-images ol { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .edit-images li { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .edit-images li img, .edit-images li span { display: grid; place-items: center; width: 86px; height: 60px; object-fit: contain; background: white; border: 1px solid var(--desk-line); border-radius: 5px; }
+.document-list { display: grid; gap: 6px; padding: 0; list-style: none; }
+.document-item { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.document-item strong { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
 article { padding: 14px; background: white; border: 1px solid var(--desk-line); border-radius: 10px; overflow-wrap: anywhere; }
 .card-reference { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 6px; color: var(--desk-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .card-reference span { color: var(--desk-accent); font-weight: 650; }

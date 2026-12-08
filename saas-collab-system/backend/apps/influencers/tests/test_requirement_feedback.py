@@ -1,6 +1,7 @@
 import json
 import pytest
 from io import BytesIO
+from zipfile import ZipFile
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
@@ -10,10 +11,10 @@ from PIL import Image
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.influencers.requirement_feedback import (
-    InfluencerRequirementContentView, InfluencerRequirementView,
+    InfluencerRequirementContentView, InfluencerRequirementDocumentView, InfluencerRequirementView,
     InfluencerRequirementImageView, InfluencerRequirementProgressView,
 )
-from apps.influencers.models import InfluencerRequirement, InfluencerRequirementImage
+from apps.influencers.models import InfluencerRequirement, InfluencerRequirementDocument, InfluencerRequirementImage
 from apps.influencers.tests.test_import_compatibility import sample_records
 from apps.permissions.models import Permission, Role, UserRole
 
@@ -147,6 +148,76 @@ def test_content_edit_can_reorder_replace_and_remove_only_own_images(sample_reco
     assert after["image_ids"][0] not in (a.pk, b.pk, outside.pk)
     assert not one.images.filter(pk=a.pk).exists()
     assert two.images.filter(pk=outside.pk).exists()
+
+
+def test_requirement_document_upload_append_and_private_download(sample_records):
+    author, reviewer, other = (sample_records[k] for k in ("executor", "user", "other_user"))
+    grant(author, "submit")
+    grant(reviewer, "review")
+    grant(other, "review")
+    coworker = get_user_model().objects.create_user(
+        tenant=author.tenant, username="document-coworker", user_type="internal",
+    )
+    role = UserRole.objects.get(user=author, role__code="submit").role
+    UserRole.objects.create(tenant=author.tenant, user=coworker, role=role)
+    factory = APIRequestFactory()
+    pdf = b"%PDF-1.7\n%%EOF\n"
+
+    def create(name, data):
+        request = factory.post("/requirements/", {
+            "title": "A request", "description": "Details", "documents": SimpleUploadedFile(name, data),
+        }, format="multipart")
+        force_authenticate(request, author)
+        return InfluencerRequirementView.as_view()(request)
+
+    assert create("wrong.pdf", b"not a pdf").status_code == 400
+    assert create("macro.docm", pdf).status_code == 400
+    assert create("large.pdf", b"x" * (3 * 1024 * 1024 + 1)).status_code == 400
+    assert not InfluencerRequirement.objects.filter(tenant=author.tenant).exists()
+    result = create("测试报告.pdf", pdf)
+    assert result.status_code == 201
+    pk = result.data["data"]["id"]
+    document = InfluencerRequirementDocument.objects.get(requirement_id=pk)
+    reviewer_row = call(reviewer).data["data"]["results"][0]
+    assert reviewer_row["documents"] == [{"id": document.pk, "filename": "测试报告.pdf", "size_bytes": len(pdf)}]
+    assert call(coworker).data["data"]["results"][0]["documents"] == []
+
+    def download(user, requirement_id=pk):
+        request = factory.get("/requirements/documents/")
+        force_authenticate(request, user)
+        return InfluencerRequirementDocumentView.as_view()(request, pk=requirement_id, document_id=document.pk)
+
+    assert download(other).status_code == 404
+    assert download(coworker).status_code == 404
+    assert download(reviewer, pk + 999).status_code == 404
+    for person in (reviewer, author):
+        response = download(person)
+        assert response.status_code == 200
+        assert response["Content-Disposition"].startswith("attachment;")
+        assert response["X-Content-Type-Options"] == "nosniff"
+        assert b"".join(response.streaming_content) == pdf
+
+    revision = call(author).data["data"]["results"][0]["content_revision"]
+    workbook = BytesIO()
+    with ZipFile(workbook, "w") as package:
+        for name in ("[Content_Types].xml", "_rels/.rels", "xl/workbook.xml"):
+            package.writestr(name, "<test/>")
+
+    def append(rev):
+        req = factory.patch("/requirements/content/", {
+            "title": "A request", "description": "Details", "content_revision": rev,
+            "documents": SimpleUploadedFile("costs.xlsx", workbook.getvalue()),
+        }, format="multipart")
+        force_authenticate(req, author)
+        return InfluencerRequirementContentView.as_view()(req, pk=pk)
+
+    assert append(revision).status_code == 200
+    assert append(revision).status_code == 409
+    revision = call(author).data["data"]["results"][0]["content_revision"]
+    assert append(revision).status_code == 200
+    revision = call(author).data["data"]["results"][0]["content_revision"]
+    assert append(revision).status_code == 400
+    assert InfluencerRequirementDocument.objects.filter(requirement_id=pk).count() == 3
 
 
 def test_requirement_progress_tracks_reviewer_and_keeps_tenant_scope(sample_records):

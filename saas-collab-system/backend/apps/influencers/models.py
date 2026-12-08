@@ -2542,6 +2542,16 @@ class InfluencerRequirementImage(models.Model):
         ordering = ["position", "id"]
 
 
+class InfluencerRequirementDocument(models.Model):
+    requirement = models.ForeignKey(InfluencerRequirement, on_delete=models.CASCADE, related_name="documents")
+    filename = models.CharField(max_length=180)
+    size_bytes = models.PositiveIntegerField()
+    content = models.BinaryField()
+
+    class Meta:
+        ordering = ["id"]
+
+
 class TikTokProductPerformanceSnapshot(TenantValidatedModel):
     """Whitelisted aggregate metrics for one exact shop-local date window."""
     store = models.ForeignKey(StoreMaster, on_delete=models.PROTECT, related_name="tiktok_product_performance")

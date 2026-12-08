@@ -1,7 +1,7 @@
 from django.urls import path
 from .sample_import import SampleImportConfirmView, SampleImportPreviewView
 from .requirement_feedback import (
-    InfluencerRequirementContentView, InfluencerRequirementImageView,
+    InfluencerRequirementContentView, InfluencerRequirementDocumentView, InfluencerRequirementImageView,
     InfluencerRequirementProgressView, InfluencerRequirementView,
 )
 from .tiktok_dataset_api import TikTokDatasetQualityView
@@ -43,6 +43,8 @@ urlpatterns = [
     path("requirements/", InfluencerRequirementView.as_view(), name="influencer-requirements"),
     path("requirements/<int:pk>/content/", InfluencerRequirementContentView.as_view(), name="influencer-requirement-content"),
     path("requirements/<int:pk>/progress/", InfluencerRequirementProgressView.as_view(), name="influencer-requirement-progress"),
+    path("requirements/<int:pk>/documents/<int:document_id>/", InfluencerRequirementDocumentView.as_view(),
+         name="influencer-requirement-document"),
     path("requirements/<int:pk>/images/<int:image_id>/", InfluencerRequirementImageView.as_view(), name="influencer-requirement-image"),
     path("tiktok-datasets/", TikTokDatasetQualityView.as_view(), name="tiktok-dataset-quality"),
     path("tiktok-datasets/<int:batch_id>/", TikTokDatasetQualityView.as_view(), name="tiktok-dataset-detail"),

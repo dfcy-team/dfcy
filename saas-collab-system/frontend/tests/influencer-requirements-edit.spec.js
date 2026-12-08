@@ -92,3 +92,43 @@ it('saves reordered original images and replacements as one multipart edit', asy
   expect(config.data.getAll('images')).toEqual([file]);
   expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:preview');
 });
+
+it('adds a document on edit without rewriting the existing picture order', async () => {
+  const page = list({ ...row, image_ids: [101], documents: [{ id: 6, filename: 'old.pdf', size_bytes: 2048 }] });
+  page.data.document_upload_available = true;
+  requestApi.mockResolvedValueOnce(page).mockResolvedValueOnce({ success: true }).mockResolvedValueOnce(page);
+  wrapper = mount(InfluencerRequirements);
+  await flushPromises();
+  expect(wrapper.get('.document-list').text()).toContain('old.pdf');
+  await editButton().trigger('click');
+  const form = wrapper.get('form[aria-label="修改需求"]');
+  const doc = new File(['report'], 'new.pdf', { type: 'application/pdf' });
+  const input = form.get('input[type=file]');
+  Object.defineProperty(input.element, 'files', { value: [doc] });
+  await input.trigger('change');
+  await form.trigger('submit');
+  await flushPromises();
+  const config = requestApi.mock.calls.find(([request]) => request.method === 'patch')[0];
+  expect(config.data.getAll('documents')).toEqual([doc]);
+  expect(config.data.has('image_order')).toBe(false);
+  expect(config.data.has('images')).toBe(false);
+});
+
+it('submits a document with a new requirement', async () => {
+  const page = list(row);
+  page.data.document_upload_available = true;
+  requestApi.mockResolvedValueOnce(page).mockResolvedValueOnce({ success: true }).mockResolvedValueOnce(page);
+  wrapper = mount(InfluencerRequirements);
+  await flushPromises();
+  const form = wrapper.get('#new-requirement');
+  await form.get('input[required]').setValue('New request');
+  await form.get('textarea').setValue('New details');
+  const input = form.get('input[accept^=".pdf"]');
+  const doc = new File(['report'], 'report.xlsx');
+  Object.defineProperty(input.element, 'files', { value: [doc] });
+  await input.trigger('change');
+  await form.trigger('submit');
+  await flushPromises();
+  const config = requestApi.mock.calls.find(([request]) => request.method === 'post')[0];
+  expect(config.data.getAll('documents')).toEqual([doc]);
+});

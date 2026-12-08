@@ -6,7 +6,7 @@ from django.contrib.auth import get_user_model
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Q
-from django.http import HttpResponse
+from django.http import FileResponse, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
@@ -19,7 +19,8 @@ from rest_framework.views import APIView
 from apps.common.responses import success_response
 from apps.audit.services import write_operation_log
 from apps.permissions.services import check_user_permission
-from .models import InfluencerRequirement, InfluencerRequirementImage
+from .models import InfluencerRequirement, InfluencerRequirementDocument, InfluencerRequirementImage
+from .requirement_documents import document_uploads, save_documents
 
 MAX_IMAGE_BYTES = 2 * 1024 * 1024
 Status = InfluencerRequirement.Status
@@ -55,8 +56,8 @@ def can_edit_requirement(user, author_id, status, can_review, can_submit):
     return can_review or (can_submit and author_id == user.pk and status == Status.PENDING)
 
 
-def content_revision(pk, title, description, status, image_ids):
-    payload = json.dumps([pk, title, description, status, image_ids], ensure_ascii=False)
+def content_revision(pk, title, description, status, image_ids, document_ids):
+    payload = json.dumps([pk, title, description, status, image_ids, document_ids], ensure_ascii=False)
     return salted_hmac("influencer-requirement-content", payload, algorithm="sha256").hexdigest()
 
 
@@ -140,23 +141,31 @@ class InfluencerRequirementView(APIView):
         ), 20)
         page = paginator.get_page(request.query_params.get("page", 1))
         results = list(page)
-        visible_image_rows = [row["id"] for row in results if can_review or row["author_id"] == request.user.pk]
-        images = InfluencerRequirementImage.objects.filter(requirement_id__in=visible_image_rows).values("id", "requirement_id")
+        visible_attachments = [row["id"] for row in results if can_review or row["author_id"] == request.user.pk]
+        images = InfluencerRequirementImage.objects.filter(requirement_id__in=visible_attachments).values("id", "requirement_id")
         grouped = {}
         for image in images:
             grouped.setdefault(image["requirement_id"], []).append(image["id"])
+        documents = {}
+        for doc in InfluencerRequirementDocument.objects.filter(requirement_id__in=visible_attachments).values(
+            "requirement_id", "id", "filename", "size_bytes",
+        ):
+            documents.setdefault(doc.pop("requirement_id"), []).append(doc)
         for row in results:
             author_id = row.pop("author_id")
             row["can_edit"] = can_edit_requirement(request.user, author_id, row["status"], can_review, can_submit)
             row["image_ids"] = grouped.get(row["id"], [])
+            row["documents"] = documents.get(row["id"], [])
             if row["can_edit"]:
                 row["content_revision"] = content_revision(
                     row["id"], row["title"], row["description"], row["status"], row["image_ids"],
+                    [doc["id"] for doc in row["documents"]],
                 )
             assignee_id = row.pop("accepted_by_id")
             row["available_statuses"] = available_statuses(request.user, row["status"], assignee_id, can_review)
         return success_response({"results": results, "count": paginator.count, "page": page.number,
-                                 "can_review": can_review, "task_dispatch_available": True, "image_edit_available": True})
+                                 "can_review": can_review, "task_dispatch_available": True,
+                                 "image_edit_available": True, "document_upload_available": True})
 
     def post(self, request):
         form = RequirementInput(data=request.data)
@@ -165,6 +174,7 @@ class InfluencerRequirementView(APIView):
         if len(uploads) > 3:
             raise serializers.ValidationError("最多上传 3 张图片。")
         contents = [image_content(upload) for upload in uploads]
+        documents = document_uploads(request)
         with transaction.atomic():
             row = InfluencerRequirement.objects.create(
                 tenant_id=request.user.tenant_id, author=request.user, **form.validated_data,
@@ -173,6 +183,7 @@ class InfluencerRequirementView(APIView):
                 InfluencerRequirementImage(requirement=row, content=content, position=position)
                 for position, content in enumerate(contents)
             ])
+            save_documents(row, documents)
         return success_response({"id": row.pk}, status=201)
 
 
@@ -195,8 +206,8 @@ class RequirementContentInput(serializers.Serializer):
     image_order = serializers.JSONField(required=False)
 
     def validate(self, attrs):
-        if set(self.initial_data) - set(self.fields) - {"images"}:
-            raise serializers.ValidationError("只能修改需求标题、正文和图片。")
+        if set(self.initial_data) - set(self.fields) - {"images", "documents"}:
+            raise serializers.ValidationError("只能修改需求标题、正文或附件。")
         return attrs
 
 
@@ -242,8 +253,11 @@ class InfluencerRequirementContentView(APIView):
         form.is_valid(raise_exception=True)
         data = form.validated_data
         image_ids = list(row.images.values_list("pk", flat=True))
-        if not constant_time_compare(data["content_revision"], content_revision(row.pk, row.title, row.description, row.status, image_ids)):
+        document_ids = list(row.documents.values_list("pk", flat=True))
+        revision = content_revision(row.pk, row.title, row.description, row.status, image_ids, document_ids)
+        if not constant_time_compare(data["content_revision"], revision):
             raise RequirementContentConflict()
+        documents = document_uploads(request, existing_count=len(document_ids))
         uploads = request.FILES.getlist("images")
         if (uploads or "images" in request.data) and "image_order" not in data:
             raise serializers.ValidationError({"image_order": "请提供图片顺序。"})
@@ -253,11 +267,14 @@ class InfluencerRequirementContentView(APIView):
             for field in changed:
                 setattr(row, field, data[field])
             row.save(update_fields=changed)
-        if changed or images_changed:
+        if documents:
+            save_documents(row, documents)
+        edited = changed + (["images"] if images_changed else []) + (["documents"] if documents else [])
+        if edited:
             write_operation_log(
                 tenant=request.user.tenant, user=request.user, module="influencers",
                 action="requirement_feedback_content_update", object_type="influencer_requirement",
-                object_id=row.pk, after_data={"fields": changed + (["images"] if images_changed else [])},
+                object_id=row.pk, after_data={"fields": edited},
             )
         return success_response({"id": row.pk})
 
@@ -308,6 +325,19 @@ class InfluencerRequirementImageView(APIView):
         requirement = get_object_or_404(scoped_requirements(request.user), pk=pk)
         image = get_object_or_404(InfluencerRequirementImage, pk=image_id, requirement=requirement)
         response = HttpResponse(bytes(image.content), content_type="image/jpeg")
+        response["Cache-Control"] = "private, no-store"
+        response["X-Content-Type-Options"] = "nosniff"
+        return response
+
+
+class InfluencerRequirementDocumentView(APIView):
+    permission_classes = [IsAuthenticated, RequirementFeedbackPermission]
+
+    def get(self, request, pk, document_id):
+        requirement = get_object_or_404(scoped_requirements(request.user), pk=pk)
+        document = get_object_or_404(InfluencerRequirementDocument, pk=document_id, requirement=requirement)
+        response = FileResponse(BytesIO(document.content), as_attachment=True, filename=document.filename,
+                                content_type="application/octet-stream")
         response["Cache-Control"] = "private, no-store"
         response["X-Content-Type-Options"] = "nosniff"
         return response
