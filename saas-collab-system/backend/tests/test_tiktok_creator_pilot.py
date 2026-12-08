@@ -9,9 +9,10 @@ from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.test import APIClient
 
-from apps.influencers.models import Influencer, InfluencerProfile, TikTokCreatorProfileSnapshot
+from apps.influencers.models import Influencer, InfluencerProfile, TikTokCreatorProfileSnapshot, TikTokShopVideo
 from apps.influencers.serializers import InfluencerPublicSerializer
 from apps.influencers.tiktok_creator_lookup import available_tiktok_lookup_stores, lookup_tiktok_creator
+from apps.influencers.tiktok_creator_lookup import video_creator_candidate
 from apps.influencers.verified_market import filter_display_market, with_verified_market
 from apps.integrations import automatic_refresh
 from apps.integrations.models import (
@@ -60,6 +61,45 @@ def test_tiktok_pilot_binding_validation_is_exact():
     assert config["platforms"]["tiktok"]["auto_refresh_bindings"] == [binding]
     with pytest.raises(Exception):
         validate_runtime_config({"platforms": {"tiktok": {"auto_refresh_bindings": [{**binding, "tenant_id": True}]}}})
+
+
+@pytest.mark.parametrize("case", ["match", "conflict", "provider_mismatch", "stale", "other_store"])
+def test_video_open_id_fast_path_stays_candidate_only(marketplace_callback, case):
+    _, store, _, record, _ = _tiktok_context(marketplace_callback)
+    open_id = "open_id_" + "a" * 24
+    scope = {"tenant_id": record.tenant_id, "store_id": store.pk, "handle": "example_creator"}
+    evidence = {
+        "tenant_id": record.tenant_id, "store_id": store.pk, "creator_username": "example_creator",
+        "creator_open_id": open_id, "source_api": "/analytics/202605/shop_videos/performance",
+    }
+    if case == "stale":
+        evidence.update(last_seen_at=timezone.now() - timedelta(days=91),
+                        first_seen_at=timezone.now() - timedelta(days=92))
+    TikTokShopVideo.objects.create(external_video_id="video-1", **evidence)
+    if case == "conflict":
+        TikTokShopVideo.objects.create(
+            external_video_id="video-2", **{**evidence, "creator_open_id": "open_id_" + "b" * 24},
+        )
+    if case == "other_store":
+        scope["store_id"] += 10000
+    client = Mock()
+    client.fetch_verified_marketplace_creator.return_value = {
+        "username": "someone_else" if case == "provider_mismatch" else "example_creator",
+        "selection_region": record.region, "follower_count": "42",
+    }
+    result = video_creator_candidate(client, region=record.region, **scope)
+    if case in ("conflict", "stale", "other_store"):
+        assert result is None
+        client.fetch_verified_marketplace_creator.assert_not_called()
+    else:
+        client.fetch_verified_marketplace_creator.assert_called_once_with(open_id, version="202608")
+        assert result["status"] == "candidate"
+        if case == "match":
+            assert result["reason"] == "video_open_id_detail_unverified"
+            assert result["candidate"]["follower_count"] == 42
+        else:
+            assert result["reason"] == "video_open_id_detail_identity_conflict"
+    assert not TikTokCreatorProfileSnapshot.objects.filter(tenant_id=record.tenant_id).exists()
 
 
 def test_even_exact_tiktok_binding_cannot_refresh_when_global_switch_is_off(monkeypatch):
