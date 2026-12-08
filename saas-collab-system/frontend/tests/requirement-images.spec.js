@@ -113,9 +113,42 @@ describe('requirement images', () => {
     expect(wrapper.findAll('figure')).toHaveLength(0);
     await wrapper.get('article button').trigger('click');
     await flushPromises();
-    expect(api.fetchApiFile).toHaveBeenCalledWith('/api/internal/influencers/requirements/1/images/4/');
+    expect(api.fetchApiFile).toHaveBeenCalledWith('/api/internal/influencers/requirements/1/images/4/', {
+      timeout: 12000, signal: expect.any(AbortSignal),
+    });
     expect(wrapper.findAll('article img')).toHaveLength(1);
     wrapper.unmount();
     expect(URL.revokeObjectURL).toHaveBeenCalled();
+  });
+
+  it('loads attachments concurrently and retries only the missing image', async () => {
+    api.fetchApiFile.mockReset();
+    const page = { success: true, data: {
+      results: [{ id: 1, title: 'Saved', description: 'Details', created_at: '2026-01-01T00:00:00Z', image_ids: [4, 5] }],
+      count: 1, page: 1,
+    } };
+    api.requestApi.mockResolvedValue(page);
+    const finish = {};
+    api.fetchApiFile.mockImplementation(url => new Promise(resolve => { finish[url.split('/').at(-2)] = resolve; }));
+    URL.createObjectURL.mockImplementationOnce(() => 'blob:fast').mockImplementationOnce(() => 'blob:retry');
+    const wrapper = mount(Page);
+    await flushPromises();
+    await wrapper.get('article button').trigger('click');
+    expect(api.fetchApiFile).toHaveBeenCalledTimes(2);
+    finish[5]({ success: true, blob: new Blob(['fast']) });
+    await flushPromises();
+    expect(wrapper.get('article img').attributes('src')).toBe('blob:fast');
+    expect(wrapper.get('article button').element.disabled).toBe(true);
+    finish[4]({ success: false });
+    await flushPromises();
+    expect(wrapper.get('article img').attributes('src')).toBe('blob:fast');
+    expect(wrapper.get('article button').text()).toBe('重试未加载图片');
+    await wrapper.get('article button').trigger('click');
+    expect(api.fetchApiFile).toHaveBeenCalledTimes(3);
+    expect(api.fetchApiFile.mock.lastCall[0]).toContain('/images/4/');
+    finish[4]({ success: true, blob: new Blob(['retry']) });
+    await flushPromises();
+    expect(wrapper.findAll('article img').map(img => img.attributes('src'))).toEqual(['blob:retry', 'blob:fast']);
+    wrapper.unmount();
   });
 });

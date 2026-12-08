@@ -98,9 +98,13 @@
             <button type="button" :disabled="updatingId !== null" @click="editingId = null">取消</button>
           </div>
         </form>
-        <button v-if="row.image_ids?.length" type="button" :disabled="imageLoading === row.id" @click="showImages(row)">查看图片（{{ row.image_ids.length }}）</button>
+        <button v-if="row.image_ids?.length && visibleImages(row).length < row.image_ids.length" type="button"
+          :disabled="imageStates[row.id]?.loading" @click="showImages(row)">
+          {{ imageStates[row.id]?.loading ? '加载图片中…' : imageStates[row.id]?.failed ? '重试未加载图片' : `查看图片（${row.image_ids.length}）` }}
+        </button>
+        <small v-if="imageStates[row.id]?.failed && !imageStates[row.id]?.loading" role="status">部分图片未加载，可单独重试。</small>
         <div class="images">
-          <a v-for="image in displayedImages[row.id] || []" :key="image" :href="image" target="_blank" rel="noopener"><img :src="image" alt="需求反馈附件，点击查看大图" /></a>
+          <a v-for="image in visibleImages(row)" :key="image" :href="image" target="_blank" rel="noopener"><img :src="image" alt="需求反馈附件，点击查看大图" /></a>
         </div>
       </article>
       <nav v-if="count > 20" aria-label="需求分页">
@@ -187,7 +191,8 @@ const preparingImages = ref(false);
 const attachmentError = ref('');
 const selectedImages = ref([]);
 const displayedImages = ref({});
-const imageLoading = ref(null);
+const imageStates = ref({});
+const imageRequests = new Map();
 let disposed = false;
 function focusNewRequirement() {
   titleInput.value?.focus();
@@ -246,24 +251,34 @@ async function addImages(files) {
     preparingImages.value = false;
   }
 }
+function visibleImages(row) {
+  const urls = displayedImages.value[row.id];
+  return (row.image_ids || []).map(id => urls?.[id]).filter(Boolean);
+}
+
 async function showImages(row) {
-  if (imageLoading.value || displayedImages.value[row.id]) return;
-  imageLoading.value = row.id;
-  const loaded = [];
+  if (disposed || imageRequests.has(row.id)) return;
+  displayedImages.value[row.id] ??= {};
+  const images = displayedImages.value[row.id];
+  const missing = row.image_ids.filter(id => !images[id]);
+  if (!missing.length) return;
+  const controller = new AbortController();
+  imageRequests.set(row.id, controller);
+  imageStates.value[row.id] = { loading: true, failed: false };
   try {
-    for (const id of row.image_ids) {
-      const response = await fetchApiFile(`${url}${row.id}/images/${id}/`);
+    const loaded = await Promise.allSettled(missing.map(async id => {
+      const response = await fetchApiFile(`${url}${row.id}/images/${id}/`, { timeout: 12000, signal: controller.signal });
       if (!response.success) throw new Error('image unavailable');
-      loaded.push(objectUrl(response.blob));
-    }
-    displayedImages.value[row.id] = loaded;
-  } catch {
-    for (const value of loaded) { URL.revokeObjectURL(value); allocatedUrls.delete(value); }
-    error.value = '图片加载失败，请重试。';
-  } finally { imageLoading.value = null; }
+      if (!disposed) images[id] = objectUrl(response.blob);
+    }));
+    if (!disposed) imageStates.value[row.id] = { loading: false, failed: loaded.some(result => result.status === 'rejected') };
+  } finally {
+    imageRequests.delete(row.id);
+  }
 }
 onUnmounted(() => {
   disposed = true;
+  for (const request of imageRequests.values()) request.abort();
   for (const value of allocatedUrls) URL.revokeObjectURL(value);
 });
 const formatter = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'short' });
