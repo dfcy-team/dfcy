@@ -116,11 +116,12 @@ def test_video_priority_reserves_only_half_the_batch_and_preserves_regular_curso
     config = PlatformIntegrationConfig.objects.create(
         tenant=tenant, platform="tiktok", account_alias="test", created_by=actor,
     )
+    run_id = uuid4().hex
     saved_job = SyncJob.objects.create(
         tenant=tenant, integration_config=config, resource_type="creator_profile",
-        status="running", lock_token="priority", lock_expires_at=timezone.now() + timedelta(minutes=5),
+        status="running", lock_token=run_id, lock_expires_at=timezone.now() + timedelta(minutes=5),
     )
-    run = SyncRun.objects.create(tenant=tenant, sync_job=saved_job, run_id="priority", idempotency_key="priority")
+    run = SyncRun.objects.create(tenant=tenant, sync_job=saved_job, run_id=run_id, idempotency_key="priority")
     job = SimpleNamespace(tenant_id=tenant.pk, pk=saved_job.pk, store_authorization_id=1,
                           store_authorization=SimpleNamespace(store_id=store.pk))
     ids = []
