@@ -136,7 +136,10 @@
         </button>
         <small v-if="imageStates[row.id]?.failed && !imageStates[row.id]?.loading" role="status">部分图片未加载，可单独重试。</small>
         <div class="images">
-          <a v-for="image in visibleImages(row)" :key="image" :href="image" target="_blank" rel="noopener"><img :src="image" alt="需求反馈附件，点击查看大图" /></a>
+          <button v-for="image in visibleImages(row)" :key="image.id" type="button" class="thumbnail-button"
+            aria-label="查看原图" @click="openOriginal(row, image)">
+            <img :src="image.src" alt="需求反馈图片预览" />
+          </button>
         </div>
         <ul v-if="row.documents?.length" class="document-list" aria-label="需求文档">
           <li v-for="doc in row.documents" :key="doc.id" class="document-item">
@@ -197,6 +200,15 @@
       <button type="submit" :disabled="saving || updatingId !== null || preparingImages || !!attachmentError || !title.trim() || !description.trim()">{{ saving ? '提交中…' : '提交需求' }}</button>
     </form>
     </div>
+    <dialog ref="originalDialog" class="original-dialog" aria-labelledby="original-title" @close="closeOriginal">
+      <div class="original-heading">
+        <h2 id="original-title">需求图片</h2>
+        <button type="button" @click="originalDialog.close()">关闭</button>
+      </div>
+      <img v-if="originalImage" :src="originalImage.src || originalImage.preview" alt="需求反馈图片" />
+      <p v-if="originalImage?.loading" role="status">正在加载原图…</p>
+      <p v-if="originalImage?.failed" role="alert">原图加载失败。<button type="button" @click="loadOriginal">重试</button></p>
+    </dialog>
   </main>
 </template>
 
@@ -259,6 +271,9 @@ const selectedImages = ref([]);
 const displayedImages = ref({});
 const imageStates = ref({});
 const imageRequests = new Map();
+const originalDialog = ref(null);
+const originalImage = ref(null);
+let originalRequest = null;
 let disposed = false;
 function focusNewRequirement() {
   titleInput.value?.focus();
@@ -372,7 +387,7 @@ async function addImages(files) {
 }
 function visibleImages(row) {
   const urls = displayedImages.value[row.id];
-  return (row.image_ids || []).map(id => urls?.[id]).filter(Boolean);
+  return (row.image_ids || []).filter(id => urls?.[id]).map(id => ({ id, src: urls[id] }));
 }
 
 async function showImages(row) {
@@ -386,7 +401,7 @@ async function showImages(row) {
   imageStates.value[row.id] = { loading: true, failed: false };
   try {
     const loaded = await Promise.allSettled(missing.map(async id => {
-      const response = await fetchApiFile(`${url}${row.id}/images/${id}/`, { timeout: 12000, signal: controller.signal });
+      const response = await fetchApiFile(`${url}${row.id}/images/${id}/?variant=preview`, { timeout: 12000, signal: controller.signal });
       if (!response.success) throw new Error('image unavailable');
       if (!disposed && !controller.signal.aborted) images[id] = objectUrl(response.blob);
     }));
@@ -397,8 +412,47 @@ async function showImages(row) {
     if (imageRequests.get(row.id) === controller) imageRequests.delete(row.id);
   }
 }
+
+function openOriginal(row, image) {
+  originalImage.value = { rowId: row.id, imageId: image.id, preview: image.src, src: '', loading: false, failed: false };
+  originalDialog.value.showModal();
+  loadOriginal();
+}
+
+async function loadOriginal() {
+  if (!originalImage.value || originalRequest) return;
+  const image = originalImage.value;
+  const controller = new AbortController();
+  originalRequest = controller;
+  image.loading = true;
+  image.failed = false;
+  try {
+    const response = await fetchApiFile(`${url}${image.rowId}/images/${image.imageId}/`, {
+      timeout: 15000, signal: controller.signal,
+    });
+    if (!response.success) throw new Error('full image unavailable');
+    if (originalRequest === controller && !disposed) image.src = objectUrl(response.blob);
+  } catch {
+    if (originalRequest === controller) image.failed = true;
+  } finally {
+    if (originalRequest === controller) {
+      originalRequest = null;
+      image.loading = false;
+    }
+  }
+}
+
+function closeOriginal() {
+  originalRequest?.abort();
+  originalRequest = null;
+  const src = originalImage.value?.src;
+  if (src && allocatedUrls.delete(src)) URL.revokeObjectURL(src);
+  originalImage.value = null;
+}
+
 onUnmounted(() => {
   disposed = true;
+  closeOriginal();
   for (const request of imageRequests.values()) request.abort();
   for (const value of allocatedUrls) URL.revokeObjectURL(value);
   allocatedUrls.clear();
@@ -737,6 +791,12 @@ button:disabled { opacity: .55; cursor: default; }
 .document-list { display: grid; gap: 6px; padding: 0; list-style: none; }
 .document-item { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .document-item strong { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.thumbnail-button { padding: 0; border: 0; background: transparent; }
+.original-dialog { width: min(94vw, 980px); max-height: 90vh; padding: 14px; border: 1px solid var(--desk-line); border-radius: 10px; }
+.original-dialog::backdrop { background: #142d2bbb; }
+.original-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.original-heading h2 { margin: 0; font-size: 16px; }
+.original-dialog img { display: block; max-width: 100%; max-height: 72vh; margin: auto; object-fit: contain; }
 article { padding: 14px; background: white; border: 1px solid var(--desk-line); border-radius: 10px; overflow-wrap: anywhere; }
 .card-reference { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 6px; color: var(--desk-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .card-reference span { color: var(--desk-accent); font-weight: 650; }

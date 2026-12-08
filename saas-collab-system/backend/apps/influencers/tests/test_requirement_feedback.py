@@ -422,6 +422,31 @@ def test_requirement_images_are_private_and_atomic(sample_records):
     assert InfluencerRequirementImageView.as_view()(request, pk=other_row.pk, image_id=other_image.pk).status_code == 404
 
 
+def test_requirement_image_preview_is_small_and_keeps_original_private(sample_records):
+    author, outsider = (sample_records[key] for key in ("executor", "other_user"))
+    grant(author, "submit")
+    grant(outsider, "review")
+    row = InfluencerRequirement.objects.create(tenant=author.tenant, author=author, title="A", description="Details")
+    source = BytesIO()
+    Image.effect_noise((1600, 1000), 72).convert("RGB").save(source, "JPEG", quality=90)
+    raw = source.getvalue()
+    image = row.images.create(content=raw)
+
+    def load(actor, preview=False):
+        request = APIRequestFactory().get("/images/", {"variant": "preview"} if preview else {})
+        force_authenticate(request, actor)
+        return InfluencerRequirementImageView.as_view()(request, pk=row.pk, image_id=image.pk)
+
+    assert load(outsider, True).status_code == 404
+    assert load(author).content == raw
+    preview = load(author, True)
+    assert preview.status_code == 200
+    assert preview["Cache-Control"] == "private, no-store"
+    assert len(preview.content) <= 32 * 1024
+    assert max(Image.open(BytesIO(preview.content)).size) <= 480
+    assert bytes(row.images.get().content) == raw
+
+
 @pytest.mark.parametrize('kind', ['corrupt', 'too_many', 'too_large'])
 def test_invalid_images_do_not_create_requirements(sample_records, kind):
     author = sample_records['executor']

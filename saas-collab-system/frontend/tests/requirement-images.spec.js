@@ -113,10 +113,18 @@ describe('requirement images', () => {
     expect(wrapper.findAll('figure')).toHaveLength(0);
     await wrapper.get('article button').trigger('click');
     await flushPromises();
-    expect(api.fetchApiFile).toHaveBeenCalledWith('/api/internal/influencers/requirements/1/images/4/', {
+    expect(api.fetchApiFile).toHaveBeenCalledWith('/api/internal/influencers/requirements/1/images/4/?variant=preview', {
       timeout: 12000, signal: expect.any(AbortSignal),
     });
     expect(wrapper.findAll('article img')).toHaveLength(1);
+    const dialog = wrapper.get('dialog').element;
+    Object.defineProperty(dialog, 'showModal', { value: vi.fn() });
+    await wrapper.get('button[aria-label="查看原图"]').trigger('click');
+    await flushPromises();
+    expect(dialog.showModal).toHaveBeenCalledOnce();
+    expect(api.fetchApiFile).toHaveBeenLastCalledWith('/api/internal/influencers/requirements/1/images/4/', {
+      timeout: 15000, signal: expect.any(AbortSignal),
+    });
     wrapper.unmount();
     expect(URL.revokeObjectURL).toHaveBeenCalled();
   });

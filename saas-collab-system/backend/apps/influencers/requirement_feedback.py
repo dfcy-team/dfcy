@@ -23,6 +23,8 @@ from .models import InfluencerRequirement, InfluencerRequirementDocument, Influe
 from .requirement_documents import document_uploads, save_documents
 
 MAX_IMAGE_BYTES = 2 * 1024 * 1024
+IMAGE_PREVIEW_EDGE = 480
+IMAGE_PREVIEW_BYTES = 32 * 1024
 Status = InfluencerRequirement.Status
 NEXT_STATUS = {
     Status.PENDING: (Status.ACCEPTED,),
@@ -87,6 +89,24 @@ def image_content(upload):
     except (OSError, ValueError, UnidentifiedImageError, Image.DecompressionBombError, Image.DecompressionBombWarning):
         raise serializers.ValidationError("请上传有效的 JPG、PNG 或 WebP 图片，像素不能超过 2000 万。")
     raise serializers.ValidationError("图片处理后超过 2 MB，请缩小图片后上传。")
+
+
+def image_preview(content):
+    try:
+        with Image.open(BytesIO(content)) as source:
+            if source.width * source.height > 20_000_000:
+                return None
+            source.draft("RGB", (IMAGE_PREVIEW_EDGE, IMAGE_PREVIEW_EDGE))
+            image = ImageOps.exif_transpose(source).convert("RGB")
+        for edge, quality in ((IMAGE_PREVIEW_EDGE, 72), (360, 64), (240, 55)):
+            image.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+            output = BytesIO()
+            image.save(output, format="JPEG", quality=quality, optimize=True)
+            if output.tell() <= IMAGE_PREVIEW_BYTES:
+                return output.getvalue()
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return None
+    return None
 
 
 class RequirementImpactInput(serializers.Serializer):
@@ -324,7 +344,12 @@ class InfluencerRequirementImageView(APIView):
     def get(self, request, pk, image_id):
         requirement = get_object_or_404(scoped_requirements(request.user), pk=pk)
         image = get_object_or_404(InfluencerRequirementImage, pk=image_id, requirement=requirement)
-        response = HttpResponse(bytes(image.content), content_type="image/jpeg")
+        content = bytes(image.content)
+        if request.query_params.get("variant") == "preview":
+            content = image_preview(content)
+            if content is None:
+                return HttpResponse(status=404, headers={"Cache-Control": "private, no-store"})
+        response = HttpResponse(content, content_type="image/jpeg")
         response["Cache-Control"] = "private, no-store"
         response["X-Content-Type-Options"] = "nosniff"
         return response
