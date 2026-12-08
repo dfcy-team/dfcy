@@ -29,6 +29,14 @@ class IntegrationTests(DBTestCase):
         self.tenant=Tenant.objects.create(name='T',code='t')
         self.creator=get_user_model().objects.create(username='creator',tenant=self.tenant,user_type='internal',is_active=True)
         self.recipient=get_user_model().objects.create(username='recipient',tenant=self.tenant,user_type='internal',is_active=True)
+        # Source report generation requires typed menu grants for its creator.
+        # Recipients intentionally receive no menu or management grants.
+        from tests.test_sales_management import grant
+        from apps.permissions.models import Permission
+        for code in ('menu.sales_management.inventory_age_turnover.view', 'menu.inventory.settings.view'):
+            grant(self.creator, code)
+            Permission.objects.filter(code=code).update(permission_type=Permission.PermissionType.MENU)
+        grant(self.creator, 'inventory.settings.manage')
         department=Department.objects.create(tenant=self.tenant,name='Ops')
         InternalUserProfile.objects.update_or_create(user=self.recipient,defaults={'tenant':self.tenant,'department':department})
         self.rule=Reminder.objects.create(tenant=self.tenant,creator=self.creator,enabled=True,next_run_at=timezone.now(),internal_enabled=True)

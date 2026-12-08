@@ -37,7 +37,7 @@ def test_real_orm_save_changes_next_report_and_old_drill_and_csv_get_409(monkeyp
     payload['rows'][1]['age']['batches']=[{'age_days':121,'remaining_units':50}]
     payload['rows'][1]['turnover']['days']=60
     payload['rows'][3]['age']['batches']=[{'age_days':200,'remaining_units':40}]
-    cache.set(report._report_key(tenant.pk,30),payload,timeout=None)
+    cache.set(report._report_key(tenant.pk,30,actor),payload,timeout=None)
     api=client_for(actor);response=api.get(URL);assert response.status_code==200
     main=response.json()['data'];assert main['summary']['over180_units']==110 and main['summary']['slow_units']==100
     assert main['warning_config']['signature']=='age:120:turnover:60'

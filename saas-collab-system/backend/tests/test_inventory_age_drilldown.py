@@ -20,7 +20,7 @@ def row(key,warehouse,on_hand,over180,unknown,status,days):
       'turnover':{'status':status,'days':days},'forecast':{'status':'available','days':20}}
 
 
-def setup_report(monkeypatch,tenant_id=None):
+def setup_report(monkeypatch,tenant_id=None,actor=None):
     from apps.sales_management import inventory_age_turnover as report
     generated=timezone.now().isoformat()
     rows=[row('a',1,100,20,10,'available',91),row('b',2,50,0,50,'available',90),
@@ -29,7 +29,7 @@ def setup_report(monkeypatch,tenant_id=None):
        'notice':'notice','scope':{},'options':{'countries':[],'warehouses':[]}}
     monkeypatch.setattr(report,'_build',lambda *_:payload)
     cache.clear()
-    if tenant_id is not None:cache.set(report._report_key(tenant_id,30),payload,timeout=None)
+    if tenant_id is not None:cache.set(report._report_key(tenant_id,30,actor),payload,timeout=None)
     return payload,generated
 
 
@@ -41,7 +41,7 @@ def local_cache(settings):
 
 @pytest.mark.parametrize('metric,expected',[('on_hand',220),('over180_units',60),('unknown_units',90),('slow_units',100)])
 def test_metric_contributions_reconcile_with_card_sum(monkeypatch,metric,expected):
-    tenant,*_=create_scope('drill-'+metric);actor=_reader(tenant);payload,_=setup_report(monkeypatch,tenant.pk)
+    tenant,*_=create_scope('drill-'+metric);actor=_reader(tenant);payload,_=setup_report(monkeypatch,tenant.pk,actor)
     query=client_for(actor).get(URL,{'drilldown_metric':metric,'page_size':20})
     assert query.status_code==200
     data=query.json()['data'];assert data['summary'][metric]==expected
@@ -56,7 +56,7 @@ def test_metric_contributions_reconcile_with_card_sum(monkeypatch,metric,expecte
 
 
 def test_pagination_and_drilldown_csv_keep_kpi_total(monkeypatch):
-    tenant,*_=create_scope('drill-page');actor=_reader(tenant);setup_report(monkeypatch,tenant.pk)
+    tenant,*_=create_scope('drill-page');actor=_reader(tenant);setup_report(monkeypatch,tenant.pk,actor)
     client=client_for(actor)
     page=client.get(URL,{'drilldown_metric':'on_hand','page_size':20,'page':2}).json()['data']
     assert page['summary']['on_hand']==220 and page['drilldown']['total_units']==220
@@ -73,8 +73,8 @@ def test_pagination_and_drilldown_csv_keep_kpi_total(monkeypatch):
 
 def test_expected_snapshot_mismatch_returns_409_before_rows_or_csv(monkeypatch):
     from apps.sales_management import inventory_age_turnover as report
-    tenant,*_=create_scope('drill-stale');actor=_reader(tenant);setup_report(monkeypatch,tenant.pk)
-    generated=cache.get(report._report_key(tenant.pk,30))['generated_at']
+    tenant,*_=create_scope('drill-stale');actor=_reader(tenant);setup_report(monkeypatch,tenant.pk,actor)
+    generated=cache.get(report._report_key(tenant.pk,30,actor))['generated_at']
     client=client_for(actor)
     for params in [{'drilldown_metric':'on_hand','expected_generated_at':'old'},
                    {'drilldown_metric':'on_hand','expected_generated_at':'old','export':'csv'}]:
@@ -92,7 +92,7 @@ def test_metric_helper_uses_strict_boundaries_and_excludes_unknown_turnover():
 
 
 def test_drilldown_respects_country_warehouse_and_search_filters(monkeypatch):
-    tenant,*_=create_scope('drill-filters');actor=_reader(tenant);payload,_=setup_report(monkeypatch,tenant.pk)
+    tenant,*_=create_scope('drill-filters');actor=_reader(tenant);payload,_=setup_report(monkeypatch,tenant.pk,actor)
     payload['rows'].append({**row('foreign',1,900,900,0,'available',100),'country_code':'TH'})
     data=client_for(actor).get(URL,{'drilldown_metric':'over180_units','country_code':'PH','warehouse_id':1,'search':'OLD'}).json()['data']
     assert data['summary']['over180_units']==data['drilldown']['total_units']==20
@@ -101,13 +101,13 @@ def test_drilldown_respects_country_warehouse_and_search_filters(monkeypatch):
 
 def test_configured_thresholds_reconcile_cached_batches_and_reject_old_configuration(monkeypatch):
     from apps.sales_management import inventory_age_turnover as report
-    tenant,*_=create_scope('threshold-config');actor=_reader(tenant);payload,generated=setup_report(monkeypatch,tenant.pk)
+    tenant,*_=create_scope('threshold-config');actor=_reader(tenant);payload,generated=setup_report(monkeypatch,tenant.pk,actor)
     for r in payload['rows']:r['age']['batches']=[]
     payload['rows'][0]['age']['batches']=[{'age_days':120,'remaining_units':80},{'age_days':121,'remaining_units':20}]
     payload['rows'][1]['age']['batches']=[{'age_days':121,'remaining_units':50}]
     payload['rows'][1]['turnover']['days']=60
     payload['rows'][3]['age']['batches']=[{'age_days':200,'remaining_units':40}]
-    cache.set(report._report_key(tenant.pk,30),payload,timeout=None)
+    cache.set(report._report_key(tenant.pk,30,actor),payload,timeout=None)
     config={'age_warning_days':120,'turnover_warning_days':60,'signature':'age:120:turnover:60','source':'inventory_settings'}
     monkeypatch.setattr(report,'_warning_config',lambda tenant_id:dict(config))
     client=client_for(actor);main=client.get(URL).json()['data']
@@ -146,7 +146,7 @@ def test_settings_reader_uses_tenant_and_does_not_hide_schema_errors(monkeypatch
 
 
 def test_visible_export_columns_keep_contribution_and_omit_hidden_values(monkeypatch):
-    tenant,*_=create_scope('export-selected');actor=_reader(tenant);payload,_=setup_report(monkeypatch,tenant.pk)
+    tenant,*_=create_scope('export-selected');actor=_reader(tenant);payload,_=setup_report(monkeypatch,tenant.pk,actor)
     response=client_for(actor).get(URL,{'drilldown_metric':'on_hand','export':'csv','visible_columns':'identity,on_hand'})
     records=list(csv.reader(io.StringIO(response.content.decode('utf-8-sig'))))
     assert len(records[0])==6

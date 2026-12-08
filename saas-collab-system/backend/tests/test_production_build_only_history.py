@@ -177,6 +177,16 @@ def test_controller_helper_imports_from_repo_root_and_fingerprints_business_tree
     for path in sorted(controller_backend.glob("apps/*/migrations/*.py")):
         relative = path.relative_to(controller_backend).as_posix()
         if relative in {
+        # V657-V675 forward files are outside this immutable historical archive.
+        'apps/discounts/migrations/0001_initial.py',
+        'apps/discounts/migrations/0002_item_discount_item_spu.py',
+        'apps/discounts/migrations/0003_item_promotion_status.py',
+        'apps/discounts/migrations/0004_activity_items_available.py',
+        'apps/discounts/migrations/__init__.py',
+        'apps/inventory_notifications/migrations/0006_reminder_recipient_mode.py',
+        'apps/permissions/migrations/0059_v675_inventory_discounts_definitions.py',
+        'apps/products/migrations/0038_productspuassignment.py',
+
             # V555 forward VM index node also postdates this historical archive.
             "apps/commerce/migrations/0014_v555_sales_query_indexes_vm.py",
             # V543-V546 new migration files postdate this frozen archive.

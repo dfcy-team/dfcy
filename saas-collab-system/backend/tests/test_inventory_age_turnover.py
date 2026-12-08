@@ -18,6 +18,9 @@ URL = "/api/internal/commerce/inventory/age-turnover/"
 @pytest.fixture(autouse=True)
 def clear_report_cache(settings):
     settings.INVENTORY_AGE_ASYNC_BUILD = False
+    # These fixtures intentionally exercise the legacy InventorySnapshot path.
+    # Public-source behavior has separate tests and stays enabled there.
+    settings.INVENTORY_AGE_PUBLIC_SOURCE = False
     cache.clear()
 
 
@@ -171,9 +174,14 @@ def test_warehouse_filter_does_not_change_country_forecast(monkeypatch):
 def test_historical_missing_days_do_not_become_zero_turnover():
     from apps.sales_management.inventory_age_math import turnover_metrics
 
-    metric = turnover_metrics(10, 0, 30, 29, sales_complete=True)
-    assert metric["status"] == "insufficient_data"
-    assert metric["days"] is None
+    # Registered partial-coverage math retains an estimate and discloses the gap.
+    metric = turnover_metrics(10, 5, 30, 29, sales_complete=True)
+    assert metric["status"] == "partial"
+    assert metric["coverage_complete"] is False
+    assert metric["days"] == 60
+    incomplete_sales = turnover_metrics(10, 0, 30, 29, sales_complete=False)
+    assert incomplete_sales["status"] == "insufficient_data"
+    assert incomplete_sales["days"] is None
 
 def test_historical_country_stock_includes_warehouse_missing_current_sku():
     from datetime import timedelta

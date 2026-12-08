@@ -14,7 +14,7 @@ from apps.permissions.models import Permission, Role, UserRole, DataScope
 
 
 @pytest.mark.django_db
-def test_csv_export_assignment_fields_do_not_introduce_per_spu_queries():
+def test_csv_export_assignment_fields_do_not_introduce_per_spu_queries(tmp_path):
     tenant = Tenant.objects.create(name="Assignment export", code="assignment-export")
     actor = CustomUser.objects.create_user(username="assignment-export-root", tenant=tenant, user_type="internal")
     permission, _ = Permission.objects.get_or_create(code="products.master.view", defaults={"name":"View products", "module":"products", "action":"master.view"})
@@ -29,7 +29,7 @@ def test_csv_export_assignment_fields_do_not_introduce_per_spu_queries():
         assignment = ProductSPUAssignment.objects.create(spu=spu, leader=actor)
         assignment.owners.add(actor)
 
-    def export():
+    def export(diagnostic_dir):
         request = factory.get("/api/internal/products/spus/export/")
         force_authenticate(request, user=actor)
         with CaptureQueriesContext(connection) as queries:
@@ -38,18 +38,16 @@ def test_csv_export_assignment_fields_do_not_introduce_per_spu_queries():
             rows = list(csv.reader(io.StringIO(response.content.decode("utf-8-sig"))))
         import json,re
         from collections import Counter
-        from pathlib import Path
         counts=Counter(re.sub(r"\b\d+\b", "?", row["sql"]) for row in queries.captured_queries)
-        import os
-        target=Path(os.environ["PYTHONPATH"])/f"csv-query-diagnostic-{len(rows)}.json"
+        target=diagnostic_dir/f"csv-query-diagnostic-{len(rows)}.json"
         target.write_text(json.dumps(dict(counts),indent=2),encoding="utf-8")
         return len(queries), rows
 
     add_spu(0)
-    first_count, first_rows = export()
+    first_count, first_rows = export(tmp_path)
     for index in range(1, 8):
         add_spu(index)
-    many_count, many_rows = export()
+    many_count, many_rows = export(tmp_path)
     assert many_count <= first_count + 1, {"counts": (first_count, many_count)}
     assert len(first_rows) == 2
     assert len(many_rows) == 9

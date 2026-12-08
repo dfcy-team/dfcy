@@ -29,7 +29,7 @@ def test_api_chart_full_scope_and_bucket_drill(monkeypatch,settings):
  for row in payload['rows']:
   row['age']['batches']=[{'age_days':31,'remaining_units':row['on_hand']}]
   row['stock_cost']={'amount':str(row['on_hand']*2),'currency':'CNY'}
- cache.set(report._report_key(tenant.pk,30),payload,timeout=None)
+ cache.set(report._report_key(tenant.pk,30,actor),payload,timeout=None)
  client=client_for(actor);main=client.get(URL).json()['data'];band=main['age_chart']['buckets'][1]
  assert band['units']==220 and Decimal(band['value_rmb'])==440
  query={'age_bucket':'31_60','expected_generated_at':generated,'expected_config_signature':main['warning_config']['signature']}

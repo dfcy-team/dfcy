@@ -222,7 +222,8 @@ class CountryDecisions(CountryDecisionAPI):
         query.is_valid(raise_exception=True)
         values = query.validated_data
         permission_cache = getattr(request, '_permission_resolution_cache', {})
-        countries = list(domain.countries_for(request.user, permission_cache, include_best=True))
+        public_providers = domain._inventory_source_providers(request.user, permission_cache) if values['mapped_only'] else None
+        countries = list(domain.countries_for(request.user, permission_cache, include_best=True, source_providers=public_providers))
         country_options = [{'id': c.pk, 'name': c.name, 'country_code': c.country_code} for c in countries]
         result, count, can_write, summary, page_data = [], 0, False, None, {}
         inventory_source = {}
@@ -240,7 +241,7 @@ class CountryDecisions(CountryDecisionAPI):
             country = next((item for item in countries if item.pk == values['country_id']), None)
             if country is None:
                 raise NotFound('国家不存在或不在库存数据授权范围内。')
-            rows = domain.skus_for(request.user, country, permission_cache, include_best=True).select_related('spu__category_node').order_by('sku_code', 'pk')
+            rows = domain.skus_for(request.user, country, permission_cache, include_best=True, source_providers=public_providers).select_related('spu__category_node').order_by('sku_code', 'pk')
             if values['mapped_only']:
                 from apps.commerce.operations_public_inventory import operations_inventory_context
                 inventory_context, inventory_source = operations_inventory_context(request.user,country,values,permission_cache,values['inventory_token'])

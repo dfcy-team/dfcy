@@ -76,8 +76,9 @@ def test_menu_only_formal_rows_intersect_country_sku_without_source_action_grant
         run_id=source_run.pk, expected_count=1)
     current, fingerprint = resolve_inventory_access(actor)
     cache = LocMemCache('formal-card-core-flow', {})
+    from apps.commerce.inventory_warehouse_sources import SOURCE_SCOPE
     spec = dict(cache=cache, tenant_id=actor.tenant_id, actor_id=current.pk,
-        scope_fingerprint=fingerprint, platform='jifeng_wms',
+        scope_fingerprint=fingerprint, platform=SOURCE_SCOPE,
         warehouse_ids=[snapshot.warehouse_id], site_code='US')
     built = build_core(**spec)
     data = read_core(**spec, result_id=built['result_key'])
@@ -171,6 +172,7 @@ def test_full_inventory_scope_keeps_complete_country_business_counts(scoped_form
     assert daily[0]['country_metrics_allocated'] is False
 
 
+@pytest.mark.django_db
 def test_full_country_key_matches_source_daily_key_identity():
     from types import SimpleNamespace
     from apps.supply_chain.daily_replenishment import daily_key
