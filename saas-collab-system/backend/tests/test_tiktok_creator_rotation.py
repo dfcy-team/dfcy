@@ -153,6 +153,19 @@ def test_video_priority_reserves_only_half_the_batch_and_preserves_regular_curso
     assert SyncCursor.objects.get(sync_job=saved_job).cursor_value == str(ids[0])
     assert [call.kwargs["influencer_id"] for call in lookup.call_args_list] == [ids[1], ids[0]]
     assert collection_sync._rotation_batch(job, rotation, 0) == ([ids[2]], [ids[0]])
+    creator = Influencer.objects.create(tenant=tenant, code="search-only", name="Creator",
+                                        handle="search_only", platform="tiktok")
+    InfluencerProfile.objects.create(tenant=tenant, influencer=creator, external_influencer_id="9999", market="PH")
+    result = {"reason": "handle_only_unverified", "candidate_store_id": store.pk,
+              "candidate": {"selection_region": "PH"}}
+    receipt = CollectionUnitReceipt.objects.create(
+        sync_run=run, unit_key=f"creator_profile:{creator.pk}", result=result,
+    )
+    candidates = {"tenant_id": tenant.pk, "market": "PH", "priority_job": job}
+    assert plan_market_rotation(**candidates) == [ids[2], creator.pk]
+    receipt.result = {**result, "candidate_store_id": store.pk + 1}
+    receipt.save(update_fields=["result"])
+    assert plan_market_rotation(**candidates) == [ids[2]]
 
 
 @pytest.mark.django_db

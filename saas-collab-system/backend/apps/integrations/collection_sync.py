@@ -240,11 +240,15 @@ class TikTokCollectionAdapter(ProductionReadonlyAdapter):
                         sleep(2)
                     result = lookup_tiktok_creator(actor=self.actor, influencer_id=int(unit),
                         store_id=self.authorization.store_id, commit_receipt=callback, search_handle=not version,
+                        **({"lookup_job_id": job.pk} if rotation and not version else {}),
                         **({"verified_version": version} if version else {}))
                 if result.get("status") == "candidate":
-                    callback({"created": 0, "updated": 0, "skipped": 1,
-                              "identity_status": "candidate", "reason": result.get("reason"),
-                              "candidate": result.get("candidate", {})})
+                    outcome = {"created": 0, "updated": 0, "skipped": 1,
+                               "identity_status": "candidate", "reason": result.get("reason"),
+                               "candidate": result.get("candidate", {})}
+                    if result.get("reason") == "handle_only_unverified":
+                        outcome["candidate_store_id"] = self.authorization.store_id
+                    callback(outcome)
             receipt = CollectionUnitReceipt.objects.get(sync_run=run, unit_key=key)
         return {"records": [{"unit_key": key}], "receipt_id": receipt.pk,
                 "next_cursor": prefix + str(index + 1) if index + 1 < len(plan["units"]) else ""}

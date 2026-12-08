@@ -9,7 +9,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.audit.services import write_operation_log
 from apps.integrations.creator_video_capability import require_collection_capability
-from apps.integrations.models import MarketplaceStoreAuthorization
+from apps.integrations.models import CollectionUnitReceipt, MarketplaceStoreAuthorization
 from apps.integrations.production_settings import get_runtime_platform_config
 from apps.integrations.readonly_clients import TikTokReadonlyClient
 from apps.integrations.tiktok_renewal_policy import binding_matches
@@ -99,8 +99,32 @@ def video_candidate_open_id(*, tenant_id, store_id, handle):
     return None if aliases.exists() else ids[0]
 
 
-def _video_creator_lookup(client, *, tenant_id, store_id, region, handle):
-    open_id = video_candidate_open_id(tenant_id=tenant_id, store_id=store_id, handle=handle)
+def cached_search_open_id(*, tenant_id, store_id, region, handle, influencer_id, job_id):
+    if not job_id:
+        return None
+    receipt = CollectionUnitReceipt.objects.filter(
+        sync_run__tenant_id=tenant_id, sync_run__sync_job_id=job_id,
+        sync_run__sync_job__tenant_id=tenant_id, sync_run__sync_job__resource_type="creator_profile",
+        sync_run__sync_job__store_authorization__store_id=store_id,
+        unit_key=f"creator_profile:{influencer_id}", created_at__gte=timezone.now() - timedelta(days=7),
+    ).select_related("sync_run").order_by("-pk").first()
+    if receipt is None or receipt.result.get("reason") != "handle_only_unverified":
+        return None
+    frozen = (((receipt.sync_run.masked_log or {}).get("runtime_budget") or {}).get("resolved_scope") or {})
+    rotation = ((frozen.get("collection_plan") or {}).get("rotation") or {})
+    if receipt.result.get("candidate_store_id", rotation.get("store_id")) != store_id:
+        return None
+    candidate = receipt.result.get("candidate") or {}
+    open_id = candidate.get("creator_open_id")
+    if (normalize_tiktok_username(candidate.get("username")) != normalize_tiktok_username(handle)
+            or str(candidate.get("selection_region") or "").upper() != region.upper()
+            or not isinstance(open_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{20,160}", open_id)
+            or open_id.isdecimal()):
+        return None
+    return open_id
+
+
+def _open_id_creator_lookup(client, *, open_id, region, handle, source):
     if not open_id:
         return None, None, None
     from apps.integrations.readonly_clients import ReadonlyConfigurationError
@@ -108,26 +132,33 @@ def _video_creator_lookup(client, *, tenant_id, store_id, region, handle):
     try:
         creator = client.fetch_verified_marketplace_creator(open_id, version="202608")
     except ReadonlyConfigurationError as exc:
-        return ({"status": "candidate", "reason": "video_open_id_detail_rejected",
+        return ({"status": "candidate", "reason": f"{source}_open_id_detail_rejected",
                  "candidate": {"detail_status": str(exc)[:120]}}, open_id, None)
     if (normalize_tiktok_username(creator.get("username")) != normalize_tiktok_username(handle)
             or str(creator.get("selection_region") or "").strip().upper() != region.upper()
             or ("creator_open_id" in creator and creator["creator_open_id"] != open_id)):
-        return {"status": "candidate", "reason": "video_open_id_detail_identity_conflict"}, open_id, None
+        return {"status": "candidate", "reason": f"{source}_open_id_detail_identity_conflict"}, open_id, None
     followers = creator.get("follower_count")
     if isinstance(followers, str) and re.fullmatch(r"[0-9]{1,19}", followers):
         followers = int(followers)
     if type(followers) is not int or not 0 <= followers <= 2**63 - 1:
         followers = None
-    return ({"status": "candidate", "reason": "video_open_id_detail_unverified",
+    return ({"status": "candidate", "reason": f"{source}_open_id_detail_unverified",
              "candidate": {"username": str(creator["username"])[:255],
                            "nickname": str(creator.get("nickname") or "")[:160],
                            "selection_region": region.upper(), "creator_open_id": open_id,
                            "follower_count": followers}}, open_id, creator)
 
 
+def _video_creator_lookup(client, *, tenant_id, store_id, region, handle):
+    return _open_id_creator_lookup(
+        client, open_id=video_candidate_open_id(tenant_id=tenant_id, store_id=store_id, handle=handle),
+        region=region, handle=handle, source="video",
+    )
+
+
 def lookup_tiktok_creator(*, actor, influencer_id, store_id, commit_receipt=None, search_handle=False,
-                         verified_version=None):
+                         verified_version=None, lookup_job_id=None):
     if verified_version is not None and search_handle:
         raise ValidationError("Verified lookup does not accept nickname search.")
     influencer = Influencer.objects.filter(tenant_id=actor.tenant_id, pk=influencer_id, is_deleted=False).first()
@@ -172,7 +203,7 @@ def lookup_tiktok_creator(*, actor, influencer_id, store_id, commit_receipt=None
             return {"status": "candidate", "reason": "creator_open_id_unverified"}
     client = TikTokReadonlyClient(authorization.integration_config, authorization)
     observed_at = timezone.now()
-    video_verified = False
+    direct_source = None
     if search_handle:
         handle = (influencer.handle or "").strip().lstrip("@")
         if not handle:
@@ -181,6 +212,14 @@ def lookup_tiktok_creator(*, actor, influencer_id, store_id, commit_receipt=None
         video_candidate, open_id, creator = _video_creator_lookup(
             client, tenant_id=actor.tenant_id, store_id=store_id, region=authorization.region, handle=handle,
         )
+        source = "video"
+        if video_candidate is None and lookup_job_id:
+            source = "search"
+            open_id = cached_search_open_id(tenant_id=actor.tenant_id, store_id=store_id, region=authorization.region,
+                                            handle=handle, influencer_id=influencer_id, job_id=lookup_job_id)
+            video_candidate, open_id, creator = _open_id_creator_lookup(
+                client, open_id=open_id, region=authorization.region, handle=handle, source=source,
+            )
         if video_candidate is not None:
             if (not creator or commit_receipt is None or
                     not profile_uri_matches_creator(creator.get("profile_tt_uri"), creator_id)):
@@ -193,7 +232,7 @@ def lookup_tiktok_creator(*, actor, influencer_id, store_id, commit_receipt=None
                 influencer_id=influencer_id,
             ).exists():
                 return {"status": "candidate", "reason": "external_id_conflict"}
-            video_verified = True
+            direct_source = source
         else:
             rows = client.search_marketplace_creator_handle(handle)
             matches = [row for row in rows if str(row.get("username") or "").strip().lstrip("@").casefold() == handle.casefold()]
@@ -212,7 +251,7 @@ def lookup_tiktok_creator(*, actor, influencer_id, store_id, commit_receipt=None
     nickname = str(creator.get("nickname") or "").strip()
     region = str(creator.get("selection_region") or "").strip().upper()
     followers = creator.get("follower_count")
-    verified_lookup = video_verified or verified_version is not None
+    verified_lookup = direct_source is not None or verified_version is not None
     if verified_lookup and isinstance(followers, str) and re.fullmatch(r"[0-9]{1,19}", followers):
         followers = int(followers)
     if followers is not None and (type(followers) is not int or followers < 0 or followers > 2**63 - 1):
@@ -245,13 +284,19 @@ def lookup_tiktok_creator(*, actor, influencer_id, store_id, commit_receipt=None
         if verified_lookup:
             if status != TikTokCreatorProfileSnapshot.IdentityStatus.MATCHED:
                 return {"status": "candidate", "reason": status}
-            if video_verified:
+            if direct_source:
                 if (current.is_deleted or not current_profile.is_active
                         or (current_profile.market or "").strip().lower() not in MARKETS.get(region, ())):
                     return {"status": "candidate", "reason": "video_archive_market_unconfirmed"}
-                current_open_id = video_candidate_open_id(
-                    tenant_id=actor.tenant_id, store_id=store_id, handle=current.handle,
-                )
+                if direct_source == "video":
+                    current_open_id = video_candidate_open_id(
+                        tenant_id=actor.tenant_id, store_id=store_id, handle=current.handle,
+                    )
+                else:
+                    current_open_id = cached_search_open_id(
+                        tenant_id=actor.tenant_id, store_id=store_id, region=region, handle=current.handle,
+                        influencer_id=current.pk, job_id=lookup_job_id,
+                    )
             else:
                 current_open_id = verified_creator_open_id(
                     tenant_id=actor.tenant_id, store_id=store_id, creator_id=creator_id, handle=current.handle,

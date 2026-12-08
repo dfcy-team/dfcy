@@ -16,7 +16,8 @@ from apps.influencers.tiktok_creator_lookup import _video_creator_lookup
 from apps.influencers.verified_market import filter_display_market, with_verified_market
 from apps.integrations import automatic_refresh
 from apps.integrations.models import (
-    ConnectionCapability, InternalAPIClient, MarketplaceStoreAuthorization, TikTokTokenLeaseAudit,
+    CollectionUnitReceipt, ConnectionCapability, InternalAPIClient, MarketplaceStoreAuthorization, SyncJob, SyncRun,
+    TikTokTokenLeaseAudit,
     authorization_service_write,
 )
 from apps.integrations.production_settings import validate_runtime_config
@@ -153,6 +154,52 @@ def test_video_direct_lookup_writes_only_verified_snapshot(marketplace_callback,
         assert not snapshots.exists()
     creator.refresh_from_db()
     assert (creator.handle, creator.name, creator.follower_count) == ("creator.one", "Original", 9)
+
+
+@pytest.mark.parametrize("case", ["bound_receipt", "frozen_legacy", "wrong_store", "stale"])
+def test_search_candidate_reuses_only_bound_receipt(marketplace_callback, monkeypatch, case):
+    _, store, config, record, binding = _tiktok_context(marketplace_callback)
+    creator = Influencer.objects.create(tenant=record.tenant, code="search-proof", name="Original",
+                                        handle="creator.one", platform="TikTok")
+    InfluencerProfile.objects.create(tenant=record.tenant, influencer=creator, external_influencer_id="123456789",
+                                     market=record.region)
+    job = SyncJob.objects.create(tenant=record.tenant, integration_config=config, store_authorization=record,
+                                 resource_type="creator_profile")
+    run = SyncRun.objects.create(tenant=record.tenant, sync_job=job, run_id="search", idempotency_key="search",
+                                masked_log={"runtime_budget": {"resolved_scope": {"collection_plan": {
+                                    "rotation": {"store_id": store.pk},
+                                }}}})
+    open_id = "creator_" + "a" * 30
+    result = {"reason": "handle_only_unverified", "candidate": {
+        "creator_open_id": open_id, "username": creator.handle, "selection_region": record.region,
+    }}
+    if case != "frozen_legacy":
+        result["candidate_store_id"] = store.pk + (1 if case == "wrong_store" else 0)
+    old = CollectionUnitReceipt.objects.create(sync_run=run, unit_key=f"creator_profile:{creator.pk}", result=result)
+    if case == "stale":
+        CollectionUnitReceipt.objects.filter(pk=old.pk).update(created_at=timezone.now() - timedelta(days=8))
+    monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.get_runtime_platform_config",
+                        lambda platform: {"creator_query_bindings": [binding]})
+    monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.check_user_permission", lambda *args: True)
+    monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.allowed_countries", lambda *args: {record.region})
+    monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.integration_values_allowed", lambda *args, **kwargs: True)
+    monkeypatch.setattr("apps.integrations.readonly_clients.get_custody_backend", Mock())
+    detail = Mock(return_value={"username": creator.handle, "selection_region": record.region,
+                               "follower_count": 42, "profile_tt_uri": "aweme://user/profile/123456789"})
+    search = Mock(return_value=[])
+    monkeypatch.setattr(TikTokReadonlyClient, "fetch_verified_marketplace_creator", detail)
+    monkeypatch.setattr(TikTokReadonlyClient, "search_marketplace_creator_handle", search)
+    result = lookup_tiktok_creator(actor=record.updated_by, influencer_id=creator.pk, store_id=store.pk,
+                                   search_handle=True, commit_receipt=Mock(), lookup_job_id=job.pk)
+    if case in ("bound_receipt", "frozen_legacy"):
+        assert result["snapshot"]["follower_count"] == 42
+        detail.assert_called_once_with(open_id, version="202608")
+        search.assert_not_called()
+    else:
+        assert result["reason"] == "not_on_first_page"
+        detail.assert_not_called()
+        search.assert_called_once_with(creator.handle)
+        assert not TikTokCreatorProfileSnapshot.objects.filter(influencer=creator).exists()
 
 
 def test_even_exact_tiktok_binding_cannot_refresh_when_global_switch_is_off(monkeypatch):

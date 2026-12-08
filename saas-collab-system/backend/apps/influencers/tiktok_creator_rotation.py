@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field
 from datetime import timedelta
 
-from django.db.models import CharField, Count, Exists, OuterRef, Value
+from django.db.models import CharField, Count, Exists, OuterRef, Q, Value
 from django.db.models.functions import Cast, Concat, Lower, Mod, Trim
 from django.utils import timezone
 
@@ -66,7 +66,18 @@ def plan_market_rotation(*, tenant_id, market, after=0, limit=10, shard_count=1,
             created_at__gte=timezone.now() - timedelta(days=7),
             unit_key=Concat(Value("creator_profile:"), Cast(OuterRef("influencer_id"), CharField())),
         )
-        candidates = candidates.filter(Exists(evidence), ~Exists(recent))
+        pending_search = recent.filter(result__reason="handle_only_unverified",
+                                       result__candidate__selection_region__iexact=market)
+        store_id = priority_job.store_authorization.store_id
+        pending_search = pending_search.filter(
+            Q(result__candidate_store_id=store_id)
+            | Q(result__candidate_store_id__isnull=True,
+                sync_run__masked_log__runtime_budget__resolved_scope__collection_plan__rotation__store_id=store_id)
+        )
+        candidates = candidates.filter(
+            (Exists(evidence) | Exists(pending_search)),
+            ~Exists(recent.exclude(result__reason="handle_only_unverified")),
+        )
     if verified_store_id is not None:
         if type(verified_store_id) is not int or verified_store_id <= 0:
             raise ValueError("invalid_creator_rotation_store")
