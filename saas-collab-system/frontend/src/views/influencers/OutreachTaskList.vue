@@ -413,6 +413,7 @@
             </div>
             <el-button v-if="detailTask.outreach_core" plain @click="openCoreMetrics(detailTask)">查看建联核心数据</el-button>
             <div class="detail-validation">
+              <b>送样记录进度</b>
               <span>{{ sampledInfluencerCount(detailTask) }} / {{ detailTask.target_count || 0 }}</span>
               <el-tag :type="sampleRecordTargetReached(detailTask) ? 'success' : 'info'">{{ sampleRecordTargetReached(detailTask) ? '已达到目标' : '未达到目标' }}</el-tag>
             </div>
