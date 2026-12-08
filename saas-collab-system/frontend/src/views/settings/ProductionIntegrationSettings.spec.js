@@ -51,7 +51,8 @@ describe('ProductionIntegrationSettings TikTok creator query bindings', () => {
     fetchSettings.mockResolvedValueOnce({ success: true, data: { effective_config: { platforms: { hualei_wms: { contract_approved: true } } } } });
     const wrapper = mount(ProductionIntegrationSettings, { global: { stubs: { transition: false } } });
     await flushPromises();
-    expect(wrapper.findAll('.platform-card')).toHaveLength(8);
+    expect(wrapper.findAll('.platform-card')).toHaveLength(9);
+    expect(wrapper.findAll('.platform-card').filter(card => card.text().includes('ESTP'))).toHaveLength(1);
     expect(wrapper.findAll('button').filter(button => button.text().includes('提交待审批版本'))).toHaveLength(1);
     expect(wrapper.findAll('input[placeholder="填写本次配置变更原因（至少 5 个字符）"]')).toHaveLength(1);
     expect(wrapper.findAll('.versions-card')).toHaveLength(1);

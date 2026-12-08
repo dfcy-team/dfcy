@@ -9,6 +9,7 @@ const inventoryRoutes = [
   ['/inventory/settings', 'InventorySettings'],
   ['/inventory/warehouse-details', 'WarehouseInventoryDetails'],
   ['/inventory/movements', 'InventoryMovements'],
+  ['/inventory/operations', 'InventoryOperations'],
   ['/decision/inventory/alerts', 'InventoryAlertList'],
   ['/decision/inventory/replenishment', 'ReplenishmentSuggestionList']
 ];

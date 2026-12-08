@@ -34,6 +34,12 @@ describe('商品主数据列表分页与 SKU 展示契约', () => {
     expect(page).toContain("document.addEventListener('click', handleDocumentClick, true)");
     expect(page).toContain("document.removeEventListener('click', handleDocumentClick, true)");
     expect(page).toContain('max-height: 220px');
-    expect(page).not.toContain('show-overflow-tooltip');
+    const spuNameColumn = page.match(/<el-table-column[^>]*prop="product_name"[^>]*>/)?.[0];
+    expect(spuNameColumn).toBeTruthy();
+    expect(spuNameColumn).not.toContain('show-overflow-tooltip');
+    // Owner/leader columns may show a name tooltip without replacing SKU popovers.
+    const skuPopover = page.match(/<el-popover[\s\S]*?<\/el-popover>/)?.[0];
+    expect(skuPopover).toBeTruthy();
+    expect(skuPopover).not.toContain('show-overflow-tooltip');
   });
 });

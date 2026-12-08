@@ -128,6 +128,12 @@ describe('内部系统只读调用方配置', () => {
           expect(child.permissions).toEqual(['inventory.settings.manage']);
           continue;
         }
+        if (child.path === '/inventory/operations') {
+          // Registered human workspace; no new machine-client capability/grant.
+          expect(child.menuPermissions).toEqual(['menu.sales_management.inventory_operations.view']);
+          expect(internalReadonlyResources.some(resource => resource.code === 'inventory_operations')).toBe(false);
+          continue;
+        }
         if (child.path === '/inventory/age-turnover') {
           // UI report is not an externally exposed API resource.
           expect(child.menuPermissions).toEqual(['menu.sales_management.inventory_age_turnover.view']);
