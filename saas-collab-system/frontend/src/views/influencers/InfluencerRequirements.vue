@@ -48,10 +48,29 @@
         <form v-if="row.can_edit && contentEditingId === row.id" class="evaluation-form" aria-label="修改需求" @submit.prevent="saveContent(row)">
           <label>需求标题<input v-model="contentDraft.title" maxlength="120" required /></label>
           <label>任务需求<textarea v-model="contentDraft.description" maxlength="3000" rows="4" required /></label>
+          <fieldset v-if="imageEditAvailable" class="attachment-panel edit-images">
+            <legend>需求图片（{{ draftImages.length }}/3）</legend>
+            <ol v-if="draftImages.length">
+              <li v-for="(image, index) in draftImages" :key="image.key">
+                <img v-if="image.url || displayedImages[row.id]?.[image.id]" :src="image.url || displayedImages[row.id]?.[image.id]"
+                  :alt="`第 ${index + 1} 张需求图片`" />
+                <span v-else>图片 {{ index + 1 }}</span>
+                <button type="button" :disabled="index === 0 || draftBusy" @click="moveDraftImage(index, -1)">前移</button>
+                <button type="button" :disabled="index === draftImages.length - 1 || draftBusy" @click="moveDraftImage(index, 1)">后移</button>
+                <button type="button" :disabled="draftBusy" @click="removeDraftImage(index)">移除</button>
+              </li>
+            </ol>
+            <label>添加图片<input type="file" accept="image/jpeg,image/png,image/webp" multiple
+              :disabled="draftBusy || draftImages.length >= 3" @change="selectDraftImages" /></label>
+            <small v-if="draftPreparing" role="status">正在处理图片…</small>
+            <small v-if="draftImageError" role="alert">{{ draftImageError }}</small>
+            <button v-if="imageStates[row.id]?.failed" type="button" :disabled="imageStates[row.id]?.loading"
+              @click="showImages(row)">重试图片预览</button>
+          </fieldset>
           <small v-if="contentError" role="alert">{{ contentError }}</small>
           <div class="progress-actions">
-            <button type="submit" :disabled="loading || saving || updatingId !== null || contentOutdated">保存修改</button>
-            <button type="button" :disabled="updatingId !== null" @click="contentEditingId = null">取消</button>
+            <button type="submit" :disabled="loading || saving || draftBusy || contentOutdated">保存修改</button>
+            <button type="button" :disabled="updatingId !== null" @click="closeEditContent">取消</button>
           </div>
         </form>
         <div v-if="canReview && row.available_statuses?.length" class="progress-actions">
@@ -150,7 +169,7 @@
 </template>
 
 <script setup>
-import { onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { requestApi, fetchApiFile } from '../../api/request';
 import { compressRequirementImage, IMAGE_INPUT_LIMIT, IMAGE_TYPES, IMAGE_UPLOAD_LIMIT } from './requirementImageCompression';
 
@@ -164,6 +183,7 @@ const minutesSaved = ref('');
 const allowed = ref(false);
 const canReview = ref(false);
 const taskDispatchAvailable = ref(false);
+const imageEditAvailable = ref(false);
 const rows = ref([]);
 const page = ref(1);
 const count = ref(0);
@@ -176,6 +196,12 @@ const contentEditingId = ref(null);
 const contentDraft = ref({});
 const contentError = ref('');
 const contentOutdated = ref(false);
+const draftImages = ref([]);
+const draftPreparing = ref(false);
+const draftImageError = ref('');
+const draftBusy = computed(() => draftPreparing.value || updatingId.value !== null);
+let draftGeneration = 0;
+let draftKey = 0;
 const editingId = ref(null);
 const evaluation = ref({});
 const dispatcherQuery = ref('');
@@ -228,22 +254,31 @@ function pasteImages(event) {
   event.preventDefault();
   addImages(files);
 }
+async function prepareImages(files) {
+  const prepared = [];
+  for (const file of files) {
+    const upload = file.size > IMAGE_UPLOAD_LIMIT ? await compressRequirementImage(file) : file;
+    if (upload.size > IMAGE_UPLOAD_LIMIT) throw new Error('Image compression failed');
+    prepared.push(upload);
+  }
+  return prepared;
+}
+
+function validImages(files, existingCount) {
+  return existingCount + files.length <= 3 && files.every(file =>
+    file.size && file.size <= IMAGE_INPUT_LIMIT && IMAGE_TYPES.includes(file.type));
+}
+
 async function addImages(files) {
   if (saving.value || preparingImages.value || !files.length) return;
-  if (selectedImages.value.length + files.length > 3 || files.some(file =>
-    !file.size || file.size > IMAGE_INPUT_LIMIT || !IMAGE_TYPES.includes(file.type))) {
+  if (!validImages(files, selectedImages.value.length)) {
     attachmentError.value = '最多添加 3 张 JPG、PNG 或 WebP 图片，原图必须非空且单张不超过 10 MB。';
     return;
   }
   attachmentError.value = '';
   preparingImages.value = files.some(file => file.size > IMAGE_UPLOAD_LIMIT);
-  const prepared = [];
   try {
-    for (const file of files) {
-      const upload = file.size > IMAGE_UPLOAD_LIMIT ? await compressRequirementImage(file) : file;
-      if (upload.size > IMAGE_UPLOAD_LIMIT) throw new Error('Image compression failed');
-      prepared.push(upload);
-    }
+    const prepared = preparingImages.value ? await prepareImages(files) : files;
     if (!disposed) selectedImages.value.push(...prepared.map(file => ({ file, url: objectUrl(file) })));
   } catch {
     attachmentError.value = '图片无法压缩到 2 MB 以内，请重新截图、缩小图片或取消本批图片后再提交。';
@@ -269,11 +304,13 @@ async function showImages(row) {
     const loaded = await Promise.allSettled(missing.map(async id => {
       const response = await fetchApiFile(`${url}${row.id}/images/${id}/`, { timeout: 12000, signal: controller.signal });
       if (!response.success) throw new Error('image unavailable');
-      if (!disposed) images[id] = objectUrl(response.blob);
+      if (!disposed && !controller.signal.aborted) images[id] = objectUrl(response.blob);
     }));
-    if (!disposed) imageStates.value[row.id] = { loading: false, failed: loaded.some(result => result.status === 'rejected') };
+    if (!disposed && !controller.signal.aborted) {
+      imageStates.value[row.id] = { loading: false, failed: loaded.some(result => result.status === 'rejected') };
+    }
   } finally {
-    imageRequests.delete(row.id);
+    if (imageRequests.get(row.id) === controller) imageRequests.delete(row.id);
   }
 }
 onUnmounted(() => {
@@ -296,6 +333,7 @@ async function load(next = 1) {
     }
     allowed.value = true;
     taskDispatchAvailable.value = result.data.task_dispatch_available === true;
+    imageEditAvailable.value = result.data.image_edit_available === true;
     canReview.value = taskDispatchAvailable.value && result.data.can_review;
     rows.value = result.data.results;
     page.value = result.data.page;
@@ -350,15 +388,86 @@ async function updateProgress(row, status) {
 
 function editContent(row) {
   if (!row.can_edit || !row.content_revision) return;
+  closeEditContent();
   contentDraft.value = { title: row.title, description: row.description, content_revision: row.content_revision };
   contentError.value = '';
   contentOutdated.value = false;
   contentEditingId.value = row.id;
+  draftImages.value = (row.image_ids || []).map(id => ({ id, key: `saved:${id}` }));
+  if (imageEditAvailable.value && draftImages.value.length) showImages(row);
+}
+
+function closeEditContent() {
+  draftGeneration += 1;
+  for (const image of draftImages.value) releaseDraftPreview(image);
+  draftImages.value = [];
+  draftPreparing.value = false;
+  draftImageError.value = '';
+  contentEditingId.value = null;
+}
+
+function releaseDraftPreview(image) {
+  if (!image.url) return;
+  URL.revokeObjectURL(image.url);
+  allocatedUrls.delete(image.url);
+}
+
+function removeDraftImage(index) {
+  if (draftBusy.value) return;
+  const [image] = draftImages.value.splice(index, 1);
+  if (image) releaseDraftPreview(image);
+  draftImageError.value = '';
+}
+
+function moveDraftImage(index, delta) {
+  const next = index + delta;
+  if (draftBusy.value || next < 0 || next >= draftImages.value.length) return;
+  const items = draftImages.value;
+  [items[index], items[next]] = [items[next], items[index]];
+}
+
+async function selectDraftImages(event) {
+  const files = [...event.target.files];
+  event.target.value = '';
+  if (!files.length || draftBusy.value || contentEditingId.value === null) return;
+  if (!validImages(files, draftImages.value.length)) {
+    draftImageError.value = '最多保留 3 张 JPG、PNG 或 WebP 图片，原图单张不超过 10 MB。';
+    return;
+  }
+  const generation = draftGeneration;
+  draftImageError.value = '';
+  draftPreparing.value = true;
+  try {
+    const prepared = await prepareImages(files);
+    if (!disposed && generation === draftGeneration) {
+      draftImages.value.push(...prepared.map(file => ({ key: `draft:${++draftKey}`, file, url: objectUrl(file) })));
+    }
+  } catch {
+    if (generation === draftGeneration) draftImageError.value = '图片压缩失败，请缩小图片后再添加。';
+  } finally {
+    if (generation === draftGeneration) draftPreparing.value = false;
+  }
+}
+
+function contentPayload(row, data) {
+  const ids = row.image_ids || [];
+  if (!imageEditAvailable.value || (draftImages.value.length === ids.length &&
+      draftImages.value.every((image, index) => image.id === ids[index]))) return data;
+  const form = new FormData();
+  for (const [key, value] of Object.entries(data)) form.append(key, value);
+  let uploadIndex = 0;
+  const order = draftImages.value.map(image => {
+    if (image.id != null) return image.id;
+    form.append('images', image.file);
+    return `new:${uploadIndex++}`;
+  });
+  form.append('image_order', JSON.stringify(order));
+  return form;
 }
 
 async function saveContent(row) {
   if (!row.can_edit || contentEditingId.value !== row.id || contentOutdated.value ||
-      loading.value || saving.value || updatingId.value !== null) return;
+      loading.value || saving.value || draftBusy.value) return;
   const data = { ...contentDraft.value, title: contentDraft.value.title.trim(), description: contentDraft.value.description.trim() };
   if (!data.title || !data.description) {
     contentError.value = '请填写需求标题和正文。';
@@ -368,22 +477,37 @@ async function saveContent(row) {
   contentError.value = '';
   notice.value = '';
   try {
-    const result = await requestApi({ method: 'patch', url: `${url}${row.id}/content/`, data });
+    const payload = contentPayload(row, data);
+    const result = await requestApi({ method: 'patch', url: `${url}${row.id}/content/`, data: payload });
     if (!result.success) {
       if (result.http_status === 409 || result.http_status === 403 || result.http_status === 404) {
         contentOutdated.value = true;
         await load(page.value);
         error.value ||= '需求或修改权限已变化，请核对最新记录。';
-        if (!rows.value.some(item => item.id === row.id && item.can_edit)) contentEditingId.value = null;
+        if (!rows.value.some(item => item.id === row.id && item.can_edit)) closeEditContent();
         contentError.value = '需求已变化，可复制当前草稿，取消后重新打开修改。';
       } else {
         contentError.value = '修改未确认，请核对输入后重试。';
       }
       return;
     }
-    contentEditingId.value = null;
+    closeEditContent();
     notice.value = '需求已修改。';
     await load(page.value);
+    const refreshed = rows.value.find(item => item.id === row.id);
+    if (payload instanceof FormData && refreshed) {
+      imageRequests.get(row.id)?.abort();
+      imageRequests.delete(row.id);
+      delete imageStates.value[row.id];
+      const images = displayedImages.value[row.id] || {};
+      for (const [id, value] of Object.entries(images)) {
+        if ((refreshed.image_ids || []).some(imageId => String(imageId) === id)) continue;
+        URL.revokeObjectURL(value);
+        allocatedUrls.delete(value);
+        delete images[id];
+      }
+      if (refreshed.image_ids?.length) showImages(refreshed);
+    }
   } catch {
     contentError.value = '未能确认修改结果，请重新打开页面核对。';
   } finally {
@@ -507,6 +631,11 @@ button { width: fit-content; padding: 7px 12px; color: white; background: var(--
 button:disabled { opacity: .55; cursor: default; }
 .attachment-panel { display: grid; gap: 8px; padding: 11px; background: #f5f8f6; border: 1px solid var(--desk-line); border-radius: 9px; }
 .attachment-panel small { color: var(--desk-muted); line-height: 1.55; }
+.edit-images { min-width: 0; margin: 8px 0; }
+.edit-images legend { padding: 0 5px; font-weight: 600; }
+.edit-images ol { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.edit-images li { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.edit-images li img, .edit-images li span { display: grid; place-items: center; width: 86px; height: 60px; object-fit: contain; background: white; border: 1px solid var(--desk-line); border-radius: 5px; }
 article { padding: 14px; background: white; border: 1px solid var(--desk-line); border-radius: 10px; overflow-wrap: anywhere; }
 .card-reference { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 6px; color: var(--desk-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .card-reference span { color: var(--desk-accent); font-weight: 650; }

@@ -55,8 +55,8 @@ def can_edit_requirement(user, author_id, status, can_review, can_submit):
     return can_review or (can_submit and author_id == user.pk and status == Status.PENDING)
 
 
-def content_revision(pk, title, description, status):
-    payload = json.dumps([pk, title, description, status], ensure_ascii=False)
+def content_revision(pk, title, description, status, image_ids):
+    payload = json.dumps([pk, title, description, status, image_ids], ensure_ascii=False)
     return salted_hmac("influencer-requirement-content", payload, algorithm="sha256").hexdigest()
 
 
@@ -148,13 +148,15 @@ class InfluencerRequirementView(APIView):
         for row in results:
             author_id = row.pop("author_id")
             row["can_edit"] = can_edit_requirement(request.user, author_id, row["status"], can_review, can_submit)
-            if row["can_edit"]:
-                row["content_revision"] = content_revision(row["id"], row["title"], row["description"], row["status"])
             row["image_ids"] = grouped.get(row["id"], [])
+            if row["can_edit"]:
+                row["content_revision"] = content_revision(
+                    row["id"], row["title"], row["description"], row["status"], row["image_ids"],
+                )
             assignee_id = row.pop("accepted_by_id")
             row["available_statuses"] = available_statuses(request.user, row["status"], assignee_id, can_review)
         return success_response({"results": results, "count": paginator.count, "page": page.number,
-                                 "can_review": can_review, "task_dispatch_available": True})
+                                 "can_review": can_review, "task_dispatch_available": True, "image_edit_available": True})
 
     def post(self, request):
         form = RequirementInput(data=request.data)
@@ -168,7 +170,8 @@ class InfluencerRequirementView(APIView):
                 tenant_id=request.user.tenant_id, author=request.user, **form.validated_data,
             )
             InfluencerRequirementImage.objects.bulk_create([
-                InfluencerRequirementImage(requirement=row, content=content) for content in contents
+                InfluencerRequirementImage(requirement=row, content=content, position=position)
+                for position, content in enumerate(contents)
             ])
         return success_response({"id": row.pk}, status=201)
 
@@ -189,11 +192,35 @@ class RequirementContentInput(serializers.Serializer):
     title = serializers.CharField(max_length=120)
     description = serializers.CharField(max_length=3000)
     content_revision = serializers.RegexField(r"\A[0-9a-f]{64}\Z")
+    image_order = serializers.JSONField(required=False)
 
     def validate(self, attrs):
-        if set(self.initial_data) - set(self.fields):
-            raise serializers.ValidationError("只能修改需求标题和正文。")
+        if set(self.initial_data) - set(self.fields) - {"images"}:
+            raise serializers.ValidationError("只能修改需求标题、正文和图片。")
         return attrs
+
+
+def update_requirement_images(row, existing, order, uploads):
+    new_keys = {f"new:{i}": upload for i, upload in enumerate(uploads)}
+    if (
+        not isinstance(order, list) or len(order) > 3 or len(new_keys) > 3
+        or any(not ((type(key) is int and key in existing) or (isinstance(key, str) and key in new_keys)) for key in order)
+        or len(set(order)) != len(order) or not new_keys.keys() <= set(order)
+    ):
+        raise serializers.ValidationError({"image_order": "请选择本需求的图片，最多 3 张且不能重复。"})
+    if order == existing and not uploads:
+        return False
+    contents = {key: image_content(upload) for key, upload in new_keys.items()}
+    kept = {key for key in order if type(key) is int}
+    row.images.filter(pk__in=set(existing) - kept).delete()
+    added = []
+    for position, key in enumerate(order):
+        if type(key) is int:
+            row.images.filter(pk=key).update(position=position)
+        else:
+            added.append(InfluencerRequirementImage(requirement=row, position=position, content=contents[key]))
+    InfluencerRequirementImage.objects.bulk_create(added)
+    return True
 
 
 class RequirementContentConflict(APIException):
@@ -214,17 +241,23 @@ class InfluencerRequirementContentView(APIView):
         form = RequirementContentInput(data=request.data)
         form.is_valid(raise_exception=True)
         data = form.validated_data
-        if not constant_time_compare(data["content_revision"], content_revision(row.pk, row.title, row.description, row.status)):
+        image_ids = list(row.images.values_list("pk", flat=True))
+        if not constant_time_compare(data["content_revision"], content_revision(row.pk, row.title, row.description, row.status, image_ids)):
             raise RequirementContentConflict()
+        uploads = request.FILES.getlist("images")
+        if (uploads or "images" in request.data) and "image_order" not in data:
+            raise serializers.ValidationError({"image_order": "请提供图片顺序。"})
+        images_changed = "image_order" in data and update_requirement_images(row, image_ids, data["image_order"], uploads)
         changed = [field for field in ("title", "description") if getattr(row, field) != data[field]]
         if changed:
             for field in changed:
                 setattr(row, field, data[field])
             row.save(update_fields=changed)
+        if changed or images_changed:
             write_operation_log(
                 tenant=request.user.tenant, user=request.user, module="influencers",
                 action="requirement_feedback_content_update", object_type="influencer_requirement",
-                object_id=row.pk, after_data={"fields": changed},
+                object_id=row.pk, after_data={"fields": changed + (["images"] if images_changed else [])},
             )
         return success_response({"id": row.pk})
 

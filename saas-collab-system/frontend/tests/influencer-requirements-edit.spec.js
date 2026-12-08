@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, expect, it, vi } from 'vitest';
-import { requestApi } from '../src/api/request';
+import { requestApi, fetchApiFile } from '../src/api/request';
 import InfluencerRequirements from '../src/views/influencers/InfluencerRequirements.vue';
 
 vi.mock('../src/api/request', () => ({ requestApi: vi.fn(), fetchApiFile: vi.fn() }));
@@ -20,6 +20,8 @@ function editButton() {
 afterEach(() => {
   wrapper?.unmount();
   requestApi.mockReset();
+  fetchApiFile.mockReset();
+  vi.unstubAllGlobals();
 });
 
 it('lets a non-reviewer with row edit permission save title and details only', async () => {
@@ -62,4 +64,31 @@ it('keeps a conflicting draft visible without allowing it to overwrite the lates
   expect(form.get('input').element.value).toBe('My draft');
   expect(form.get('button[type=submit]').element.disabled).toBe(true);
   expect(requestApi).toHaveBeenCalledTimes(3);
+});
+
+it('saves reordered original images and replacements as one multipart edit', async () => {
+  vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:preview'), revokeObjectURL: vi.fn() });
+  fetchApiFile.mockResolvedValue({ success: false });
+  const initial = list({ ...row, image_ids: [101, 102, 103] });
+  initial.data.image_edit_available = true;
+  const refreshed = list({ ...row, image_ids: [102, 101, 104] });
+  refreshed.data.image_edit_available = true;
+  requestApi.mockResolvedValueOnce(initial).mockResolvedValueOnce({ success: true }).mockResolvedValueOnce(refreshed);
+  wrapper = mount(InfluencerRequirements);
+  await flushPromises();
+  await editButton().trigger('click');
+  const form = wrapper.get('form[aria-label="修改需求"]');
+  await form.findAll('li')[1].findAll('button')[0].trigger('click');
+  await form.findAll('li')[2].findAll('button')[2].trigger('click');
+  const file = new File(['new'], 'new.png', { type: 'image/png' });
+  const input = form.get('input[type=file]');
+  Object.defineProperty(input.element, 'files', { value: [file] });
+  await input.trigger('change');
+  await flushPromises();
+  await form.trigger('submit');
+  await flushPromises();
+  const config = requestApi.mock.calls.find(([request]) => request.method === 'patch')[0];
+  expect(config.data.get('image_order')).toBe('[102,101,"new:0"]');
+  expect(config.data.getAll('images')).toEqual([file]);
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:preview');
 });

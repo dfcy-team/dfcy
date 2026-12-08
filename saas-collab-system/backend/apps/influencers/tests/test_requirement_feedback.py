@@ -1,3 +1,4 @@
+import json
 import pytest
 from io import BytesIO
 from django.contrib.auth import get_user_model
@@ -105,6 +106,47 @@ def test_edit_content_is_tenant_scoped_and_does_not_change_workflow(sample_recor
     assert row.status == "accepted"
     assert row.accepted_by_id == reviewer.pk
     assert InfluencerRequirementImage.objects.get(pk=image.pk).requirement_id == pk
+
+
+def test_content_edit_can_reorder_replace_and_remove_only_own_images(sample_records):
+    author = sample_records["executor"]
+    grant(author, "submit")
+    one = InfluencerRequirement.objects.create(tenant=author.tenant, author=author, title="A", description="Details")
+    two = InfluencerRequirement.objects.create(tenant=author.tenant, author=author, title="B", description="Details")
+    a, b = [InfluencerRequirementImage.objects.create(requirement=one, content=b"x") for _ in range(2)]
+    outside = InfluencerRequirementImage.objects.create(requirement=two, content=b"x")
+
+    def visible():
+        return next(x for x in call(author).data["data"]["results"] if x["id"] == one.pk)
+
+    def patch(order, revision, files=None):
+        payload = {"title": "A", "description": "Details", "content_revision": revision, "image_order": order}
+        if files is not None:
+            payload.update(image_order=json.dumps(order), images=files)
+        request = APIRequestFactory().patch("/requirements/content/", payload, format="multipart" if files is not None else "json")
+        force_authenticate(request, author)
+        return InfluencerRequirementContentView.as_view()(request, pk=one.pk)
+
+    before = visible()
+    assert before["image_ids"] == [a.pk, b.pk]
+    assert patch([a.pk, outside.pk], before["content_revision"]).status_code == 400
+    assert patch([a.pk, a.pk], before["content_revision"]).status_code == 400
+    assert patch([b.pk, a.pk], before["content_revision"]).status_code == 200
+    assert visible()["image_ids"] == [b.pk, a.pk]
+    assert patch([], before["content_revision"]).status_code == 409
+    bad = SimpleUploadedFile("bad.png", b"bad", content_type="image/png")
+    revision = visible()["content_revision"]
+    assert patch(["new:0"], revision, [bad]).status_code == 400
+    assert visible()["image_ids"] == [b.pk, a.pk]
+    buf = BytesIO()
+    Image.new("RGB", (3, 3), "blue").save(buf, "PNG")
+    png = SimpleUploadedFile("new.png", buf.getvalue(), content_type="image/png")
+    assert patch(["new:0", b.pk], revision, [png]).status_code == 200
+    after = visible()
+    assert after["image_ids"][1:] == [b.pk]
+    assert after["image_ids"][0] not in (a.pk, b.pk, outside.pk)
+    assert not one.images.filter(pk=a.pk).exists()
+    assert two.images.filter(pk=outside.pk).exists()
 
 
 def test_requirement_progress_tracks_reviewer_and_keeps_tenant_scope(sample_records):

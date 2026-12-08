@@ -2536,9 +2536,10 @@ class InfluencerRequirement(models.Model):
 class InfluencerRequirementImage(models.Model):
     requirement = models.ForeignKey(InfluencerRequirement, on_delete=models.CASCADE, related_name="images")
     content = models.BinaryField()
+    position = models.PositiveSmallIntegerField(default=0, db_default=0)
 
     class Meta:
-        ordering = ["id"]
+        ordering = ["position", "id"]
 
 
 class TikTokProductPerformanceSnapshot(TenantValidatedModel):
