@@ -46,10 +46,23 @@ def _rotation_position(queryset):
     return int(value)
 
 
-def _rotation_ids(job, rotation, after, limit):
+def _rotation_ids(job, rotation, after, limit, *, priority_job=None, exclude_ids=()):
     return plan_market_rotation(tenant_id=job.tenant_id, market=rotation["market"], after=after, limit=limit,
                                 shard_count=rotation["shard_count"], shard_index=rotation["shard_index"],
-                                verified_store_id=rotation["store_id"] if rotation.get("verified_version") else None)
+                                verified_store_id=rotation["store_id"] if rotation.get("verified_version") else None,
+                                priority_job=priority_job, exclude_ids=exclude_ids)
+
+
+def _rotation_batch(job, rotation, origin):
+    limit = rotation["batch_size"]
+    priority = []
+    if limit > 1 and job.store_authorization_id and not rotation.get("verified_version"):
+        priority = _rotation_ids(job, rotation, 0, limit // 2, priority_job=job)
+    rest = limit - len(priority)
+    regular = _rotation_ids(job, rotation, origin, rest, exclude_ids=priority)
+    if not regular and origin:
+        regular = _rotation_ids(job, rotation, 0, rest, exclude_ids=priority)
+    return priority, regular
 
 
 def collection_plan(policy, resource, today):
@@ -143,11 +156,11 @@ class TikTokCollectionAdapter(ProductionReadonlyAdapter):
         elif rotation is not None:
             cursor, _ = _rotation_cursor(job, rotation)
             origin = _rotation_position(cursor)
-            ids = _rotation_ids(job, rotation, origin, rotation["batch_size"])
-            if not ids and origin:
-                ids = _rotation_ids(job, rotation, 0, rotation["batch_size"])
+            priority, regular = _rotation_batch(job, rotation, origin)
             rotation["origin"] = origin
-            plan["units"] = [str(pk) for pk in ids]
+            plan["units"] = [str(pk) for pk in priority + regular]
+            if priority:
+                plan["priority_count"] = len(priority)
         self.scope["collection_plan"] = plan
         if job.resource_type == "creator_profile" and not plan.get("rotation"):
             # Initial migration only refreshes identities already evidenced for this store.
@@ -201,8 +214,9 @@ class TikTokCollectionAdapter(ProductionReadonlyAdapter):
         key = f"{job.resource_type}:{unit}"
         receipt = CollectionUnitReceipt.objects.filter(sync_run=run, unit_key=key).first()
         if receipt is None:
-            if rotation:
-                previous = int(plan["units"][index - 1]) if index else rotation["origin"]
+            priority_count = plan.get("priority_count", 0)
+            if rotation and index >= priority_count:
+                previous = int(plan["units"][index - 1]) if index > priority_count else rotation["origin"]
                 query, _ = _rotation_cursor(job, rotation)
                 if _rotation_position(query) != previous:
                     raise ValidationError("COLLECTION_ROTATION_STATE_CHANGED")
@@ -226,11 +240,15 @@ class TikTokCollectionAdapter(ProductionReadonlyAdapter):
                         sleep(2)
                     result = lookup_tiktok_creator(actor=self.actor, influencer_id=int(unit),
                         store_id=self.authorization.store_id, commit_receipt=callback, search_handle=not version,
+                        **({"lookup_job_id": job.pk} if rotation and not version else {}),
                         **({"verified_version": version} if version else {}))
                 if result.get("status") == "candidate":
-                    callback({"created": 0, "updated": 0, "skipped": 1,
-                              "identity_status": "candidate", "reason": result.get("reason"),
-                              "candidate": result.get("candidate", {})})
+                    outcome = {"created": 0, "updated": 0, "skipped": 1,
+                               "identity_status": "candidate", "reason": result.get("reason"),
+                               "candidate": result.get("candidate", {})}
+                    if result.get("reason") == "handle_only_unverified":
+                        outcome["candidate_store_id"] = self.authorization.store_id
+                    callback(outcome)
             receipt = CollectionUnitReceipt.objects.get(sync_run=run, unit_key=key)
         return {"records": [{"unit_key": key}], "receipt_id": receipt.pk,
                 "next_cursor": prefix + str(index + 1) if index + 1 < len(plan["units"]) else ""}

@@ -8,7 +8,7 @@ from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.accounts.models import CustomUser
-from apps.influencers.models import Influencer, InfluencerProfile, TikTokCreatorProfileSnapshot
+from apps.influencers.models import Influencer, InfluencerProfile, TikTokCreatorProfileSnapshot, TikTokShopVideo
 from apps.masterdata.models import PlatformMaster, StoreMaster
 from apps.tenants.models import Tenant
 
@@ -105,6 +105,68 @@ def test_rotation_is_tenant_scoped_and_skips_matches_and_conflicting_ids():
               for i in (0, 1)]
     assert shards[0].isdisjoint(shards[1])
     assert set.union(*shards) == {a.pk, b.pk}
+
+
+@pytest.mark.django_db
+def test_video_priority_reserves_only_half_the_batch_and_preserves_regular_cursor(monkeypatch):
+    tenant = Tenant.objects.create(code="priority", name="Priority")
+    actor = CustomUser.objects.create_user(username="priority-actor", tenant=tenant, user_type="internal")
+    platform = PlatformMaster.objects.create(tenant=tenant, code="tk", name="TikTok")
+    store = StoreMaster.objects.create(tenant=tenant, platform=platform, code="shop", name="Shop", country_code="PH")
+    config = PlatformIntegrationConfig.objects.create(
+        tenant=tenant, platform="tiktok", account_alias="test", created_by=actor,
+    )
+    run_id = uuid4().hex
+    saved_job = SyncJob.objects.create(
+        tenant=tenant, integration_config=config, resource_type="creator_profile",
+        status="running", lock_token=run_id, lock_expires_at=timezone.now() + timedelta(minutes=5),
+    )
+    run = SyncRun.objects.create(tenant=tenant, sync_job=saved_job, run_id=run_id, idempotency_key="priority")
+    job = SimpleNamespace(tenant_id=tenant.pk, pk=saved_job.pk, store_authorization_id=1,
+                          store_authorization=SimpleNamespace(store_id=store.pk))
+    ids = []
+    for i in range(3):
+        creator = Influencer.objects.create(tenant=tenant, code=f"creator-{i}", name="Creator",
+                                            handle=f"creator_{i}", platform="tiktok")
+        InfluencerProfile.objects.create(tenant=tenant, influencer=creator,
+                                         external_influencer_id=str(123+i), market="PH")
+        ids.append(creator.pk)
+        if i:
+            TikTokShopVideo.objects.create(
+                tenant=tenant, store=store, external_video_id=f"video-{i}", creator_username=creator.handle,
+                creator_open_id=f"id_{i}" * 8, source_api="/analytics/202605/shop_videos/performance",
+            )
+    rotation = {"market": "PH", "batch_size": 2, "store_id": store.pk, "shard_count": 1, "shard_index": 0}
+    assert collection_sync._rotation_batch(job, rotation, 0) == ([ids[1]], [ids[0]])
+    adapter = object.__new__(collection_sync.TikTokCollectionAdapter)
+    adapter.source_run = run
+    adapter.actor = actor
+    adapter.authorization = SimpleNamespace(store_id=store.pk)
+    adapter.scope = {"collection_plan": {
+        "units": [str(ids[1]), str(ids[0])], "rotation": {**rotation, "origin": 0}, "priority_count": 1,
+    }}
+    lookup = Mock(return_value={"status": "candidate", "reason": "identity_unverified"})
+    monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.lookup_tiktok_creator", lookup)
+    first = adapter.fetch_page(saved_job)
+    assert adapter.fetch_page(saved_job)["receipt_id"] == first["receipt_id"]
+    assert not SyncCursor.objects.filter(sync_job=saved_job).exists()
+    adapter.fetch_page(saved_job, first["next_cursor"])
+    assert SyncCursor.objects.get(sync_job=saved_job).cursor_value == str(ids[0])
+    assert [call.kwargs["influencer_id"] for call in lookup.call_args_list] == [ids[1], ids[0]]
+    assert collection_sync._rotation_batch(job, rotation, 0) == ([ids[2]], [ids[0]])
+    creator = Influencer.objects.create(tenant=tenant, code="search-only", name="Creator",
+                                        handle="search_only", platform="tiktok")
+    InfluencerProfile.objects.create(tenant=tenant, influencer=creator, external_influencer_id="9999", market="PH")
+    result = {"reason": "handle_only_unverified", "candidate_store_id": store.pk,
+              "candidate": {"selection_region": "PH"}}
+    receipt = CollectionUnitReceipt.objects.create(
+        sync_run=run, unit_key=f"creator_profile:{creator.pk}", result=result,
+    )
+    candidates = {"tenant_id": tenant.pk, "market": "PH", "priority_job": job}
+    assert plan_market_rotation(**candidates) == [ids[2], creator.pk]
+    receipt.result = {**result, "candidate_store_id": store.pk + 1}
+    receipt.save(update_fields=["result"])
+    assert plan_market_rotation(**candidates) == [ids[2]]
 
 
 @pytest.mark.django_db

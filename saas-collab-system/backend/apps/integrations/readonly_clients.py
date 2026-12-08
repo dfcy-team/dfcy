@@ -1388,6 +1388,36 @@ def _tiktok_trusted_terminal_orders_proof(payload, data, *, cursor, proof_callba
     )
 
 
+_CREATOR_COOLDOWN_KEY = "tiktok:creator-search:shared-cooldown"
+_CREATOR_PACING_KEY = "tiktok:creator-search:shared-pacing"
+_CREATOR_PACING_MS = 2000
+
+
+def _claim_creator_request(broker):
+    from .oauth_errors import OAUTH_RATE_LIMITED
+
+    # One shared slot across shops and both current Creator API routes.
+    script = """
+    local cooldown = redis.call('pttl', KEYS[1])
+    if cooldown == -1 then return {1, 300000} end
+    if cooldown >= 0 then return {1, cooldown} end
+    if redis.call('set', KEYS[2], 1, 'PX', ARGV[1], 'NX') then return {0, 0} end
+    return {2, redis.call('pttl', KEYS[2])}
+    """
+    for attempt in range(2):
+        state, wait_ms = broker.eval(
+            script, 2, _CREATOR_COOLDOWN_KEY, _CREATOR_PACING_KEY, _CREATOR_PACING_MS,
+        )
+        if state == 0:
+            return
+        if state == 2 and attempt == 0:
+            time.sleep(max(1, min(_CREATOR_PACING_MS, wait_ms)) / 1000)
+            continue
+        error = OAuthFlowError(OAUTH_RATE_LIMITED, "Creator shared request slot unavailable.")
+        error.retry_after = max(1, (wait_ms + 999) // 1000)
+        raise error
+
+
 class TikTokReadonlyClient(ReadonlyClientBase):
     ORDER_LIST_PATH = settings.LIVE_TIKTOK_ORDER_LIST_PATH
     ORDER_DETAIL_PATH = settings.LIVE_TIKTOK_ORDER_DETAIL_PATH
@@ -1478,22 +1508,20 @@ class TikTokReadonlyClient(ReadonlyClientBase):
         import redis
         from .oauth_errors import OAUTH_RATE_LIMITED
         broker = redis.Redis.from_url(settings.CELERY_BROKER_URL, socket_timeout=2, socket_connect_timeout=2)
-        key = "tiktok:creator-search:shared-cooldown"
-        remaining = broker.ttl(key)
-        if remaining >= 0:
-            error = OAuthFlowError(OAUTH_RATE_LIMITED, "Creator search shared cooldown.")
-            error.retry_after = max(1, remaining)
-            raise error
+        key = _CREATOR_COOLDOWN_KEY
+        _claim_creator_request(broker)
         self.http.max_retries = 0
         try:
             payload = self._request("/affiliate_seller/202508/marketplace_creators/search", method="POST",
                                     query={"shop_cipher": self.authorization.shop_cipher, "page_size": 12},
-                                    body={"keyword": handle})
+                                    body={"keyword": handle}, creator_diagnostics=True)
         except OAuthFlowError as exc:
-            if exc.controlled_code == OAUTH_RATE_LIMITED:
+            if exc.controlled_code == OAUTH_RATE_LIMITED or getattr(exc, "platform_error_code", None) == "36009002":
                 delay = max(300, int(getattr(exc, "retry_after", 0) or 0))
                 broker.eval("if redis.call('ttl',KEYS[1]) < tonumber(ARGV[1]) then redis.call('set',KEYS[1],1,'EX',ARGV[1]) end return 1", 1, key, delay)
-                exc.retry_after = delay
+                wait = OAuthFlowError(OAUTH_RATE_LIMITED, "Creator shared cooldown.")
+                wait.retry_after = delay
+                raise wait from None
             raise
         rows = (payload.get("data") or {}).get("creators")
         if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
@@ -1512,12 +1540,8 @@ class TikTokReadonlyClient(ReadonlyClientBase):
             raise ReadonlyConfigurationError("CREATOR_DETAIL_INVALID_OPEN_ID")
         import redis
         broker = redis.Redis.from_url(settings.CELERY_BROKER_URL, socket_timeout=2, socket_connect_timeout=2)
-        key = "tiktok:creator-search:shared-cooldown"
-        remaining = broker.ttl(key)
-        if remaining >= 0:
-            exc = OAuthFlowError(OAUTH_RATE_LIMITED, "Creator shared cooldown.")
-            exc.retry_after = max(1, remaining)
-            raise exc
+        key = _CREATOR_COOLDOWN_KEY
+        _claim_creator_request(broker)
         try:
             payload = self._request(f"/affiliate_seller/{version}/marketplace_creators/{open_id}",
                                     query={"shop_cipher": self.authorization.shop_cipher,
