@@ -26,18 +26,20 @@ from .scopes import filter_queryset
 _SALT = "influencers.tiktok-username-rename.v1"
 
 
-def verified_rename_preview(*, actor, influencer, snapshot, creator):
-    # The seller API returns the numeric ID inside its official profile URI.
-    uri = creator.get("profile_tt_uri")
-    if not isinstance(uri, str):
-        return None
+def profile_uri_matches_creator(uri, creator_id):
+    """Use a returned official deep link as evidence; never open the URI."""
+    if (not isinstance(uri, str) or len(uri) > 4096 or not isinstance(creator_id, str)
+            or not re.fullmatch(r"[1-9][0-9]{0,19}", creator_id)):
+        return False
     try:
         parts = urlsplit(uri)
     except ValueError:
-        return None
-    if (parts.scheme, parts.netloc, parts.path) != (
-        "aweme", "user", f"/profile/{snapshot.external_influencer_id}",
-    ):
+        return False
+    return (parts.scheme, parts.netloc, parts.path) == ("aweme", "user", f"/profile/{creator_id}")
+
+
+def verified_rename_preview(*, actor, influencer, snapshot, creator):
+    if not profile_uri_matches_creator(creator.get("profile_tt_uri"), snapshot.external_influencer_id):
         return None
     username = normalize_tiktok_username(snapshot.username)
     old = normalize_tiktok_username(influencer.handle)

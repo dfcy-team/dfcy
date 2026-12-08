@@ -12,7 +12,7 @@ from rest_framework.test import APIClient
 from apps.influencers.models import Influencer, InfluencerProfile, TikTokCreatorProfileSnapshot, TikTokShopVideo
 from apps.influencers.serializers import InfluencerPublicSerializer
 from apps.influencers.tiktok_creator_lookup import available_tiktok_lookup_stores, lookup_tiktok_creator
-from apps.influencers.tiktok_creator_lookup import video_creator_candidate
+from apps.influencers.tiktok_creator_lookup import _video_creator_lookup
 from apps.influencers.verified_market import filter_display_market, with_verified_market
 from apps.integrations import automatic_refresh
 from apps.integrations.models import (
@@ -87,7 +87,7 @@ def test_video_open_id_fast_path_stays_candidate_only(marketplace_callback, case
         "username": "someone_else" if case == "provider_mismatch" else "example_creator",
         "selection_region": record.region, "follower_count": "42",
     }
-    result = video_creator_candidate(client, region=record.region, **scope)
+    result, _, _ = _video_creator_lookup(client, region=record.region, **scope)
     if case in ("conflict", "stale", "other_store"):
         assert result is None
         client.fetch_verified_marketplace_creator.assert_not_called()
@@ -100,6 +100,57 @@ def test_video_open_id_fast_path_stays_candidate_only(marketplace_callback, case
         else:
             assert result["reason"] == "video_open_id_detail_identity_conflict"
     assert not TikTokCreatorProfileSnapshot.objects.filter(tenant_id=record.tenant_id).exists()
+
+
+@pytest.mark.parametrize("case", ["matched", "wrong_id", "wrong_market", "no_receipt", "receipt_failed"])
+def test_video_direct_lookup_writes_only_verified_snapshot(marketplace_callback, monkeypatch, case):
+    _, store, _, record, binding = _tiktok_context(marketplace_callback)
+    creator = Influencer.objects.create(
+        tenant=record.tenant, code="uri-proof", name="Original", platform="TikTok",
+        handle="creator.one", follower_count=9,
+    )
+    InfluencerProfile.objects.create(
+        tenant=record.tenant, influencer=creator, external_influencer_id="123456789",
+        market="TH" if case == "wrong_market" else record.region,
+    )
+    open_id = "creator_" + "a" * 30
+    TikTokShopVideo.objects.create(
+        tenant=record.tenant, store=store, creator_open_id=open_id, creator_username="creator.one",
+        source_api="/analytics/202605/shop_videos/performance", external_video_id="one",
+    )
+    monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.get_runtime_platform_config",
+                        lambda platform: {"creator_query_bindings": [binding]})
+    monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.check_user_permission", lambda *args: True)
+    monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.integration_values_allowed", lambda *args, **kwargs: True)
+    monkeypatch.setattr("apps.integrations.readonly_clients.get_custody_backend", Mock())
+    numeric = "987654321" if case == "wrong_id" else "123456789"
+    fetch = Mock(return_value={"username": "creator.one", "selection_region": record.region,
+                               "follower_count": "42", "profile_tt_uri": f"aweme://user/profile/{numeric}?sec_uid=opaque"})
+    monkeypatch.setattr(TikTokReadonlyClient, "fetch_verified_marketplace_creator", fetch)
+    search = Mock()
+    monkeypatch.setattr(TikTokReadonlyClient, "search_marketplace_creator_handle", search)
+    receipt = None if case == "no_receipt" else Mock()
+    kwargs = dict(actor=record.updated_by, influencer_id=creator.pk, store_id=store.pk,
+                  search_handle=True, commit_receipt=receipt)
+    if case == "receipt_failed":
+        receipt.side_effect = RuntimeError("receipt failed")
+        with pytest.raises(RuntimeError, match="receipt failed"):
+            lookup_tiktok_creator(**kwargs)
+    else:
+        result = lookup_tiktok_creator(**kwargs)
+        assert result["status"] == ("saved" if case == "matched" else "candidate")
+    fetch.assert_called_once_with(open_id, version="202608")
+    search.assert_not_called()
+    snapshots = TikTokCreatorProfileSnapshot.objects.filter(influencer=creator)
+    if case == "matched":
+        snapshot = snapshots.get()
+        assert (snapshot.external_influencer_id, snapshot.follower_count) == ("123456789", 42)
+        receipt.assert_called_once_with({"created": 1, "updated": 0, "skipped": 0,
+                                         "identity_status": "matched", "snapshot_id": snapshot.pk})
+    else:
+        assert not snapshots.exists()
+    creator.refresh_from_db()
+    assert (creator.handle, creator.name, creator.follower_count) == ("creator.one", "Original", 9)
 
 
 def test_even_exact_tiktok_binding_cannot_refresh_when_global_switch_is_off(monkeypatch):
