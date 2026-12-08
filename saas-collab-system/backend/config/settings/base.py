@@ -291,7 +291,13 @@ LIVE_TIKTOK_PRODUCT_DETAIL_PATH = os.getenv("LIVE_TIKTOK_PRODUCT_DETAIL_PATH", "
 
 LIVE_JIFENG_WMS_INVENTORY_PATH = os.getenv("LIVE_JIFENG_WMS_INVENTORY_PATH", "/api/inventory/queryInventory")
 
+DISCOUNTS_LIVE_ENABLED = env_bool("DISCOUNTS_LIVE_ENABLED", False)
+DISCOUNTS_WRITE_ENABLED = env_bool("DISCOUNTS_WRITE_ENABLED", False)
+DISCOUNTS_WORKERS_ENABLED = env_bool("DISCOUNTS_WORKERS_ENABLED", False)
+DISCOUNTS_APPROVED_PLATFORMS = tuple(v.strip() for v in os.getenv("DISCOUNTS_APPROVED_PLATFORMS", "").split(",") if v.strip())
+
 INSTALLED_APPS = [
+    "apps.discounts",
     "apps.flash_sales",
     "django.contrib.admin",
     "django.contrib.auth",
@@ -472,6 +478,7 @@ INVENTORY_COMPLETE_BATCH_READS_ENABLED = env_bool("INVENTORY_COMPLETE_BATCH_READ
 INVENTORY_SNAPSHOT_MAINTENANCE_TENANT_ID = int(os.getenv("INVENTORY_SNAPSHOT_MAINTENANCE_TENANT_ID", "0"))
 REPLENISHMENT_MAINTENANCE_ENABLED = env_bool("REPLENISHMENT_MAINTENANCE_ENABLED", False)
 CELERY_TASK_ROUTES = {
+    "apps.discounts.tasks.execute": {"queue": "shopee-flash"},
     "commerce.publish_verified_inventory_batch": {"queue": "public-inventory-batches"},
     "commerce.repair_verified_inventory_batches": {"queue": "public-inventory-batches"},
     "sales_management.build_inventory_dashboard_core": {"queue": "public-inventory-batches"},
@@ -780,3 +787,6 @@ if MONTHLY_AFFILIATE_REFRESH_ENABLED and MONTHLY_AFFILIATE_REFRESH_ACTORS:
         'task': 'influencers.advance_monthly_affiliate_refresh', 'schedule': 900.0,
         'options': {'queue': 'celery', 'expires': 840},
     }
+
+# Internal published inventory snapshot reads only; does not enable collection.
+INVENTORY_AGE_PUBLIC_SOURCE = os.getenv("INVENTORY_AGE_PUBLIC_SOURCE", "true").lower() == "true"

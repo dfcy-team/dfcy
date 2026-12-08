@@ -40,12 +40,13 @@ def publish_complete_run(*,tenant_id,warehouse_id,run_id,expected_count=None,evi
     batch.published=True
     return batch
 
-def select_batches(*,tenant_id,warehouse_ids,platform,cutoff=None):
+def select_batches(*,tenant_id,warehouse_ids,platform,cutoff=None,allowed_batch_ids=None):
     from apps.masterdata.models import WarehouseMaster
     requested=set(warehouse_ids)
     if len(requested)>1000:raise ValueError("Warehouse scope exceeds bounded limit")
     if set(WarehouseMaster.objects.filter(tenant_id=tenant_id,pk__in=requested).values_list('pk',flat=True))!=requested:raise ValueError('Foreign warehouse scope')
     q=Batch.objects.filter(tenant_id=tenant_id,warehouse_id__in=requested,platform=platform,published=True)
+    if allowed_batch_ids is not None:q=q.filter(pk__in=allowed_batch_ids)
     if cutoff is not None:
         if timezone.is_naive(cutoff):raise ValueError('Historical cutoff must be timezone-aware')
         q=q.filter(completed_at__lte=cutoff)

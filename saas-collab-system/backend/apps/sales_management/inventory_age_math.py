@@ -87,18 +87,22 @@ def turnover_metrics(average_inventory, net_sales_units, days, covered_days, sal
     sales = _number(net_sales_units)
     period = _number(days)
     coverage = _number(covered_days)
+    result["coverage_complete"] = bool(period is not None and coverage == period and period > 0)
     # Daily net sales are calculated from whatever mapped sales/refund data is
     # available. Inventory and coverage gates apply only to the turnover ratio.
     if sales is not None and period is not None and period > 0:
         result["daily_sales"] = round(float(sales / period), 2)
+    if sales_complete and sales is not None and sales <= 0 and period is not None and period > 0:
+        result['status']='no_sales'
+        return result
     if (not sales_complete or avg is None or sales is None or period is None or coverage is None
-            or period <= 0 or coverage != period or avg < 0):
+            or period <= 0 or coverage <= 0 or avg < 0):
         return result
     if sales <= 0:
         result["status"] = "no_sales"
         return result
     daily = sales / period
-    result.update(status="available", days=round(float(avg / daily), 2))
+    result.update(status="available" if result["coverage_complete"] else "partial", days=round(float(avg / daily), 2))
     return result
 
 

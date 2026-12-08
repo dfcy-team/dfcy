@@ -197,7 +197,7 @@ const routes = [
       { path: 'inventory/reminder-reports/:id', component: () => import('../views/inventory/InventoryReminderReport.vue') },
       { path: 'inventory/workbench', component: () => import('../views/inventory/InventoryDashboard.vue') },
       { path: 'inventory/snapshots', component: InventoryWorkbench, props: { snapshotOnly: true } },
-      { path: 'inventory/operations', component: InventoryWorkbench },
+      { path: 'inventory/operations', component: () => import('../views/inventory/InventoryOperations.vue') },
       { path: 'inventory/warehouse-details', component: WarehouseInventoryDetails },
       { path: 'inventory/category-query', redirect: '/inventory/warehouse-details' },
       { path: 'inventory/movements', component: InventoryMovements },

@@ -141,3 +141,13 @@ urlpatterns = [
     path("status-transitions/", status_transition_collection, name="product-status-transition-collection"),
     path("status/evaluate-mock/", evaluate_mock_status_view, name="product-status-evaluate-mock"),
 ]
+
+from .assignment_views import assignment_detail, assignment_options, assignment_import
+urlpatterns += [
+    path("spus/<int:pk>/assignment/", assignment_detail),
+    path("spu-assignment-options/", assignment_options),
+    path("spu-assignments/import-preview/", assignment_import),
+    path("spu-assignments/import/", assignment_import),
+]
+from .assignment_views import assignment_template
+urlpatterns += [path("spu-assignments/template/", assignment_template)]

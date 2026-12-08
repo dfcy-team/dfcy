@@ -28,7 +28,8 @@ class InventoryAgeMathTests(unittest.TestCase):
     def test_turnover_distinguishes_no_sales_from_incomplete_coverage(self):
         self.assertEqual(turnover_metrics(20, 0, 30, 30)["status"], "no_sales")
         missing = turnover_metrics(20, 10, 30, 29)
-        self.assertEqual((missing["status"], missing["days"]), ("insufficient_data", None))
+        self.assertEqual((missing["status"], missing["days"]), ("partial", 60.0))
+        self.assertFalse(missing["coverage_complete"])
         self.assertEqual(missing["daily_sales"], 0.33)
         self.assertEqual(turnover_metrics(20, 10, 30, 30)["days"], 60)
 

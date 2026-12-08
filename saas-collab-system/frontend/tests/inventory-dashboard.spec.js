@@ -81,7 +81,7 @@ describe('库存新版仪表盘', () => {
     expect(wrapper.text()).toContain('100 件在手');
     expect(wrapper.text()).toContain('MYR 123.45');
     expect(wrapper.text()).toContain('补货与供应行动');
-    expect(wrapper.text()).toContain('紧急 SPU');
+    expect(wrapper.text()).toContain('紧急优先');
     expect(wrapper.text()).toContain('测试仓');
     expect(wrapper.text()).toContain('MYR（不跨币种合计）');
     expect(wrapper.text()).toContain('预计断货 4');
@@ -100,7 +100,7 @@ describe('库存新版仪表盘', () => {
     expect(wrapper.text()).toContain('币种未知，金额不合计');
     expect(wrapper.text()).toContain('匹配 1 SKU');
     expect(wrapper.text()).toContain('国家需求及补货公式未按仓库或分类分摊');
-    expect(wrapper.text()).toContain('数据核查');
+    expect(wrapper.find('.quality-overview').exists()).toBe(false); // no actionable quality count in fixture
     expect(wrapper.text()).toContain('无访问权限');
     expect(wrapper.vm.data.alerts.items[0].results[0]).toMatchObject({ spu_code: 'SPU-01', product_name: '真实商品', warnings: ['低库存'] });
     wrapper.unmount();
@@ -164,6 +164,7 @@ describe('库存新版仪表盘', () => {
   it('sends platform selection as a filter and presents turnover gaps without a zero value', async () => {
     const wrapper = mount(InventoryDashboard, { global: { stubs } });
     await flushPromises();
+    await wrapper.find('details.extended-details').trigger('toggle', { }); wrapper.vm.toggleExtensions({currentTarget:{open:true}}); await flushPromises();
     wrapper.vm.draft.platform = 'marketplace';
     await wrapper.vm.applyFilters(); await flushPromises();
     expect(fetchInventoryDashboard).toHaveBeenCalledWith({ include_virtual: false, platform: 'marketplace', section: 'core', subsection:'summary' }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
@@ -180,8 +181,9 @@ describe('库存新版仪表盘', () => {
     });
     const wrapper = mount(InventoryDashboard, { global: { stubs } });
     await flushPromises();
+    await wrapper.find('details.extended-details').trigger('toggle', { }); wrapper.vm.toggleExtensions({currentTarget:{open:true}}); await flushPromises();
     expect(wrapper.text()).toContain('100 件在手');
-    expect(wrapper.text()).toContain('资金与观察数据加载中');
+    expect(wrapper.vm.capitalLoading).toBe(false); // Capital starts only after platform completes.
     expect(wrapper.text()).toContain('平台经营数据加载中');
     finishPlatform({ success: true, data: { platform_operations: stock.platform_operations } });
     await flushPromises();
@@ -199,10 +201,13 @@ describe('库存新版仪表盘', () => {
     });
     const wrapper = mount(InventoryDashboard, { global: { stubs } });
     await flushPromises();
+    await wrapper.find('details.extended-details').trigger('toggle', { }); wrapper.vm.toggleExtensions({currentTarget:{open:true}}); await flushPromises();
     wrapper.vm.draft.site_code = 'PH';
-    await wrapper.vm.applyFilters();
+    await wrapper.vm.applyFilters(); await flushPromises();
     expect(wrapper.text()).toContain('200 件在手');
-    delayed.find(x => x.site_code === undefined).resolve({ success: true, data: { platform_operations: { ...stock.platform_operations, results: [{ platform_id: 99, name: 'STALE' }] } } });
+    delayed[0].resolve({ success: true, data: { platform_operations: { ...stock.platform_operations, results: [{ platform_id: 99, name: 'STALE' }] } } });
+    await flushPromises();
+    wrapper.vm.toggleExtensions({currentTarget:{open:true}}); await flushPromises();
     delayed.find(x => x.site_code === 'PH').resolve({ success: true, data: { platform_operations: stock.platform_operations } });
     await flushPromises();
     expect(wrapper.text()).not.toContain('STALE');
@@ -221,6 +226,7 @@ describe('库存新版仪表盘', () => {
     const transit = {status:'partial',currency:'CNY',currency_basis:'业务确认：当前账本统一人民币',by_currency:[{currency:'CNY',value:'31.37417933'}],coverage:{rows:40,outstanding_quantity:3431,priced_rows:5,priced_quantity:6,quantity_ratio:6/3431},excluded_rows:{estimated:29,recalculation_required:6,missing_cost:0},constraint_violations:{receipts_exceed_shipped:13}};
     fetchInventoryDashboard.mockImplementation(params => Promise.resolve({success:true,data:params?.section==='capital'?{capital_metrics:{...stock.capital_metrics,transit}}:stock}));
     const wrapper=mount(InventoryDashboard,{global:{stubs}});await flushPromises();
+    await wrapper.find('details.extended-details').trigger('toggle', { }); wrapper.vm.toggleExtensions({currentTarget:{open:true}}); await flushPromises();
     expect(wrapper.text()).toContain('不是全部在途资金');
     expect(wrapper.text()).toContain('业务确认：当前账本统一人民币');
     expect(wrapper.text()).toContain('金额覆盖 5 行 / 6 件');
@@ -230,6 +236,7 @@ describe('库存新版仪表盘', () => {
 
   it('shows monthly cost gaps and real lot age coverage separately from observation age', async () => {
     const wrapper=mount(InventoryDashboard,{global:{stubs}});await flushPromises();
+    await wrapper.find('details.extended-details').trigger('toggle', { }); wrapper.vm.toggleExtensions({currentTarget:{open:true}}); await flushPromises();
     expect(wrapper.text()).toContain('缺月 2');
     expect(wrapper.text()).toContain('未定稿 1');
     expect(wrapper.text()).toContain('真实批次库龄');
@@ -262,10 +269,11 @@ describe('库存新版仪表盘', () => {
     const turnover={status:'unavailable',value:null,reason:'historical_turnover_balances_unavailable',cost_basis:'imported_period_cost',ledger_start_month:'2026-12',period_cost_coverage:{status:'incomplete',expected_days:'30.5',covered_days:'27.25',missing_range_count:24,missing_ranges:[{sku_id:4,warehouse_id:2,start:'2026-11-04',end:'2026-11-06'}],conflicting_range_count:0,conflicting_ranges:[],source:'ProductCostVersion',matched_version_count:3}};
     fetchInventoryDashboard.mockImplementation(({section})=>Promise.resolve({success:true,data:section==='capital'?{capital_metrics:{...stock.capital_metrics,turnover}}:section==='platform'?{platform_operations:stock.platform_operations}:stock}));
     const wrapper=mount(InventoryDashboard,{global:{stubs}});await flushPromises();
+    await wrapper.find('details.extended-details').trigger('toggle', { }); wrapper.vm.toggleExtensions({currentTarget:{open:true}}); await flushPromises();
     expect(wrapper.text()).toContain('历史导入期间单位成本');
     expect(wrapper.text()).toContain('月台账启用点 2026-12');
-    expect(wrapper.text()).toContain('应覆盖天数：30');
-    expect(wrapper.text()).toContain('已覆盖天数：27');
+    expect(wrapper.text()).toContain('应覆盖 SKU仓库·天：30');
+    expect(wrapper.text()).toContain('已覆盖 SKU仓库·天：27');
     expect(wrapper.text()).toContain('缺少历史期初期末库存估值，无法计算周转');
     expect(wrapper.text()).not.toContain('缺月 0');
     expect(wrapper.text()).not.toContain('0 次');
@@ -279,6 +287,7 @@ describe('库存新版仪表盘', () => {
     const wrapper=mount(InventoryDashboard,{global:{stubs}});
     expect(fetchInventoryDashboard.mock.calls.map(([p])=>p.section)).toEqual(['core']);
     finishCore({success:true,data:stock});await flushPromises();
+    await wrapper.find('details.extended-details').trigger('toggle', { }); wrapper.vm.toggleExtensions({currentTarget:{open:true}}); await flushPromises();
     expect(wrapper.vm.loading).toBe(false);expect(wrapper.text()).toContain('100 件在手');
     expect(fetchInventoryDashboard.mock.calls.map(([p])=>p.section)).toEqual(['core','platform']);
     finishPlatform({success:true,data:{platform_operations:stock.platform_operations}});await flushPromises();
@@ -289,6 +298,7 @@ describe('库存新版仪表盘', () => {
     let oldPlatform;
     fetchInventoryDashboard.mockImplementation(({section,site_code})=>section==='platform'&&!site_code?new Promise(resolve=>{oldPlatform=resolve}):Promise.resolve({success:true,data:section==='core'?stock:section==='platform'?{platform_operations:stock.platform_operations}:{capital_metrics:stock.capital_metrics}}));
     const wrapper=mount(InventoryDashboard,{global:{stubs}});await flushPromises();
+    await wrapper.find('details.extended-details').trigger('toggle', { }); wrapper.vm.toggleExtensions({currentTarget:{open:true}}); await flushPromises();
     wrapper.vm.draft.site_code='PH';await wrapper.vm.applyFilters();await flushPromises();
     oldPlatform({success:true,data:{platform_operations:{stale:true}}});await flushPromises();
     const capitals=fetchInventoryDashboard.mock.calls.filter(([p])=>p.section==='capital');
@@ -330,7 +340,7 @@ describe('库存新版仪表盘', () => {
   });
 
   it('shows only proven freshness times and optional published batch status', async () => {
-    const wrapper=mount(InventoryDashboard,{global:{stubs}});await flushPromises();expect(wrapper.text()).toContain('成本核算更新时间待获取');expect(wrapper.text()).toContain('预警计算更新时间待获取');
+    const wrapper=mount(InventoryDashboard,{global:{stubs}});await flushPromises();expect(wrapper.text()).toContain('估值计算更新时间待获取');expect(wrapper.text()).toContain('预警计算更新时间待获取');
     wrapper.vm.data.precompute={source:'published_inventory_batches',generated_at:'2026-12-04T08:00:00Z',stale:true,build_status:'ready',batch_fingerprint:'123456789abcdef'};await flushPromises();expect(wrapper.text()).toContain('已过期，等待后台更新');expect(wrapper.text()).toContain('批次 12345678');expect(wrapper.text()).not.toContain('published_inventory_batches');wrapper.unmount();
   });
   it('draws actual inbound/outbound series and never converts unknown movement values to zero', async () => {

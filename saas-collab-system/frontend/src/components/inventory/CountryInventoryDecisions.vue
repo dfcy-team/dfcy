@@ -208,7 +208,7 @@ function loadSummary(force = false) {
   summaryPendingKey = key;
   summaryPendingPromise = (async () => {
     try {
-      const response = await api.fetchCountryInventoryDecisions(params);
+      const response = await (props.mode === 'operations' ? operationsPublicRequest(params) : api.fetchCountryInventoryDecisions(params));
       if (seq !== summarySequence || key !== currentOperationScope()) return;
       if (!response?.success || response.data?.summary_state === 'failed') throw new Error(readFailure(response));
       summary.value = response.data?.summary || {}; successfulSummaryKey = key; summaryResolvedAt = Date.now();
@@ -228,7 +228,7 @@ async function load({ optionsOnly = false, forceRefresh = false } = {}) {
     if (props.mode === 'operations' && params.country_id && abcGrade.value) params.abc_grade = abcGrade.value;
     if (forceRefresh) params.refresh = true;
     activeQueryFingerprint = JSON.stringify({ country_id: params.country_id || null, abc_grade: params.abc_grade || '', search: params.search, target_days: params.target_days, window_days: params.window_days, ...(props.mode === 'operations' ? { category_id: params.category_id || null } : { decision_state: params.decision_state }), offset: params.offset || 0 });
-    const response = await api.fetchCountryInventoryDecisions(params);
+    const response = await (props.mode === 'operations' ? operationsPublicRequest(params) : api.fetchCountryInventoryDecisions(params));
     if (seq !== requestSequence) return;
     if (auth.authorizationStale) throw new Error('授权信息已过期，请刷新权限后再查看。');
     if (!response?.success) { error.value = props.mode === 'operations' ? readFailure(response).replace(/^经营汇总/, '库存列表') : readFailure(response); return; }
@@ -253,7 +253,7 @@ async function load({ optionsOnly = false, forceRefresh = false } = {}) {
   finally { if (seq === requestSequence) loading.value = false; }
 }
 function countryChanged() { page.value = 1; selectedRows.value = []; expanded.value.clear(); categoryId.value = null; categories.value = []; if (props.mode === 'operations') { awaitingQuery.value = true; ++requestSequence; activeQueryFingerprint = ''; if (buildPollTimer) clearTimeout(buildPollTimer); buildPollTimer = null; loading.value = false; queryBuilding.value = false; rows.value = []; total.value = 0; summary.value = {}; successfulSummaryKey = ''; ++summarySequence; summaryPendingKey = ''; summaryPendingPromise = null; summaryLoading.value = false; summaryError.value = ''; notice.value = countryId.value ? '请点击查询读取该国家库存。' : ''; error.value = ''; return; } load(); }
-function applyFilters() { page.value = 1; selectedRows.value = []; load(); }
+function applyFilters() { if (props.mode === 'operations') operationsResetTokens(); page.value = 1; selectedRows.value = []; load(); }
 function changePage(value) { page.value = value; selectedRows.value = []; load(); }
 function selectionChanged(selection) { selectedRows.value = selection; }
 function expandedChanged(row, rowsExpanded) { expanded.value = new Set(rowsExpanded.map(row => row.sku_id)); }
@@ -298,8 +298,30 @@ function queryFingerprint() { return JSON.stringify({ country_id: countryId.valu
 onMounted(() => { const query = router.currentRoute?.value?.query || {}; countryId.value = query.country_id ? Number(query.country_id) : null; search.value = String(query.search || query.sku || ''); load({ optionsOnly: !countryId.value || props.mode === 'operations' }); });
 watch(() => [auth.currentUser?.id, auth.currentUser?.authorization_version], () => { if (props.mode !== 'operations') return; ++requestSequence; ++summarySequence; summaryPendingKey = ''; summaryPendingPromise = null; acceptedOperationsParams = null; rows.value = []; total.value = 0; awaitingQuery.value = true; loading.value = false; summary.value = {}; successfulSummaryKey = ''; summaryLoading.value = false; summaryError.value = ''; });
 onUnmounted(() => { ++summarySequence; summaryPendingKey = ''; summaryPendingPromise = null; ++requestSequence; activeQueryFingerprint = ''; if (buildPollTimer) clearTimeout(buildPollTimer); });
+const operationsPublicTokens=new Map(),operationsPublicRequests=new Map();
+let operationsPublicEpoch=0,operationsPublicIdentity='';
+function operationsResetTokens(){operationsPublicTokens.clear();operationsPublicRequests.clear();operationsPublicEpoch++;}
+async function operationsPublicRequest(params){
+
+ const identity=JSON.stringify([auth.currentUser?.id,auth.currentUser?.authorization_version,auth.authorizationStale,sessionStorage.getItem('saas-collab.active-membership.v1')||'']);
+ if(identity!==operationsPublicIdentity){operationsPublicIdentity=identity;operationsResetTokens();}
+ const query={...params};
+ const key=JSON.stringify(Object.keys(query).filter(k=>!['offset','limit','read_projection','refresh','inventory_token'].includes(k)).sort().map(k=>[k,query[k]]));
+ const epoch=operationsPublicEpoch,requestId=(operationsPublicRequests.get(key)||0)+1;operationsPublicRequests.set(key,requestId);
+ if(query.country_id&&query.mapped_only&&operationsPublicTokens.has(key))query.inventory_token=operationsPublicTokens.get(key);
+ const response=await api.fetchCountryInventoryDecisions(query);
+ const source=response?.data?.inventory_source;
+ if(response?.success&&source?.inventory_token&&epoch===operationsPublicEpoch&&operationsPublicRequests.get(key)===requestId)operationsPublicTokens.set(key,source.inventory_token);
+ return response;
+}
+
+
 </script>
 
 <style scoped>
 .operations-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 0 14px}.operations-metric{display:grid;gap:8px;padding:14px 16px;background:#fff;border:1px solid #e5e7eb;border-radius:8px;color:#344054}.operations-metric>div{display:flex;align-items:center;gap:8px}.operations-metric .el-icon{color:#526581}.operations-metric strong{font-size:23px}.operations-metric small,.operations-summary>p{color:#667085}.operations-summary>p{grid-column:1/-1;margin:0}.operation-tags{display:flex;gap:6px;flex-wrap:wrap}.state-tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}.filters,.selection-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0 18px}.filters>.el-select{width:220px}.filters>.el-input{width:min(300px,100%)}.filters>span{color:#64748b}.table-scroll{width:100%;overflow-x:auto}.detail{padding:12px 22px;line-height:1.7}.detail h4{margin:14px 0 6px}.product,.detail-row,.stage-grid,.sales-grid{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.detail-row,.stage-grid span,.sales-grid>div{padding:7px 10px;background:#f8fafc;border-radius:6px}.sales-grid>div{display:flex;flex-direction:column;min-width:230px}.product>span{overflow-wrap:anywhere}.issue{color:#b42318}.pagination{margin-top:14px}.selection-actions{justify-content:flex-end}.form-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 14px}.form-grid :deep(.el-select),.form-grid :deep(.el-date-editor),.form-grid :deep(.el-input){width:100%}.filters :deep(.el-input-number){width:140px}@media(max-width:700px){.filters>.el-select,.filters>.el-input{width:100%}.form-grid{grid-template-columns:1fr}.operations-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>
+
+<style scoped>
+.product{display:flex;flex-wrap:nowrap;align-items:center;gap:12px}.product :deep(.document-product-image),.detail-row :deep(.document-product-image){width:72px;min-width:72px;max-width:72px;flex:0 0 72px}.product :deep(.thumbnail),.detail-row :deep(.thumbnail){width:64px!important;height:64px!important}.product :deep(.el-image__inner),.detail-row :deep(.el-image__inner){width:64px;height:64px;object-fit:contain}
 </style>

@@ -11,6 +11,7 @@
       </div>
     </header>
 
+    <EstpVirtualStatus mode="admission" />
     <el-alert
       title="页面只允许审批生产只读能力，不会开放订单、商品、库存或广告写入。全局安全门必须先由系统部署配置通过。"
       type="warning"
@@ -153,6 +154,7 @@
 </template>
 
 <script setup>
+import EstpVirtualStatus from './EstpVirtualStatus.vue';
 import { computed, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';

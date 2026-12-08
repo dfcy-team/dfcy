@@ -2844,6 +2844,60 @@
       "owner": "listings"
     },
     {
+      "code": "marketing.discounts.execute",
+      "name": "执行折扣活动",
+      "module": "marketing",
+      "action": "discounts.execute",
+      "permission_type": "action",
+      "description": "仅当前租户及授权店铺；平台商城授权、接口权限与操作范围独立校验。",
+      "risk": "high",
+      "lifecycle": "active",
+      "menu_path": "",
+      "menu_code": "marketing.discounts.execute",
+      "resource_code": "marketing.discounts",
+      "scope_adapter": "resource_policy_v1",
+      "allowed_dimensions": [
+        "store_ids"
+      ],
+      "owner": "marketing"
+    },
+    {
+      "code": "marketing.discounts.sync",
+      "name": "同步折扣活动",
+      "module": "marketing",
+      "action": "discounts.sync",
+      "permission_type": "action",
+      "description": "仅当前租户及授权店铺；平台商城授权、接口权限与操作范围独立校验。",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "",
+      "menu_code": "marketing.discounts.sync",
+      "resource_code": "marketing.discounts",
+      "scope_adapter": "resource_policy_v1",
+      "allowed_dimensions": [
+        "store_ids"
+      ],
+      "owner": "marketing"
+    },
+    {
+      "code": "marketing.discounts.view",
+      "name": "查看折扣活动",
+      "module": "marketing",
+      "action": "discounts.view",
+      "permission_type": "action",
+      "description": "仅当前租户及授权店铺；平台商城授权、接口权限与操作范围独立校验。",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "",
+      "menu_code": "marketing.discounts.view",
+      "resource_code": "marketing.discounts",
+      "scope_adapter": "resource_policy_v1",
+      "allowed_dimensions": [
+        "store_ids"
+      ],
+      "owner": "marketing"
+    },
+    {
       "code": "marketing.flash_sales.configure",
       "name": "配置店内闪购",
       "module": "marketing",
@@ -4611,6 +4665,22 @@
       "menu_path": "/inventory/movements",
       "menu_code": "menu.sales_management.inventory_movements.view",
       "resource_code": "inventory_movements",
+      "scope_adapter": "existing_business_adapter",
+      "allowed_dimensions": [],
+      "owner": "sales_management"
+    },
+    {
+      "code": "menu.sales_management.inventory_operations.view",
+      "name": "库存经营",
+      "module": "sales_management",
+      "action": "inventory_operations.view",
+      "permission_type": "menu",
+      "description": "显示库存经营入口",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "/inventory/operations",
+      "menu_code": "menu.sales_management.inventory_operations.view",
+      "resource_code": "inventory_operations",
       "scope_adapter": "existing_business_adapter",
       "allowed_dimensions": [],
       "owner": "sales_management"
@@ -25873,7 +25943,7 @@
         "ReportMenuPermission"
       ],
       "owner": "sales_management",
-      "guard_source_sha256": "0827ef6e84793314a7b0fb0e26f7aae13bd235f5993c739d1002faa8894e3f28"
+      "guard_source_sha256": "41425f611561994b18724acc0c5cf44e0bc109a48af96650ddb6369a72f0214a"
     },
     {
       "route": "api/internal/commerce/inventory/age-turnover/",
@@ -25885,7 +25955,7 @@
         "ReportMenuPermission"
       ],
       "owner": "sales_management",
-      "guard_source_sha256": "0827ef6e84793314a7b0fb0e26f7aae13bd235f5993c739d1002faa8894e3f28"
+      "guard_source_sha256": "41425f611561994b18724acc0c5cf44e0bc109a48af96650ddb6369a72f0214a"
     },
     {
       "route": "api/internal/commerce/inventory/age-turnover/",
@@ -36928,6 +36998,95 @@
       "risk": "high"
     },
     {
+      "route": "api/internal/integrations/warehouse-api/estp/production-order/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsWarehouseAuthorizationAuthorizer"
+      ],
+      "owner": "integrations"
+    },
+    {
+      "route": "api/internal/integrations/warehouse-api/estp/production-order/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "integrations.warehouse.authorize",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsWarehouseAuthorizationAuthorizer"
+      ],
+      "owner": "integrations",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "f1b24dcedb4993576ab15f674dda9ecf927148e1a524f8512198958117d1cb00",
+      "risk": "high"
+    },
+    {
+      "route": "api/internal/integrations/warehouse-api/estp/status/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "integrations.warehouse.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsWarehouseAuthorizationViewer"
+      ],
+      "owner": "integrations",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "f1b24dcedb4993576ab15f674dda9ecf927148e1a524f8512198958117d1cb00",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/integrations/warehouse-api/estp/status/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "integrations.warehouse.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsWarehouseAuthorizationViewer"
+      ],
+      "owner": "integrations",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "f1b24dcedb4993576ab15f674dda9ecf927148e1a524f8512198958117d1cb00",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/integrations/warehouse-api/estp/status/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsWarehouseAuthorizationViewer"
+      ],
+      "owner": "integrations"
+    },
+    {
+      "route": "api/internal/integrations/warehouse-api/estp/virtual-push/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsWarehouseAuthorizationViewer"
+      ],
+      "owner": "integrations"
+    },
+    {
+      "route": "api/internal/integrations/warehouse-api/estp/virtual-push/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "integrations.warehouse.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsWarehouseAuthorizationViewer"
+      ],
+      "owner": "integrations",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "f1b24dcedb4993576ab15f674dda9ecf927148e1a524f8512198958117d1cb00",
+      "risk": "normal"
+    },
+    {
       "route": "api/internal/integrations/warehouse-api/operations/",
       "method": "GET",
       "action": "read",
@@ -37465,6 +37624,78 @@
       "guard_source_sha256": "a58578289f86a2abb29b5f8076a8792c82710c1798f7cf7b92c7f80b8063f92c"
     },
     {
+      "route": "api/internal/integrations/warehouses/<int:pk>/estp-access/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsEstpSettingsUser"
+      ],
+      "owner": "integrations",
+      "guard_source_sha256": "9e61dc01f8459a3304161973d4a4feb727e85863ca6ff4f19655dcd9d626352a"
+    },
+    {
+      "route": "api/internal/integrations/warehouses/<int:pk>/estp-access/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsEstpSettingsUser"
+      ],
+      "owner": "integrations",
+      "guard_source_sha256": "9e61dc01f8459a3304161973d4a4feb727e85863ca6ff4f19655dcd9d626352a"
+    },
+    {
+      "route": "api/internal/integrations/warehouses/<int:pk>/estp-access/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsEstpSettingsUser"
+      ],
+      "owner": "integrations"
+    },
+    {
+      "route": "api/internal/integrations/warehouses/<int:pk>/estp-access/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsEstpSettingsUser"
+      ],
+      "owner": "integrations",
+      "guard_source_sha256": "9e61dc01f8459a3304161973d4a4feb727e85863ca6ff4f19655dcd9d626352a"
+    },
+    {
+      "route": "api/internal/integrations/warehouses/<int:pk>/estp-production/submit/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsConfigManager"
+      ],
+      "owner": "integrations"
+    },
+    {
+      "route": "api/internal/integrations/warehouses/<int:pk>/estp-production/submit/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "config.manage",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsConfigManager"
+      ],
+      "owner": "integrations",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "c81ca6fea9eb7df2e6654ca2e3eaeb5952733230618a4974346737fbf54fe5e7",
+      "risk": "normal"
+    },
+    {
       "route": "api/internal/integrations/warehouses/<int:pk>/hualei-access/",
       "method": "GET",
       "action": "read",
@@ -37604,7 +37835,7 @@
       "policy": "public_handler_guard",
       "permission_classes": [],
       "owner": "inventory_notifications",
-      "guard_source_sha256": "4d5d856e95948b649102f207006ffb6ed1c88d652d99bd619e221b008723ed78"
+      "guard_source_sha256": "f96334f938fce837827d2fbe777e24c4706549a979a3ee570b2025b33f8801a7"
     },
     {
       "route": "api/internal/inventory/reminder-reports/<uuid:report_id>/",
@@ -37614,7 +37845,7 @@
       "policy": "public_handler_guard",
       "permission_classes": [],
       "owner": "inventory_notifications",
-      "guard_source_sha256": "4d5d856e95948b649102f207006ffb6ed1c88d652d99bd619e221b008723ed78"
+      "guard_source_sha256": "f96334f938fce837827d2fbe777e24c4706549a979a3ee570b2025b33f8801a7"
     },
     {
       "route": "api/internal/inventory/reminder-reports/<uuid:report_id>/",
@@ -37633,7 +37864,7 @@
       "policy": "public_handler_guard",
       "permission_classes": [],
       "owner": "inventory_notifications",
-      "guard_source_sha256": "b67977a2df1d4501cf7ce99496af73ee2be70d706bcaeb1a03f4f2faa3259422"
+      "guard_source_sha256": "d45deb6351c6953598e65ac498ddad80b396a3614a6fc2b1dd19765019148c68"
     },
     {
       "route": "api/internal/inventory/reminder-reports/<uuid:report_id>/issues/",
@@ -37643,7 +37874,7 @@
       "policy": "public_handler_guard",
       "permission_classes": [],
       "owner": "inventory_notifications",
-      "guard_source_sha256": "b67977a2df1d4501cf7ce99496af73ee2be70d706bcaeb1a03f4f2faa3259422"
+      "guard_source_sha256": "d45deb6351c6953598e65ac498ddad80b396a3614a6fc2b1dd19765019148c68"
     },
     {
       "route": "api/internal/inventory/reminder-reports/<uuid:report_id>/issues/",
@@ -37662,7 +37893,7 @@
       "policy": "public_handler_guard",
       "permission_classes": [],
       "owner": "inventory_notifications",
-      "guard_source_sha256": "3157021fea9d17929a2d8ddd2350b8355d79556a09bc8a24f0ee1e0fcb8a3169"
+      "guard_source_sha256": "fdece75abab0670bfd10eb241f0aeac29cad4c88769ca9cc35d7179888be9214"
     },
     {
       "route": "api/internal/inventory/settings/",
@@ -39601,6 +39832,300 @@
         "NamedPermission"
       ],
       "owner": "listings"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/<str:operation>/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountMutationPermission"
+      ],
+      "owner": "discounts"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/<str:operation>/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "marketing.discounts.execute",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountMutationPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "4397cc38be39fd3697b11cdfa6f629e3b0f1454d244159c0569a73d0e3c79b45",
+      "risk": "high"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/<str:operation>/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "marketing.discounts.sync",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountMutationPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "4397cc38be39fd3697b11cdfa6f629e3b0f1454d244159c0569a73d0e3c79b45",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/activities/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "marketing.discounts.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "968b51cc3aaa0bef2ea46fc07d232f7c1764dfe1b9b363b21ed674bb2584a58b",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/activities/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "marketing.discounts.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "968b51cc3aaa0bef2ea46fc07d232f7c1764dfe1b9b363b21ed674bb2584a58b",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/activities/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/activities/<int:pk>/items/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "marketing.discounts.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "968b51cc3aaa0bef2ea46fc07d232f7c1764dfe1b9b363b21ed674bb2584a58b",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/activities/<int:pk>/items/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "marketing.discounts.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "968b51cc3aaa0bef2ea46fc07d232f7c1764dfe1b9b363b21ed674bb2584a58b",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/activities/<int:pk>/items/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/batches/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "marketing.discounts.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "968b51cc3aaa0bef2ea46fc07d232f7c1764dfe1b9b363b21ed674bb2584a58b",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/batches/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "marketing.discounts.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "968b51cc3aaa0bef2ea46fc07d232f7c1764dfe1b9b363b21ed674bb2584a58b",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/batches/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/batches/<uuid:pk>/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "marketing.discounts.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "968b51cc3aaa0bef2ea46fc07d232f7c1764dfe1b9b363b21ed674bb2584a58b",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/batches/<uuid:pk>/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "marketing.discounts.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "968b51cc3aaa0bef2ea46fc07d232f7c1764dfe1b9b363b21ed674bb2584a58b",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/batches/<uuid:pk>/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/catalog/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "marketing.discounts.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "968b51cc3aaa0bef2ea46fc07d232f7c1764dfe1b9b363b21ed674bb2584a58b",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/catalog/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "marketing.discounts.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "968b51cc3aaa0bef2ea46fc07d232f7c1764dfe1b9b363b21ed674bb2584a58b",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/catalog/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/workspace/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "marketing.discounts.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "968b51cc3aaa0bef2ea46fc07d232f7c1764dfe1b9b363b21ed674bb2584a58b",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/workspace/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "marketing.discounts.view",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "968b51cc3aaa0bef2ea46fc07d232f7c1764dfe1b9b363b21ed674bb2584a58b",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/marketing/discounts/<str:platform>/workspace/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "DiscountViewPermission"
+      ],
+      "owner": "discounts"
     },
     {
       "route": "api/internal/marketing/flash-sales/activities/<int:pk>/",
@@ -44604,6 +45129,134 @@
       "risk": "normal"
     },
     {
+      "route": "api/internal/products/spu-assignment-options/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "products.master.manage",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "AssignmentPermission"
+      ],
+      "owner": "products",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "b87b69034ea1c3263051c022dfdfb6e6fa6d2f98aab8fb772b992a9f838fb812",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/products/spu-assignment-options/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "products.master.manage",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "AssignmentPermission"
+      ],
+      "owner": "products",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "b87b69034ea1c3263051c022dfdfb6e6fa6d2f98aab8fb772b992a9f838fb812",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/products/spu-assignment-options/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "AssignmentPermission"
+      ],
+      "owner": "products"
+    },
+    {
+      "route": "api/internal/products/spu-assignments/import-preview/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "AssignmentPermission"
+      ],
+      "owner": "products"
+    },
+    {
+      "route": "api/internal/products/spu-assignments/import-preview/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "products.master.manage",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "AssignmentPermission"
+      ],
+      "owner": "products",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "b87b69034ea1c3263051c022dfdfb6e6fa6d2f98aab8fb772b992a9f838fb812",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/products/spu-assignments/import/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "AssignmentPermission"
+      ],
+      "owner": "products"
+    },
+    {
+      "route": "api/internal/products/spu-assignments/import/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "products.master.manage",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "AssignmentPermission"
+      ],
+      "owner": "products",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "b87b69034ea1c3263051c022dfdfb6e6fa6d2f98aab8fb772b992a9f838fb812",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/products/spu-assignments/template/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "products.master.manage",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "AssignmentPermission"
+      ],
+      "owner": "products",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "b87b69034ea1c3263051c022dfdfb6e6fa6d2f98aab8fb772b992a9f838fb812",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/products/spu-assignments/template/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "products.master.manage",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "AssignmentPermission"
+      ],
+      "owner": "products",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "b87b69034ea1c3263051c022dfdfb6e6fa6d2f98aab8fb772b992a9f838fb812",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/products/spu-assignments/template/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "AssignmentPermission"
+      ],
+      "owner": "products"
+    },
+    {
       "route": "api/internal/products/spus/",
       "method": "GET",
       "action": "read",
@@ -44717,6 +45370,59 @@
       "policy": "specialized_catalog_permission",
       "permission_classes": [
         "IsProductMasterReadOrManage"
+      ],
+      "owner": "products",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "b87b69034ea1c3263051c022dfdfb6e6fa6d2f98aab8fb772b992a9f838fb812",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/products/spus/<int:pk>/assignment/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "products.master.manage",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "AssignmentPermission"
+      ],
+      "owner": "products",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "b87b69034ea1c3263051c022dfdfb6e6fa6d2f98aab8fb772b992a9f838fb812",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/products/spus/<int:pk>/assignment/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "products.master.manage",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "AssignmentPermission"
+      ],
+      "owner": "products",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "b87b69034ea1c3263051c022dfdfb6e6fa6d2f98aab8fb772b992a9f838fb812",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/products/spus/<int:pk>/assignment/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "AssignmentPermission"
+      ],
+      "owner": "products"
+    },
+    {
+      "route": "api/internal/products/spus/<int:pk>/assignment/",
+      "method": "PATCH",
+      "action": "update",
+      "permission_code": "products.master.manage",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "AssignmentPermission"
       ],
       "owner": "products",
       "permission_logic": "existing_specialized_guard",
@@ -46750,7 +47456,7 @@
         "ReportMenuPermission"
       ],
       "owner": "sales_management",
-      "guard_source_sha256": "0827ef6e84793314a7b0fb0e26f7aae13bd235f5993c739d1002faa8894e3f28"
+      "guard_source_sha256": "41425f611561994b18724acc0c5cf44e0bc109a48af96650ddb6369a72f0214a"
     },
     {
       "route": "api/internal/sales-management/inventory/age-turnover/",
@@ -46762,7 +47468,7 @@
         "ReportMenuPermission"
       ],
       "owner": "sales_management",
-      "guard_source_sha256": "0827ef6e84793314a7b0fb0e26f7aae13bd235f5993c739d1002faa8894e3f28"
+      "guard_source_sha256": "41425f611561994b18724acc0c5cf44e0bc109a48af96650ddb6369a72f0214a"
     },
     {
       "route": "api/internal/sales-management/inventory/age-turnover/",
@@ -62001,5 +62707,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "a5c32f706dab1cdd052209f5d26b2a0b92c1d734ceaf0ad4b5bf040cf7e621b8"
+  "catalog_hash": "ad0148cdff1816d294f51cf6068e3b6db631bd7d85352a589e7d8dd72653d940"
 }

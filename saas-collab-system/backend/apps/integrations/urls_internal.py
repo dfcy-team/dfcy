@@ -16,6 +16,7 @@ from . import module_release_api
 from . import warehouse_credential_views
 from . import warehouse_api_views
 from . import best_access, hualei_access
+from . import estp_production, estp_settings, estp_virtual, warehouse_api_views
 from . import lazada_api_views
 from . import feishu_api, feishu_reminders
 from . import internal_api_clients
@@ -41,6 +42,11 @@ urlpatterns = [
     path("warehouse-api/operations/", warehouse_api_views.catalog),
     path("warehouse-api/preview/", warehouse_api_views.preview),
     path("warehouse-authorizations/<int:pk>/best-notifications/", warehouse_api_views.best_notifications),
+    path("warehouse-api/estp/virtual-push/", estp_virtual.virtual_push),
+    path("warehouse-api/estp/status/", estp_virtual.status),
+    path("warehouses/<int:pk>/estp-access/", estp_settings.estp_settings),
+    path("warehouses/<int:pk>/estp-production/submit/", estp_production.submit_production_approval),
+    path("warehouse-api/estp/production-order/", estp_production.create_production_order),
     path("warehouse-authorizations/<int:pk>/operations/", warehouse_api_views.execute),
     path("developer-apps/", developer_apps.collection),
     path("developer-apps/<int:pk>/", developer_apps.detail),

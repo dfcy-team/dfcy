@@ -21,6 +21,7 @@ from . import operating
 
 
 class DecisionQuery(serializers.Serializer):
+    inventory_token = serializers.CharField(max_length=16000,allow_blank=True,default="")
     abc_grade = serializers.ChoiceField(choices=["", "A", "B", "C", "new", "no_sales", "unavailable"], default="")
     country_id = serializers.IntegerField(min_value=1, required=False)
     category_id = serializers.IntegerField(min_value=1, required=False)
@@ -32,6 +33,7 @@ class DecisionQuery(serializers.Serializer):
     decision_state = serializers.ChoiceField(choices=["all", "positive", "ready", "pending", "normal", "risk", "not_evaluated", "no_rules"], default="all")
     refresh = serializers.BooleanField(default=False)
     mapped_only = serializers.BooleanField(default=False)
+    positive_available_only = serializers.BooleanField(default=False)
     read_projection = serializers.ChoiceField(choices=['all', 'list', 'summary'], default='all')
     group_by = serializers.ChoiceField(choices=['sku', 'spu'], default='sku')
     category_ids = serializers.CharField(max_length=2000, allow_blank=True, required=False, default='')
@@ -48,6 +50,8 @@ class DecisionQuery(serializers.Serializer):
         return ids
 
     def validate(self, attrs):
+        if attrs['positive_available_only'] and not attrs['mapped_only']:
+            raise serializers.ValidationError('正可用库存筛选仅适用于已映射库存经营。')
         if attrs['group_by'] == 'spu' and not attrs['mapped_only']:
             raise serializers.ValidationError('SPU 分组仅适用于库存经营。')
         if attrs['mapped_only'] and attrs['decision_state'] != 'all':
@@ -59,6 +63,20 @@ class DecisionQuery(serializers.Serializer):
         if 'category_id' in attrs and not attrs['mapped_only']:
             raise serializers.ValidationError('类目筛选仅适用于已映射库存工作台。')
         return attrs
+
+
+def positive_available_sku_ids(context):
+    """Business listing only: filter before count/page, never coerce missing facts."""
+    result = []
+    for sku_id, records in context.get('by_sku', {}).items():
+        if not records:
+            continue
+        values = [row.available_qty if 'available_qty' in (row.provided_quantity_fields or []) else None for row in records]
+        if any(value is None for value in values):
+            continue
+        if sum((Decimal(str(value)) for value in values), Decimal(0)) > 0:
+            result.append(sku_id)
+    return result
 
 
 def mapped_category_options(actor, rows):
@@ -207,6 +225,7 @@ class CountryDecisions(CountryDecisionAPI):
         countries = list(domain.countries_for(request.user, permission_cache, include_best=True))
         country_options = [{'id': c.pk, 'name': c.name, 'country_code': c.country_code} for c in countries]
         result, count, can_write, summary, page_data = [], 0, False, None, {}
+        inventory_source = {}
         category_options = []
         if values['group_by'] == 'spu':
             catalog = {c['id']: c for c in ProductCategory.objects.filter(tenant_id=request.user.tenant_id).values('id', 'name', 'parent_id', 'level')}
@@ -223,8 +242,10 @@ class CountryDecisions(CountryDecisionAPI):
                 raise NotFound('国家不存在或不在库存数据授权范围内。')
             rows = domain.skus_for(request.user, country, permission_cache, include_best=True).select_related('spu__category_node').order_by('sku_code', 'pk')
             if values['mapped_only']:
-                inventory_context = domain.inventory_context_for(request.user, country, include_best=True, permission_cache=permission_cache)
-                rows = rows.filter(pk__in=inventory_context['by_sku'])
+                from apps.commerce.operations_public_inventory import operations_inventory_context
+                inventory_context, inventory_source = operations_inventory_context(request.user,country,values,permission_cache,values['inventory_token'])
+                inventory_ids = (positive_available_sku_ids(inventory_context) if values['positive_available_only'] else inventory_context['by_sku'])
+                rows = rows.filter(pk__in=inventory_ids)
                 mapped_options, catalog, visible = mapped_category_options(request.user, rows)
                 if values['group_by'] != 'spu':
                     category_options = mapped_options
@@ -325,6 +346,7 @@ class CountryDecisions(CountryDecisionAPI):
             'parameters': {'target_days': values['target_days'], 'window_days': values['window_days'],
                            'as_of': business_date().isoformat(), 'mapped_only': values['mapped_only'],
                            'group_by': values['group_by'], 'include_virtual': False},
+            'inventory_source': inventory_source,
             'permissions': {'can_preview': can_write, 'can_create': can_write,
                             'can_evaluate': check_user_permission(request.user, 'alerts.evaluate', cache=permission_cache)},
             'notice': domain.NOTICE, **page_data}})

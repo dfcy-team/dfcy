@@ -170,7 +170,7 @@ def integration_platform_key(
         return platform_type
     if not platform_type or platform_type in {"warehouse_owned", "warehouse_third_party", "warehouse_platform"}:
         key = str(warehouse_connector_key or "").strip().lower()
-        if warehouse_connector_state == "selected" and key in {"jifeng_wms", "best_ecapi", "hualei_wms"}:
+        if warehouse_connector_state == "selected" and key in {"jifeng_wms", "best_ecapi", "hualei_wms", "estp_wms"}:
             return key
         if warehouse_connector_state is None and not key:
             aliases = {"myjf", "jifeng", "极风", "极风平台", "马来极风", "jifengwms", "极风wms"}

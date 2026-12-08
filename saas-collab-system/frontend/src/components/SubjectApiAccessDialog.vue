@@ -7,7 +7,7 @@
     destroy-on-close
     :close-on-click-modal="!busy"
     :close-on-press-escape="!busy"
-    @opened="load"
+    @opened="!isEstpWarehouse && load()"
     @closed="clearManualCallbacks"
   >
     <template #header>
@@ -17,6 +17,8 @@
       </div>
     </template>
 
+    <EstpConnectionSettings v-if="isEstpWarehouse" :key="row.id" :warehouse-id="row.id" />
+    <template v-else>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
     <el-alert
       v-if="historyError"
@@ -470,6 +472,7 @@
       </div>
     </template>
 
+    </template>
     <template #footer>
       <el-button :disabled="Boolean(busy)" @click="dialogVisible = false">关闭</el-button>
     </template>
@@ -512,6 +515,7 @@
 </template>
 
 <script setup>
+import EstpConnectionSettings from '../views/settings/EstpConnectionSettings.vue';
 import BestWarehouseAccess from './BestWarehouseAccess.vue';
 import HualeiWarehouseAccess from './HualeiWarehouseAccess.vue';
 import { startAdsOAuth, completeAdsDirectOAuth } from '../api/tiktokAds';
@@ -550,6 +554,7 @@ const props = defineProps({
   subjectType: { type: String, required: true },
   row: { type: Object, default: null },
 });
+const isEstpWarehouse = computed(() => props.subjectType === 'warehouse' && props.row?.service_platform_integration_key === 'estp_wms');
 const emit = defineEmits(['update:modelValue', 'changed']);
 const router = useRouter();
 const auth = useAuthStore();
@@ -1292,6 +1297,7 @@ function supportsReadonlyCheck() {
 }
 
 async function load() {
+  if (isEstpWarehouse.value) return;
   clearManualCallbacks();
   warehouseDiscovery.value = null;
   warehouseChoice.value = '';

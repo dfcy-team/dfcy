@@ -12,6 +12,7 @@ class Reminder(models.Model):
     creator=models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT)
     name=models.CharField(max_length=100,default='有库存无销售SKU')
     enabled=models.BooleanField(default=False)
+    recipient_mode=models.CharField(max_length=20,choices=[('manual','手动接收人'),('spu_owners','SPU负责人')],default='manual')
     days=models.PositiveIntegerField(default=30)
     country_codes=models.JSONField(default=list)
     interval_hours=models.PositiveIntegerField(default=24)

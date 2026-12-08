@@ -266,10 +266,22 @@ class ProductSPUSerializer(serializers.ModelSerializer):
     first_sale_date = serializers.DateField(read_only=True)
     CONTROLLED_UPDATE_FIELDS = {"lifecycle_status", "sales_status"}
 
-    tenant_id = serializers.IntegerField(source="tenant.id", read_only=True)
+    tenant_id = serializers.IntegerField(read_only=True)
     # Keep the wire key ``product_name`` for compatibility while making API
     # schema/forms distinguish the SPU base name from a legacy item name.
     product_name = serializers.CharField(label="SPU商品名称")
+    owner_names = serializers.SerializerMethodField()
+    leader_name = serializers.SerializerMethodField()
+
+    def get_owner_names(self, obj):
+        assignment = getattr(obj, "assignment", None)
+        return [user.full_name or user.username for user in assignment.owners.all()] if assignment else []
+
+    def get_leader_name(self, obj):
+        assignment = getattr(obj, "assignment", None)
+        leader = assignment.leader if assignment else None
+        return (leader.full_name or leader.username) if leader else ""
+
     sku_codes = serializers.SerializerMethodField()
     sku_count = serializers.SerializerMethodField()
     sales_status_display = serializers.SerializerMethodField()
@@ -312,6 +324,7 @@ class ProductSPUSerializer(serializers.ModelSerializer):
     class Meta:
         model = ProductSPU
         fields = (
+            "owner_names", "leader_name",
             "first_sale_date",
             "id",
             "tenant_id",

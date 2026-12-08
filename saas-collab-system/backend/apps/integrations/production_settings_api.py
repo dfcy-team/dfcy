@@ -79,7 +79,10 @@ class ProductionRuntimeVersionCreateSerializer(serializers.Serializer):
         if contains_module_release_data(value):
             raise serializers.ValidationError({"value": "Module release data must use the module-release control endpoint."})
         from .production_settings_extensions import split_hualei_runtime_value
-        runtime_value, hualei_value = split_hualei_runtime_value(value)
+        from .production_settings_extensions import split_estp_runtime_value
+        runtime_value, estp_value = split_estp_runtime_value(value)
+        runtime_value, hualei_value = split_hualei_runtime_value(runtime_value)
+        attrs["estp_contract_approved"] = estp_value
         attrs["value"] = validate_runtime_config(runtime_value)
         attrs["submitted_runtime_value"] = runtime_value
         attrs["hualei_contract_approved"] = hualei_value
@@ -176,11 +179,12 @@ def _version_data(version, change_reason=None):
         change_reason = _change_reasons([version]).get(version.version, "")
     payload["change_reason"] = change_reason
     if version.config_key == CONFIG_KEY and isinstance(payload.get("value"), dict):
-        from .production_settings_extensions import hualei_value_for_version
+        from .production_settings_extensions import hualei_value_for_version, estp_value_for_version
         hualei_approved = hualei_value_for_version(version)
         payload["value"] = {**payload["value"], "platforms": {
             **payload["value"].get("platforms", {}),
             "hualei_wms": {"contract_approved": hualei_approved},
+            "estp_wms": {"contract_approved": estp_value_for_version(version)},
         }}
         payload["change_summary"] = "华磊库存只读合同：" + ("批准" if hualei_approved else "撤销")
         if payload.get("change_reason"):
@@ -225,11 +229,11 @@ def _runtime_payload(user):
     snapshot = runtime_snapshot()
     heartbeat = SyncSchedulerHeartbeat.objects.filter(key="credential-refresh").first()
     versions = _visible_versions()
-    from .production_settings_extensions import hualei_value_for_version
+    from .production_settings_extensions import hualei_value_for_version, estp_value_for_version
     def enrich_runtime(value, version):
         return {**value, "platforms": {**value.get("platforms", {}), "hualei_wms": {
             "contract_approved": hualei_value_for_version(version),
-        }}}
+        }, "estp_wms": {"contract_approved": estp_value_for_version(version)}}}
     change_reasons = _change_reasons(versions)
     # During migration a modules-only legacy row may be the database row with
     # ``effective`` status while the runtime deliberately resolves the latest
@@ -396,7 +400,7 @@ def production_settings_collection(request):
                 value=value,
                 effective_at=serializer.validated_data["effective_at"],
                 change_reason=change_reason,
-                detail={"hualei_contract_approved": serializer.validated_data["hualei_contract_approved"]},
+                detail={"hualei_contract_approved": serializer.validated_data["hualei_contract_approved"], "estp_contract_approved": _estp_submission_value(serializer.validated_data)},
             )
     except DjangoValidationError as exc:
         raise BusinessRuleViolation(str(exc)) from exc
@@ -464,7 +468,9 @@ def production_settings_version_rollback(request, pk):
     serializer = ProductionRuntimeRollbackSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
     try:
+        from .production_settings_extensions import estp_value_for_version
         rolled_back = rollback_config_version(
+            detail={"estp_contract_approved": estp_value_for_version(version)},
             target_version=version,
             actor=request.user,
             effective_at=serializer.validated_data.get("effective_at"),
@@ -473,3 +479,9 @@ def production_settings_version_rollback(request, pk):
     except DjangoValidationError as exc:
         raise BusinessRuleViolation(str(exc)) from exc
     return success_response(_version_data(rolled_back), message="生产运行时配置已创建回滚版本。", status=201)
+
+
+def _estp_submission_value(data):
+    from .production_settings_extensions import effective_estp_contract
+    value = data.get("estp_contract_approved")
+    return effective_estp_contract() if value is None else value

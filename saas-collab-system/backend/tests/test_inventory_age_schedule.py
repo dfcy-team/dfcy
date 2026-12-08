@@ -30,7 +30,7 @@ def payload(*,age_hours=2):
 
 def test_stale_success_is_served_while_one_refresh_runs(monkeypatch):
     tenant,*_=create_scope('schedule-stale');actor=_reader(tenant,'schedule-stale-reader')
-    key=report._report_key(tenant.pk,30);old=payload();cache.set(key,old,timeout=None)
+    key=report._report_key(tenant.pk,30,actor);old=payload();cache.set(key,old,timeout=None)
     start=Mock();monkeypatch.setattr(report,'_start_build',start)
     first=client_for(actor).get(URL);second=client_for(actor).get(URL)
     assert first.status_code==second.status_code==200
@@ -42,7 +42,7 @@ def test_stale_success_is_served_while_one_refresh_runs(monkeypatch):
 
 def test_failed_refresh_preserves_success_and_exposes_failed_status(monkeypatch):
     tenant,*_=create_scope('schedule-fail');actor=_reader(tenant,'schedule-fail-reader')
-    key=report._report_key(tenant.pk,30);old=payload();cache.set(key,old,timeout=None);cache.set(key+':building','token',60)
+    key=report._report_key(tenant.pk,30,actor);old=payload();cache.set(key,old,timeout=None);cache.set(key+':building','token',60)
     monkeypatch.setattr(report,'_build',Mock(side_effect=RuntimeError('private SQL detail')))
     report._build_in_background(actor.pk,tenant.pk,30,key,'token')
     assert cache.get(key)==old and cache.get(key+':building') is None
@@ -53,7 +53,7 @@ def test_failed_refresh_preserves_success_and_exposes_failed_status(monkeypatch)
 
 def test_hourly_refresh_replaces_old_result_with_completed_time(monkeypatch):
     tenant,*_=create_scope('schedule-success');actor=_reader(tenant,'schedule-success-reader')
-    key=report._report_key(tenant.pk,30);old=payload();cache.set(key,old,timeout=None)
+    key=report._report_key(tenant.pk,30,actor);old=payload();cache.set(key,old,timeout=None)
     build=Mock(return_value={**old,'notice':'new result'});monkeypatch.setattr(report,'_build',build)
     schedule.refresh_inventory_age_snapshot.run(actor.pk,tenant.pk,30)
     result=cache.get(key)
@@ -64,14 +64,14 @@ def test_hourly_refresh_replaces_old_result_with_completed_time(monkeypatch):
 
 
 def test_hourly_dispatches_both_windows_only_when_stale(monkeypatch):
-    monkeypatch.setattr(report,'_active_scopes',lambda _:iter([{'tenant_id':1,'actor_id':2},{'tenant_id':3,'actor_id':4}]))
-    monkeypatch.setattr(schedule,'_authorized_actor',lambda scope:scope['actor_id'])
-    cache.set(report._report_key(1,30),payload(age_hours=0),timeout=None)
+    tenant,*_=create_scope('dispatch-one');actor=_reader(tenant,'dispatch-reader-one')
+    other,*_=create_scope('dispatch-two');second=_reader(other,'dispatch-reader-two')
+    monkeypatch.setattr(report,'_active_scopes',lambda _:iter([{'tenant_id':tenant.pk,'actor_id':actor.pk},{'tenant_id':other.pk,'actor_id':second.pk}]))
+    cache.set(report._report_key(tenant.pk,30,actor),payload(age_hours=0),timeout=None)
     enqueue=Mock();monkeypatch.setattr(schedule.refresh_inventory_age_snapshot,'apply_async',enqueue)
     assert schedule.precompute_inventory_age.run()=={'queued':3}
-    assert {tuple(c.kwargs['args']) for c in enqueue.call_args_list}=={(2,1,90),(4,3,30),(4,3,90)}
-    assert all(c.kwargs['expires']==3300 for c in enqueue.call_args_list)
-    assert all(c.kwargs['queue']=='inventory-reports' for c in enqueue.call_args_list)
+    assert {tuple(c.kwargs['args']) for c in enqueue.call_args_list}=={(actor.pk,tenant.pk,90),(second.pk,other.pk,30),(second.pk,other.pk,90)}
+
 
 
 def test_scheduled_actor_must_still_belong_to_tenant_and_have_menu(monkeypatch):

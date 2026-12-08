@@ -21,6 +21,7 @@
         </details>
       </div>
       <div class="header-actions">
+        <el-button v-if="canManage" @click="assignmentVisible = true">管理SPU负责人</el-button>
         <el-tag :type="stateTagType(state)">{{ stateLabel }}</el-tag>
         <el-button
           v-if="canManage"
@@ -52,6 +53,7 @@
       </div>
     </el-dialog>
 
+    <SpuAssignmentDialog v-model="assignmentVisible" @saved="load" />
     <div class="workspace">
       <aside class="category-panel">
         <div class="panel-title">
@@ -126,6 +128,8 @@
             </template>
           </el-table-column>
           <el-table-column prop="product_name" label="SPU商品名称" min-width="200" sortable="custom" />
+          <el-table-column label="负责人" min-width="180" show-overflow-tooltip><template #default="{row}">{{ row.owner_names?.length ? row.owner_names.join('、') : '未设置' }}</template></el-table-column>
+          <el-table-column label="组长" min-width="120" show-overflow-tooltip><template #default="{row}">{{ row.leader_name || '未设置' }}</template></el-table-column>
           <el-table-column prop="legacy_spu_code" label="旧SPU" min-width="150" sortable="custom"><template #default="{ row }">{{ row.legacy_spu_code || '' }}</template></el-table-column>
           <el-table-column label="SKU" min-width="220">
             <template #default="{ row }">
@@ -463,6 +467,8 @@ import {
 import { subscribeProductDictionaryCacheInvalidation } from '../../utils/productDictionaryCache';
 import SpuCodeDisplay from '../../components/SpuCodeDisplay.vue';
 import SkuGenerationDialog from '../../components/products/SkuGenerationDialog.vue';
+import SpuAssignmentDialog from '../../components/products/SpuAssignmentDialog.vue';
+const assignmentVisible = ref(false);
 
 const auth = useAuthStore();
 const compactViewport = useCompactViewport();

@@ -12,9 +12,12 @@ def _full_country_key(tenant_id, country_id, strategy_id, strategy_version):
     # Exact canonical identity from daily_replenishment.daily_key's full-data
     # branch. No actor impersonation or fabricated action grants are involved.
     from apps.supply_chain.services import request_hash
-    return request_hash(dict(business_algorithm='country-supply-v2', tenant=tenant_id,
-        country=country_id, strategy=strategy_id, strategy_version=strategy_version,
-        permissions='full-country-metrics-v1'))
+    from types import SimpleNamespace
+    from apps.commerce.country_decisions import inventory_source_scope_signature
+    from apps.supply_chain.daily_replenishment import full_country_identity
+    source_scope = inventory_source_scope_signature(SimpleNamespace(tenant_id=tenant_id), country_id)
+    return request_hash(full_country_identity(tenant_id, country_id, strategy_id,
+        strategy_version, source_scope))
 
 
 def _latest_daily(actor, country, now):
@@ -106,7 +109,7 @@ def country_cards(actor, params):
         if not country_wide: warning_source = warning_source.filter(sku_id__in=sku_ids)
         warnings = list(warning_source.select_related('spu', 'sku').order_by('sku_id')) if run else []
         results, summary = _warning_rows(warnings)
-        alerts.append({**base, 'status': ('available' if country_wide and run.status == 'ready' else 'partial') if warnings else 'unavailable',
+        alerts.append({**base, 'run_id': run.pk if run else None, 'status': ('available' if country_wide and run.status == 'ready' else 'partial') if warnings else 'unavailable',
             'source_status': run.status if warnings else None, 'results': results,
             'count': summary['total'], 'summary': summary if warnings else None,
             'coverage': dict(rows=len(warnings), expected_rows=len(warnings) if country_wide else expected),

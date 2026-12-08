@@ -1,7 +1,7 @@
 from datetime import timedelta, datetime, time
 from django.utils.dateparse import parse_date
 from django.db import transaction
-from django.db.models import Q, Prefetch
+from django.db.models import Q, Prefetch, Min, Max
 from apps.common.responses import success_response as Response
 from apps.permissions.services import check_user_permission
 from django.http import FileResponse, HttpResponse
@@ -26,8 +26,10 @@ class IssueViewSet(viewsets.GenericViewSet):
     serializer_class=IssueSerializer
     def get_queryset(self):
         metadata=Attachment.objects.only('id','issue_id','name','content_type','created_at')
-        qs=visible(self.request.user).select_related('creator','assignee','department').prefetch_related('collaborators','events',Prefetch('attachments',queryset=metadata,to_attr='_attachment_metadata'))
-        if self.action!='list': return qs
+        qs=visible(self.request.user).select_related('creator','assignee','department').prefetch_related('collaborators',Prefetch('attachments',queryset=metadata,to_attr='_attachment_metadata'))
+        if self.action!='list': return qs.prefetch_related('events')
+        feedback_filter=Q(events__action='feedback',events__data__actor_role__in=['assignee','collaborator'])
+        qs=qs.annotate(_list_first_feedback_at=Min('events__created_at',filter=feedback_filter),_list_last_feedback_at=Max('events__created_at',filter=feedback_filter))
         p=self.request.query_params
         mode=p.get('view','')
         if mode=='created': qs=qs.filter(creator=self.request.user)

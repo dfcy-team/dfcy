@@ -5,12 +5,21 @@ import menuV542 from './fixtures/menu-v542-baseline.json';
 import { canAccessPath, canAccessWarehouseExceptions, filterMenuItems, filterSidebarMenuItems, flattenMenuItems, menuItems } from '../src/router/menu';
 
 describe('current deployment menu baseline', () => {
-  it('preserves every V542 menu object and order except the V544 configuration and the two registered additions', () => {
+  it('preserves every V542 menu object and order except explicitly registered additive capabilities', () => {
     const cloned = JSON.parse(JSON.stringify(menuItems));
+    // V660-662 adds an alternative action permission to the existing campaign
+    // workspace only; preserve every existing menu object and its position.
+    function removeRegisteredDiscountPermission(items) {
+      for (const item of items) {
+        if (item.permissions) item.permissions = item.permissions.filter(code => code !== 'marketing.discounts.view');
+        if (item.children) removeRegisteredDiscountPermission(item.children);
+      }
+    }
+    removeRegisteredDiscountPermission(cloned);
     const inventory = cloned.find(item => item.label === '库存管理');
     expect(inventory.permissions).toEqual(['sales_management.view', 'alerts.view', 'replenishment.view', 'products.cost.view', 'inventory.settings.manage']);
     inventory.permissions = inventory.permissions.filter(permission => !['products.cost.view', 'inventory.settings.manage'].includes(permission));
-    inventory.children = inventory.children.filter(item => !['/inventory/cost-ledger', '/inventory/age-turnover', '/inventory/settings'].includes(item.path));
+    inventory.children = inventory.children.filter(item => !['/inventory/cost-ledger', '/inventory/age-turnover', '/inventory/settings', '/inventory/operations'].includes(item.path));
     const system = cloned.find(item => item.label === '系统管理');
     system.children = system.children.filter(item => item.path !== '/system/automation-tasks');
     expect(system.children.filter(item => item.path === '/system/issue-tracking')).toEqual([
@@ -46,7 +55,7 @@ describe('current deployment menu baseline', () => {
 
     const inventory = menuItems.find((item) => item.label === '库存管理');
     expect(inventory).toMatchObject({ internal: true, permissions: ['sales_management.view', 'alerts.view', 'replenishment.view', 'products.cost.view', 'inventory.settings.manage'] });
-    expect(inventory.children.filter((item) => !['/inventory/cost-ledger', '/inventory/settings'].includes(item.path)).map((item) => item.label)).toEqual(['库存工作台', '库龄与周转分析', '仓库库存明细', '分类库存查询', '出入库明细', '库存预警', '补货建议']);
+    expect(inventory.children.filter((item) => !['/inventory/cost-ledger', '/inventory/settings'].includes(item.path)).map((item) => item.label)).toEqual(['库存工作台', '库龄与周转分析', '仓库库存明细', '分类库存查询', '出入库明细', '库存经营', '库存预警', '补货建议']);
 
     const development = menuItems.find((item) => item.label === '产品开发');
     expect(development.children.map((item) => item.label)).toEqual([
@@ -104,7 +113,7 @@ describe('current deployment menu baseline', () => {
     // archive entry into the two foundation pages.
     // Four aggregate governance/pilot centers replace eight legacy menu
     // entries; supply-chain navigation now exposes only the V2 workspaces.
-    expect(flattenMenuItems(menuItems).filter((item) => !['/inventory/cost-ledger', '/inventory/age-turnover', '/system/automation-tasks'].includes(item.path))).toHaveLength(135);
+    expect(flattenMenuItems(menuItems).filter((item) => !['/inventory/cost-ledger', '/inventory/age-turnover', '/inventory/operations', '/system/automation-tasks'].includes(item.path))).toHaveLength(135);
     expect(menuItems.find(item => item.label === '达人管理').children.filter(item => item.path === '/influencers/requirements')).toHaveLength(1);
   });
 
@@ -169,7 +178,7 @@ describe('current deployment menu baseline', () => {
       expect(flatItems.filter((item) => item.path === route), route).toHaveLength(1);
     }
     expect(menuItems.some((item) => item.label === '系统治理')).toBe(false);
-    expect(flatItems.filter((item) => !['/inventory/cost-ledger', '/inventory/age-turnover', '/inventory/settings', '/system/automation-tasks'].includes(item.path))).toHaveLength(134);
+    expect(flatItems.filter((item) => !['/inventory/cost-ledger', '/inventory/age-turnover', '/inventory/settings', '/inventory/operations', '/system/automation-tasks'].includes(item.path))).toHaveLength(134);
   });
 
   it('keeps the current dark desktop and mobile navigation palette', () => {

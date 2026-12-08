@@ -96,15 +96,23 @@ def _effective_read_policy(actor, states, country_id):
             'cost_link':bool(by_code.get(SC_VIEW,{}).get('allowed'))}, private
 
 
+def full_country_identity(tenant_id, country_id, strategy_id, strategy_version, source_scope):
+    """Shared immutable identity shape for full-country jobs and read adapters."""
+    return {"business_algorithm": "country-supply-v2", "inventory_source_scope": source_scope,
+            "tenant": tenant_id, "country": country_id, "strategy": strategy_id,
+            "strategy_version": strategy_version, "permissions": "full-country-metrics-v1"}
+
+
 def daily_key(actor, country_id, strategy_id, strategy_version, *, analysis_mode="country", platform_type="", _scope_state=None):
     """Stable for a day's data refreshes; changes when its effective scope changes."""
     descriptor, all_scopes = _scope_state if _scope_state is not None else _scope_descriptor(actor)
     policy, private = _effective_read_policy(actor, descriptor, country_id)
     full_data = all_scopes or (all(policy['metrics'].get(code)=='ALL' for code in
         (country_decisions.INVENTORY,country_decisions.SALES)) and policy['pipeline_allowed'] and policy['cost_link'])
-    identity = {"business_algorithm": "country-supply-v2","tenant": actor.tenant_id, "country": country_id, "strategy": strategy_id,
-                "strategy_version": strategy_version,
-                "permissions": 'full-country-metrics-v1' if full_data else {'read_policy_v2':policy}}
+    identity = full_country_identity(actor.tenant_id, country_id, strategy_id,
+        strategy_version, country_decisions.inventory_source_scope_signature(actor, country_id))
+    if not full_data:
+        identity['permissions'] = {'read_policy_v2': policy}
     if analysis_mode == "platform":
         identity.update(analysis_mode="platform", platform_type=platform_type.casefold(), algorithm="platform-own-sales-v1")
     if not full_data and private:

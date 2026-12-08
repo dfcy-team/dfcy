@@ -64,14 +64,15 @@ class ReportQuery(serializers.Serializer):
     country_code = serializers.CharField(max_length=8, required=False, allow_blank=True, default='')
     warehouse_id = serializers.IntegerField(min_value=1, required=False)
     search = serializers.CharField(max_length=160, allow_blank=True, default='')
-    days = serializers.ChoiceField(choices=[30, 90], default=30)
+    spu_search = serializers.CharField(max_length=160, allow_blank=True, default='')
+    days = serializers.IntegerField(min_value=1, max_value=36500, default=30)
     risk = serializers.ChoiceField(choices=['all', 'slow_old', 'no_sales', 'unknown'], default='all')
     age_min = serializers.IntegerField(min_value=0, required=False)
     age_max = serializers.IntegerField(min_value=0, required=False)
     turnover_min = serializers.IntegerField(min_value=0, required=False)
     page = serializers.IntegerField(min_value=1, default=1)
     page_size = serializers.ChoiceField(choices=[20, 50, 100], default=20)
-    sort = serializers.ChoiceField(choices=['sku_code', 'on_hand', 'available', 'average_days', 'oldest_days', 'over180_units', 'unknown_units', 'turnover_days', 'forecast_days'], default='sku_code')
+    sort = serializers.ChoiceField(choices=['spu_code', 'sku_code', 'on_hand', 'available', 'average_days', 'oldest_days', 'over180_units', 'unknown_units', 'turnover_days', 'forecast_days'], default='sku_code')
     direction = serializers.ChoiceField(choices=['asc', 'desc'], default='asc')
     export = serializers.ChoiceField(choices=['', 'csv'], default='')
     drilldown_metric = serializers.ChoiceField(choices=['','on_hand','over180_units','slow_units','unknown_units'],default='')
@@ -225,7 +226,10 @@ def _build(actor, days):
               'internal_sku__image_url','internal_sku__inventory_type','on_hand_qty','available_qty','snapshot_at_utc']
     grouped = {};excluded = {}
     seen_sources=set()
-    for raw in scoped.order_by('-snapshot_at_utc','-id').values(*fields).iterator(chunk_size=2000):
+    from .inventory_age_public_source import current_rows
+    public_rows,public_source=current_rows(actor,now)
+    source_rows=public_rows if public_rows is not None else scoped.order_by('-snapshot_at_utc','-id').values(*fields).iterator(chunk_size=2000)
+    for raw in source_rows:
         source_identity=(raw['warehouse_id'],raw['source_sku'])
         if source_identity in seen_sources:continue
         seen_sources.add(source_identity)
@@ -237,24 +241,42 @@ def _build(actor, days):
         row=grouped.setdefault(key,{'key':str(key),'sku_id':sku,'sku_code':raw['internal_sku__sku_code'] or raw['source_sku'],
             'legacy_sku_code':raw['internal_sku__legacy_sku_code'] or '', 'product_name':raw['internal_sku__product_name'] or 'SKU待匹配',
             'image_url':raw['internal_sku__image_url'] or '', 'country_code':code,'warehouse_id':raw['warehouse_id'],
-            'warehouse_name':raw['warehouse__name'],'on_hand':0,'available':0,'snapshot_at':raw['snapshot_at_utc']})
-        row['on_hand']+=raw['on_hand_qty'];row['available']+=raw['available_qty'];row['snapshot_at']=min(row['snapshot_at'],raw['snapshot_at_utc'])
+            'warehouse_name':raw['warehouse__name'],'on_hand':0,'available':0,'available_unknown':False,'snapshot_at':raw['snapshot_at_utc']})
+        row['on_hand']+=raw['on_hand_qty']
+        if raw['available_qty'] is None:row['available_unknown']=True;row['available']=None
+        elif not row['available_unknown']:row['available']+=raw['available_qty']
+        row['snapshot_at']=min(row['snapshot_at'],raw['snapshot_at_utc'])
     current=list(grouped.values());codes={r['country_code'] for r in current}
     countries={c.country_code.upper():c for c in CountrySiteMaster.objects.filter(tenant_id=actor.tenant_id).order_by('-pk') if c.country_code.upper() in codes}
     receipts,issues=_receipt_batches(actor,current)
-    daily=_daily_inventory(actor,countries,current,days,now)
+    from .inventory_age_public_source import daily_inventory
+    daily,history_source=daily_inventory(actor,countries,current,days,now,public_source)
+    scope_restricted=bool(public_source.get('scope_restricted'))
+    if daily is None and not scope_restricted:daily=_daily_inventory(actor,countries,current,days,now)
+    partial_countries=set(public_source.get('partial_country_codes') or [])
+    public_source['history']=history_source
+    public_source['history_source']=history_source['source']
     sku_ids={r['sku_id'] for r in current if r['sku_id']}
-    country_available=defaultdict(int);country_stale=defaultdict(bool)
+    country_available=defaultdict(int);country_stale=defaultdict(bool);country_available_unknown=defaultdict(bool)
     country_warehouses=defaultdict(set);sku_warehouses=defaultdict(set)
     for row in current:
         country_warehouses[row['country_code']].add(row['warehouse_id'])
         sku_warehouses[(row['country_code'],row['sku_id'])].add(row['warehouse_id'])
     for row in current:
-        key=(row['country_code'],row['sku_id']);country_available[key]+=row['available']
+        key=(row['country_code'],row['sku_id'])
+        if row['available'] is None:country_available_unknown[key]=True
+        else:country_available[key]+=row['available']
         country_stale[key]|=now-row['snapshot_at']>timedelta(hours=48)
     metrics={}
-    for code,country in countries.items():
+    if scope_restricted:
+        for row in current:
+            key=(row['country_code'],row['sku_id'])
+            metrics[key]=(turnover_metrics(None,None,days,0,False),forecast_metrics(None,{},False))
+    for code,country in ({} if scope_restricted else countries).items():
         ids={r['sku_id'] for r in current if r['country_code']==code and r['sku_id']}
+        if code in partial_countries:
+            for sku in ids:metrics[(code,sku)]=(turnover_metrics(None,None,days,0,False),forecast_metrics(None,{},False))
+            continue
         zone=_zone(country)
         if not ids or not zone:continue
         end=now.astimezone(zone).date()-timedelta(days=1)
@@ -270,7 +292,7 @@ def _build(actor, days):
             historical_safe=authorized
             net=_known_net_sales(h,sku)
             turn=turnover_metrics(inventory['average'],net,days,inventory['covered_days'],sales_complete=historical_safe)
-            forecast=forecast_metrics(country_available[key],windows,complete=authorized and all_stock and not country_stale[key])
+            forecast=forecast_metrics(None if country_stale[key] or country_available_unknown[key] else country_available[key],windows,complete=authorized and all_stock and not country_stale[key] and not country_available_unknown[key])
             turn['issues']=[];forecast['issues']=[]
             if inventory['covered_days']!=days:turn['issues'].append(f"历史完整库存仅覆盖{inventory['covered_days']}/{days}天")
             if not all_stock:forecast['issues'].append('当前国家仓库SKU覆盖不完整')
@@ -292,17 +314,19 @@ def _build(actor, days):
         row['turnover'],row['forecast']=metrics.get((code,row['sku_id']),(
             turnover_metrics(None,None,days,0,False),forecast_metrics(None,{},False)))
         row['snapshot_at']=row['snapshot_at'].isoformat()
-    from .inventory_age_supply import enrich_inventory
-    enrich_inventory(actor,current,now)
-    return {'rows':[r for r in current if r['on_hand']>0], 'excluded':list(excluded.values()), 'issues':issues,
+    if not scope_restricted:
+        from .inventory_age_supply import enrich_inventory
+        enrich_inventory(actor,[row for row in current if row['country_code'] not in partial_countries],now)
+    return {'inventory_source':public_source,'rows':[r for r in current if r['on_hand']>0], 'excluded':list(excluded.values()), 'issues':issues,
             'as_of':now.isoformat(),
             'data_as_of':min((r['snapshot_at'] for r in current if r['on_hand']>0),default=None),
-            'notice':NOTICE,'scope':{'age':'warehouse','turnover':'country'},
+            'notice':NOTICE.replace('历史库存仅采用当天完成的完整批次','历史库存采用当地日截止前最近的已发布仓库批次') if history_source['source']=='published_inventory_batches' else NOTICE,'scope':{'age':'warehouse','turnover':'unavailable_for_scoped_grant' if scope_restricted else 'country'},
             'options':{'countries':[{'code':c,'name':countries[c].name} for c in sorted(countries)],
                        'warehouses':list({r['warehouse_id']:{'id':r['warehouse_id'],'name':r['warehouse_name'],'country_code':r['country_code']} for r in current}.values())}}
 
 
 def _sort_value(row,field):
+    if field == 'spu_code': return row.get('spu_code') or row.get('legacy_spu_code')
     if field in {'average_days','oldest_days','over180_units','unknown_units'}:return row['age'].get(field)
     if field=='turnover_days':return row['turnover']['days']
     if field=='forecast_days':return row['forecast']['days']
@@ -327,7 +351,9 @@ def _filtered(row,p):
     if p['country_code'] and row['country_code']!=p['country_code']:return False
     if p.get('warehouse_id') and row['warehouse_id']!=p['warehouse_id']:return False
     search=p['search'].casefold()
-    if search and not any(search in str(row[k]).casefold() for k in ['sku_code','legacy_sku_code','product_name']):return False
+    if search and not any(search in str(row.get(k) or '').casefold() for k in ['spu_code','legacy_spu_code','sku_code','legacy_sku_code','product_name']):return False
+    spu_search=p.get('spu_search','').casefold()
+    if spu_search and not any(spu_search in str(row.get(k) or '').casefold() for k in ['spu_code','legacy_spu_code']):return False
     age=row['age'];turn=row['turnover']
     if p['risk']=='unknown' and not age['unknown_units']:return False
     if p['risk']=='no_sales' and turn['status']!='no_sales':return False
@@ -476,6 +502,7 @@ def _build_in_background(user_id, tenant_id, days, key, token):
             return execute(sql,params,many,context)
         with db.execute_wrapper(check_deadline):payload=_build(actor,days)
         payload={**payload,'generated_at':timezone.now().isoformat()}
+        if _report_key(tenant_id,days,actor)!=key:raise ValueError('report_inventory_generation_changed')
         if not lease_lost.is_set():_lease_publish(cache,lock_key,key,key+':error',token,payload)
     except Exception as exc:
         # Never return SQL, connection settings or business rows in build errors.
@@ -500,9 +527,9 @@ def _start_build(actor, days, key, token):
     future.add_done_callback(lambda _: _REPORT_SLOTS.release())
 
 
-def _report_key(tenant_id, days):
-    # Stable across midnight: a failed refresh must not hide yesterday's success.
-    return 'age-turnover:menu-v6-cost-supply:'+sha256(repr((tenant_id,int(days))).encode()).hexdigest()
+def _report_key(tenant_id, days, actor=None):
+    from .inventory_age_cache_reading import _report_key as shared_report_key
+    return shared_report_key(tenant_id, days, actor)
 
 
 def _is_stale(payload, max_age=_FRESH_SECONDS):
@@ -514,7 +541,7 @@ def _is_stale(payload, max_age=_FRESH_SECONDS):
 
 def _register_scope(cache, actor):
     cache.set(f'age-turnover:active-v3:{actor.tenant_id}:{actor.pk}',
-              {'tenant_id':actor.tenant_id,'actor_id':actor.pk},timeout=None)
+              {'tenant_id':actor.tenant_id,'actor_id':actor.pk},timeout=7*24*3600)
 
 
 def _active_scopes(cache, tenant_id=None):
@@ -550,7 +577,7 @@ class InventoryAgeTurnoverView(APIView):
         try:cache=_get_report_cache()
         except Exception:return Response({'success':False,'code':'REPORT_CACHE_UNAVAILABLE','message':'报表共享缓存暂不可用，请稍后重试。','data':None},status=503)
         query=ReportQuery(data=request.query_params);query.is_valid(raise_exception=True);p=query.validated_data
-        key=_report_key(request.user.tenant_id,p['days'])
+        key=_report_key(request.user.tenant_id,p['days'],request.user)
         try:
             payload=cache.get(key)
             if getattr(settings,'INVENTORY_AGE_ASYNC_BUILD',True):_register_scope(cache,request.user)
@@ -585,11 +612,20 @@ class InventoryAgeTurnoverView(APIView):
         config=_warning_config(request.user.tenant_id)
         if p['expected_config_signature'] and p['expected_config_signature']!=config['signature']:
             return Response({'success':False,'code':'REPORT_SNAPSHOT_CHANGED','message':'库存设置已更新，请刷新主报表后重新查看明细。','data':None},status=409)
+        # Hydrate both current and cached report rows from tenant-owned products.
+        ProductSKU=apps.get_model('products','ProductSKU')
+        spu_by_sku={item['id']:item for item in ProductSKU.objects.filter(
+            tenant_id=request.user.tenant_id, spu__tenant_id=request.user.tenant_id,
+            id__in={r.get('sku_id') for r in payload['rows'] if r.get('sku_id')}
+        ).values('id','spu__spu_code','spu__legacy_spu_code')}
         projected=[]
         for original in payload['rows']:
             if 'batches' not in original['age'] and config['age_warning_days']==180:
                 row=deepcopy(original);row['warning_thresholds']=config
             else:row=apply_warning_thresholds(original,config['age_warning_days'],config['turnover_warning_days'])
+            spu=spu_by_sku.get(row.get('sku_id'),{})
+            row['spu_code']=spu.get('spu__spu_code') or ''
+            row['legacy_spu_code']=spu.get('spu__legacy_spu_code') or ''
             projected.append(row)
         rows=[r for r in projected if _filtered(r,p)]
         present=[r for r in rows if _sort_value(r,p['sort']) is not None];missing=[r for r in rows if _sort_value(r,p['sort']) is None]

@@ -267,7 +267,7 @@ def rotate_config_secrets(
     if actor.tenant_id != config.tenant_id:
         raise ValidationError("Credential rotation actor must belong to the config tenant.")
     payload = {"version": version, "reason": reason, "credentials": credentials}
-    if config.platform == "best_ecapi":
+    if config.platform in {"best_ecapi", "estp_wms"}:
         payload["platform_config"] = platform_config
     operation, repeated = _mutation_request(
         config,
@@ -288,6 +288,14 @@ def rotate_config_secrets(
             )
             if locked.config_version != version:
                 raise StateConflict("The configuration version changed; reload before replacing credentials.")
+            if locked.platform == "estp_wms" and (
+                locked.environment != "production" or locked.account_alias != "ESTP-PRODUCTION"
+                or locked.deleted_at is not None
+                or locked.status not in {PlatformIntegrationConfig.Status.DRAFT,
+                    PlatformIntegrationConfig.Status.CONFIGURED, PlatformIntegrationConfig.Status.VERIFIED,
+                    PlatformIntegrationConfig.Status.ACTIVE}
+            ):
+                raise StateConflict("ESTP configuration is disabled or its identity changed.")
             previous_reference = str(locked.credential_id or locked.token_id or "")
             had_previous_reference = bool(previous_reference)
             if had_previous_reference:
@@ -343,8 +351,10 @@ def rotate_config_secrets(
                 locked.platform_config = platform_config
             if callback_url is not None:
                 locked.callback_url = callback_url
-            if locked.platform not in {"best_ecapi", "hualei_wms", "wildberries", "ozon"}:
+            if locked.platform not in {"best_ecapi", "hualei_wms", "wildberries", "ozon", "estp_wms"}:
                 locked.sync_read_enabled = True
+            if locked.platform == "estp_wms":
+                locked.network_enabled = locked.sync_read_enabled = locked.sync_write_enabled = False
             locked.config_version += 1
             with authorization_service_write():
                 locked.save(
@@ -359,6 +369,7 @@ def rotate_config_secrets(
                         "platform_config",
                         "callback_url",
                         "sync_read_enabled",
+                        *(["network_enabled", "sync_write_enabled"] if locked.platform == "estp_wms" else []),
                         "config_version",
                         "updated_at",
                     ]

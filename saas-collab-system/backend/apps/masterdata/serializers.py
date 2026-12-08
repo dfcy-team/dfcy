@@ -496,6 +496,8 @@ class WarehouseMasterSerializer(TenantOwnedSerializer):
         if obj.service_platform.platform_type != expected_type:
             return False
         provider = self._service_platform_key(obj)
+        if provider == "estp_wms":
+            return True
         if not provider:
             return False
         from apps.integrations.platform_capabilities import get_platform_capability

@@ -199,6 +199,7 @@ def subject_candidates(request):
         if subject_type == "warehouse":
             from apps.masterdata.serializers import WarehouseMasterSerializer
             item["api_access_available"] = WarehouseMasterSerializer().get_api_access_available(subject)
+            item["service_platform_integration_key"] = WarehouseMasterSerializer().get_service_platform_integration_key(subject)
         results.append(item)
     return success_response({
         "count": paginator.count, "next": None, "previous": None, "results": results,

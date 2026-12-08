@@ -23,9 +23,18 @@ def managed(user, permission='view'):
     return ids
 
 def visible(user):
-    return Issue.objects.filter(tenant_id=user.tenant_id).filter(Q(creator=user)|Q(assignee=user)|Q(collaborators=user)|Q(department_id__in=managed(user))).distinct()
+    scope=Q(creator=user)|Q(assignee=user)|Q(collaborators=user)|Q(department_id__in=managed(user))
+    from apps.inventory_notifications.services import tenant_administrator
+    if tenant_administrator(user,user.tenant_id):
+        scope|=Q(inventory_spu_case__report__reminder__tenant_id=user.tenant_id)|Q(delivery__report__reminder__tenant_id=user.tenant_id,delivery__channel='internal')
+    result=Issue.objects.filter(tenant_id=user.tenant_id).filter(scope).distinct()
+    from apps.inventory_notifications.owner_routing import filter_owner_issues
+    return filter_owner_issues(user,result)
 
 def allowed(user, issue, action):
+    from apps.inventory_notifications.owner_routing import owner_issue
+    if action in ('assign','reassign') and owner_issue(issue):return False
+    if not visible(user).filter(pk=issue.pk).exists():return False
     if action=='view': return visible(user).filter(pk=issue.pk).exists()
     if action=='feedback': return user.pk in {issue.creator_id,issue.assignee_id} or issue.collaborators.filter(pk=user.pk).exists()
     if action=='submit': return issue.assignee_id==user.pk

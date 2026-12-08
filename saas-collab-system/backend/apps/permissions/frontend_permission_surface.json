@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "catalog_hash": "a5c32f706dab1cdd052209f5d26b2a0b92c1d734ceaf0ad4b5bf040cf7e621b8",
+  "catalog_hash": "ad0148cdff1816d294f51cf6068e3b6db631bd7d85352a589e7d8dd72653d940",
   "references": [
     {
       "file": "src/components/HistorySyncBatches.vue",
@@ -460,6 +460,10 @@
     },
     {
       "file": "src/router/menu.js",
+      "permission_code": "marketing.discounts.view"
+    },
+    {
+      "file": "src/router/menu.js",
       "permission_code": "marketing.flash_sales.view"
     },
     {
@@ -869,6 +873,10 @@
     {
       "file": "src/router/menu.js",
       "permission_code": "menu.sales_management.inventory_movements.view"
+    },
+    {
+      "file": "src/router/menu.js",
+      "permission_code": "menu.sales_management.inventory_operations.view"
     },
     {
       "file": "src/router/menu.js",
@@ -1455,6 +1463,18 @@
       "permission_code": "products.lifecycle.confirm"
     },
     {
+      "file": "src/views/marketing/DiscountWorkspace.vue",
+      "permission_code": "marketing.discounts.execute"
+    },
+    {
+      "file": "src/views/marketing/DiscountWorkspace.vue",
+      "permission_code": "marketing.discounts.sync"
+    },
+    {
+      "file": "src/views/marketing/PlatformCampaigns.vue",
+      "permission_code": "marketing.discounts.view"
+    },
+    {
       "file": "src/views/marketing/PlatformCampaigns.vue",
       "permission_code": "marketing.flash_sales.view"
     },
@@ -1959,5 +1979,5 @@
       "permission_code": "workflow.exceptions.view"
     }
   ],
-  "surface_hash": "a92b944de444d1ed03c8f9e6e40c2e9841773c4725024fccf178a52ef0de2d7f"
+  "surface_hash": "b0d21674267e80fe83b5e7a777f86c65b198b0cf3e5e5ecf1aa5592f73cec4b3"
 }

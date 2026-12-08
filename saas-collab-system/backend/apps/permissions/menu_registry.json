@@ -805,6 +805,25 @@
       }
     },
     {
+      "code": "menu.sales_management.inventory_operations.view",
+      "name": "库存经营",
+      "module": "sales_management",
+      "action": "inventory_operations.view",
+      "description": "显示库存经营入口",
+      "permission_type": "menu",
+      "metadata": {
+        "path": "/inventory/operations",
+        "route": "/inventory/operations",
+        "resource": "inventory_operations",
+        "parent": "库存管理",
+        "action_codes": [
+          "sales_management.skus.view"
+        ],
+        "source": "frontend/src/router/menu.js",
+        "status": "active"
+      }
+    },
+    {
       "code": "menu.alerts.decision_inventory_alerts.view",
       "name": "库存预警",
       "module": "alerts",
@@ -1234,7 +1253,8 @@
         "parent": "营销管理",
         "action_codes": [
           "analytics.view",
-          "marketing.flash_sales.view"
+          "marketing.flash_sales.view",
+          "marketing.discounts.view"
         ],
         "source": "frontend/src/router/menu.js",
         "status": "active"
@@ -2710,7 +2730,8 @@
       "path": "/marketing/campaigns",
       "permissions": [
         "analytics.view",
-        "marketing.flash_sales.view"
+        "marketing.flash_sales.view",
+        "marketing.discounts.view"
       ],
       "userTypes": [
         "internal"
@@ -2989,7 +3010,7 @@
         "sales_management.skus.view"
       ],
       "menuPermissions": [
-        "menu.sales_management.inventory_workbench.view"
+        "menu.sales_management.inventory_operations.view"
       ],
       "userTypes": [
         "internal"

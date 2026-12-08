@@ -1,0 +1,20 @@
+import { it, expect, vi } from 'vitest';
+import { mount, flushPromises } from '@vue/test-utils';
+import { defineComponent } from 'vue';
+import { ElButton } from 'element-plus';
+import { compileStyle, parse } from '@vue/compiler-sfc';
+import source from '../src/views/marketing/DiscountWorkspace.vue?raw';
+vi.mock('../src/api/request',()=>({default:vi.fn(async()=>({success:true,data:{rows:[],more:false}}))}));
+vi.mock('../src/stores/auth',()=>({useAuthStore:()=>({hasPermission:()=>true})}));
+import DiscountWorkspace from '../src/views/marketing/DiscountWorkspace.vue';
+const slot=defineComponent({template:'<section><slot/></section>'});
+it('aligns filter controls with the v583 form styles without inheriting label margins',async()=>{
+ const style=document.createElement('style');const {descriptor}=parse(source);
+ style.textContent=compileStyle({source:descriptor.styles[0].content,filename:'DiscountWorkspace.vue',id:DiscountWorkspace.__scopeId,scoped:true}).code;
+ document.head.append(style);
+ const wrapper=mount(DiscountWorkspace,{props:{platform:'shopee'},global:{stubs:{ElButton,ElTabs:slot,ElTabPane:slot,ElAlert:true,ElSkeleton:true,ElTable:true,ElTableColumn:true,ElDrawer:true,ElDialog:true,ElDropdown:true,ElDropdownMenu:true,ElDropdownItem:true,ElPopover:true}}});
+ await flushPromises();
+ const label=wrapper.find('.filter-card .field-label');expect(getComputedStyle(label.element).margin).toBe('0px');
+ for(const control of wrapper.findAll('.filter-card .toolbar input,.filter-card .toolbar select,.filter-card .toolbar .el-button'))expect(getComputedStyle(control.element).height).toBe('36px');
+ wrapper.unmount();style.remove();
+});

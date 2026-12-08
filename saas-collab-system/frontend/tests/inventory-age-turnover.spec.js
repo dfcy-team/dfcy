@@ -105,3 +105,15 @@ it('切换窗口遇到冷202时清除其他窗口旧结果', async () => {
     wrapper.unmount();
   } finally {vi.useRealTimers();}
 });
+
+// V667 displays observed values while retaining partial coverage provenance.
+it('shows an available partial-window value without labelling it complete', async () => {
+  fetchInventoryAgeTurnover.mockResolvedValue({success:true,data:{...payload,rows:[{
+    ...payload.rows[0],age:{status:'estimated',oldest_days:20,average_days:20},
+    turnover:{status:'partial',days:60,coverage_complete:false,covered_days:29,days_in_period:30},
+  }]}});
+  const wrapper=mount(InventoryAgeTurnover);await flushPromises();
+  expect(wrapper.text()).toContain('60天');
+  expect(wrapper.text()).toContain('部分记录');
+  wrapper.unmount();
+});

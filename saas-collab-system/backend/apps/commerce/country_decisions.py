@@ -33,6 +33,7 @@ SALES = 'sales_management.skus.view'
 JIFENG = 'jifeng_wms'
 BEST = 'best_ecapi'
 DECISION_PROVIDERS = (JIFENG, BEST)
+INVENTORY_CONTEXT_VERSION = 'published-warehouse-context-v1'
 NOTICE = ('可用库存来自仓库 API 最新快照，已锁数量不再次扣减。销量为店铺当地已完成自然日的已付款有效订单商品件数；'
           '组合商品按订单不可变组成快照折算为组件需求件数；金额与退款金额只按原订单商品行统计，不向组合组件分摊。'
           '已采集的已完成退款按申请日单列，不扣减销量；退款采集覆盖可能与销量不同。WMS 在途仅观察，不与供应阶段相加。'
@@ -49,7 +50,7 @@ def permission_signature(actor, permission_cache=None):
         states.append({'permission': code, 'allowed': check_user_permission(actor, code, cache=permission_cache),
             'scopes': sorted([{'scope_type': s['scope_type'], 'config': s.get('config') or {}} for s in scopes],
                              key=lambda s: request_hash(s))})
-    return request_hash(states)
+    return request_hash({'inventory_context_version':INVENTORY_CONTEXT_VERSION,'permissions':states})
 
 
 def require_metrics(actor, permission_cache=None):
@@ -100,8 +101,34 @@ class _InventoryBranch:
         return query
 
 
-def _inventory_branches(actor, permission_cache, *, include_best):
-    providers = frozenset(DECISION_PROVIDERS if include_best else (JIFENG,))
+def _inventory_source_providers(actor, cache=None):
+    """Discover standard inventory integrations without a provider allowlist."""
+    key=("published_inventory_providers_v1",actor.tenant_id)
+    if cache is not None and key in cache:return cache[key]
+    from .published_inventory_models import InventoryPublishedBatch
+    published=InventoryPublishedBatch.objects.filter(tenant_id=actor.tenant_id,published=True,warehouse_id__in=WarehouseMaster.objects.filter(tenant_id=actor.tenant_id).values('pk')).values_list('platform',flat=True).distinct()
+    configured=SyncJob.objects.filter(tenant_id=actor.tenant_id,resource_type='inventory_snapshot',integration_config__tenant_id=actor.tenant_id).values_list('integration_config__platform',flat=True).distinct()
+    providers=frozenset(published)|frozenset(configured)
+    if cache is not None:cache[key]=providers
+    return providers
+
+
+def inventory_source_scope_signature(actor, country_id=None):
+    """Stable across batch refreshes; changes on enabled warehouse/source scope."""
+    from apps.supply_chain.services import request_hash
+    warehouses=WarehouseMaster.objects.filter(tenant_id=actor.tenant_id)
+    if country_id is not None:
+        codes=CountrySiteMaster.objects.filter(tenant_id=actor.tenant_id,pk=country_id).values('country_code')
+        warehouses=warehouses.filter(country_code__in=codes)
+    return request_hash({'schema':INVENTORY_CONTEXT_VERSION,'providers':sorted(_inventory_source_providers(actor)),
+        'warehouses':list(warehouses.order_by('pk').values_list('pk','country_code','warehouse_type','status'))})
+
+
+def _inventory_branches(actor, permission_cache, *, include_best, source_providers=None):
+    # Multi-source readers pass tenant-owned, discovered inventory providers.
+    # Default consumers discover new standard inventory sources automatically.
+    # Explicit custom platform scopes still intersect this set below.
+    providers = frozenset(source_providers if source_providers is not None else _inventory_source_providers(actor,permission_cache))
     configs = _custom_scope_configs(actor, INVENTORY, permission_cache, resource_code='commerce.inventory')
     if configs is None:
         return (_InventoryBranch(providers),)
@@ -158,7 +185,6 @@ def _config_countries(actor, branch, *, require_provider_evidence=False):
     if branch.provider_restricted and require_provider_evidence:
         # A provider-specific role can enumerate only countries with evidence
         # for that provider and its own warehouse and site constraints.
-        warehouses = warehouses.filter(status='active')
         if codes is not None:
             warehouses = warehouses.filter(country_code__in=codes)
         jobs = _connected_inventory_jobs(actor, branch.providers).filter(
@@ -186,7 +212,7 @@ def _config_countries(actor, branch, *, require_provider_evidence=False):
 
 def countries_for(actor, permission_cache=None, *, include_best=False):
     require_metrics(actor, permission_cache)
-    rows = CountrySiteMaster.objects.filter(tenant_id=actor.tenant_id, status='active')
+    rows = CountrySiteMaster.objects.filter(tenant_id=actor.tenant_id,status='active')
     branches = _inventory_branches(actor, permission_cache, include_best=include_best)
     codes = set()
     for branch in branches:
@@ -405,64 +431,59 @@ def _inventory_identity(actor, country):
 
 
 def inventory_context_for(actor, country, *, include_best=False, permission_cache=None, sku_ids=None, now=None):
-    """Read each provider's latest identities before checking product mappings."""
+    """Read one immutable published observation set per authorized warehouse."""
+    from types import SimpleNamespace
+    from django.utils.dateparse import parse_datetime
+    from .inventory_warehouse_sources import select_warehouse_batches,read_warehouse_frozen
+    from .published_inventory_models import InventoryPublishedBatch
     require_metrics(actor, permission_cache)
-    branches = _inventory_branches(actor, permission_cache, include_best=include_best)
-    now = now or timezone.now()
-    country_warehouses = WarehouseMaster.objects.filter(tenant_id=actor.tenant_id,
-        country_code__iexact=country.country_code, status='active')
-    by_sku = defaultdict(list)
-    coverage, unmapped = set(), set()
-    providers = {provider for branch in branches for provider in branch.providers}
-    for provider in sorted(providers):
-        provider_branches = [branch for branch in branches if provider in branch.providers]
-        source = (_country_inventory_source(actor, country, now) if provider == JIFENG else
-                  _best_country_inventory_source(actor, country, now, country_warehouses))
-        envelope, mapped = Q(pk__in=[]), Q(pk__in=[])
-        for branch in provider_branches:
-            source_filter = branch.source_filter()
-            # Q() is neutral for OR in Django. A branch with no source
-            # dimensions must explicitly contribute all warehouse/site pairs.
-            envelope |= source_filter or Q(pk__isnull=False)
-            mapped |= (source_filter & branch.product_filter(inventory=True)) or Q(pk__isnull=False)
-        if not any(not branch.source_filter() for branch in provider_branches):
-            source = source.filter(envelope)
-        raw = _latest_country_inventory_for_provider(provider, source)
-        facts = raw.order_by().values('warehouse_id', 'site_code').annotate(
-            unmapped_count=Count('pk', filter=Q(internal_sku__isnull=True)))
-        for fact in facts:
-            pair = fact['warehouse_id'], provider, fact['site_code']
-            if any(not branch.product_restricted and branch.allows_source(*pair) for branch in provider_branches):
-                coverage.add(pair)
-                if fact['unmapped_count']:
-                    unmapped.add(pair)
-
-        # A bound job can explain a missing observation. BEST jobs query a
-        # configured SKU list, so a job or completed run never supplies zero
-        # stock or completeness for a SKU without its own fact.
-        jobs = _connected_inventory_jobs(actor, (provider,)).filter(
-            warehouse_authorization__warehouse__in=country_warehouses).order_by().values_list(
-            'warehouse_authorization__warehouse_id', 'warehouse_authorization__warehouse__country_code').distinct()
-        for warehouse_id, site_code in jobs:
-            pair = warehouse_id, provider, site_code.upper()
-            if any(branch.allows_source(*pair) for branch in provider_branches):
-                coverage.add(pair)
-
-        stock = raw.filter(mapped, warehouse__status='active', internal_sku_id__isnull=False)
-        if sku_ids is not None:
-            stock = stock.filter(internal_sku_id__in=sku_ids)
-        stock = stock.annotate(inventory_provider=Value(provider)).select_related('source_run').only(
-            'id', 'internal_sku_id', 'warehouse_id', 'site_code', 'source_sku', 'available_qty', 'on_hand_qty',
-            'in_transit_qty', 'provided_quantity_fields', 'snapshot_at_utc', 'source_run_id',
-            'source_run__status', 'source_run__failed_count', 'source_run__finished_at')
-        for record in stock.order_by().iterator(chunk_size=1000):
-            if any(branch.allows_source(record.warehouse_id, provider, record.site_code) for branch in provider_branches):
-                by_sku[record.internal_sku_id].append(record)
-    warehouse_ids = {pair[0] for pair in coverage}
-    warehouse_ids.update(record.warehouse_id for records in by_sku.values() for record in records)
-    warehouses = country_warehouses.in_bulk(warehouse_ids)
-    return {'identity': _inventory_identity(actor, country), 'branches': branches, 'now': now,
-            'by_sku': by_sku, 'warehouses': warehouses, 'coverage': coverage, 'unmapped': unmapped}
+    branches=_inventory_branches(actor,permission_cache,include_best=include_best)
+    now=now or timezone.now()
+    country_warehouses=WarehouseMaster.objects.filter(tenant_id=actor.tenant_id,country_code__iexact=country.country_code)
+    warehouse_map={w.pk:w for w in country_warehouses}
+    allowed_pairs={(w.pk,source) for w in warehouse_map.values() for branch in branches for source in branch.providers if branch.allows_source(w.pk,source,country.country_code)}
+    warehouse_map={k:w for k,w in warehouse_map.items() if k in {pair[0] for pair in allowed_pairs}}
+    selection=select_warehouse_batches(tenant_id=actor.tenant_id,warehouse_ids=list(warehouse_map),platform='warehouse_sources_v1',cutoff=now,allowed_source_pairs=allowed_pairs)
+    batches={b.pk:b for b in InventoryPublishedBatch.objects.filter(tenant_id=actor.tenant_id,pk__in=selection['selected_batch_ids'],published=True).select_related('source_run')}
+    frozen=list(read_warehouse_frozen(tenant_id=actor.tenant_id,authorized_warehouse_ids=list(warehouse_map),platform='warehouse_sources_v1',token=selection['token'],include_virtual=True,authorized_source_pairs=allowed_pairs).iterator(chunk_size=500))
+    products={s.pk:s for s in ProductSKU.objects.filter(tenant_id=actor.tenant_id,pk__in={r.internal_sku_id for r in frozen if r.internal_sku_id})}
+    requested=set(sku_ids) if sku_ids is not None else None
+    by_sku=defaultdict(list);coverage=set();unmapped=set()
+    for observation in frozen:
+        payload=observation.payload;batch=batches[observation.batch_id]
+        site=str(payload.get('site_code') or '').upper();pair=(batch.warehouse_id,batch.platform,site)
+        source_branches=[branch for branch in branches if branch.allows_source(*pair)]
+        if not source_branches:continue
+        unrestricted=any(not branch.product_restricted for branch in source_branches)
+        if unrestricted:coverage.add(pair)
+        sku=products.get(observation.internal_sku_id)
+        if sku is None:
+            if unrestricted:unmapped.add(pair)
+            continue
+        if requested is not None and sku.pk not in requested:continue
+        if not any(branch.allows_product(sku) for branch in source_branches):continue
+        stamp=parse_datetime(payload['snapshot_at_utc'])
+        if stamp is None:raise ValueError('Published snapshot timestamp is invalid')
+        record=SimpleNamespace(pk=payload['source_snapshot_id'],id=payload['source_snapshot_id'],
+            internal_sku_id=observation.internal_sku_id,warehouse_id=batch.warehouse_id,site_code=site,
+            source_sku=observation.source_sku,inventory_provider=batch.platform,source_run=batch.source_run,
+            source_run_id=batch.source_run_id,snapshot_at_utc=stamp,
+            provided_quantity_fields=payload.get('provided_quantity_fields') or [],
+            available_qty=payload.get('available_qty'),on_hand_qty=payload.get('on_hand_qty'),
+            in_transit_qty=payload.get('in_transit_qty'))
+        by_sku[sku.pk].append(record)
+    # Connected source metadata explains missing observations; it never creates zero stock.
+    providers={source for branch in branches for source in branch.providers}
+    jobs=_connected_inventory_jobs(actor,providers).filter(warehouse_authorization__warehouse__in=country_warehouses).order_by().values_list('warehouse_authorization__warehouse_id','warehouse_authorization__warehouse__country_code','integration_config__platform').distinct()
+    for warehouse_id,site_code,provider in jobs:
+        pair=(warehouse_id,provider,site_code.upper())
+        if any(branch.allows_source(*pair) for branch in branches):coverage.add(pair)
+    warehouse_ids={pair[0] for pair in coverage}|{r.warehouse_id for values in by_sku.values() for r in values}
+    return {'identity':_inventory_identity(actor,country),'branches':branches,'now':now,'by_sku':by_sku,
+        'warehouses':{k:w for k,w in warehouse_map.items() if k in warehouse_ids},'coverage':coverage,'unmapped':unmapped,
+        'source_version':INVENTORY_CONTEXT_VERSION,'selected_batch_ids':selection['selected_batch_ids'],
+        'missing_warehouse_ids':selection['missing_warehouse_ids'],
+        'inventory_generation':tuple((b.pk,b.content_hash) for b in sorted(batches.values(),key=lambda b:b.pk))}
 
 
 def _sku_inventory_sources(context, sku):

@@ -921,3 +921,8 @@ class ProductLifecycleDecision(models.Model):
 
 
 from .monthly_cost_models import MonthlyProductCost, MonthlyProductCostEvent, MonthlyProductCostVersion  # noqa: E402,F401
+
+class ProductSPUAssignment(models.Model):
+    spu = models.OneToOneField(ProductSPU, on_delete=models.CASCADE, related_name="assignment")
+    owners = models.ManyToManyField(settings.AUTH_USER_MODEL, blank=True, related_name="assigned_product_spus")
+    leader = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="led_product_spus")

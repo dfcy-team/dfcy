@@ -30,10 +30,18 @@ def test_real_published_batch_build_and_actor_bound_cache_read():
     run.finished_at = timezone.now()
     run.save(update_fields=["status", "finished_at"])
     batch = publish_complete_run(tenant_id=tenant.pk, warehouse_id=warehouse.pk, run_id=run.pk, expected_count=1)
+    # Actor can see a second warehouse, but the explicitly requested first
+    # warehouse must exclusively determine both selection and result facts.
+    from apps.masterdata.models import WarehouseMaster
+    second = WarehouseMaster.objects.create(tenant=tenant, code="core-second", name="Second", country_code="PH", warehouse_type="third_party")
+    second_run = create_run(tenant, "inventory_snapshot", "core-second", platform="jifeng_wms")
+    _snapshot(tenant, second, second_run, "SECOND", timezone.now(), 99, on_hand=99)
+    second_run.status="success"; second_run.finished_at=timezone.now(); second_run.save(update_fields=["status","finished_at"])
+    publish_complete_run(tenant_id=tenant.pk, warehouse_id=second.pk, run_id=second_run.pk, expected_count=1)
     current, fingerprint = resolve_inventory_access(actor)
     cache = LocMemCache("dashboard-core-test", {})
     spec = dict(cache=cache, tenant_id=tenant.pk, actor_id=current.pk, scope_fingerprint=fingerprint,
-                platform="jifeng_wms", warehouse_ids=[warehouse.pk])
+                platform="warehouse_sources_v1", warehouse_ids=[warehouse.pk])
     result = build_core(**spec)
     assert result["status"] == "ready"
     data = read_core(**spec, result_id=result["result_key"])
@@ -41,6 +49,18 @@ def test_real_published_batch_build_and_actor_bound_cache_read():
     assert data["totals"]["available"] == "7"
     assert data["selected_batch_ids"] == [batch.pk]
     assert data["precompute"]["result_id"] == result["result_key"]
+    assert second.pk not in [row["warehouse_id"] for row in data["warehouses"]]
+    # A completed, explicitly published empty batch is valid evidence rather
+    # than an absent warehouse, including when the actor has ALL scope.
+    empty_run = create_run(tenant, "inventory_snapshot", "core-empty", platform="jifeng_wms")
+    empty_run.masked_log={"inventory_warehouse_scope":{"version":"internal-warehouse-master-v1","warehouse_ids":[second.pk]}}; empty_run.save(update_fields=["masked_log"])
+    empty_run.status="success"; empty_run.finished_at=timezone.now(); empty_run.save(update_fields=["status","finished_at"])
+    empty_batch = publish_complete_run(tenant_id=tenant.pk, warehouse_id=second.pk, run_id=empty_run.pk, expected_count=0)
+    empty_spec={**spec,"cache":LocMemCache("core-empty-result",{}),"warehouse_ids":[second.pk]}
+    empty_result=build_core(**empty_spec)
+    assert empty_result["status"] == "ready"
+    empty_data=read_core(**empty_spec,result_id=empty_result["result_key"])
+    assert second.pk not in empty_data["snapshot"]["missing_warehouse_ids"]
     # A warehouse is not a substitute for the fact's country. Bind the exact
     # country into both the cache namespace and the frozen row predicate.
     scoped_spec = {**spec, "site_code": "TH"}
@@ -49,9 +69,9 @@ def test_real_published_batch_build_and_actor_bound_cache_read():
             side_effect=lambda request: {'status': 'empty', 'tested_site': request.query_params.get('site_code')}):
         scoped_result = build_core(**scoped_spec)
     scoped = read_core(**scoped_spec, result_id=scoped_result["result_key"])
-    assert scoped["totals"]["on_hand"] == "0"
+    assert scoped["totals"]["on_hand"] is None
     assert scoped["selected_batch_ids"] == []
-    assert scoped["quality"]["warehouse_states"] == {}
+    assert scoped["quality"]["warehouse_states"] == {warehouse.pk: "published"}
     assert scoped["trend"] == []
     assert scoped["options"]["warehouses"] == []
     assert scoped["alerts"]["items"] == []

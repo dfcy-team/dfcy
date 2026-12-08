@@ -715,8 +715,8 @@ def _detail_sort_expressions(field):
 def product_spu_collection(request):
     if request.method == "GET":
         queryset = ProductSPU.objects.filter(tenant=request.user.tenant).select_related(
-            "category_node", "category_node__parent"
-        ).prefetch_related("skus").order_by("-updated_at", "-id")
+            "category_node", "category_node__parent", "assignment__leader"
+        ).prefetch_related("skus", "assignment__owners").order_by("-updated_at", "-id")
         queryset = filter_product_spus(request.user, queryset, "products.master.view")
         search = request.query_params.get("search", "").strip()
         status = request.query_params.get("sales_status", "").strip()
@@ -810,7 +810,7 @@ def _product_csv_response(filename, headers, rows):
 def product_spu_export(request):
     queryset = ProductSPU.objects.filter(tenant=request.user.tenant).select_related(
         "category_node", "category_node__parent"
-    ).prefetch_related("skus").order_by("-updated_at", "-id")
+    ).select_related("assignment__leader").prefetch_related("skus", "assignment__owners").order_by("-updated_at", "-id")
     queryset = filter_product_spus(request.user, queryset, "products.master.view")
     search = request.query_params.get("search", "").strip()
     status = request.query_params.get("sales_status", "").strip()
