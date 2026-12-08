@@ -10,7 +10,7 @@ import json
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Max, Q
+from django.db.models import Count, Max, Q, QuerySet
 from django.db.models.functions import Lower, Trim
 from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime
@@ -485,9 +485,7 @@ def create_sample_attribution_snapshot(
     legacy_inferred=False,
 ):
     """Create the immutable-at-creation owner/sample fact in the caller's transaction."""
-    first_item = fulfillment.items.order_by("id").values(
-        "site_code", "requested_sku"
-    ).first()
+    first_item = _first_sample_item(tenant=tenant, fulfillment=fulfillment)
     from .sample_costs import sample_cost_total
 
     _item_total, currency = sample_cost_total(fulfillment.items.filter(tenant=tenant))
@@ -504,7 +502,7 @@ def create_sample_attribution_snapshot(
         site=sampled_site,
         product_id=fulfillment.external_product_id or "",
         product_name=fulfillment.product_name_snapshot or "",
-        sku_id=str(sku_id or (first_item or {}).get("requested_sku") or "").strip(),
+        sku_id=str(sku_id or _sample_snapshot_sku(first_item)).strip(),
         sampled_at=fulfillment.sample_sent_at,
         shipped_at=fulfillment.shipped_at,
         sample_status=fulfillment.status,
@@ -517,6 +515,27 @@ def create_sample_attribution_snapshot(
     snapshot.full_clean()
     snapshot.save()
     return snapshot
+
+
+def _first_sample_item(*, tenant, fulfillment):
+    return fulfillment.items.filter(tenant=tenant).order_by("id").values(
+        "site_code", "requested_sku", "matched_sku_code",
+    ).first()
+
+
+def _sample_snapshot_sku(first_item):
+    # This scalar field represents the first detail; all SKUs stay on the items.
+    item = first_item or {}
+    return (item.get("requested_sku") or "").strip() or (item.get("matched_sku_code") or "").strip()
+
+
+def sync_sample_sku_snapshot(*, tenant, fulfillment):
+    """Refresh only the SKU fact after the caller saves the sample items."""
+    sku_id = _sample_snapshot_sku(_first_sample_item(tenant=tenant, fulfillment=fulfillment))
+    snapshots = BdSampleAttributionSnapshot.objects.filter(
+        tenant=tenant, fulfillment=fulfillment,
+    ).exclude(sku_id=sku_id)
+    return QuerySet.update(snapshots, sku_id=sku_id, updated_at=timezone.now())
 
 
 def _candidate_sort_key(snapshot):

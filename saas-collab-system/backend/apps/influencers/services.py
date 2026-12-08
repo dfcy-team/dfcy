@@ -41,7 +41,7 @@ from .models import (
     influencer_identity_key,
     influencer_identity_queryset,
 )
-from .attribution import create_sample_attribution_snapshot
+from .attribution import create_sample_attribution_snapshot, sync_sample_sku_snapshot
 from .bd_config import sample_video_overdue_days
 from .sample_costs import (
     COST_FIELDS, CURRENT_COST_SOURCE, UNMATCHED_COST_SOURCE,
@@ -5219,6 +5219,7 @@ def update_sample_fulfillment(
             fulfillment=fulfillment,
             item_payloads=payloads,
         )
+        sync_sample_sku_snapshot(tenant=user.tenant, fulfillment=fulfillment)
     else:
         fulfillment.refresh_from_db()
         if not identifier_only:
