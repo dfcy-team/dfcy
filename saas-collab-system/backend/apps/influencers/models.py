@@ -585,7 +585,7 @@ class OutreachCycleSnapshot(TenantValidatedModel):
     captured_at = models.DateTimeField()
     kind = models.CharField(max_length=12, choices=(
         ("baseline", "Baseline"), ("periodic", "Periodic"), ("final", "Final"),
-        ("window_final", "Window final"), ("review", "Window review"),
+        ("window_final", "Window final"), ("review", "Window review"), ("pending_day", "Daily pending"),
     ))
     applications = models.JSONField(default=list, blank=True)
     tenant_relation_fields = ("task", "store")

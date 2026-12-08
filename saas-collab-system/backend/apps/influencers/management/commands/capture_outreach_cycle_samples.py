@@ -31,10 +31,14 @@ class Command(BaseCommand):
                             help="Read only: count creators by application create_time in the task window.")
         parser.add_argument("--capture-completed-window", action="store_true",
                             help="Use the completed task's exact application window; --commit stores evidence.")
+        parser.add_argument("--pending-daily", action="store_true",
+                            help="Observe distinct pending sample applicants on the current task day.")
 
     def handle(self, *, tenant_id, task_id, actor_id, commit, preview_task_window=False,
-               capture_completed_window=False, **options):
-        if preview_task_window and (commit or capture_completed_window):
+               capture_completed_window=False, pending_daily=False, **options):
+        if sum((preview_task_window, capture_completed_window, pending_daily)) > 1:
+            raise CommandError("Choose one outreach capture mode")
+        if preview_task_window and commit:
             raise CommandError("A task-window preview cannot be persisted")
         actor = get_user_model().objects.filter(pk=actor_id, tenant_id=tenant_id, is_active=True).first()
         if actor is None or not check_user_permission(actor, "integrations.run_live_readonly"):
@@ -70,10 +74,12 @@ class Command(BaseCommand):
             if window[0] is None or not window[0] < window[1] <= moment:
                 raise CommandError("Task has no valid started-at and cutoff timestamps")
         if closed is None:
-            kind = "window_preview" if preview_task_window else _expected_kind(task, moment)
+            kind = "window_preview" if preview_task_window else _expected_kind(task, moment, pending_daily=pending_daily)
         if kind is None:
-            raise CommandError("No baseline, weekly, or final capture is due today")
+            raise CommandError("No eligible capture for the current task state")
         day, start, scope = _local_date(moment), _start(task), _scope(task)
+        if pending_daily:
+            window = (start, moment)
         existing = OutreachCycleSnapshot.objects.filter(
             tenant_id=tenant_id, task=task, store_id=scope.store_id, product_id=scope.product_id,
             business_date=day, kind=kind,
@@ -124,7 +130,7 @@ class Command(BaseCommand):
         try:
             client = TikTokReadonlyClient(auth.integration_config, auth,
                                           http_client=PlatformHttpClient(max_retries=0, transport=transport))
-            capture = collect_product_capture(scope, day, fetch_page, created_between=window)
+            capture = collect_product_capture(scope, day, fetch_page, created_between=window, pending_only=pending_daily)
             if _local_date(timezone.now()) != day:
                 raise ValueError("Capture crossed a business-day boundary")
             if not capture.complete:
@@ -133,7 +139,7 @@ class Command(BaseCommand):
             if commit and closed is not None:
                 _, created = store_completed_window(capture, start=closed[0], end=closed[1], moment=moment, kind=kind)
             elif commit:
-                _, created = store_capture(capture, captured_at=moment, cycle_started_at=start)
+                _, created = store_capture(capture, captured_at=moment, cycle_started_at=start, pending_daily=pending_daily)
         except (APIException, ValueError) as exc:
             status = getattr(exc, "http_status", None)
             if status == 429 or platform_code in {"36009002", "45101004"}:

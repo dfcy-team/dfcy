@@ -28,11 +28,12 @@ class SampleCapture:
     applications: tuple[ApplicationEvidence, ...]
 
 
-def collect_product_capture(scope, business_date, fetch_page, *, max_pages=20, created_between=None):
+def collect_product_capture(scope, business_date, fetch_page, *, max_pages=20, created_between=None, pending_only=False):
     """Read a bounded, complete product listing; never interpret an unknown total as zero."""
     token = ""
     cursors = set()
     rows = {}
+    pending = set()
     in_window = set()
     totals = set()
     if created_between is not None:
@@ -71,6 +72,10 @@ def collect_product_capture(scope, business_date, fetch_page, *, max_pages=20, c
             status = row.get("status")
             if status is not None and not isinstance(status, str):
                 raise ValueError("Invalid sample application status")
+            if pending_only and not status:
+                raise ValueError("Missing sample application status")
+            if status == "PENDING":
+                pending.add(key)
             order_id = row.get("order_id")
             has_order = (isinstance(order_id, str) and order_id.isascii()
                          and order_id.isdecimal() and bool(order_id.lstrip("0")))
@@ -81,7 +86,7 @@ def collect_product_capture(scope, business_date, fetch_page, *, max_pages=20, c
             else:
                 approved = True if has_order else None
             rows[key] = ApplicationEvidence(key, creator, approved)
-            if created_between is not None:
+            if created_between is not None and (not pending_only or key in pending):
                 created = row.get("create_time")
                 if type(created) is not int or not 946684800 <= created < 4102444800:
                     raise ValueError("Missing or invalid sample application create_time")
@@ -89,6 +94,10 @@ def collect_product_capture(scope, business_date, fetch_page, *, max_pages=20, c
                     in_window.add(key)
         if not token:
             complete = totals == {len(rows)}
+            if pending_only:
+                keys = pending if created_between is None else pending & in_window
+                return SampleCapture(scope, business_date, complete,
+                                     tuple(row for key, row in rows.items() if complete and key in keys))
             if created_between is not None:
                 return SampleCapture(scope, business_date, complete,
                                      tuple(row for key, row in rows.items() if complete and key in in_window))
@@ -96,7 +105,7 @@ def collect_product_capture(scope, business_date, fetch_page, *, max_pages=20, c
         if token in cursors:
             break
         cursors.add(token)
-    return SampleCapture(scope, business_date, False, tuple(rows.values()) if created_between is None else ())
+    return SampleCapture(scope, business_date, False, tuple(rows.values()) if created_between is None and not pending_only else ())
 
 
 def count_sample_creators(capture):

@@ -1,9 +1,25 @@
 # Outreach cycle metrics pilot
 
-The detail card shows separate sent-recipient, applicant and approved-creator counts.
+The legacy cycle API reports separate sent-recipient, applicant and approved-creator counts.
 Application and approval populations are deduplicated by creator. Sample fulfillment
 counts are not used as substitutes. A missing count or zero denominator leaves the
 corresponding percentage blank.
+
+## Outreach core metrics panel
+
+Open "建联数据" from a TikTok task in the outreach list. The panel separates verified
+successful-send recipients, pending-review applicants, and approved recipients.
+Approved and final total both use the task's distinct non-deleted, non-cancelled
+sample recipients (including blacklisted recipients); pending review never adds
+to either figure. The pending figure is the latest successful Beijing-day
+snapshot, not a cumulative applicant count. A missing snapshot is not zero.
+
+The daily capture scopes the platform read to the exact store and product and
+only counts current pending applications created after the task started. It
+does not run after task finalization or backfill missed days. Use
+`--pending-daily` for a single eligible task. The scheduler is still opt-in
+and uses the same allowlist and rate-limit guard. Once opted in, daily mode is
+the default; set `OUTREACH_CYCLE_PILOT_PENDING_DAILY=false` to retain the legacy schedule.
 
 ## Preconditions
 
@@ -40,7 +56,7 @@ to preview; append `--commit` only for a verified capture. The application must 
 completely paginated. Missing totals, repeated cursors and unknown identities are
 not interpreted as zero.
 
-The scheduled path is default off. After a baseline is persisted, setting
+The scheduled path is default off. For the legacy schedule, after a baseline is persisted, setting
 `OUTREACH_CYCLE_PILOT_ENABLED=true` and `OUTREACH_CYCLE_PILOT_TASKS=TENANT:TASK:ACTOR`
 enrolls the task. Beat checks every minute, and eligible observations are on local day
 7, every seventh day thereafter, and the completion day. The shared Redis lock

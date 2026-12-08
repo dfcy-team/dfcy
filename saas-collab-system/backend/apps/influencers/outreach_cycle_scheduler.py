@@ -33,16 +33,16 @@ def pilot_entries(value):
     return tuple(entries)
 
 
-def _due(task, now):
+def _due(task, now, *, pending_daily=False):
     start = _start(task)
-    kind = _expected_kind(task, now)
-    if start is None or kind not in {"periodic", "final"} or not task.external_product_id:
+    kind = _expected_kind(task, now, pending_daily=pending_daily)
+    if start is None or kind not in {"periodic", "final", "pending_day"} or not task.external_product_id:
         return False
     scope = _scope(task)
     rows = OutreachCycleSnapshot.objects.filter(
         tenant_id=scope.tenant_id, task_id=scope.task_id, store_id=scope.store_id, product_id=scope.product_id,
     )
-    if not rows.filter(kind="baseline", business_date=_local_date(start), captured_at__lte=start).exists():
+    if not pending_daily and not rows.filter(kind="baseline", business_date=_local_date(start), captured_at__lte=start).exists():
         return False
     captured = rows.filter(kind=kind, cycle_started_at=start, business_date=_local_date(now), captured_at__gte=start)
     if kind == "final":
@@ -62,7 +62,9 @@ def _due_completed_window(task, now):
     return not window_rows(task, start, end).filter(kind=kind).exists()
 
 
-def run_one_due_capture(entries, *, redis_client, now, use_completed_window=False):
+def run_one_due_capture(entries, *, redis_client, now, use_completed_window=False, pending_daily=False):
+    if use_completed_window and pending_daily:
+        raise ValueError("Choose one outreach capture mode")
     if redis_client.exists(KEY + "cooldown"):
         return {"status": "cooldown"}
     # The shared lock spans all enrolled shops, including concurrent beat deliveries.
@@ -77,13 +79,19 @@ def run_one_due_capture(entries, *, redis_client, now, use_completed_window=Fals
                 pk=task_id, tenant_id=tenant_id, is_deleted=False, store__platform__platform_type="tiktok",
             ).first()
             failure_key = f"{KEY}failure:{tenant_id}:{task_id}"
-            due = _due_completed_window if use_completed_window else _due
-            if task is None or redis_client.exists(failure_key) or not due(task, now):
+            if task is None or redis_client.exists(failure_key):
+                continue
+            if use_completed_window:
+                due = _due_completed_window(task, now)
+            else:
+                due = _due(task, now, pending_daily=True) if pending_daily else _due(task, now)
+            if not due:
                 continue
             try:
                 call_command("capture_outreach_cycle_samples", tenant_id=tenant_id, task_id=task_id,
                              actor_id=actor_id, commit=True, stdout=StringIO(),
-                             **({"capture_completed_window": True} if use_completed_window else {}))
+                             **({"capture_completed_window": True} if use_completed_window else {}),
+                             **({"pending_daily": True} if pending_daily else {}))
             except OutreachCycleRateLimited as exc:
                 redis_client.set(KEY + "cooldown", "1", ex=exc.retry_after)
                 return {"status": "rate_limited", "task_id": task_id, "retry_after": exc.retry_after}

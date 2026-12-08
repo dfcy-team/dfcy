@@ -8,10 +8,11 @@ from django.core.management.base import CommandError
 from django.utils import timezone
 
 from apps.influencers.management.commands import capture_outreach_cycle_samples as capture_command
-from apps.influencers.models import OutreachCycleSnapshot
+from apps.influencers.models import Influencer, OutreachCycleSnapshot, SampleFulfillment
+from apps.influencers.outreach_core import count_system_sample_creators
 from apps.influencers.outreach_cycle_scheduler import run_one_due_capture
 from apps.influencers.outreach_cycle_sent import record_sent_evidence
-from apps.influencers.services import create_outreach_task, transition_outreach_task
+from apps.influencers.services import _cas_state_update, create_outreach_task, transition_outreach_task
 from apps.integrations.models import (
     ConnectionCapability,
     MarketplaceStoreAuthorization,
@@ -164,3 +165,60 @@ def test_outreach_cycle_workflow_from_baseline_to_final_card(monkeypatch):
     assert run_one_due_capture(entries, redis_client=cache, now=now, use_completed_window=True)["status"] == "processed"
     observed = api.get(route).data["data"]["outreach_cycle"]
     assert (observed["applications"], observed["approved"], observed["reviewed"]) == (2, 1, True)
+
+    daily = create_outreach_task(user=user, validated_data={
+        "task_no": "DAILY-WORKFLOW", "store": store, "owner": user, "external_product_id": "demo-product",
+    })
+    daily = transition_outreach_task(user=user, task=daily, status="in_progress", expected_version=daily.version)
+    now += timedelta(minutes=1)
+    created = int(daily.started_at.timestamp()) + 1
+    returns([
+        {**item(2001), "create_time": created},
+        {**item(2002), "create_time": created, "creator": {"creator_open_id": "creator-2001"}},
+        {**item(2003, "SHIPPED"), "create_time": created},
+        {**item(2004), "create_time": created - 2},
+    ])
+    daily_entries = ((tenant.pk, daily.pk, user.pk),)
+    assert run_one_due_capture(daily_entries, redis_client=cache, now=now, pending_daily=True)["status"] == "processed"
+    assert run_one_due_capture(daily_entries, redis_client=cache, now=now, pending_daily=True)["status"] == "no_due_capture"
+    assert OutreachCycleSnapshot.objects.get(task=daily).kind == "pending_day"
+
+    route = f"/api/internal/influencers/outreach-tasks/{daily.pk}/"
+    first_core = api.get(route).data["data"]["outreach_core"]
+    assert (first_core["pending_review"], first_core["total"], first_core["approved"]) == (1, 0, 0)
+    for idx, status in enumerate(["shipped", "shipped", "cancelled", "shipped", "blacklisted"]):
+        code = f"fixture_{0 if idx == 1 else idx}"
+        creator, _ = Influencer.objects.get_or_create(
+            tenant=tenant, code=code, defaults={"name": code, "platform": "tiktok", "handle": code},
+        )
+        sample = SampleFulfillment.objects.create(
+            tenant=tenant, store=store, outreach_task=daily, owner=user, influencer=creator,
+            fulfillment_no=f"SAMPLE-{idx}", request_key=f"key-{idx}",
+            request_hash="a" * 64, external_product_id=daily.external_product_id,
+        )
+        _cas_state_update(
+            sample, tenant=tenant, expected_status=sample.status, expected_version=sample.version,
+            status=status, is_deleted=idx == 3, version=sample.version + 1,
+        )
+    core = api.get(route).data["data"]["outreach_core"]
+    assert (core["pending_review"], core["total"], core["approved"], core["sent"]) == (1, 2, 2, None)
+    assert core["conversion_rate"] is None
+
+    now += timedelta(days=1)
+    returns([{**item(2003, "SHIPPED"), "create_time": created}])
+    assert api.get(route).data["data"]["outreach_core"]["pending_is_today"] is False
+    assert run_one_due_capture(daily_entries, redis_client=cache, now=now, pending_daily=True)["status"] == "processed"
+    assert OutreachCycleSnapshot.objects.filter(task=daily, kind="pending_day").count() == 2
+    assert api.get(route).data["data"]["outreach_core"]["pending_review"] == 0
+    transition_outreach_task(user=user, task=daily, status="completed", expected_version=daily.version)
+    now += timedelta(days=1)
+    assert run_one_due_capture(daily_entries, redis_client=cache, now=now, pending_daily=True)["status"] == "no_due_capture"
+
+
+def test_system_sample_identity_prefers_platform_id_over_renamed_handle():
+    assert count_system_sample_creators([
+        (1, "tiktok", "old.handle", "6801234567890123456"),
+        (2, "tiktok", "new.handle", "6801234567890123456"),
+        (3, "tiktok", "@NEW.HANDLE", ""),
+        (4, "tiktok", "another.handle", ""),
+    ]) == 2

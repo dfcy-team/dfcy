@@ -4,7 +4,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("influencers", "0053_tiktok_video_evidence_oss"),
+        ("influencers", "0058_requirement_documents"),
     ]
     operations = [
         migrations.CreateModel(
@@ -16,7 +16,7 @@ class Migration(migrations.Migration):
                 ("window_completed_at", models.DateTimeField(blank=True, null=True)),
                 ("business_date", models.DateField()),
                 ("captured_at", models.DateTimeField()),
-                ("kind", models.CharField(choices=[("baseline", "Baseline"), ("periodic", "Periodic"), ("final", "Final"), ("window_final", "Window final"), ("review", "Window review")], max_length=12)),
+                ("kind", models.CharField(choices=[("baseline", "Baseline"), ("periodic", "Periodic"), ("final", "Final"), ("window_final", "Window final"), ("review", "Window review"), ("pending_day", "Daily pending")], max_length=12)),
                 ("applications", models.JSONField(blank=True, default=list)),
                 ("task", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name="cycle_snapshots", to="influencers.outreachtask")),
                 ("store", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to="masterdata.storemaster")),

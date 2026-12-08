@@ -107,11 +107,13 @@ def _completed_window_detail(task, through):
     }
 
 
-def _expected_kind(task, moment):
+def _expected_kind(task, moment, *, pending_daily=False):
     if task.status == OutreachTask.Status.CANCELLED:
         return None
     start = _start(task)
     end = task.finalized_at
+    if pending_daily:
+        return "pending_day" if task.status == OutreachTask.Status.IN_PROGRESS and start and start < moment and end is None else None
     observed = _local_date(moment)
     if start is None:
         return "baseline" if task.status == OutreachTask.Status.PENDING else None
@@ -128,7 +130,7 @@ def _expected_kind(task, moment):
 
 
 @transaction.atomic
-def store_capture(capture, *, captured_at, cycle_started_at):
+def store_capture(capture, *, captured_at, cycle_started_at, pending_daily=False):
     """Accept only complete captures observed in the current task scope."""
     if not capture.complete or not isinstance(captured_at, datetime) or timezone.is_naive(captured_at):
         raise ValueError("Incomplete or invalid sample capture")
@@ -138,7 +140,7 @@ def store_capture(capture, *, captured_at, cycle_started_at):
     task = OutreachTask.objects.select_for_update().get(pk=scope.task_id, tenant_id=scope.tenant_id, is_deleted=False)
     if _scope(task) != scope or _start(task) != cycle_started_at:
         raise ValueError("Task scope changed while collecting evidence")
-    kind = _expected_kind(task, captured_at)
+    kind = _expected_kind(task, captured_at, pending_daily=pending_daily)
     if not kind:
         raise ValueError("Sample capture is outside a scheduled observation")
     rows = [[_digest(row.application_id), _digest(row.creator_open_id), row.approved] for row in capture.applications]

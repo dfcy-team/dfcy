@@ -155,9 +155,10 @@
         <el-table-column prop="finalized_at" label="任务完成时间" min-width="165">
           <template #default="{ row }">{{ formatTaskTime(row.finalized_at) }}</template>
         </el-table-column>
-        <el-table-column label="操作" min-width="240" fixed="right">
+        <el-table-column label="操作" min-width="300" fixed="right">
           <template #default="{ row }">
             <el-button link @click.stop="openDetail(row)">查看详情</el-button>
+            <el-button v-if="row.external_product_id && !row.is_deleted" link type="primary" @click.stop="openCoreMetrics(row)">建联数据</el-button>
             <el-button v-if="!row.is_deleted" link :disabled="!canManage" @click.stop="openEdit(row)">修改</el-button>
             <el-button v-if="TASK_REUSE_ENABLED && !row.is_deleted" link :disabled="!canManage" @click.stop="openReuse(row)">复用</el-button>
             <el-button v-if="!row.is_deleted" link type="danger" :disabled="!canManage" @click.stop="removeTask(row)">删除</el-button>
@@ -410,28 +411,8 @@
               <div><span>建联时间</span><b>{{ formatTaskTime(detailTask.outreach_at) }}</b></div>
               <div><span>任务完成时间</span><b>{{ formatTaskTime(detailTask.finalized_at) }}</b></div>
             </div>
-            <section v-if="detailTask.outreach_cycle" class="detail-section" aria-label="建联核心数据">
-              <div class="section-heading"><h3>建联核心数据</h3></div>
-              <div class="detail-facts">
-                <div><span>已发送建联人数</span><b>{{ detailTask.outreach_cycle.invited ?? '待核验' }}</b></div>
-                <div><span>样品申请人数</span><b>{{ detailTask.outreach_cycle.applications ?? '待采集' }}</b></div>
-                <div><span>通过人数</span><b>{{ detailTask.outreach_cycle.approved ?? '待核验' }}</b></div>
-                <div><span>达人回应率</span><b>{{ detailTask.outreach_cycle.creator_response_rate ?? '—' }}</b></div>
-                <div><span>样品通过率</span><b>{{ detailTask.outreach_cycle.sample_approval_rate ?? '—' }}</b></div>
-                <div><span>综合建联转化率</span><b>{{ detailTask.outreach_cycle.outreach_conversion_rate ?? '—' }}</b></div>
-              </div>
-              <p v-if="detailTask.outreach_cycle.source === 'application_create_time'" class="detail-note">
-                仅统计任务开始后至完成时的申请，按达人去重。
-                {{ detailTask.outreach_cycle.reviewed ? '审批已复核' : '审批为首次采集结果' }}（{{ detailTask.outreach_cycle.observation_date }}）
-              </p>
-              <p v-else-if="!detailTask.outreach_cycle.baseline_complete" class="detail-note">缺少任务开始基线，不能用当前平台累计申请反推历史周期。</p>
-              <p v-else-if="detailTask.outreach_cycle.missing_capture_dates?.length" class="detail-note">缺少周期快照：{{ detailTask.outreach_cycle.missing_capture_dates.join('、') }}</p>
-              <p v-if="detailTask.outreach_cycle.invited == null" class="detail-note">缺少覆盖本周期的成功发送记录，回应率和综合转化率暂不计算。</p>
-              <p v-else class="detail-note">成功发送按达人去重。数据来源：{{ displaySentChannels(detailTask.outreach_cycle.sent_source_channels) }}</p>
-              <p class="detail-note">按任务店铺与商品统计，按达人去重；申请包含达人自行提交的样品申请，与下方送样进度分开。</p>
-            </section>
+            <el-button v-if="detailTask.outreach_core" plain @click="openCoreMetrics(detailTask)">查看建联核心数据</el-button>
             <div class="detail-validation">
-              <b>送样记录进度</b>
               <span>{{ sampledInfluencerCount(detailTask) }} / {{ detailTask.target_count || 0 }}</span>
               <el-tag :type="sampleRecordTargetReached(detailTask) ? 'success' : 'info'">{{ sampleRecordTargetReached(detailTask) ? '已达到目标' : '未达到目标' }}</el-tag>
             </div>
@@ -468,6 +449,12 @@
         <div v-else class="empty-state">任务详情不可用</div>
       </div>
     </el-drawer>
+    <el-dialog v-model="coreVisible" title="建联核心数据" width="min(94vw, 760px)" append-to-body destroy-on-close>
+      <p v-if="coreLoading" role="status">正在读取建联数据…</p>
+      <p v-else-if="coreError" role="alert">{{ coreError }}</p>
+      <OutreachCoreMetrics v-else-if="coreTask?.outreach_core" :task="coreTask" :metrics="coreTask.outreach_core" />
+      <p v-else>当前任务暂无建联核心数据。</p>
+    </el-dialog>
   </section>
 </template>
 
@@ -475,6 +462,7 @@
 import { useDuplicateSampleWarning } from '../../composables/useDuplicateSampleWarning';
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import PriorityTaskCarousel from './PriorityTaskCarousel.vue';
+import OutreachCoreMetrics from './OutreachCoreMetrics.vue';
 import { taskProgressNotice, recordSourceLabel, publishedEvidenceNotice } from './recordEvidence';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useAuthStore } from '../../stores/auth';
@@ -555,6 +543,11 @@ const detailTargets = ref([]);
 const detailSamples = ref([]);
 const detailSampleTargetId = ref(null);
 const detailError = ref('');
+const coreVisible = ref(false);
+const coreLoading = ref(false);
+const coreError = ref('');
+const coreTask = ref(null);
+let coreRequest = 0;
 const editingTask = ref(null);
 const editingTaskTerminal = computed(() => ['completed', 'cancelled'].includes(editingTask.value?.status));
 const storeOptions = ref([]);
@@ -629,8 +622,6 @@ const { warning: duplicateSampleWarning } = useDuplicateSampleWarning(sampleVisi
 
 const hasValue = (value) => value !== undefined && value !== null && value !== '';
 const displayValue = (value) => hasValue(value) ? String(value) : '—';
-const sentChannelLabels = { target_invitation: '定向邀约', affiliate_im: '联盟私信', offline: '线下建联' };
-const displaySentChannels = (channels) => (channels || []).map(channel => sentChannelLabels[channel]).filter(Boolean).join('、') || '—';
 const formatTaskTime = (value) => formatTaskDateTime(value);
 const newRequestKey = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
 const sampleInfluencerName = (row) => creatorHandleFirst(row);
@@ -984,6 +975,25 @@ async function changeStatus(row, status) {
   if (detailTask.value?.id === row.id) {
     detailTask.value = { ...detailTask.value, ...row };
     await loadDetailData(detailTask.value, false);
+  }
+}
+
+async function openCoreMetrics(row) {
+  if (!row?.id) return;
+  const ticket = ++coreRequest;
+  coreTask.value = null;
+  coreError.value = '';
+  coreVisible.value = true;
+  coreLoading.value = true;
+  try {
+    const result = await fetchOutreachTask(row.id);
+    if (ticket !== coreRequest || !coreVisible.value) return;
+    if (result?.success) coreTask.value = { ...row, ...detailData(result.data) };
+    else coreError.value = '建联数据读取失败，请重新打开。';
+  } catch {
+    if (ticket === coreRequest && coreVisible.value) coreError.value = '建联数据读取失败，请重新打开。';
+  } finally {
+    if (ticket === coreRequest) coreLoading.value = false;
   }
 }
 
