@@ -102,7 +102,7 @@ def test_video_open_id_fast_path_stays_candidate_only(marketplace_callback, case
     assert not TikTokCreatorProfileSnapshot.objects.filter(tenant_id=record.tenant_id).exists()
 
 
-@pytest.mark.parametrize("case", ["matched", "wrong_id", "wrong_market", "no_receipt", "receipt_failed"])
+@pytest.mark.parametrize("case", ["matched", "wrong_id", "wrong_market", "no_receipt", "no_write_scope", "receipt_failed"])
 def test_video_direct_lookup_writes_only_verified_snapshot(marketplace_callback, monkeypatch, case):
     _, store, _, record, binding = _tiktok_context(marketplace_callback)
     creator = Influencer.objects.create(
@@ -121,6 +121,8 @@ def test_video_direct_lookup_writes_only_verified_snapshot(marketplace_callback,
     monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.get_runtime_platform_config",
                         lambda platform: {"creator_query_bindings": [binding]})
     monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.check_user_permission", lambda *args: True)
+    monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.allowed_countries",
+                        lambda *args: set() if case == "no_write_scope" else {record.region})
     monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.integration_values_allowed", lambda *args, **kwargs: True)
     monkeypatch.setattr("apps.integrations.readonly_clients.get_custody_backend", Mock())
     numeric = "987654321" if case == "wrong_id" else "123456789"

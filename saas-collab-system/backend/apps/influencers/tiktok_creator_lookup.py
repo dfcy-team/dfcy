@@ -18,6 +18,7 @@ from apps.permissions.ui_p6_scopes import integration_values_allowed
 from apps.tenants.models import Tenant
 
 from .models import Influencer, InfluencerProfile, TikTokCreatorProfileSnapshot, TikTokShopVideo, normalize_tiktok_username
+from .scopes import allowed_countries
 from .tiktok_creator_rotation import MARKETS, PAIRED_CREATOR_SOURCE
 from .username_rename import profile_uri_matches_creator, verified_rename_preview
 
@@ -183,6 +184,10 @@ def lookup_tiktok_creator(*, actor, influencer_id, store_id, commit_receipt=None
         if video_candidate is not None:
             if (not creator or commit_receipt is None or
                     not profile_uri_matches_creator(creator.get("profile_tt_uri"), creator_id)):
+                return video_candidate
+            write_markets = allowed_countries(actor, "influencers.manage")
+            if (not check_user_permission(actor, "influencers.manage")
+                    or (write_markets is not None and authorization.region.upper() not in write_markets)):
                 return video_candidate
             if InfluencerProfile.objects.filter(tenant_id=actor.tenant_id, external_influencer_id=creator_id).exclude(
                 influencer_id=influencer_id,

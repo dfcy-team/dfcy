@@ -2,8 +2,8 @@
 from dataclasses import dataclass, field
 from datetime import timedelta
 
-from django.db.models import Count, Exists, OuterRef
-from django.db.models.functions import Lower, Mod, Trim
+from django.db.models import CharField, Count, Exists, OuterRef, Value
+from django.db.models.functions import Cast, Concat, Lower, Mod, Trim
 from django.utils import timezone
 
 from .models import InfluencerProfile, TikTokCreatorProfileSnapshot, TikTokShopVideo, normalize_tiktok_username
@@ -18,7 +18,7 @@ PAIRED_CREATOR_SOURCE = "/analytics/202605/shop_videos/performance"
 
 
 def plan_market_rotation(*, tenant_id, market, after=0, limit=10, shard_count=1, shard_index=0,
-                         verified_store_id=None):
+                         verified_store_id=None, priority_job=None, exclude_ids=()):
     """Return a bounded batch; the caller advances the checkpoint after processing."""
     if type(tenant_id) is not int or tenant_id < 1 or market not in MARKETS:
         raise ValueError("invalid_creator_rotation_scope")
@@ -50,6 +50,23 @@ def plan_market_rotation(*, tenant_id, market, after=0, limit=10, shard_count=1,
         candidates = candidates.annotate(rotation_shard=Mod("influencer_id", shard_count)).filter(
             rotation_shard=shard_index,
         )
+    if priority_job is not None:
+        from apps.integrations.models import CollectionUnitReceipt
+
+        if priority_job.tenant_id != tenant_id or not priority_job.store_authorization_id:
+            raise ValueError("invalid_creator_priority_job")
+        evidence = TikTokShopVideo.objects.filter(
+            tenant_id=tenant_id, store_id=priority_job.store_authorization.store_id,
+            source_api=PAIRED_CREATOR_SOURCE, video_type__in=("creator", "unknown"),
+            last_seen_at__gte=timezone.now() - timedelta(days=90),
+            creator_username_normalized=Lower(OuterRef("rotation_handle")),
+        ).exclude(creator_open_id="")
+        recent = CollectionUnitReceipt.objects.filter(
+            sync_run__sync_job_id=priority_job.pk, sync_run__tenant_id=tenant_id,
+            created_at__gte=timezone.now() - timedelta(days=7),
+            unit_key=Concat(Value("creator_profile:"), Cast(OuterRef("influencer_id"), CharField())),
+        )
+        candidates = candidates.filter(Exists(evidence), ~Exists(recent))
     if verified_store_id is not None:
         if type(verified_store_id) is not int or verified_store_id <= 0:
             raise ValueError("invalid_creator_rotation_store")
@@ -58,7 +75,8 @@ def plan_market_rotation(*, tenant_id, market, after=0, limit=10, shard_count=1,
             source_api=PAIRED_CREATOR_SOURCE,
         ).exclude(creator_open_id="").exclude(creator_id="").order_by().values("creator_id")
         candidates = candidates.filter(external_influencer_id__in=evidence)
-    return list(candidates.order_by("influencer_id").values_list("influencer_id", flat=True)[:limit])
+    return list(candidates.exclude(influencer_id__in=exclude_ids)
+                .order_by("influencer_id").values_list("influencer_id", flat=True)[:limit])
 
 
 @dataclass
