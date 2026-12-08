@@ -1,5 +1,7 @@
+import json
 import pytest
 from io import BytesIO
+from zipfile import ZipFile
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
@@ -9,9 +11,10 @@ from PIL import Image
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.influencers.requirement_feedback import (
-    InfluencerRequirementView, InfluencerRequirementImageView, InfluencerRequirementProgressView,
+    InfluencerRequirementContentView, InfluencerRequirementDocumentView, InfluencerRequirementView,
+    InfluencerRequirementImageView, InfluencerRequirementProgressView,
 )
-from apps.influencers.models import InfluencerRequirement, InfluencerRequirementImage
+from apps.influencers.models import InfluencerRequirement, InfluencerRequirementDocument, InfluencerRequirementImage
 from apps.influencers.tests.test_import_compatibility import sample_records
 from apps.permissions.models import Permission, Role, UserRole
 
@@ -51,6 +54,170 @@ def test_requirement_permissions_and_tenant_isolation(sample_records):
     assert all(not row["available_statuses"] for row in shared["results"])
     assert call(reviewer).data["data"]["count"] == 2
     assert call(other).data["data"]["count"] == 0
+
+
+def test_edit_content_is_tenant_scoped_and_does_not_change_workflow(sample_records):
+    author, reviewer, outsider = (sample_records[key] for key in ("executor", "user", "other_user"))
+    grant(author, "submit")
+    grant(reviewer, "review")
+    grant(outsider, "review")
+    coworker = get_user_model().objects.create_user(
+        tenant=author.tenant, username="feedback-edit-coworker", user_type="internal",
+    )
+    role = UserRole.objects.get(user=author, role__code="submit").role
+    UserRole.objects.create(tenant=author.tenant, user=coworker, role=role)
+    pk = call(author, "post", {"title": "Original", "description": "Original details"}).data["data"]["id"]
+    row = InfluencerRequirement.objects.get(pk=pk)
+    created_at = row.created_at
+    image = InfluencerRequirementImage.objects.create(requirement=row, content=b"unchanged")
+
+    def visible(user):
+        return call(user).data["data"]["results"][0]
+
+    def edit(user, revision, **extra):
+        request = APIRequestFactory().patch(
+            f"/requirements/{pk}/content/",
+            {"title": "Revised", "description": "New details", "content_revision": revision, **extra},
+            format="json",
+        )
+        force_authenticate(request, user)
+        return InfluencerRequirementContentView.as_view()(request, pk=pk)
+
+    assert not visible(coworker)["can_edit"]
+    assert "content_revision" not in visible(coworker)
+    assert visible(author)["can_edit"]
+    first = visible(author)["content_revision"]
+    assert edit(coworker, first).status_code == 404
+    assert edit(outsider, first).status_code == 404
+    assert edit(author, first, status="completed").status_code == 400
+    assert edit(author, first, title=" ").status_code == 400
+    assert edit(author, first).status_code == 200
+    assert edit(author, first).status_code == 409
+    assert visible(reviewer)["description"] == "New details"
+
+    accept = APIRequestFactory().patch(f"/requirements/{pk}/progress/", {"status": "accepted"}, format="json")
+    force_authenticate(accept, reviewer)
+    assert InfluencerRequirementProgressView.as_view()(accept, pk=pk).status_code == 200
+    revision = visible(reviewer)["content_revision"]
+    assert not visible(author)["can_edit"]
+    assert edit(author, revision).status_code == 403
+    assert edit(reviewer, revision, title="Reviewed").status_code == 200
+    row.refresh_from_db()
+    assert (row.title, row.author_id, row.created_at) == ("Reviewed", author.pk, created_at)
+    assert row.status == "accepted"
+    assert row.accepted_by_id == reviewer.pk
+    assert InfluencerRequirementImage.objects.get(pk=image.pk).requirement_id == pk
+
+
+def test_content_edit_can_reorder_replace_and_remove_only_own_images(sample_records):
+    author = sample_records["executor"]
+    grant(author, "submit")
+    one = InfluencerRequirement.objects.create(tenant=author.tenant, author=author, title="A", description="Details")
+    two = InfluencerRequirement.objects.create(tenant=author.tenant, author=author, title="B", description="Details")
+    a, b = [InfluencerRequirementImage.objects.create(requirement=one, content=b"x") for _ in range(2)]
+    outside = InfluencerRequirementImage.objects.create(requirement=two, content=b"x")
+
+    def visible():
+        return next(x for x in call(author).data["data"]["results"] if x["id"] == one.pk)
+
+    def patch(order, revision, files=None):
+        payload = {"title": "A", "description": "Details", "content_revision": revision, "image_order": order}
+        if files is not None:
+            payload.update(image_order=json.dumps(order), images=files)
+        request = APIRequestFactory().patch("/requirements/content/", payload, format="multipart" if files is not None else "json")
+        force_authenticate(request, author)
+        return InfluencerRequirementContentView.as_view()(request, pk=one.pk)
+
+    before = visible()
+    assert before["image_ids"] == [a.pk, b.pk]
+    assert patch([a.pk, outside.pk], before["content_revision"]).status_code == 400
+    assert patch([a.pk, a.pk], before["content_revision"]).status_code == 400
+    assert patch([b.pk, a.pk], before["content_revision"]).status_code == 200
+    assert visible()["image_ids"] == [b.pk, a.pk]
+    assert patch([], before["content_revision"]).status_code == 409
+    bad = SimpleUploadedFile("bad.png", b"bad", content_type="image/png")
+    revision = visible()["content_revision"]
+    assert patch(["new:0"], revision, [bad]).status_code == 400
+    assert visible()["image_ids"] == [b.pk, a.pk]
+    buf = BytesIO()
+    Image.new("RGB", (3, 3), "blue").save(buf, "PNG")
+    png = SimpleUploadedFile("new.png", buf.getvalue(), content_type="image/png")
+    assert patch(["new:0", b.pk], revision, [png]).status_code == 200
+    after = visible()
+    assert after["image_ids"][1:] == [b.pk]
+    assert after["image_ids"][0] not in (a.pk, b.pk, outside.pk)
+    assert not one.images.filter(pk=a.pk).exists()
+    assert two.images.filter(pk=outside.pk).exists()
+
+
+def test_requirement_document_upload_append_and_private_download(sample_records):
+    author, reviewer, other = (sample_records[k] for k in ("executor", "user", "other_user"))
+    grant(author, "submit")
+    grant(reviewer, "review")
+    grant(other, "review")
+    coworker = get_user_model().objects.create_user(
+        tenant=author.tenant, username="document-coworker", user_type="internal",
+    )
+    role = UserRole.objects.get(user=author, role__code="submit").role
+    UserRole.objects.create(tenant=author.tenant, user=coworker, role=role)
+    factory = APIRequestFactory()
+    pdf = b"%PDF-1.7\n%%EOF\n"
+
+    def create(name, data):
+        request = factory.post("/requirements/", {
+            "title": "A request", "description": "Details", "documents": SimpleUploadedFile(name, data),
+        }, format="multipart")
+        force_authenticate(request, author)
+        return InfluencerRequirementView.as_view()(request)
+
+    assert create("wrong.pdf", b"not a pdf").status_code == 400
+    assert create("macro.docm", pdf).status_code == 400
+    assert create("large.pdf", b"x" * (3 * 1024 * 1024 + 1)).status_code == 400
+    assert not InfluencerRequirement.objects.filter(tenant=author.tenant).exists()
+    result = create("测试报告.pdf", pdf)
+    assert result.status_code == 201
+    pk = result.data["data"]["id"]
+    document = InfluencerRequirementDocument.objects.get(requirement_id=pk)
+    reviewer_row = call(reviewer).data["data"]["results"][0]
+    assert reviewer_row["documents"] == [{"id": document.pk, "filename": "测试报告.pdf", "size_bytes": len(pdf)}]
+    assert call(coworker).data["data"]["results"][0]["documents"] == []
+
+    def download(user, requirement_id=pk):
+        request = factory.get("/requirements/documents/")
+        force_authenticate(request, user)
+        return InfluencerRequirementDocumentView.as_view()(request, pk=requirement_id, document_id=document.pk)
+
+    assert download(other).status_code == 404
+    assert download(coworker).status_code == 404
+    assert download(reviewer, pk + 999).status_code == 404
+    for person in (reviewer, author):
+        response = download(person)
+        assert response.status_code == 200
+        assert response["Content-Disposition"].startswith("attachment;")
+        assert response["X-Content-Type-Options"] == "nosniff"
+        assert b"".join(response.streaming_content) == pdf
+
+    revision = call(author).data["data"]["results"][0]["content_revision"]
+    workbook = BytesIO()
+    with ZipFile(workbook, "w") as package:
+        for name in ("[Content_Types].xml", "_rels/.rels", "xl/workbook.xml"):
+            package.writestr(name, "<test/>")
+
+    def append(rev):
+        req = factory.patch("/requirements/content/", {
+            "title": "A request", "description": "Details", "content_revision": rev,
+            "documents": SimpleUploadedFile("costs.xlsx", workbook.getvalue()),
+        }, format="multipart")
+        force_authenticate(req, author)
+        return InfluencerRequirementContentView.as_view()(req, pk=pk)
+
+    assert append(revision).status_code == 200
+    assert append(revision).status_code == 409
+    revision = call(author).data["data"]["results"][0]["content_revision"]
+    assert append(revision).status_code == 200
+    revision = call(author).data["data"]["results"][0]["content_revision"]
+    assert append(revision).status_code == 400
+    assert InfluencerRequirementDocument.objects.filter(requirement_id=pk).count() == 3
 
 
 def test_requirement_progress_tracks_reviewer_and_keeps_tenant_scope(sample_records):
@@ -253,6 +420,31 @@ def test_requirement_images_are_private_and_atomic(sample_records):
     request = APIRequestFactory().get('/images/')
     force_authenticate(request, author)
     assert InfluencerRequirementImageView.as_view()(request, pk=other_row.pk, image_id=other_image.pk).status_code == 404
+
+
+def test_requirement_image_preview_is_small_and_keeps_original_private(sample_records):
+    author, outsider = (sample_records[key] for key in ("executor", "other_user"))
+    grant(author, "submit")
+    grant(outsider, "review")
+    row = InfluencerRequirement.objects.create(tenant=author.tenant, author=author, title="A", description="Details")
+    source = BytesIO()
+    Image.effect_noise((1600, 1000), 72).convert("RGB").save(source, "JPEG", quality=90)
+    raw = source.getvalue()
+    image = row.images.create(content=raw)
+
+    def load(actor, preview=False):
+        request = APIRequestFactory().get("/images/", {"variant": "preview"} if preview else {})
+        force_authenticate(request, actor)
+        return InfluencerRequirementImageView.as_view()(request, pk=row.pk, image_id=image.pk)
+
+    assert load(outsider, True).status_code == 404
+    assert load(author).content == raw
+    preview = load(author, True)
+    assert preview.status_code == 200
+    assert preview["Cache-Control"] == "private, no-store"
+    assert len(preview.content) <= 32 * 1024
+    assert max(Image.open(BytesIO(preview.content)).size) <= 480
+    assert bytes(row.images.get().content) == raw
 
 
 @pytest.mark.parametrize('kind', ['corrupt', 'too_many', 'too_large'])

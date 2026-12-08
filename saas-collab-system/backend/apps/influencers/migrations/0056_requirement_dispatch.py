@@ -19,6 +19,6 @@ class Migration(migrations.Migration):
             model_name="influencerrequirement",
             name="priority",
             field=models.CharField(choices=[("urgent", "紧急"), ("high", "高"), ("normal", "普通")],
-                                   default="normal", max_length=6),
+                                   default="normal", db_default="normal", max_length=6),
         ),
     ]

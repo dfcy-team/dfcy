@@ -23,7 +23,7 @@ describe('requirement images', () => {
     wrapper.unmount();
   });
 
-  it('edits the dispatcher, priority, scope and evaluation without changing status', async () => {
+  it('edits the dispatcher, priority and evaluation without changing content or status', async () => {
     const row = { id: 7, title: 'Example', description: 'Details', created_at: '2026-01-01T00:00:00Z',
       status: 'completed', available_statuses: ['in_progress'] };
     api.requestApi.mockImplementation(async config => {
@@ -47,20 +47,20 @@ describe('requirement images', () => {
     await flushPromises();
     await wrapper.get('[name=dispatcher]').setValue('9');
     await wrapper.get('[name=priority]').setValue('urgent');
-    await wrapper.get('[name=description]').setValue('批量处理记录');
     await wrapper.get('[name=problem_solved]').setValue('减少重复录入');
     await wrapper.get('.evaluation-form input[type=number]').setValue('15');
     await wrapper.get('.evaluation-form').trigger('submit');
     await flushPromises();
     expect(api.requestApi).toHaveBeenCalledWith({ method: 'patch',
       url: '/api/internal/influencers/requirements/7/progress/',
-      data: { dispatcher_id: 9, priority: 'urgent', description: '批量处理记录',
+      data: { dispatcher_id: 9, priority: 'urgent',
         rating: 'high', problem_solved: '减少重复录入', estimated_minutes_saved: 15 } });
     expect(wrapper.get('.rating-badge').text()).toContain('高');
     expect(wrapper.get('article').text()).toContain('15 分钟');
     expect(wrapper.get('article').text()).toContain('派发员');
     expect(wrapper.get('article').text()).toContain('紧急');
     expect(wrapper.get('.progress-badge').text()).toBe('已完成');
+    expect(wrapper.get('.card-details').text()).toContain('Details');
     wrapper.unmount();
   });
 
@@ -113,9 +113,50 @@ describe('requirement images', () => {
     expect(wrapper.findAll('figure')).toHaveLength(0);
     await wrapper.get('article button').trigger('click');
     await flushPromises();
-    expect(api.fetchApiFile).toHaveBeenCalledWith('/api/internal/influencers/requirements/1/images/4/');
+    expect(api.fetchApiFile).toHaveBeenCalledWith('/api/internal/influencers/requirements/1/images/4/?variant=preview', {
+      timeout: 12000, signal: expect.any(AbortSignal),
+    });
     expect(wrapper.findAll('article img')).toHaveLength(1);
+    const dialog = wrapper.get('dialog').element;
+    Object.defineProperty(dialog, 'showModal', { value: vi.fn() });
+    await wrapper.get('button[aria-label="查看原图"]').trigger('click');
+    await flushPromises();
+    expect(dialog.showModal).toHaveBeenCalledOnce();
+    expect(api.fetchApiFile).toHaveBeenLastCalledWith('/api/internal/influencers/requirements/1/images/4/', {
+      timeout: 15000, signal: expect.any(AbortSignal),
+    });
     wrapper.unmount();
     expect(URL.revokeObjectURL).toHaveBeenCalled();
+  });
+
+  it('loads attachments concurrently and retries only the missing image', async () => {
+    api.fetchApiFile.mockReset();
+    const page = { success: true, data: {
+      results: [{ id: 1, title: 'Saved', description: 'Details', created_at: '2026-01-01T00:00:00Z', image_ids: [4, 5] }],
+      count: 1, page: 1,
+    } };
+    api.requestApi.mockResolvedValue(page);
+    const finish = {};
+    api.fetchApiFile.mockImplementation(url => new Promise(resolve => { finish[url.split('/').at(-2)] = resolve; }));
+    URL.createObjectURL.mockImplementationOnce(() => 'blob:fast').mockImplementationOnce(() => 'blob:retry');
+    const wrapper = mount(Page);
+    await flushPromises();
+    await wrapper.get('article button').trigger('click');
+    expect(api.fetchApiFile).toHaveBeenCalledTimes(2);
+    finish[5]({ success: true, blob: new Blob(['fast']) });
+    await flushPromises();
+    expect(wrapper.get('article img').attributes('src')).toBe('blob:fast');
+    expect(wrapper.get('article button').element.disabled).toBe(true);
+    finish[4]({ success: false });
+    await flushPromises();
+    expect(wrapper.get('article img').attributes('src')).toBe('blob:fast');
+    expect(wrapper.get('article button').text()).toBe('重试未加载图片');
+    await wrapper.get('article button').trigger('click');
+    expect(api.fetchApiFile).toHaveBeenCalledTimes(3);
+    expect(api.fetchApiFile.mock.lastCall[0]).toContain('/images/4/');
+    finish[4]({ success: true, blob: new Blob(['retry']) });
+    await flushPromises();
+    expect(wrapper.findAll('article img').map(img => img.attributes('src'))).toEqual(['blob:retry', 'blob:fast']);
+    wrapper.unmount();
   });
 });
