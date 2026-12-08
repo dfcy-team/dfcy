@@ -15,7 +15,7 @@ class Migration(migrations.Migration):
             name="status",
             field=models.CharField(
                 choices=[("pending", "待接收"), ("accepted", "已接收"), ("in_progress", "处理中"), ("completed", "已完成")],
-                default="pending", max_length=16,
+                default="pending", db_default="pending", max_length=16,
             ),
         ),
         migrations.AddField(

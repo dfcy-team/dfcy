@@ -9,7 +9,8 @@ from PIL import Image
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.influencers.requirement_feedback import (
-    InfluencerRequirementView, InfluencerRequirementImageView, InfluencerRequirementProgressView,
+    InfluencerRequirementContentView, InfluencerRequirementView,
+    InfluencerRequirementImageView, InfluencerRequirementProgressView,
 )
 from apps.influencers.models import InfluencerRequirement, InfluencerRequirementImage
 from apps.influencers.tests.test_import_compatibility import sample_records
@@ -51,6 +52,59 @@ def test_requirement_permissions_and_tenant_isolation(sample_records):
     assert all(not row["available_statuses"] for row in shared["results"])
     assert call(reviewer).data["data"]["count"] == 2
     assert call(other).data["data"]["count"] == 0
+
+
+def test_edit_content_is_tenant_scoped_and_does_not_change_workflow(sample_records):
+    author, reviewer, outsider = (sample_records[key] for key in ("executor", "user", "other_user"))
+    grant(author, "submit")
+    grant(reviewer, "review")
+    grant(outsider, "review")
+    coworker = get_user_model().objects.create_user(
+        tenant=author.tenant, username="feedback-edit-coworker", user_type="internal",
+    )
+    role = UserRole.objects.get(user=author, role__code="submit").role
+    UserRole.objects.create(tenant=author.tenant, user=coworker, role=role)
+    pk = call(author, "post", {"title": "Original", "description": "Original details"}).data["data"]["id"]
+    row = InfluencerRequirement.objects.get(pk=pk)
+    created_at = row.created_at
+    image = InfluencerRequirementImage.objects.create(requirement=row, content=b"unchanged")
+
+    def visible(user):
+        return call(user).data["data"]["results"][0]
+
+    def edit(user, revision, **extra):
+        request = APIRequestFactory().patch(
+            f"/requirements/{pk}/content/",
+            {"title": "Revised", "description": "New details", "content_revision": revision, **extra},
+            format="json",
+        )
+        force_authenticate(request, user)
+        return InfluencerRequirementContentView.as_view()(request, pk=pk)
+
+    assert not visible(coworker)["can_edit"]
+    assert "content_revision" not in visible(coworker)
+    assert visible(author)["can_edit"]
+    first = visible(author)["content_revision"]
+    assert edit(coworker, first).status_code == 404
+    assert edit(outsider, first).status_code == 404
+    assert edit(author, first, status="completed").status_code == 400
+    assert edit(author, first, title=" ").status_code == 400
+    assert edit(author, first).status_code == 200
+    assert edit(author, first).status_code == 409
+    assert visible(reviewer)["description"] == "New details"
+
+    accept = APIRequestFactory().patch(f"/requirements/{pk}/progress/", {"status": "accepted"}, format="json")
+    force_authenticate(accept, reviewer)
+    assert InfluencerRequirementProgressView.as_view()(accept, pk=pk).status_code == 200
+    revision = visible(reviewer)["content_revision"]
+    assert not visible(author)["can_edit"]
+    assert edit(author, revision).status_code == 403
+    assert edit(reviewer, revision, title="Reviewed").status_code == 200
+    row.refresh_from_db()
+    assert (row.title, row.author_id, row.created_at) == ("Reviewed", author.pk, created_at)
+    assert row.status == "accepted"
+    assert row.accepted_by_id == reviewer.pk
+    assert InfluencerRequirementImage.objects.get(pk=image.pk).requirement_id == pk
 
 
 def test_requirement_progress_tracks_reviewer_and_keeps_tenant_scope(sample_records):

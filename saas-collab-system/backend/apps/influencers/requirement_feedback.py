@@ -1,4 +1,5 @@
 from io import BytesIO
+import json
 import warnings
 
 from django.contrib.auth import get_user_model
@@ -8,9 +9,10 @@ from django.db.models import Q
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from django.utils.crypto import constant_time_compare, salted_hmac
 from PIL import Image, ImageOps, UnidentifiedImageError
 from rest_framework import serializers
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import APIException, PermissionDenied
 from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.views import APIView
 
@@ -47,6 +49,15 @@ def scoped_requirements(user):
 
 def dispatcher_candidates(user):
     return get_user_model().objects.filter(tenant_id=user.tenant_id, user_type="internal", is_active=True)
+
+
+def can_edit_requirement(user, author_id, status, can_review, can_submit):
+    return can_review or (can_submit and author_id == user.pk and status == Status.PENDING)
+
+
+def content_revision(pk, title, description, status):
+    payload = json.dumps([pk, title, description, status], ensure_ascii=False)
+    return salted_hmac("influencer-requirement-content", payload, algorithm="sha256").hexdigest()
 
 
 def image_content(upload):
@@ -109,6 +120,7 @@ class InfluencerRequirementView(APIView):
 
     def get(self, request):
         can_review = check_user_permission(request.user, "influencers.requirements.review")
+        can_submit = check_user_permission(request.user, "influencers.requirements.submit")
         if "dispatcher_q" in request.query_params:
             if not can_review:
                 raise PermissionDenied()
@@ -134,7 +146,10 @@ class InfluencerRequirementView(APIView):
         for image in images:
             grouped.setdefault(image["requirement_id"], []).append(image["id"])
         for row in results:
-            row.pop("author_id")
+            author_id = row.pop("author_id")
+            row["can_edit"] = can_edit_requirement(request.user, author_id, row["status"], can_review, can_submit)
+            if row["can_edit"]:
+                row["content_revision"] = content_revision(row["id"], row["title"], row["description"], row["status"])
             row["image_ids"] = grouped.get(row["id"], [])
             assignee_id = row.pop("accepted_by_id")
             row["available_statuses"] = available_statuses(request.user, row["status"], assignee_id, can_review)
@@ -168,6 +183,50 @@ class RequirementProgressInput(RequirementImpactInput):
         if not attrs:
             raise serializers.ValidationError("请填写要更新的字段。")
         return attrs
+
+
+class RequirementContentInput(serializers.Serializer):
+    title = serializers.CharField(max_length=120)
+    description = serializers.CharField(max_length=3000)
+    content_revision = serializers.RegexField(r"\A[0-9a-f]{64}\Z")
+
+    def validate(self, attrs):
+        if set(self.initial_data) - set(self.fields):
+            raise serializers.ValidationError("只能修改需求标题和正文。")
+        return attrs
+
+
+class RequirementContentConflict(APIException):
+    status_code = 409
+    default_detail = "需求已变化，请刷新后再修改。"
+
+
+class InfluencerRequirementContentView(APIView):
+    permission_classes = [IsAuthenticated, RequirementFeedbackPermission]
+
+    @transaction.atomic
+    def patch(self, request, pk):
+        can_review = check_user_permission(request.user, "influencers.requirements.review")
+        can_submit = check_user_permission(request.user, "influencers.requirements.submit")
+        row = get_object_or_404(scoped_requirements(request.user).select_for_update(), pk=pk)
+        if not can_edit_requirement(request.user, row.author_id, row.status, can_review, can_submit):
+            raise PermissionDenied("只有发布人可修改自己的待接收需求，或由审核人员修改。")
+        form = RequirementContentInput(data=request.data)
+        form.is_valid(raise_exception=True)
+        data = form.validated_data
+        if not constant_time_compare(data["content_revision"], content_revision(row.pk, row.title, row.description, row.status)):
+            raise RequirementContentConflict()
+        changed = [field for field in ("title", "description") if getattr(row, field) != data[field]]
+        if changed:
+            for field in changed:
+                setattr(row, field, data[field])
+            row.save(update_fields=changed)
+            write_operation_log(
+                tenant=request.user.tenant, user=request.user, module="influencers",
+                action="requirement_feedback_content_update", object_type="influencer_requirement",
+                object_id=row.pk, after_data={"fields": changed},
+            )
+        return success_response({"id": row.pk})
 
 
 class InfluencerRequirementProgressView(APIView):

@@ -2518,14 +2518,14 @@ class InfluencerRequirement(models.Model):
     dispatcher = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
     )
-    priority = models.CharField(max_length=6, choices=Priority.choices, default=Priority.NORMAL)
+    priority = models.CharField(max_length=6, choices=Priority.choices, default=Priority.NORMAL, db_default="normal")
     title = models.CharField(max_length=120)
     description = models.TextField()
     created_at = models.DateTimeField(auto_now_add=True)
-    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING, db_default="pending")
     accepted_at = models.DateTimeField(null=True, blank=True)
-    rating = models.CharField(max_length=6, choices=Rating.choices, blank=True, default="")
-    problem_solved = models.TextField(blank=True, default="")
+    rating = models.CharField(max_length=6, choices=Rating.choices, blank=True, default="", db_default="")
+    problem_solved = models.TextField(blank=True, default="", db_default="")
     estimated_minutes_saved = models.PositiveIntegerField(null=True, blank=True)
 
     class Meta:

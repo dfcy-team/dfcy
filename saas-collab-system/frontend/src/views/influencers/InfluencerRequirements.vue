@@ -42,14 +42,26 @@
           <div><h4>任务需求</h4><p>{{ row.description }}</p></div>
           <div v-if="row.problem_solved"><h4>为什么做这个任务</h4><p>{{ row.problem_solved }}</p></div>
         </div>
+        <button v-if="row.can_edit && contentEditingId !== row.id" class="evaluation-toggle" type="button"
+          :disabled="loading || saving || updatingId !== null || editingId !== null || contentEditingId !== null"
+          @click="editContent(row)">修改</button>
+        <form v-if="row.can_edit && contentEditingId === row.id" class="evaluation-form" aria-label="修改需求" @submit.prevent="saveContent(row)">
+          <label>需求标题<input v-model="contentDraft.title" maxlength="120" required /></label>
+          <label>任务需求<textarea v-model="contentDraft.description" maxlength="3000" rows="4" required /></label>
+          <small v-if="contentError" role="alert">{{ contentError }}</small>
+          <div class="progress-actions">
+            <button type="submit" :disabled="loading || saving || updatingId !== null || contentOutdated">保存修改</button>
+            <button type="button" :disabled="updatingId !== null" @click="contentEditingId = null">取消</button>
+          </div>
+        </form>
         <div v-if="canReview && row.available_statuses?.length" class="progress-actions">
           <button v-for="status in row.available_statuses" :key="status" type="button"
-            :disabled="loading || saving || updatingId !== null" @click="updateProgress(row, status)">
+            :disabled="loading || saving || updatingId !== null || contentEditingId !== null" @click="updateProgress(row, status)">
             {{ row.status === 'completed' && status === 'in_progress' ? '重新打开' : actionLabels[status] }}
           </button>
         </div>
         <button v-if="canReview && editingId !== row.id" class="evaluation-toggle" type="button"
-          :disabled="saving || updatingId !== null" @click="editEvaluation(row)">编辑任务安排和评估</button>
+          :disabled="saving || updatingId !== null || contentEditingId !== null" @click="editEvaluation(row)">编辑任务安排和评估</button>
         <form v-if="canReview && editingId === row.id" class="evaluation-form" aria-label="编辑任务安排和评估" @submit.prevent="saveEvaluation(row)">
           <label>评分
             <select v-model="evaluation.rating" name="rating">
@@ -77,7 +89,6 @@
               <option v-for="(label, key) in priorityLabels" :key="key" :value="key">{{ label }}</option>
             </select>
           </label>
-          <label>任务需求<textarea v-model="evaluation.description" name="description" maxlength="3000" rows="3" required /></label>
           <label>为什么做这个任务<textarea v-model="evaluation.problem_solved" name="problem_solved" maxlength="1000" rows="2" /></label>
           <label class="minutes-field">预计每次节省时间（分钟）
             <input v-model="evaluation.estimated_minutes_saved" type="number" min="0" max="10080" step="1" />
@@ -93,9 +104,9 @@
         </div>
       </article>
       <nav v-if="count > 20" aria-label="需求分页">
-        <button :disabled="loading || updatingId !== null || page <= 1" @click="load(page - 1)">上一页</button>
+        <button :disabled="loading || updatingId !== null || contentEditingId !== null || page <= 1" @click="load(page - 1)">上一页</button>
         <span>第 {{ page }} 页 · 共 {{ count }} 条</span>
-        <button :disabled="loading || updatingId !== null || page * 20 >= count" @click="load(page + 1)">下一页</button>
+        <button :disabled="loading || updatingId !== null || contentEditingId !== null || page * 20 >= count" @click="load(page + 1)">下一页</button>
       </nav>
     </section>
     <form id="new-requirement" class="submission-panel" @submit="submit" @paste="pasteImages">
@@ -157,6 +168,10 @@ const notice = ref('');
 const loading = ref(false);
 const saving = ref(false);
 const updatingId = ref(null);
+const contentEditingId = ref(null);
+const contentDraft = ref({});
+const contentError = ref('');
+const contentOutdated = ref(false);
 const editingId = ref(null);
 const evaluation = ref({});
 const dispatcherQuery = ref('');
@@ -314,15 +329,57 @@ async function submit(event) {
 }
 
 async function updateProgress(row, status) {
-  if (!row.available_statuses?.includes(status)) return;
+  if (contentEditingId.value !== null || !row.available_statuses?.includes(status)) return;
   await updateRequirement(row, { status }, '需求进度已更新。');
+}
+
+function editContent(row) {
+  if (!row.can_edit || !row.content_revision) return;
+  contentDraft.value = { title: row.title, description: row.description, content_revision: row.content_revision };
+  contentError.value = '';
+  contentOutdated.value = false;
+  contentEditingId.value = row.id;
+}
+
+async function saveContent(row) {
+  if (!row.can_edit || contentEditingId.value !== row.id || contentOutdated.value ||
+      loading.value || saving.value || updatingId.value !== null) return;
+  const data = { ...contentDraft.value, title: contentDraft.value.title.trim(), description: contentDraft.value.description.trim() };
+  if (!data.title || !data.description) {
+    contentError.value = '请填写需求标题和正文。';
+    return;
+  }
+  updatingId.value = row.id;
+  contentError.value = '';
+  notice.value = '';
+  try {
+    const result = await requestApi({ method: 'patch', url: `${url}${row.id}/content/`, data });
+    if (!result.success) {
+      if (result.http_status === 409 || result.http_status === 403 || result.http_status === 404) {
+        contentOutdated.value = true;
+        await load(page.value);
+        error.value ||= '需求或修改权限已变化，请核对最新记录。';
+        if (!rows.value.some(item => item.id === row.id && item.can_edit)) contentEditingId.value = null;
+        contentError.value = '需求已变化，可复制当前草稿，取消后重新打开修改。';
+      } else {
+        contentError.value = '修改未确认，请核对输入后重试。';
+      }
+      return;
+    }
+    contentEditingId.value = null;
+    notice.value = '需求已修改。';
+    await load(page.value);
+  } catch {
+    contentError.value = '未能确认修改结果，请重新打开页面核对。';
+  } finally {
+    updatingId.value = null;
+  }
 }
 
 function editEvaluation(row) {
   evaluation.value = {
     dispatcher_id: row.dispatcher_id ?? null,
     priority: row.priority || 'normal',
-    description: row.description,
     rating: row.rating || '',
     problem_solved: row.problem_solved || '',
     estimated_minutes_saved: row.estimated_minutes_saved ?? '',
