@@ -105,7 +105,7 @@ def test_batch_creator_client_stops_on_shared_cooldown_and_does_not_retry_invali
         "affiliate_seller_creator_read_approved": True, "affiliate_seller_creator_scope": scope,
     })
     broker = Mock()
-    broker.ttl.return_value = 8
+    broker.eval.side_effect = [(1, 8000), (0, 0)]
     monkeypatch.setattr("redis.Redis.from_url", lambda *args, **kwargs: broker)
     rejected = OAuthFlowError(OAUTH_PROVIDER_ERROR)
     rejected.platform_error_code = "36009004"
@@ -115,7 +115,6 @@ def test_batch_creator_client_stops_on_shared_cooldown_and_does_not_retry_invali
         client.fetch_verified_marketplace_creator(open_id, version="202608")
     assert info.value.controlled_code == OAUTH_RATE_LIMITED
     client._request.assert_not_called()
-    broker.ttl.return_value = -2
     with pytest.raises(ReadonlyConfigurationError, match="36009004"):
         client.fetch_verified_marketplace_creator(open_id, version="202608")
     client._request.assert_called_once()
