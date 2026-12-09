@@ -1,0 +1,75 @@
+from collections import defaultdict
+
+from django.utils import timezone
+
+from .models import (
+    OutreachCycleSentEvidence, OutreachCycleSnapshot, OutreachTask,
+    SampleFulfillment, influencer_identity_key,
+)
+from .outreach_cycle_metrics import _percent
+from .outreach_cycle_storage import _local_date, _start
+from .scopes import filter_queryset
+
+
+def count_system_sample_creators(rows):
+    """Prefer the stored platform ID; otherwise use the existing identity rule."""
+    rows = list(rows)
+    ids_by_handle = defaultdict(set)
+    keys = []
+    for profile_id, platform, handle, external_id in rows:
+        key = influencer_identity_key(influencer_id=profile_id, platform=platform, handle=handle)
+        identifier = str(external_id or "").strip()
+        stable = (identifier if str(platform).lower() == "tiktok" and identifier.isascii()
+                  and identifier.isdecimal() and identifier.lstrip("0") else None)
+        keys.append((key, stable))
+        if stable:
+            ids_by_handle[key].add(stable)
+    identities = set()
+    for key, stable in keys:
+        candidates = ids_by_handle[key]
+        if not stable and len(candidates) == 1:
+            stable = next(iter(candidates))
+        identities.add(("platform_id", stable) if stable else key)
+    return len(identities)
+
+
+def outreach_core_detail(task, *, user):
+    start = _start(task)
+    if task.is_deleted or task.status == OutreachTask.Status.CANCELLED:
+        return None
+    scope = {"tenant_id": task.tenant_id, "task_id": task.pk, "store_id": task.store_id,
+             "product_id": task.external_product_id, "cycle_started_at": start}
+    cutoff = timezone.now()
+    samples = SampleFulfillment.objects.filter(
+        tenant_id=task.tenant_id, outreach_task_id=task.pk, store_id=task.store_id,
+        is_deleted=False,
+    ).exclude(status=SampleFulfillment.Status.CANCELLED)
+    visible_samples = filter_queryset(user, samples, "influencers.outreach.view")
+    approved = count_system_sample_creators(visible_samples.order_by().values_list(
+        "influencer_id", "influencer__platform", "influencer__handle", "influencer__profile__external_influencer_id",
+    ).distinct())
+    pending = None
+    send = None
+    if start:
+        pending = OutreachCycleSnapshot.objects.filter(
+            **scope, kind="pending_day", captured_at__gte=start,
+            captured_at__lte=task.finalized_at or cutoff,
+        ).order_by("-business_date", "-captured_at").first()
+        coverage_end = task.finalized_at or (pending.captured_at if pending else None)
+        if coverage_end:
+            send = OutreachCycleSentEvidence.objects.filter(**scope, coverage_ends_at=coverage_end).first()
+    invited = len(set(send.creator_digests)) if send else None
+    # A pending observation is not the independently verified population of applicants.
+    rate = (
+        _percent(approved, invited)
+        if task.status == OutreachTask.Status.COMPLETED and invited and approved <= invited
+        else None
+    )
+    return {
+        "sent": invited,
+        "pending_review": len({row[1] for row in pending.applications}) if pending else None,
+        "pending_date": pending.business_date if pending else None,
+        "pending_is_today": bool(pending and pending.business_date == _local_date(cutoff)),
+        "total": approved, "approved": approved,
+        "conversion_rate": f"{rate:.2f}%" if rate is not None else None,
+    }

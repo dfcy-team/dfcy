@@ -1341,7 +1341,19 @@ class OutreachTaskDetailView(ScopedInfluencerView):
         if request.query_params.get("include_deleted", "").lower() not in {"1", "true", "yes"}:
             filters["is_deleted"] = False
         task = self.scoped_object(request, OutreachTask, **filters)
-        return success_response(OutreachTaskSerializer(task, context={"request": request}).data)
+        from .outreach_cycle_storage import outreach_cycle_detail
+        from .outreach_core import outreach_core_detail
+
+        data = OutreachTaskSerializer(task, context={"request": request}).data
+        data["outreach_cycle"] = (
+            outreach_cycle_detail(task)
+            if task.store.platform.platform_type == "tiktok" and task.external_product_id else None
+        )
+        data["outreach_core"] = (
+            outreach_core_detail(task, user=request.user)
+            if task.store.platform.platform_type == "tiktok" and task.external_product_id else None
+        )
+        return success_response(data)
 
     def patch(self, request, pk):
         require_scope(request.user, self.write_permission_code)
