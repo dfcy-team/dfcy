@@ -109,20 +109,27 @@ def test_hourly_rejects_unrequested_date_or_invalid_hour(change):
         instance.fetch_advertising(None, scope("campaign_hourly"))
 
 
-def test_gms_item_post_query_paginates_and_stores_period_not_daily():
+def test_gms_item_post_query_paginates_each_day():
     instance = client()
     instance._request.return_value = response({"campaign_id": 0, "total": 2, "has_next_page": True,
         "result_list": [{"item_id": 22, "report": {"expense": 2.3}}]})
     result = instance.fetch_advertising(None, scope("gms_item"))
     assert instance._request.call_args.kwargs["readonly_body"] == {
-        "start_date": "01-10-2026", "end_date": "07-10-2026", "offset": 0, "limit": 100}
+        "start_date": "01-10-2026", "end_date": "01-10-2026", "offset": 0, "limit": 100}
     record = result["records"][0]
-    assert record["record_key"] == "gms_item:0:22:2026-10-01:2026-10-07"
-    assert "report_date" not in record and record["data"]["period_start"] == "2026-10-01"
+    assert record["record_key"] == "gms_item:0:22:2026-10-01:2026-10-01"
+    assert record["report_date"] == record["data"]["period_start"] == record["data"]["period_end"] == "2026-10-01"
     assert json.loads(result["next_cursor"])["offset"] == 1
     instance._request.return_value = response({"campaign_id": 0, "total": 2, "has_next_page": False,
         "result_list": [{"item_id": 23, "report": {"expense": 1}}]})
-    assert instance.fetch_advertising(result["next_cursor"], scope("gms_item"))["next_cursor"] == ""
+    result = instance.fetch_advertising(result["next_cursor"], scope("gms_item"))
+    assert json.loads(result["next_cursor"]) == {"phase": "extra", "index": 0, "day": 1}
+    instance._request.return_value = response({"campaign_id": 0, "total": 0, "has_next_page": False, "result_list": []})
+    for day in range(1, 7):
+        result = instance.fetch_advertising(result["next_cursor"], scope("gms_item"))
+        assert instance._request.call_args.kwargs["readonly_body"] == {
+            "start_date": f"0{day+1}-10-2026", "end_date": f"0{day+1}-10-2026", "offset": 0, "limit": 100}
+    assert result["next_cursor"] == ""
 
 
 @pytest.mark.parametrize("body", [
@@ -215,3 +222,62 @@ def test_extra_sync_engine_persists_selected_reports_with_source_run():
     assert created and run.status == "success" and run.created_count == 9
     assert ShopeeAdvertisingRecord.objects.filter(source_run=run).count() == 9
     assert run.masked_log["runtime_budget"]["resolved_scope"]["advertising_datasets"] == ["gms_campaign", "shop_toggle", "recommended_item"]
+
+
+def test_gms_item_pagination_retains_day_and_advances_to_next_dataset():
+    instance = client()
+    selected = {**scope("gms_item", "shop_toggle"), "start_date": "08-12-2026", "end_date": "09-12-2026"}
+    instance._request.return_value = response({"campaign_id": 33, "total": 2, "has_next_page": True,
+        "result_list": [{"item_id": 22, "report": {"expense": 2}}]})
+    state = json.dumps({"phase": "extra", "index": 0, "day": 1})
+    first = instance.fetch_advertising(state, selected)
+    assert first["records"][0]["report_date"] == "2026-12-09"
+    assert json.loads(first["next_cursor"]) == {"phase": "extra", "index": 0, "day": 1, "offset": 1}
+    instance._request.return_value = response({"campaign_id": 33, "total": 2, "has_next_page": False,
+        "result_list": [{"item_id": 23, "report": {"expense": 3}}]})
+    last = instance.fetch_advertising(first["next_cursor"], selected)
+    assert last["records"][0]["report_date"] == "2026-12-09"
+    assert json.loads(last["next_cursor"]) == {"phase": "extra", "index": 1}
+    assert instance._request.call_args.kwargs["readonly_body"]["offset"] == 1
+
+
+@pytest.mark.parametrize("kind", ["gms_campaign", "gms_item"])
+def test_explicit_no_gms_records_evidence_for_each_day_without_facts(kind):
+    from apps.integrations.shopee_advertising_extra import GmsCampaignUnavailable
+    instance = client()
+    instance._request.side_effect = GmsCampaignUnavailable()
+    cursor = None
+    for day in range(1, 8):
+        result = instance.fetch_advertising(cursor, scope(kind))
+        assert result["records"] == []
+        assert result["raw_responses"][0]["payload"] == {
+            "unavailable_error": "ads_error_product_gms_campaign_not_found", "kind": kind,
+            "start_date": f"0{day}-10-2026", "end_date": f"0{day}-10-2026"}
+        cursor = result["next_cursor"]
+    assert cursor == ""
+
+
+def test_no_gms_during_product_pagination_is_not_treated_as_complete():
+    from apps.integrations.shopee_advertising_extra import GmsCampaignUnavailable
+    instance = client()
+    instance._request.side_effect = GmsCampaignUnavailable()
+    with pytest.raises(ValidationError, match="during pagination"):
+        instance.fetch_advertising(json.dumps({"phase": "extra", "index": 0, "offset": 100}), scope("gms_item"))
+
+
+def test_unrelated_gms_errors_still_fail():
+    instance = client()
+    instance._request.side_effect = ValidationError("unrelated platform failure")
+    with pytest.raises(ValidationError, match="unrelated platform failure"):
+        instance.fetch_advertising(None, scope("gms_item"))
+
+
+def test_only_explicit_provider_no_gms_code_is_classified():
+    from apps.integrations.shopee_advertising_extra import GmsCampaignUnavailable
+    instance = client()
+    wire = Mock()
+    wire.json.return_value = {"error": "ads_error_product_gms_campaign_not_found"}
+    with pytest.raises(GmsCampaignUnavailable):
+        instance._response_json(wire)
+    wire.json.return_value = {"error": "permission_denied"}
+    assert instance._response_json(wire) == {"error": "permission_denied"}

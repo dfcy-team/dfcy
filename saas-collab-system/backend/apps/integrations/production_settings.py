@@ -251,6 +251,13 @@ _PLATFORM_KEYS_BY_NAME = {
 }
 
 
+# Compatibility with the already approved Russian-platform runtime schema.
+for _platform in ("ozon", "wildberries"):
+    if _platform in _PLATFORM_KEYS_BY_NAME:
+        SAFE_DEFAULTS["platforms"][_platform].setdefault("product_contract_approved", False)
+        _PLATFORM_KEYS_BY_NAME[_platform].add("product_contract_approved")
+
+
 def _raise(path: str, message: str):
     raise ValidationError({path: message})
 

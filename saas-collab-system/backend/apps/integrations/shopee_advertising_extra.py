@@ -7,6 +7,10 @@ from rest_framework.exceptions import ValidationError
 from .shopee_advertising import EXTRA_DATASETS, _identifier, _list, _metrics
 
 
+class GmsCampaignUnavailable(Exception):
+    """The provider explicitly reports that this shop has no GMS campaign."""
+
+
 def _integer(value, maximum=100000):
     if isinstance(value, bool) or not str(value).isdigit() or not 0 <= int(value) <= maximum:
         raise ValidationError("Shopee Ads returned an invalid integer.")
@@ -90,18 +94,26 @@ def fetch_extra(client, state, scope):
     elif kind in {"gms_campaign", "gms_item"}:
         endpoint = f"get_{kind}_performance"
         query = {"start_date": scope["start_date"], "end_date": scope["end_date"]}
-        if kind == "gms_campaign":
-            first = datetime.strptime(scope["start_date"], "%d-%m-%Y").date()
-            last = datetime.strptime(scope["end_date"], "%d-%m-%Y").date()
-            day = first + timedelta(days=_integer(state.get("day", 0), 29))
-            if day > last:
-                raise ValidationError("Invalid Shopee Ads GMS date cursor.")
-            query = {"start_date": day.strftime("%d-%m-%Y"), "end_date": day.strftime("%d-%m-%Y")}
-            if day < last:
-                next_state = {"phase": "extra", "index": index, "day": (day-first).days + 1}
+        first = datetime.strptime(scope["start_date"], "%d-%m-%Y").date()
+        last = datetime.strptime(scope["end_date"], "%d-%m-%Y").date()
+        day = first + timedelta(days=_integer(state.get("day", 0), 29))
+        if day > last:
+            raise ValidationError("Invalid Shopee Ads GMS date cursor.")
+        query = {"start_date": day.strftime("%d-%m-%Y"), "end_date": day.strftime("%d-%m-%Y")}
+        if day < last:
+            next_state = {"phase": "extra", "index": index, "day": (day-first).days + 1}
         if kind == "gms_item":
             query.update(offset=offset, limit=100)
-        body = client._ads_request(endpoint, {}, readonly_body=query)
+        try:
+            body = client._ads_request(endpoint, {}, readonly_body=query)
+        except GmsCampaignUnavailable:
+            if offset:
+                raise ValidationError("Shopee Ads GMS became unavailable during pagination.") from None
+            return {"records": [], "next_cursor": json.dumps(next_state) if next_state else "",
+                "raw_responses": [{"endpoint": client.PREFIX + endpoint, "payload": {
+                    "unavailable_error": "ads_error_product_gms_campaign_not_found",
+                    "kind": kind, "start_date": query["start_date"], "end_date": query["end_date"],
+                }}]}
         if not isinstance(body, dict):
             raise ValidationError("Shopee Ads returned invalid GMS report.")
         campaign_id = str(_integer(body.get("campaign_id"), 2**63 - 1))
@@ -117,7 +129,7 @@ def fetch_extra(client, state, scope):
                 raise ValidationError("Shopee Ads returned duplicate GMS products.")
             ids.add(item_id)
             records.append({"kind": kind, "campaign_id": campaign_id,
-                **({"report_date": start} if kind == "gms_campaign" else {}),
+                "report_date": start,
                 "record_key": f"{kind}:{campaign_id}:{item_id}:{start}:{end}",
                 "data": {**_metrics(row["report"]), "item_id": item_id, "period_start": start, "period_end": end}})
         if kind == "gms_item":
@@ -128,7 +140,7 @@ def fetch_extra(client, state, scope):
             if more:
                 if not reports or offset + len(reports) >= total:
                     raise ValidationError("Shopee Ads GMS pagination did not advance.")
-                next_state = {"phase": "extra", "index": index, "offset": offset + len(reports)}
+                next_state = {"phase": "extra", "index": index, "day": (day-first).days, "offset": offset + len(reports)}
             elif offset + len(reports) != total:
                 raise ValidationError("Shopee Ads GMS report is incomplete.")
     elif kind == "shop_toggle":
