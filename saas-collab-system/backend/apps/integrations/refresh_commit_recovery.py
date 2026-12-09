@@ -145,7 +145,9 @@ def refresh_with_commit_recovery(record, *, actor, expected_token_id):
     with transaction.atomic():
         record = MarketplaceStoreAuthorization.objects.select_for_update().select_related("integration_config").get(
             pk=record.pk, tenant_id=actor.tenant_id)
-        require_automatic_refresh(record, expected_token_id)
+        require_automatic_refresh(
+            record, expected_token_id, before_tiktok_exchange=record.platform == "tiktok" and not data,
+        )
         if data:
             if (data.get("schema") != 1 or data.get("scope") != _scope(record)
                     or data.get("operation_id") != "automatic-refresh:" + attempt.pk):

@@ -24,7 +24,11 @@ AUTO_REFRESH_VALIDATION_FAILED = "AUTO_REFRESH_VALIDATION_FAILED"
 VALIDATION_RETRY_DELAYS = (2, 5, 15)
 REFRESH_WINDOW = timedelta(minutes=15)
 MAX_REFRESH_ATTEMPTS = 3
-SAFE_REFRESH_RETRY_CATEGORIES = {"pre_request_transient", "rate_limited"}
+SAFE_REFRESH_RETRY_CATEGORIES = {"pre_request_transient", "pre_exchange_blocked", "rate_limited"}
+
+
+class AutomaticRefreshPreExchangeBlocked(ValidationError):
+    """TikTok renewal was stopped before starting a token exchange."""
 
 
 class StaleValidationGeneration(Exception):
@@ -157,7 +161,9 @@ def _refresh_failure_detail(exc):
     # already have rotated its refresh token before the response was lost.
     stage, category = getattr(exc, "stage", None), getattr(exc, "category", None)
     code, http_status = getattr(exc, "controlled_code", None), getattr(exc, "http_status", None)
-    if getattr(exc, "commit_recovery", False):
+    if isinstance(exc, AutomaticRefreshPreExchangeBlocked):
+        recovery = "pre_exchange_blocked"
+    elif getattr(exc, "commit_recovery", False):
         recovery = "commit_pending"
     elif stage == "read_developer_secret" and isinstance(category, str) and category in {"timeout_uncertain", "network_uncertain", "service_uncertain"}:
         recovery = "pre_request_transient"
@@ -250,8 +256,10 @@ def credential_scheduler_health():
             "note": "心跳表示续期扫描实际开始，不证明所有授权续期成功。"}
 
 
-def require_automatic_refresh(record, expected_token_id):
+def require_automatic_refresh(record, expected_token_id, *, before_tiktok_exchange=False):
     if record.token_id != expected_token_id or not automatic_refresh_allowed(record):
+        if before_tiktok_exchange:
+            raise AutomaticRefreshPreExchangeBlocked("AUTO_REFRESH_CONDITIONS_CHANGED")
         raise ValidationError("AUTO_REFRESH_CONDITIONS_CHANGED")
 
 

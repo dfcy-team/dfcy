@@ -1,10 +1,11 @@
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 from django.core.exceptions import ValidationError
 
-from apps.integrations import automatic_refresh, live_providers
+from apps.integrations import automatic_refresh, live_providers, marketplace_oauth_service, refresh_commit_recovery
 from apps.integrations.live_providers import TikTokLiveOAuthProvider, _integration_config_overrides
 from apps.integrations.models import MarketplaceStoreAuthorization
 from apps.integrations.oauth_errors import OAuthFlowError
@@ -88,6 +89,38 @@ def test_global_tiktok_switch_cannot_expand_owned_shops(managed):
     assert automatic_refresh._refresh_enabled_for_record(record)
     identity["store_code"] = "OTHER"
     assert not automatic_refresh._refresh_enabled_for_record(record)
+
+
+@pytest.mark.parametrize("journal_exists", [False, True])
+def test_tiktok_recheck_retries_only_before_any_exchange_journal(managed, monkeypatch, journal_exists):
+    from rest_framework.exceptions import ValidationError as ApiValidationError
+
+    _, record, _, _, _ = managed
+    actor = SimpleNamespace(tenant_id=record.tenant_id)
+    journal = {"phase": "exchange_in_flight"} if journal_exists else {}
+    attempt = SimpleNamespace(commit_recovery=journal)
+    monkeypatch.setattr(refresh_commit_recovery.AutomaticRefreshAttempt.objects, "get", Mock(return_value=attempt))
+    locked = Mock()
+    locked.select_related.return_value.get.return_value = record
+    monkeypatch.setattr(refresh_commit_recovery.MarketplaceStoreAuthorization.objects,
+                        "select_for_update", Mock(return_value=locked))
+    monkeypatch.setattr(refresh_commit_recovery.transaction, "atomic", nullcontext)
+    monkeypatch.setattr(automatic_refresh, "automatic_refresh_allowed", Mock(return_value=False))
+    persist = Mock()
+    provider = Mock()
+    monkeypatch.setattr(refresh_commit_recovery, "_persist", persist)
+    monkeypatch.setattr(marketplace_oauth_service, "resolve_oauth_provider", provider)
+
+    with pytest.raises(ApiValidationError) as caught:
+        refresh_commit_recovery.refresh_with_commit_recovery(
+            record, actor=actor, expected_token_id=record.token_id,
+        )
+    detail = automatic_refresh._refresh_failure_detail(caught.value)
+    assert detail["failure_category"] == ("rotation_uncertain" if journal_exists else "pre_exchange_blocked")
+    assert detail["safe_to_retry"] is not journal_exists
+    assert attempt.commit_recovery == journal
+    persist.assert_not_called()
+    provider.assert_not_called()
 
 
 def test_explicit_two_shop_set_does_not_authorize_a_third_shop(managed):
