@@ -4,7 +4,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("influencers", "0058_requirement_documents"),
+        ("influencers", "0059_requirement_assignee"),
     ]
     operations = [
         migrations.CreateModel(

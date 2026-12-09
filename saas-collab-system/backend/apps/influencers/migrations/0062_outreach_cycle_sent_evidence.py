@@ -8,7 +8,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('influencers', '0059_outreach_cycle_snapshot'),
+        ('influencers', '0061_outreach_cycle_snapshot'),
         ('masterdata', '0022_merge_local_fx_vm370'),
         ('tenants', '0002_department_leader_and_more'),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),

@@ -24,6 +24,30 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it('groups card actions and sends the selected completer when submitting a request', async () => {
+  const initial = list({ ...row, available_statuses: ['accepted'], image_ids: [101] });
+  Object.assign(initial.data, { can_review: true, assignee_available: true });
+  requestApi.mockResolvedValueOnce(initial)
+    .mockResolvedValueOnce({ success: true, data: { results: [{ id: 42, username: 'reviewer' }] } })
+    .mockResolvedValueOnce({ success: true }).mockResolvedValueOnce(initial);
+  wrapper = mount(InfluencerRequirements);
+  await flushPromises();
+  expect(wrapper.get('article .progress-actions').findAll('button').map(button => button.text()))
+    .toEqual(['修改', '我来接收', '编辑任务安排和评估', '查看图片（1）']);
+  const form = wrapper.get('#new-requirement');
+  await form.get('input[maxlength="120"]').setValue('New title');
+  await form.get('textarea[maxlength="3000"]').setValue('Details');
+  const picker = form.get('.assignee-picker');
+  await picker.get('input').setValue('reviewer');
+  await picker.get('button').trigger('click');
+  await flushPromises();
+  expect(requestApi.mock.calls[1][0].params).toEqual({ assignee_q: 'reviewer' });
+  await picker.get('select').setValue('42');
+  await form.trigger('submit');
+  await flushPromises();
+  expect(requestApi.mock.calls[2][0].data.get('assignee_id')).toBe('42');
+});
+
 it('lets a non-reviewer with row edit permission save title and details only', async () => {
   requestApi.mockResolvedValueOnce(list(row))
     .mockResolvedValueOnce({ success: true })
