@@ -1,7 +1,7 @@
 from datetime import timedelta, datetime, time
 from django.utils.dateparse import parse_date
 from django.db import transaction
-from django.db.models import Q, Prefetch
+from django.db.models import Q, Prefetch, Min, Max
 from apps.common.responses import success_response as Response
 from apps.permissions.services import check_user_permission
 from django.http import FileResponse, HttpResponse
@@ -15,7 +15,11 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from apps.tenants.models import Department
 from .models import *
 from .serializers import *
-from .access import visible, allowed, managed
+from .access import allowed, managed
+from apps.influencers.requirement_tracking import (
+    RECORD_TYPE as REQUIREMENT_RECORD, can_review as can_review_requirement,
+    lock_requirement_for_issue, require_tracking_operator, visible_tracking_issues,
+)
 
 class InternalOnly(permissions.BasePermission):
     def has_permission(self,request,view):
@@ -26,8 +30,10 @@ class IssueViewSet(viewsets.GenericViewSet):
     serializer_class=IssueSerializer
     def get_queryset(self):
         metadata=Attachment.objects.only('id','issue_id','name','content_type','created_at')
-        qs=visible(self.request.user).select_related('creator','assignee','department').prefetch_related('collaborators','events',Prefetch('attachments',queryset=metadata,to_attr='_attachment_metadata'))
-        if self.action!='list': return qs
+        qs=visible_tracking_issues(self.request.user).select_related('creator','assignee','department').prefetch_related('collaborators',Prefetch('attachments',queryset=metadata,to_attr='_attachment_metadata'))
+        if self.action!='list': return qs.prefetch_related('events')
+        feedback_filter=Q(events__action='feedback',events__data__actor_role__in=['assignee','collaborator'])
+        qs=qs.annotate(_list_first_feedback_at=Min('events__created_at',filter=feedback_filter),_list_last_feedback_at=Max('events__created_at',filter=feedback_filter))
         p=self.request.query_params
         mode=p.get('view','')
         if mode=='created': qs=qs.filter(creator=self.request.user)
@@ -54,7 +60,7 @@ class IssueViewSet(viewsets.GenericViewSet):
         if p.get('status')=='closed' and not p.get('all_history') and not p.get('closed_after'):
             qs=qs.filter(closed_at__gte=timezone.now()-timedelta(days=30))
         if p.get('overdue')=='true': qs=qs.filter(status__in=['pending','processing'],due_at__lt=timezone.now())
-        return qs
+        return qs.order_by('-created_at','-pk')
     def validate_candidate(self,user,rule):
         if not rule or not rule.candidate_departments.exists(): return
         profile=getattr(user,'internal_profile',None)
@@ -86,7 +92,11 @@ class IssueViewSet(viewsets.GenericViewSet):
         for collaborator in s.validated_data.get('collaborators',[]):
             validate_context(request.user,s.validated_data,assignee=collaborator)
             self.validate_candidate(collaborator,rule)
-        issue=s.save(tenant_id=request.user.tenant_id,creator=request.user)
+        extra = {}
+        if s.validated_data.get('record_type') == REQUIREMENT_RECORD:
+            requirement = lock_requirement_for_issue(request.user, s.validated_data)
+            extra = {'record_id': str(requirement.pk), 'record_number': f'需求 #{requirement.pk}'}
+        issue=s.save(tenant_id=request.user.tenant_id,creator=request.user,**extra)
         Event.objects.create(issue=issue,actor=request.user,action='create',content=issue.description)
         Notification.objects.create(issue=issue,recipient=issue.assignee,action='assigned')
         return Response(self.get_serializer(issue).data,status=201)
@@ -98,6 +108,8 @@ class IssueViewSet(viewsets.GenericViewSet):
         kind=request.data.get('action'); content=str(request.data.get('content','')).strip()
         if kind not in ['feedback','submit','return','close','reopen','reassign','reschedule','transfer','remind']: raise ValidationError('未知操作')
         if not allowed(request.user,issue,kind): raise PermissionDenied('没有操作权限')
+        if issue.record_type == REQUIREMENT_RECORD and kind == 'submit':
+            require_tracking_operator(request.user)
         if not content and kind!='remind': raise ValidationError('请填写操作说明')
         now=timezone.now(); before={'status':issue.status,'due_at':issue.due_at.isoformat(),'assignee':issue.assignee_id,'department':issue.department_id}
         if issue.status=='closed' and kind!='reopen': raise ValidationError('事项已关闭')
@@ -129,6 +141,8 @@ class IssueViewSet(viewsets.GenericViewSet):
             from .links import validate_context
             context={key:getattr(issue,key) for key in ['menu_key','page_path','record_type','record_id','record_number']}
             validate_context(request.user,context,assignee=user)
+            if issue.record_type == REQUIREMENT_RECORD:
+                require_tracking_operator(user)
             self.validate_candidate(user,MenuRule.objects.filter(tenant_id=issue.tenant_id,menu_key=issue.menu_key).first())
             issue.assignee=user
         elif kind=='transfer':
@@ -229,18 +243,20 @@ class Candidates(APIView):
             ids=rule.candidate_departments.values('pk')
             users=users.filter(Q(internal_profile__department_id__in=ids)|Q(internal_profile__departments__in=ids)).distinct()
         kind=request.query_params.get('record_type',''); identity=request.query_params.get('record_id','')
-        candidates=[u for u in users if (not menu or can_access_page(u,menu)) and (not (kind or identity) or can_access_record(u,kind,identity))]
+        candidates=[u for u in users if (not menu or can_access_page(u,menu))
+                    and (can_review_requirement(u) if kind == REQUIREMENT_RECORD else
+                         not (kind or identity) or can_access_record(u,kind,identity))]
         return Response({'users':[{'id':u.pk,'username':u.username,'full_name':u.full_name,'department_ids':self.user_departments(u)} for u in candidates],'can_manage':bool(managed(request.user)),'can_configure':request.user.is_superuser or check_user_permission(request.user,'issue_tracking.configure'),'departments':list(Department.objects.filter(tenant_id=request.user.tenant_id,status='active').values('id','name','parent')),'rules':RuleSerializer(MenuRule.objects.filter(tenant_id=request.user.tenant_id),many=True).data})
 class Summary(APIView):
     permission_classes=[InternalOnly]
     def get(self,request):
-        qs=visible(request.user)
+        qs=visible_tracking_issues(request.user)
         return Response({'pending':qs.filter(status='pending').count(),'processing':qs.filter(status='processing').count(),'confirming':qs.filter(status='confirming').count(),'overdue':qs.filter(status__in=['pending','processing'],due_at__lt=timezone.now()).count(),'items':IssueSerializer(qs.exclude(status='closed')[:5],many=True,context={'request':request}).data})
 class Notifications(APIView):
     permission_classes=[InternalOnly]
-    def get(self,request): return Response(list(Notification.objects.filter(recipient=request.user,issue__tenant_id=request.user.tenant_id,issue__in=visible(request.user)).order_by('-created_at').values('id','issue','action','read_at','created_at')[:100]))
+    def get(self,request): return Response(list(Notification.objects.filter(recipient=request.user,issue__tenant_id=request.user.tenant_id,issue__in=visible_tracking_issues(request.user)).order_by('-created_at').values('id','issue','action','read_at','created_at')[:100]))
     def post(self,request):
-        Notification.objects.filter(recipient=request.user,pk=request.data.get('id')).update(read_at=timezone.now())
+        Notification.objects.filter(recipient=request.user,issue__in=visible_tracking_issues(request.user),pk=request.data.get('id')).update(read_at=timezone.now())
         return Response({'ok':True})
 class NotificationCenter(APIView):
     """Current-user notifications; counts are never limited by the displayed page."""
@@ -250,7 +266,7 @@ class NotificationCenter(APIView):
         return Notification.objects.filter(
             recipient=request.user,
             issue__tenant_id=request.user.tenant_id,
-            issue__in=visible(request.user),
+            issue__in=visible_tracking_issues(request.user),
         )
 
     def get(self, request):
@@ -301,7 +317,7 @@ class Download(APIView):
     permission_classes=[InternalOnly]
     def get(self,request,pk):
         from django.shortcuts import get_object_or_404
-        obj=get_object_or_404(Attachment,pk=pk,issue__in=visible(request.user))
+        obj=get_object_or_404(Attachment,pk=pk,issue__in=visible_tracking_issues(request.user))
         response=HttpResponse(bytes(obj.content),content_type='application/octet-stream')
         from django.utils.http import content_disposition_header
         response['Content-Disposition']=content_disposition_header(True,obj.name)

@@ -22,6 +22,7 @@ from apps.audit.services import write_operation_log
 from apps.permissions.services import check_user_permission
 from .models import InfluencerRequirement, InfluencerRequirementDocument, InfluencerRequirementImage
 from .requirement_documents import document_uploads, save_documents
+from .requirement_tracking import AlreadyTracked, linked_issues, tracking_rows, tracking_rule
 
 MAX_IMAGE_BYTES = 2 * 1024 * 1024
 IMAGE_PREVIEW_EDGE = 480
@@ -181,6 +182,10 @@ class InfluencerRequirementView(APIView):
             ).order_by("username", "id").values("id", "full_name", "username")[:20]
             return success_response({"results": list(matches)})
         rows = InfluencerRequirement.objects.filter(tenant_id=request.user.tenant_id)
+        if "requirement_id" in request.query_params:
+            rows = rows.filter(pk=serializers.IntegerField(min_value=1, max_value=2**63-1).run_validation(
+                request.query_params["requirement_id"],
+            ))
         paginator = Paginator(rows.values(
             "id", "title", "description", "created_at", "author_id", "author__username", "author__full_name",
             "status", "accepted_at", "accepted_by_id", "accepted_by__username", "accepted_by__full_name",
@@ -190,6 +195,8 @@ class InfluencerRequirementView(APIView):
         ), 20)
         page = paginator.get_page(request.query_params.get("page", 1))
         results = list(page)
+        tracking = tracking_rows(request.user, [row["id"] for row in results])
+        tracking_ready = bool(tracking_rule(request.user.tenant_id))
         visible_attachments = [row["id"] for row in results if can_review or row["author_id"] == request.user.pk]
         images = InfluencerRequirementImage.objects.filter(requirement_id__in=visible_attachments).values("id", "requirement_id")
         grouped = {}
@@ -211,12 +218,18 @@ class InfluencerRequirementView(APIView):
                     [doc["id"] for doc in row["documents"]],
                 )
             accepted_by_id = row.pop("accepted_by_id")
-            row["available_statuses"] = available_statuses(
+            row["tracking"] = tracking.get(str(row["id"]))
+            row["can_start_tracking"] = (
+                tracking_ready and not row["tracking"] and row["status"] != Status.COMPLETED
+                and (can_review or (can_submit and author_id == request.user.pk))
+            )
+            row["tracking_default_assignee_id"] = (accepted_by_id or row["assignee_id"]) if row["can_start_tracking"] else None
+            row["available_statuses"] = () if row["tracking"] else available_statuses(
                 request.user, row["status"], accepted_by_id, can_review, row["assignee_id"],
             )
         return success_response({"results": results, "count": paginator.count, "page": page.number,
                                  "can_review": can_review, "task_dispatch_available": True,
-                                 "assignee_available": True,
+                                 "assignee_available": True, "tracking_ready": tracking_ready,
                                  "image_edit_available": True, "document_upload_available": True})
 
     def post(self, request):
@@ -343,6 +356,8 @@ class InfluencerRequirementProgressView(APIView):
         changes = form.validated_data
         target = changes.get("status")
         row = get_object_or_404(scoped_requirements(request.user).select_for_update(), pk=pk)
+        if (target is not None or "assignee_id" in changes) and linked_issues(row.tenant_id, [row.pk]).exists():
+            raise AlreadyTracked()
         if "assignee_id" in changes:
             if target is not None or row.status != Status.PENDING:
                 raise serializers.ValidationError({"assignee_id": "只能为待接收的需求指定完成人，请单独保存。"})

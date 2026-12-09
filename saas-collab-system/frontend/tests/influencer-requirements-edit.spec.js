@@ -24,6 +24,54 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it('hands the requirement context to page selection and opens its linked event after refresh', async () => {
+  const start = vi.fn();
+  const open = vi.fn();
+  window.addEventListener('start-requirement-tracking', start);
+  window.addEventListener('open-event-tracking', open);
+  try {
+    requestApi.mockResolvedValueOnce(list({ ...row, can_start_tracking: true, tracking_default_assignee_id: 7 }))
+      .mockResolvedValueOnce(list({ ...row, tracking: { id: 22, status: 'confirming', assignee_name: 'Reviewer' } }));
+    wrapper = mount(InfluencerRequirements);
+    await flushPromises();
+    await wrapper.findAll('article button').find(button => button.text() === '发起事件跟踪').trigger('click');
+    expect(start.mock.calls[0][0].detail).toEqual({ id: 1, title: row.title, assigneeId: 7 });
+    window.dispatchEvent(new Event('issue-tracking-updated'));
+    await flushPromises();
+    expect(wrapper.get('article').text()).toContain('待确认');
+    await wrapper.findAll('article button').find(button => button.text() === '查看事件跟踪').trigger('click');
+    expect(open.mock.calls[0][0].detail).toEqual({ issueId: 22 });
+  } finally {
+    window.removeEventListener('start-requirement-tracking', start);
+    window.removeEventListener('open-event-tracking', open);
+  }
+});
+
+it('creates feedback before requesting the shared tracking flow', async () => {
+  const initial = list(row);
+  initial.data.tracking_ready = true;
+  const followup = list({ ...row, id: 12, title: 'New request', can_start_tracking: true });
+  requestApi.mockResolvedValueOnce(initial)
+    .mockResolvedValueOnce({ success: true, data: { id: 12 } }).mockResolvedValueOnce(followup);
+  wrapper = mount(InfluencerRequirements, { global: { stubs: { TrackingFloat: true } } });
+  await flushPromises();
+  const form = wrapper.get('#new-requirement');
+  await form.get('input[maxlength="120"]').setValue('New request');
+  await form.get('textarea[maxlength="3000"]').setValue('Problem details');
+  const launch = vi.fn();
+  window.addEventListener('start-requirement-tracking', launch);
+  try {
+    form.element.dispatchEvent(new SubmitEvent('submit', {
+      bubbles: true, cancelable: true, submitter: form.get('button[value="track"]').element,
+    }));
+    await flushPromises();
+    expect(requestApi.mock.calls[1][0].method).toBe('post');
+    expect(launch.mock.calls[0][0].detail).toMatchObject({ id: 12, title: 'New request' });
+  } finally {
+    window.removeEventListener('start-requirement-tracking', launch);
+  }
+});
+
 it('groups card actions and sends the selected completer when submitting a request', async () => {
   const initial = list({ ...row, available_statuses: ['accepted'], image_ids: [101] });
   Object.assign(initial.data, { can_review: true, assignee_available: true });

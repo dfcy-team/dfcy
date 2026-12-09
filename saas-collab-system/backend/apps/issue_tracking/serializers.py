@@ -25,9 +25,11 @@ class IssueSerializer(serializers.ModelSerializer):
             self.fields['collaborators'].child_relation.queryset=users
             self.fields['department'].queryset=Department.objects.filter(tenant_id=tenant,status='active')
     def get_first_feedback_at(self,obj):
+        if hasattr(obj,'_list_first_feedback_at'): return obj._list_first_feedback_at
         row=obj.events.filter(action='feedback',data__actor_role__in=['assignee','collaborator']).first()
         return row.created_at if row else None
     def get_last_feedback_at(self,obj):
+        if hasattr(obj,'_list_last_feedback_at'): return obj._list_last_feedback_at
         row=obj.events.filter(action='feedback',data__actor_role__in=['assignee','collaborator']).last()
         return row.created_at if row else None
     def get_confirmation_wait_seconds(self,obj):
@@ -41,6 +43,7 @@ class IssueSerializer(serializers.ModelSerializer):
         fields='__all__'
         read_only_fields=['tenant','creator','status','submitted_at','closed_at','last_reminded_at','overdue_recorded','close_reason']
     def get_events(self,obj):
+        if hasattr(obj,'_list_first_feedback_at'): return []
         return list(obj.events.values('id','actor','action','content','data','created_at'))
     def get_attachments(self,obj):
         rows=getattr(obj,'_attachment_metadata',None)
