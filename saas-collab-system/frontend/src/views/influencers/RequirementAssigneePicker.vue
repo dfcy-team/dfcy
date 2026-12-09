@@ -5,7 +5,7 @@
         <input v-model.trim="query" maxlength="80" placeholder="姓名或账号" :disabled="disabled"
           @keydown.enter.prevent="search" />
       </label>
-      <button type="button" :disabled="disabled || busy || !query" @click="search">搜索</button>
+      <button type="button" :disabled="disabled || busy" @click="search">{{ busy ? '加载中…' : '搜索' }}</button>
     </div>
     <small v-if="message" role="status">{{ message }}</small>
     <label>指定完成人（选填）
@@ -20,7 +20,7 @@
 </template>
 
 <script setup>
-import { computed, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { requestApi } from '../../api/request';
 
 const props = defineProps({ modelValue: Object, url: { type: String, required: true }, disabled: Boolean });
@@ -30,6 +30,7 @@ const matches = ref([]);
 const message = ref('');
 const busy = ref(false);
 let searchVersion = 0;
+onMounted(search);
 onUnmounted(() => { searchVersion++; });
 const options = computed(() => {
   const selected = props.modelValue;
@@ -42,7 +43,7 @@ function selectPerson(event) {
 }
 
 async function search() {
-  if (props.disabled || busy.value || !query.value) return;
+  if (props.disabled || busy.value) return;
   const version = ++searchVersion;
   busy.value = true;
   message.value = '';

@@ -160,11 +160,12 @@ class InfluencerRequirementView(APIView):
         can_submit = check_user_permission(request.user, "influencers.requirements.submit")
         if "assignee_q" in request.query_params:
             term = request.query_params["assignee_q"].strip()
-            if not 1 <= len(term) <= 80:
-                raise serializers.ValidationError({"assignee_q": "请输入 1 至 80 字的姓名或账号。"})
-            matches = dispatcher_candidates(request.user).filter(
-                Q(full_name__icontains=term) | Q(username__icontains=term)
-            ).order_by("username", "id")
+            if len(term) > 80:
+                raise serializers.ValidationError({"assignee_q": "姓名或账号不能超过 80 字。"})
+            matches = dispatcher_candidates(request.user)
+            if term:
+                matches = matches.filter(Q(full_name__icontains=term) | Q(username__icontains=term))
+            matches = matches.order_by("username", "id")
             eligible = (person for person in matches.iterator(chunk_size=50) if can_complete_requirement(person))
             return success_response({"results": [
                 {"id": person.pk, "full_name": person.full_name, "username": person.username}

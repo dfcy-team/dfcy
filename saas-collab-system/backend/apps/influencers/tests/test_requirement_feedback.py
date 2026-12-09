@@ -352,12 +352,18 @@ def test_assignee_is_tenant_scoped_and_only_selected_reviewer_can_accept(sample_
     )
     role = UserRole.objects.get(user=assignee, role__code="review").role
     UserRole.objects.create(tenant=author.tenant, user=reviewer, role=role)
+    inactive = get_user_model().objects.create_user(
+        tenant=author.tenant, username="feedback-inactive-reviewer", user_type="internal", is_active=False,
+    )
+    UserRole.objects.create(tenant=author.tenant, user=inactive, role=role)
     base = {"title": "Assigned task", "description": "Details"}
     for invalid in (author, outsider):
         assert call(author, "post", {**base, "assignee_id": invalid.pk}).status_code == 400
     results = call(author, payload={"assignee_q": reviewer.username}).data["data"]["results"]
     assert [entry["id"] for entry in results] == [reviewer.pk]
     assert call(author, payload={"assignee_q": outsider.username}).data["data"]["results"] == []
+    candidates = call(author, payload={"assignee_q": ""}).data["data"]["results"]
+    assert {entry["id"] for entry in candidates} == {assignee.pk, reviewer.pk}
     created = call(author, "post", {**base, "assignee_id": reviewer.pk})
     assert created.status_code == 201
     pk = created.data["data"]["id"]
