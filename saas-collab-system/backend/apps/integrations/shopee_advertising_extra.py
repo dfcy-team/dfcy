@@ -7,6 +7,10 @@ from rest_framework.exceptions import ValidationError
 from .shopee_advertising import EXTRA_DATASETS, _identifier, _list, _metrics
 
 
+class GmsCampaignUnavailable(Exception):
+    """The provider explicitly reports that this shop has no GMS campaign."""
+
+
 def _integer(value, maximum=100000):
     if isinstance(value, bool) or not str(value).isdigit() or not 0 <= int(value) <= maximum:
         raise ValidationError("Shopee Ads returned an invalid integer.")
@@ -100,7 +104,16 @@ def fetch_extra(client, state, scope):
             next_state = {"phase": "extra", "index": index, "day": (day-first).days + 1}
         if kind == "gms_item":
             query.update(offset=offset, limit=100)
-        body = client._ads_request(endpoint, {}, readonly_body=query)
+        try:
+            body = client._ads_request(endpoint, {}, readonly_body=query)
+        except GmsCampaignUnavailable:
+            if offset:
+                raise ValidationError("Shopee Ads GMS became unavailable during pagination.") from None
+            return {"records": [], "next_cursor": json.dumps(next_state) if next_state else "",
+                "raw_responses": [{"endpoint": client.PREFIX + endpoint, "payload": {
+                    "unavailable_error": "ads_error_product_gms_campaign_not_found",
+                    "kind": kind, "start_date": query["start_date"], "end_date": query["end_date"],
+                }}]}
         if not isinstance(body, dict):
             raise ValidationError("Shopee Ads returned invalid GMS report.")
         campaign_id = str(_integer(body.get("campaign_id"), 2**63 - 1))

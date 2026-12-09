@@ -123,6 +123,9 @@ class ShopeeAdvertisingReadonlyClient(ShopeeReadonlyClient):
     def _response_json(self, response):
         from .shopee_advertising_coverage import InvalidCampaignIds
         payload = super()._response_json(response)
+        if payload.get("error") == "ads_error_product_gms_campaign_not_found":
+            from .shopee_advertising_extra import GmsCampaignUnavailable
+            raise GmsCampaignUnavailable()
         if payload.get("error") == "error_param":
             match = re.fullmatch(r"Wrong parameters\. campaign_id_list: has invalid product ads campaign ids- ([0-9]+(?:\s*,\s*[0-9]+)*);", str(payload.get("message", "")))
             if match:

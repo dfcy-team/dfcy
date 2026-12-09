@@ -239,3 +239,45 @@ def test_gms_item_pagination_retains_day_and_advances_to_next_dataset():
     assert last["records"][0]["report_date"] == "2026-12-09"
     assert json.loads(last["next_cursor"]) == {"phase": "extra", "index": 1}
     assert instance._request.call_args.kwargs["readonly_body"]["offset"] == 1
+
+
+@pytest.mark.parametrize("kind", ["gms_campaign", "gms_item"])
+def test_explicit_no_gms_records_evidence_for_each_day_without_facts(kind):
+    from apps.integrations.shopee_advertising_extra import GmsCampaignUnavailable
+    instance = client()
+    instance._request.side_effect = GmsCampaignUnavailable()
+    cursor = None
+    for day in range(1, 8):
+        result = instance.fetch_advertising(cursor, scope(kind))
+        assert result["records"] == []
+        assert result["raw_responses"][0]["payload"] == {
+            "unavailable_error": "ads_error_product_gms_campaign_not_found", "kind": kind,
+            "start_date": f"0{day}-10-2026", "end_date": f"0{day}-10-2026"}
+        cursor = result["next_cursor"]
+    assert cursor == ""
+
+
+def test_no_gms_during_product_pagination_is_not_treated_as_complete():
+    from apps.integrations.shopee_advertising_extra import GmsCampaignUnavailable
+    instance = client()
+    instance._request.side_effect = GmsCampaignUnavailable()
+    with pytest.raises(ValidationError, match="during pagination"):
+        instance.fetch_advertising(json.dumps({"phase": "extra", "index": 0, "offset": 100}), scope("gms_item"))
+
+
+def test_unrelated_gms_errors_still_fail():
+    instance = client()
+    instance._request.side_effect = ValidationError("unrelated platform failure")
+    with pytest.raises(ValidationError, match="unrelated platform failure"):
+        instance.fetch_advertising(None, scope("gms_item"))
+
+
+def test_only_explicit_provider_no_gms_code_is_classified():
+    from apps.integrations.shopee_advertising_extra import GmsCampaignUnavailable
+    instance = client()
+    wire = Mock()
+    wire.json.return_value = {"error": "ads_error_product_gms_campaign_not_found"}
+    with pytest.raises(GmsCampaignUnavailable):
+        instance._response_json(wire)
+    wire.json.return_value = {"error": "permission_denied"}
+    assert instance._response_json(wire) == {"error": "permission_denied"}
