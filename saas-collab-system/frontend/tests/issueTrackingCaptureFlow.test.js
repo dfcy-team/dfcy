@@ -53,7 +53,7 @@ it('starts a requirement by selecting a region before requesting handlers; candi
   tracking.mockResolvedValueOnce({ rules: [{ menu_key: path, enabled: true, scope: 'record' }] })
     .mockRejectedValueOnce(new Error('候选暂不可用')).mockResolvedValue({ users: [{ id: 7 }], departments: [] });
   freezeWorkspace.mockResolvedValue({});
-  const w = render(TrackingFloat);
+  const w = render(TrackingFloat, { props: { requirementsOnly: true } });
   await flushPromises();
   window.dispatchEvent(new CustomEvent('start-requirement-tracking', { detail: { id: 12, title: 'Feedback', assigneeId: 7 } }));
   await flushPromises();
@@ -74,7 +74,7 @@ it('starts a requirement by selecting a region before requesting handlers; candi
 
 it('ignores requirement launch when the menu is configured for page only', async () => {
   tracking.mockResolvedValue({ rules: [{ menu_key: '/influencers/requirements', enabled: true, scope: 'page' }] });
-  render(TrackingFloat);
+  render(TrackingFloat, { props: { requirementsOnly: true } });
   await flushPromises();
   window.dispatchEvent(new CustomEvent('start-requirement-tracking', { detail: { id: 12 } }));
   await flushPromises();

@@ -24,6 +24,7 @@ import {tracking} from '../../api/issueTracking';
 import CaptureFlow from './CaptureFlow.vue';
 import PageRegionCapture from './PageRegionCapture.vue';
 import { freezeWorkspace } from './pageRegion';
+const props = defineProps({ requirementsOnly: Boolean });
 const route = useRoute();
 const open = ref(false), collapsed = ref(false), right = ref(48), bottom = ref(Math.max(160, Math.round(innerHeight / 2))), rules = ref([]), blocked = ref(false), floatElement = ref(null);
 const candidates = ref({users: [], departments: []}), candidateError = ref(''), candidatesReady = ref(false), loadingCandidates = ref(false), flowContext = ref({});
@@ -38,7 +39,7 @@ const context = computed(() => {
   return {menu_key: match ? `/workflow/${match[1]}` : route.path, page_path: route.path, ...(match ? {record_type: match[1] === 'approvals' ? 'approval' : 'exception', record_id: match[2]} : record.value || {})};
 });
 const rule = computed(() => rules.value.find(item => item.menu_key === context.value.menu_key));
-const entryEnabled = computed(() => rule.value?.enabled && (rule.value.scope !== 'record' || context.value.record_id) && (rule.value.scope !== 'page' || !context.value.record_id));
+const entryEnabled = computed(() => !props.requirementsOnly && rule.value?.enabled && (rule.value.scope !== 'record' || context.value.record_id) && (rule.value.scope !== 'page' || !context.value.record_id));
 function receive(event) { record.value = event.detail; }
 function clamp() {
   const width = floatElement.value?.offsetWidth || 150, height = floatElement.value?.offsetHeight || 40;
@@ -66,7 +67,7 @@ function startFlow(activeContext, activeRule, draft = null) {
   prepareRegion();
 }
 async function startRequirementTracking(event) {
-  if (route.path !== requirementPath) return;
+  if (!props.requirementsOnly || route.path !== requirementPath) return;
   const id = String(event.detail?.id || '');
   if (!/^[1-9]\d*$/.test(id)) return;
   let config = rules.value.find(item => item.menu_key === requirementPath);
@@ -144,7 +145,7 @@ function move(e) {
 }
 function stop() { origin = null; }
 function cancel() { origin = null; dragged = true; }
-onMounted(() => { window.addEventListener('keydown',escapePreparing); clamp(); detectDialogs(); window.addEventListener('issue-tracking-context', receive); window.addEventListener('start-requirement-tracking', startRequirementTracking); window.addEventListener('resize', clamp); observer = new MutationObserver(detectDialogs); observer.observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class', 'aria-hidden']}); });
+onMounted(() => { window.addEventListener('keydown',escapePreparing); clamp(); detectDialogs(); if(props.requirementsOnly)window.addEventListener('start-requirement-tracking', startRequirementTracking);else window.addEventListener('issue-tracking-context', receive); window.addEventListener('resize', clamp); observer = new MutationObserver(detectDialogs); observer.observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class', 'aria-hidden']}); });
 onBeforeUnmount(() => { window.removeEventListener('keydown',escapePreparing);captureRequest++;alive = false; candidateRequest += 1; routeRequest += 1; observer?.disconnect(); window.removeEventListener('issue-tracking-context', receive); window.removeEventListener('start-requirement-tracking', startRequirementTracking); window.removeEventListener('resize', clamp); });
 </script>
 <style scoped>

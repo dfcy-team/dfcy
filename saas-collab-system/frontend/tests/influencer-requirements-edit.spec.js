@@ -53,7 +53,7 @@ it('creates feedback before requesting the shared tracking flow', async () => {
   const followup = list({ ...row, id: 12, title: 'New request', can_start_tracking: true });
   requestApi.mockResolvedValueOnce(initial)
     .mockResolvedValueOnce({ success: true, data: { id: 12 } }).mockResolvedValueOnce(followup);
-  wrapper = mount(InfluencerRequirements);
+  wrapper = mount(InfluencerRequirements, { global: { stubs: { TrackingFloat: true } } });
   await flushPromises();
   const form = wrapper.get('#new-requirement');
   await form.get('input[maxlength="120"]').setValue('New request');

@@ -215,7 +215,7 @@
       </div>
       <div class="progress-actions">
         <button type="submit" :disabled="submitDisabled">{{ saving ? '提交中…' : '提交需求' }}</button>
-        <button v-if="trackingReady" type="submit" value="track" :disabled="submitDisabled">提交并圈选发起跟踪</button>
+        <button v-if="trackingReady && !requirementId" type="submit" value="track" :disabled="submitDisabled">提交并圈选发起跟踪</button>
       </div>
     </form>
     </div>
@@ -228,6 +228,7 @@
       <p v-if="originalImage?.loading" role="status">正在加载原图…</p>
       <p v-if="originalImage?.failed" role="alert">原图加载失败。<button type="button" @click="loadOriginal">重试</button></p>
     </dialog>
+    <TrackingFloat v-if="trackingReady" requirements-only />
   </main>
 </template>
 
@@ -235,6 +236,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { requestApi, fetchApiFile } from '../../api/request';
 import RequirementAssigneePicker from './RequirementAssigneePicker.vue';
+import TrackingFloat from '../../components/issueTracking/TrackingFloat.vue';
 import { compressRequirementImage, IMAGE_INPUT_LIMIT, IMAGE_TYPES, IMAGE_UPLOAD_LIMIT } from './requirementImageCompression';
 
 const url = '/api/internal/influencers/requirements/';
@@ -517,7 +519,7 @@ async function load(next = 1) {
     allowed.value = true;
     taskDispatchAvailable.value = result.data.task_dispatch_available === true;
     assigneeAvailable.value = result.data.assignee_available === true;
-    trackingReady.value = result.data.tracking_ready === true && !props.requirementId;
+    trackingReady.value = result.data.tracking_ready === true;
     imageEditAvailable.value = result.data.image_edit_available === true;
     documentUploadAvailable.value = result.data.document_upload_available === true;
     canReview.value = taskDispatchAvailable.value && result.data.can_review;
