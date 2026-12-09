@@ -1,14 +1,16 @@
 import json
 import pytest
 from io import BytesIO
+from datetime import timedelta
 from zipfile import ZipFile
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
 from django.db.migrations.loader import MigrationLoader
 from django.test import override_settings
+from django.utils import timezone
 from PIL import Image
-from rest_framework.test import APIRequestFactory, force_authenticate
+from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
 
 from apps.influencers.requirement_feedback import (
     InfluencerRequirementContentView, InfluencerRequirementDocumentView, InfluencerRequirementView,
@@ -17,6 +19,8 @@ from apps.influencers.requirement_feedback import (
 from apps.influencers.models import InfluencerRequirement, InfluencerRequirementDocument, InfluencerRequirementImage
 from apps.influencers.tests.test_import_compatibility import sample_records
 from apps.permissions.models import Permission, Role, UserRole
+from apps.issue_tracking.models import Issue, MenuRule, Notification
+from apps.tenants.models import Department
 
 pytestmark = pytest.mark.django_db
 
@@ -378,6 +382,72 @@ def test_assignee_is_tenant_scoped_and_only_selected_reviewer_can_accept(sample_
     row = InfluencerRequirement.objects.get(pk=pk)
     assert row.assignee_id == row.accepted_by_id == assignee.pk
     assert row.dispatcher_id is None
+
+
+def test_feedback_uses_existing_issue_lifecycle_and_reminds_only_the_assignee(sample_records):
+    author, reviewer, outsider = (sample_records[key] for key in ("executor", "user", "other_user"))
+    grant(author, "submit")
+    grant(reviewer, "review")
+    grant(outsider, "review")
+    collaborator = get_user_model().objects.create_user(
+        tenant=author.tenant, username="feedback-tracking-collaborator", user_type="internal",
+    )
+    role = UserRole.objects.get(user=reviewer, role__code="review").role
+    UserRole.objects.create(tenant=author.tenant, user=collaborator, role=role)
+    department = Department.objects.create(tenant=author.tenant, name="Feedback")
+    menu = "/influencers/requirements"
+    created = call(author, "post", {"title": "Linked requirement", "description": "Details", "assignee_id": reviewer.pk})
+    pk = created.data["data"]["id"]
+    api = APIClient()
+    issue_url = "/api/internal/issue-tracking/issues/"
+    center_url = "/api/internal/issue-tracking/notification-center/"
+    summary_url = "/api/internal/issue-tracking/summary/"
+    payload = {
+        "title": "Linked requirement", "description": "Selected, redacted context",
+        "menu_key": menu, "page_path": menu, "record_type": "influencer_requirement", "record_id": str(pk),
+        "record_number": "not the canonical label", "department": department.pk,
+        "due_at": (timezone.now() + timedelta(days=1)).isoformat(), "assignee": reviewer.pk,
+        "collaborators": [collaborator.pk],
+    }
+    api.force_authenticate(author)
+    assert api.post(issue_url, payload, format="json").status_code == 400
+    rule = MenuRule.objects.create(tenant=author.tenant, menu_key=menu, scope="record")
+    assert call(author, payload={"requirement_id": pk}).data["data"]["results"][0]["can_start_tracking"]
+    rule.enabled = False
+    rule.save(update_fields=["enabled"])
+    assert api.post(issue_url, payload, format="json").status_code == 400
+    rule.enabled = True
+    rule.save(update_fields=["enabled"])
+    assert api.post(issue_url, {**payload, "assignee": collaborator.pk}, format="json").status_code == 400
+    assert api.post(issue_url, {**payload, "collaborators": [author.pk]}, format="json").status_code == 403
+    response = api.post(issue_url, payload, format="json")
+    assert response.status_code == 201, response.data
+    issue_id = response.data["data"]["id"]
+    assert response.data["data"]["record_number"] == f"需求 #{pk}"
+    assert api.post(issue_url, payload, format="json").status_code == 409
+    assert Issue.objects.filter(record_type="influencer_requirement", record_id=str(pk)).count() == 1
+    assert Notification.objects.filter(issue_id=issue_id, action="assigned").get().recipient_id == reviewer.pk
+    api.force_authenticate(outsider)
+    assert api.get(f"{issue_url}{issue_id}/").status_code == 404
+    assert call(outsider, payload={"requirement_id": pk}).data["data"]["count"] == 0
+    api.force_authenticate(collaborator)
+    assert api.get(center_url).data["data"]["unread_count"] == 0
+    assert api.post(f"{issue_url}{issue_id}/actions/", {"action": "submit", "content": "Done"}, format="json").status_code == 403
+    assert api.post(f"{issue_url}{issue_id}/actions/", {"action": "feedback", "content": "Helped"}, format="json").status_code == 200
+    api.force_authenticate(reviewer)
+    assert api.get(center_url).data["data"]["unread_count"] == 2
+    assert api.get(summary_url).data["data"]["processing"] == 1
+    assert api.patch(f"/api/internal/influencers/requirements/{pk}/progress/", {"status": "accepted"}, format="json").status_code == 409
+    assert api.post(f"{issue_url}{issue_id}/actions/", {"action": "submit", "content": "Done"}, format="json").status_code == 200
+    listing = api.get(issue_url).data["data"]["results"][0]
+    assert listing["events"] == [] and listing["first_feedback_at"]
+    assert api.get(f"{issue_url}{issue_id}/").data["data"]["events"]
+    api.force_authenticate(author)
+    assert api.post(f"{issue_url}{issue_id}/actions/", {"action": "close", "content": "Confirmed"}, format="json").status_code == 200
+    linked = call(author, payload={"requirement_id": pk}).data["data"]["results"][0]
+    assert linked["tracking"]["status"] == "closed" and linked["tracking"]["close_reason"] == "completed"
+    assert linked["available_statuses"] == ()
+    assert not linked["can_start_tracking"]
 
 
 @pytest.mark.django_db(transaction=True)

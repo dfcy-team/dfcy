@@ -18,6 +18,7 @@
           <p>同租户历史记录 · 最新提交优先</p>
         </div>
         <span class="total-badge">共 {{ count }} 条</span>
+        <router-link v-if="requirementId" to="/influencers/requirements">返回全部需求</router-link>
       </div>
       <p v-if="!rows.length" class="empty-list">{{ loading ? '正在加载需求…' : '暂无需求。' }}</p>
       <article v-for="row in rows" :key="row.id">
@@ -28,22 +29,28 @@
         <div class="requirement-heading">
           <h3>{{ row.title }}</h3>
           <span v-if="taskDispatchAvailable" class="priority-badge" :data-priority="row.priority">优先级：{{ priorityLabels[row.priority] || '普通' }}</span>
-          <span v-if="taskDispatchAvailable" class="progress-badge" :data-status="row.status">{{ progressLabels[row.status] || '待接收' }}</span>
+          <span v-if="row.tracking" class="progress-badge" :data-status="row.tracking.status">{{ trackingStatus(row.tracking) }}</span>
+          <span v-else-if="taskDispatchAvailable" class="progress-badge" :data-status="row.status">{{ progressLabels[row.status] || '待接收' }}</span>
           <span v-if="row.rating" class="rating-badge" :data-rating="row.rating">评分：{{ ratingLabels[row.rating] }}</span>
         </div>
         <dl class="requirement-meta">
           <div><dt>发布人</dt><dd>{{ row.author__full_name || row.author__username || '未知' }}</dd></div>
           <div v-if="taskDispatchAvailable"><dt>任务派发人</dt><dd>{{ row.dispatcher__full_name || row.dispatcher__username || '未指定' }}</dd></div>
-          <div v-if="assigneeAvailable"><dt>指定完成人</dt><dd>{{ row.assignee__full_name || row.assignee__username || '未指定' }}</dd></div>
-          <div v-if="taskDispatchAvailable"><dt>接收人</dt><dd>{{ row.accepted_by__full_name || row.accepted_by__username || '未接收' }}</dd></div>
-          <div v-if="row.accepted_at"><dt>接收时间</dt><dd>{{ time(row.accepted_at) }}</dd></div>
+          <div v-if="row.tracking?.assignee_name"><dt>事件主处理人</dt><dd>{{ row.tracking.assignee_name }}</dd></div>
+          <div v-else-if="assigneeAvailable"><dt>指定完成人</dt><dd>{{ row.assignee__full_name || row.assignee__username || '未指定' }}</dd></div>
+          <div v-if="taskDispatchAvailable && !row.tracking"><dt>接收人</dt><dd>{{ row.accepted_by__full_name || row.accepted_by__username || '未接收' }}</dd></div>
+          <div v-if="row.accepted_at && !row.tracking"><dt>接收时间</dt><dd>{{ time(row.accepted_at) }}</dd></div>
           <div v-if="row.estimated_minutes_saved != null"><dt>预计每次节省</dt><dd>{{ row.estimated_minutes_saved }} 分钟</dd></div>
         </dl>
         <div class="card-details">
           <div><h4>任务需求</h4><p>{{ row.description }}</p></div>
           <div v-if="row.problem_solved"><h4>为什么做这个任务</h4><p>{{ row.problem_solved }}</p></div>
         </div>
-        <div v-if="row.can_edit || canReview || row.image_ids?.length" class="progress-actions">
+        <div v-if="row.can_edit || canReview || row.image_ids?.length || row.tracking?.id || row.can_start_tracking" class="progress-actions">
+          <button v-if="row.tracking?.id" type="button" @click="openLinkedTracking(row)">查看事件跟踪</button>
+          <button v-else-if="row.can_start_tracking" type="button"
+            :disabled="loading || saving || updatingId !== null || editingId !== null || contentEditingId !== null"
+            @click="startTracking(row)">发起事件跟踪</button>
           <button v-if="row.can_edit && contentEditingId !== row.id" type="button"
             :disabled="loading || saving || updatingId !== null || editingId !== null || contentEditingId !== null"
             @click="editContent(row)">修改</button>
@@ -104,7 +111,7 @@
           </div>
         </form>
         <form v-if="canReview && editingId === row.id" class="evaluation-form" aria-label="编辑任务安排和评估" @submit.prevent="saveEvaluation(row)">
-          <RequirementAssigneePicker v-if="assigneeAvailable && row.status === 'pending'"
+          <RequirementAssigneePicker v-if="assigneeAvailable && !row.tracking && row.status === 'pending'"
             v-model="evaluationAssignee" :url="url" :disabled="updatingId !== null" />
           <label>评分
             <select v-model="evaluation.rating" name="rating">
@@ -206,7 +213,10 @@
           </li>
         </ol>
       </div>
-      <button type="submit" :disabled="saving || updatingId !== null || preparingImages || !!attachmentError || !title.trim() || !description.trim()">{{ saving ? '提交中…' : '提交需求' }}</button>
+      <div class="progress-actions">
+        <button type="submit" :disabled="submitDisabled">{{ saving ? '提交中…' : '提交需求' }}</button>
+        <button v-if="trackingReady" type="submit" value="track" :disabled="submitDisabled">提交并圈选发起跟踪</button>
+      </div>
     </form>
     </div>
     <dialog ref="originalDialog" class="original-dialog" aria-labelledby="original-title" @close="closeOriginal">
@@ -222,12 +232,13 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { requestApi, fetchApiFile } from '../../api/request';
 import RequirementAssigneePicker from './RequirementAssigneePicker.vue';
 import { compressRequirementImage, IMAGE_INPUT_LIMIT, IMAGE_TYPES, IMAGE_UPLOAD_LIMIT } from './requirementImageCompression';
 
 const url = '/api/internal/influencers/requirements/';
+const props = defineProps({ requirementId: { type: String, default: '' } });
 let listRequest = 0;
 const titleInput = ref(null);
 const title = ref('');
@@ -239,6 +250,7 @@ const allowed = ref(false);
 const canReview = ref(false);
 const taskDispatchAvailable = ref(false);
 const assigneeAvailable = ref(false);
+const trackingReady = ref(false);
 const newAssignee = ref(null);
 const assigneePickerKey = ref(0);
 const evaluationAssignee = ref(null);
@@ -279,6 +291,19 @@ let dispatcherSearch = null;
 const priorityLabels = { urgent: '紧急', high: '高', normal: '普通' };
 const ratingLabels = { high: '高', medium: '中', low: '低' };
 const progressLabels = { pending: '待接收', accepted: '已接收', in_progress: '处理中', completed: '已完成' };
+const trackingLabels = { pending: '待办理', processing: '办理中', confirming: '待确认' };
+function trackingStatus(tracking) {
+  if (tracking.status === 'closed') return tracking.close_reason === 'completed' ? '已完成' : '已关闭';
+  return trackingLabels[tracking.status] || '已关联事件跟踪';
+}
+function startTracking(row) {
+  window.dispatchEvent(new CustomEvent('start-requirement-tracking', {
+    detail: { id: row.id, title: row.title, assigneeId: row.tracking_default_assignee_id ?? null },
+  }));
+}
+function openLinkedTracking(row) {
+  window.dispatchEvent(new CustomEvent('open-event-tracking', { detail: { issueId: row.tracking.id } }));
+}
 const actionLabels = { accepted: '我来接收', in_progress: '开始处理', completed: '标记完成' };
 const preparingImages = ref(false);
 const attachmentError = ref('');
@@ -480,7 +505,9 @@ async function load(next = 1) {
   loading.value = true;
   error.value = '';
   try {
-    const result = await requestApi({ method: 'get', url, params: { page: next } });
+    const params = { page: next };
+    if (/^[1-9]\d{0,18}$/.test(props.requirementId)) params.requirement_id = props.requirementId;
+    const result = await requestApi({ method: 'get', url, params });
     if (disposed || ticket !== listRequest) return;
     if (!result.success) {
       allowed.value = false;
@@ -490,6 +517,7 @@ async function load(next = 1) {
     allowed.value = true;
     taskDispatchAvailable.value = result.data.task_dispatch_available === true;
     assigneeAvailable.value = result.data.assignee_available === true;
+    trackingReady.value = result.data.tracking_ready === true && !props.requirementId;
     imageEditAvailable.value = result.data.image_edit_available === true;
     documentUploadAvailable.value = result.data.document_upload_available === true;
     canReview.value = taskDispatchAvailable.value && result.data.can_review;
@@ -503,9 +531,12 @@ async function load(next = 1) {
   }
 }
 
+const submitDisabled = computed(() => saving.value || updatingId.value !== null || preparingImages.value
+  || Boolean(attachmentError.value) || !title.value.trim() || !description.value.trim());
 async function submit(event) {
   event.preventDefault();
-  if (saving.value || updatingId.value !== null || preparingImages.value || attachmentError.value || !title.value.trim() || !description.value.trim()) return;
+  if (submitDisabled.value) return;
+  const trackAfterSave = trackingReady.value && event.submitter?.value === 'track';
   saving.value = true;
   error.value = '';
   notice.value = '';
@@ -540,6 +571,11 @@ async function submit(event) {
     documentError.value = '';
     notice.value = '需求已提交。';
     await load();
+    if (trackAfterSave) {
+      const row = rows.value.find(item => item.id === result.data?.id);
+      if (row?.can_start_tracking) startTracking(row);
+      else notice.value = '需求已提交，可在需求卡片上发起事件跟踪。';
+    }
   } catch {
     error.value = '未能确认提交结果，请先刷新需求列表核对，再决定是否重试。';
   } finally {
@@ -736,7 +772,7 @@ async function saveEvaluation(row) {
   const assigneeId = evaluationAssignee.value?.id ?? null;
   const saved = await updateRequirement(row, {
     ...evaluation.value, estimated_minutes_saved: minutes === '' ? null : Number(minutes),
-    ...(assigneeAvailable.value && row.status === 'pending' && assigneeId !== (row.assignee_id ?? null)
+    ...(assigneeAvailable.value && !row.tracking && row.status === 'pending' && assigneeId !== (row.assignee_id ?? null)
       ? { assignee_id: assigneeId } : {}),
   }, '需求评估已更新。');
   if (saved) editingId.value = null;
@@ -763,7 +799,22 @@ async function updateRequirement(row, data, successNotice) {
     updatingId.value = null;
   }
 }
-onMounted(() => load());
+function refreshTracking() {
+  if (!loading.value && !saving.value && updatingId.value === null && contentEditingId.value === null) load(page.value);
+}
+function showTrackingStartError(event) {
+  error.value = event.detail;
+}
+onMounted(() => {
+  load();
+  window.addEventListener('issue-tracking-updated', refreshTracking);
+  window.addEventListener('requirement-tracking-start-error', showTrackingStartError);
+});
+onUnmounted(() => {
+  window.removeEventListener('issue-tracking-updated', refreshTracking);
+  window.removeEventListener('requirement-tracking-start-error', showTrackingStartError);
+});
+watch(() => props.requirementId, () => load());
 </script>
 
 <style scoped>

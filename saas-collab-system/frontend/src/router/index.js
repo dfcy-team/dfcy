@@ -385,7 +385,11 @@ const routes = [
       { path: 'influencers/outreach-tasks', component: OutreachTaskList },
       { path: 'influencers/sample-fulfillments', component: SampleFulfillmentList },
       { path: 'influencers/bd-performance', component: BdPerformance },
-      { path: 'influencers/requirements', component: () => import('../views/influencers/InfluencerRequirements.vue') },
+      {
+        path: 'influencers/requirements',
+        component: () => import('../views/influencers/InfluencerRequirements.vue'),
+        props: route => ({ requirementId: typeof route.query.requirement === 'string' ? route.query.requirement : '' }),
+      },
       {
         path: 'influencers/bd-config',
         component: BdPerformanceConfig,

@@ -5,6 +5,7 @@ from django.http import Http404
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from apps.permissions.menu_registry import load_menu_registry
 from apps.permissions.services import check_user_permission
+from apps.influencers.requirement_tracking import RECORD_TYPE as REQUIREMENT_RECORD, REQUIREMENT_PATH
 
 
 def _matches(path, pattern, exact=False):
@@ -36,6 +37,7 @@ def can_access_page(user, path):
 
 
 RECORD_PAGES = {
+    REQUIREMENT_RECORD: REQUIREMENT_PATH,
     'approval': '/workflow/approvals', 'exception': '/workflow/exceptions',
     'purchase_order': '/supply-chain/purchase-orders',
     'supplier_shipment': '/supply-chain/supplier-shipments',
@@ -47,6 +49,11 @@ def can_access_record(user, record_type, record_id):
     if record_type not in RECORD_PAGES or not str(record_id).isdigit():
         return False
     try:
+        if record_type == REQUIREMENT_RECORD:
+            from apps.influencers.requirement_tracking import accessible_requirements
+            if not record_id.isascii() or len(record_id) > 19 or int(record_id) > 2**63 - 1:
+                return False
+            return accessible_requirements(user).filter(pk=int(record_id)).exists()
         if record_type in ('approval', 'exception'):
             code = 'workflow.approvals.view' if record_type == 'approval' else 'workflow.exceptions.view'
             if not check_user_permission(user, code):
@@ -95,6 +102,8 @@ def validate_context(user, data, *, assignee=None):
         expected = RECORD_PAGES.get(kind)
         if not expected or menu != expected or not _matches(path, expected):
             raise ValidationError('此业务关联尚未配置或与菜单不匹配')
+        if kind == REQUIREMENT_RECORD and path != expected:
+            raise ValidationError('请选择需求反馈菜单。')
         if kind in ('approval', 'exception') and path != expected:
             suffix = path[len(expected):].strip('/')
             if suffix != str(identity):
