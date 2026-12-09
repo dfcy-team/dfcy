@@ -62,9 +62,27 @@
             {{ imageStates[row.id]?.loading ? '加载图片中…' : imageStates[row.id]?.failed ? '重试未加载图片' : `查看图片（${row.image_ids.length}）` }}
           </button>
         </div>
-        <form v-if="row.can_edit && contentEditingId === row.id" class="evaluation-form" aria-label="修改需求" @submit.prevent="saveContent(row)">
-          <label>需求标题<input v-model="contentDraft.title" maxlength="120" required /></label>
-          <label>任务需求<textarea v-model="contentDraft.description" maxlength="3000" rows="4" required /></label>
+        <section v-if="contentEditingId !== row.id && (row.image_ids?.length || (row.can_edit && imageEditAvailable && row.content_revision))"
+          class="card-image-section" aria-label="需求图片">
+          <div class="progress-actions">
+            <button v-if="row.can_edit && imageEditAvailable && row.content_revision" type="button"
+              :disabled="loading || saving || updatingId !== null || contentEditingId !== null || (editingId !== null && editingId !== row.id)"
+              @click="editContent(row, true)">{{ row.image_ids?.length ? '新增 / 调整 / 删除图片' : '新增图片' }}</button>
+          </div>
+          <small v-if="imageStates[row.id]?.failed && !imageStates[row.id]?.loading" role="status">部分图片未加载，可单独重试。</small>
+          <div v-if="visibleImages(row).length" class="images">
+            <button v-for="image in visibleImages(row)" :key="image.id" type="button" class="thumbnail-button"
+              aria-label="查看原图" @click="openOriginal(row, image)">
+              <img :src="image.src" alt="需求反馈图片预览" />
+            </button>
+          </div>
+        </section>
+        <form v-if="row.can_edit && contentEditingId === row.id" class="evaluation-form"
+          :aria-label="editingImagesOnly ? '编辑需求图片' : '修改需求'" @submit.prevent="saveContent(row)">
+          <template v-if="!editingImagesOnly">
+            <label>需求标题<input v-model="contentDraft.title" maxlength="120" required /></label>
+            <label>任务需求<textarea v-model="contentDraft.description" maxlength="3000" rows="4" required /></label>
+          </template>
           <fieldset v-if="imageEditAvailable" class="attachment-panel edit-images">
             <legend>需求图片（{{ draftImages.length }}/3）</legend>
             <ol v-if="draftImages.length">
@@ -74,17 +92,17 @@
                 <span v-else>图片 {{ index + 1 }}</span>
                 <button type="button" :disabled="index === 0 || draftBusy" @click="moveDraftImage(index, -1)">前移</button>
                 <button type="button" :disabled="index === draftImages.length - 1 || draftBusy" @click="moveDraftImage(index, 1)">后移</button>
-                <button type="button" :disabled="draftBusy" @click="removeDraftImage(index)">移除</button>
+                <button type="button" :disabled="draftBusy" @click="removeDraftImage(index)">删除图片</button>
               </li>
             </ol>
-            <label>添加图片<input type="file" accept="image/jpeg,image/png,image/webp" multiple
+            <label>新增图片<input type="file" accept="image/jpeg,image/png,image/webp" multiple
               :disabled="draftBusy || draftImages.length >= 3" @change="selectDraftImages" /></label>
             <small v-if="draftPreparing" role="status">正在处理图片…</small>
             <small v-if="draftImageError" role="alert">{{ draftImageError }}</small>
             <button v-if="imageStates[row.id]?.failed" type="button" :disabled="imageStates[row.id]?.loading"
               @click="showImages(row)">重试图片预览</button>
           </fieldset>
-          <fieldset v-if="documentUploadAvailable" class="attachment-panel edit-images">
+          <fieldset v-if="!editingImagesOnly && documentUploadAvailable" class="attachment-panel edit-images">
             <legend>需求文档（{{ (row.documents?.length || 0) + draftDocuments.length }}/3）</legend>
             <label>添加文档<input type="file" :accept="documentAccept" multiple
               :disabled="draftBusy || (row.documents?.length || 0) + draftDocuments.length >= 3"
@@ -99,7 +117,7 @@
           </fieldset>
           <small v-if="contentError" role="alert">{{ contentError }}</small>
           <div class="progress-actions">
-            <button type="submit" :disabled="loading || saving || draftBusy || contentOutdated">保存修改</button>
+            <button type="submit" :disabled="loading || saving || draftBusy || contentOutdated">{{ editingImagesOnly ? '保存图片' : '保存修改' }}</button>
             <button type="button" :disabled="updatingId !== null" @click="closeEditContent">取消</button>
           </div>
         </form>
@@ -137,17 +155,10 @@
             <input v-model="evaluation.estimated_minutes_saved" type="number" min="0" max="10080" step="1" />
           </label>
           <div class="progress-actions">
-            <button type="submit" :disabled="loading || saving || updatingId !== null">保存任务安排和评估</button>
+            <button type="submit" :disabled="loading || saving || updatingId !== null || contentEditingId !== null">保存任务安排和评估</button>
             <button type="button" :disabled="updatingId !== null" @click="editingId = null">取消</button>
           </div>
         </form>
-        <small v-if="imageStates[row.id]?.failed && !imageStates[row.id]?.loading" role="status">部分图片未加载，可单独重试。</small>
-        <div class="images">
-          <button v-for="image in visibleImages(row)" :key="image.id" type="button" class="thumbnail-button"
-            aria-label="查看原图" @click="openOriginal(row, image)">
-            <img :src="image.src" alt="需求反馈图片预览" />
-          </button>
-        </div>
         <ul v-if="row.documents?.length" class="document-list" aria-label="需求文档">
           <li v-for="doc in row.documents" :key="doc.id" class="document-item">
             <strong>{{ doc.filename }}</strong><small>{{ Math.ceil(doc.size_bytes / 1024) }} KB</small>
@@ -253,6 +264,7 @@ const loading = ref(false);
 const saving = ref(false);
 const updatingId = ref(null);
 const contentEditingId = ref(null);
+const editingImagesOnly = ref(false);
 const contentDraft = ref({});
 const contentError = ref('');
 const contentOutdated = ref(false);
@@ -552,9 +564,10 @@ async function updateProgress(row, status) {
   await updateRequirement(row, { status }, '需求进度已更新。');
 }
 
-function editContent(row) {
-  if (!row.can_edit || !row.content_revision) return;
+function editContent(row, imagesOnly = false) {
+  if (!row.can_edit || !row.content_revision || (imagesOnly && !imageEditAvailable.value)) return;
   closeEditContent();
+  editingImagesOnly.value = imagesOnly;
   contentDraft.value = { title: row.title, description: row.description, content_revision: row.content_revision };
   contentError.value = '';
   contentOutdated.value = false;
@@ -572,6 +585,7 @@ function closeEditContent() {
   draftPreparing.value = false;
   draftImageError.value = '';
   contentEditingId.value = null;
+  editingImagesOnly.value = false;
 }
 
 function releaseDraftPreview(image) {
@@ -641,7 +655,9 @@ function contentPayload(row, data) {
 async function saveContent(row) {
   if (!row.can_edit || contentEditingId.value !== row.id || contentOutdated.value ||
       loading.value || saving.value || draftBusy.value) return;
-  const data = { ...contentDraft.value, title: contentDraft.value.title.trim(), description: contentDraft.value.description.trim() };
+  const data = editingImagesOnly.value ? contentDraft.value : {
+    ...contentDraft.value, title: contentDraft.value.title.trim(), description: contentDraft.value.description.trim(),
+  };
   if (!data.title || !data.description) {
     contentError.value = '请填写需求标题和正文。';
     return;
@@ -651,6 +667,10 @@ async function saveContent(row) {
   notice.value = '';
   try {
     const payload = contentPayload(row, data);
+    if (editingImagesOnly.value && !(payload instanceof FormData)) {
+      closeEditContent();
+      return;
+    }
     const result = await requestApi({ method: 'patch', url: `${url}${row.id}/content/`, data: payload });
     if (!result.success) {
       if (result.http_status === 409 || result.http_status === 403 || result.http_status === 404) {
@@ -731,7 +751,7 @@ async function searchDispatchers() {
 }
 
 async function saveEvaluation(row) {
-  if (editingId.value !== row.id) return;
+  if (editingId.value !== row.id || contentEditingId.value !== null) return;
   const minutes = evaluation.value.estimated_minutes_saved;
   const assigneeId = evaluationAssignee.value?.id ?? null;
   const saved = await updateRequirement(row, {

@@ -138,6 +138,46 @@ it('adds a document on edit without rewriting the existing picture order', async
   expect(config.data.has('images')).toBe(false);
 });
 
+it('manages pictures from the card while keeping the open evaluation draft', async () => {
+  vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:preview'), revokeObjectURL: vi.fn() });
+  fetchApiFile.mockResolvedValue({ success: false });
+  const initial = list({ ...row, image_ids: [101, 102, 103] });
+  const refreshed = list({ ...row, image_ids: [102, 101, 104] });
+  for (const page of [initial, refreshed]) {
+    Object.assign(page.data, { can_review: true, image_edit_available: true, document_upload_available: true });
+  }
+  requestApi.mockResolvedValueOnce(initial).mockResolvedValueOnce({ success: true }).mockResolvedValueOnce(refreshed);
+  wrapper = mount(InfluencerRequirements);
+  await flushPromises();
+  await wrapper.get('.evaluation-toggle').trigger('click');
+  const evaluation = wrapper.get('form[aria-label="编辑任务安排和评估"]');
+  const reason = evaluation.get('textarea');
+  await reason.setValue('Unsaved evaluation');
+  await wrapper.get('section[aria-label="需求图片"] button').trigger('click');
+  const form = wrapper.get('form[aria-label="编辑需求图片"]');
+  expect(form.find('textarea').exists()).toBe(false);
+  expect(form.findAll('input[type=file]')).toHaveLength(1);
+  expect(evaluation.get('button[type=submit]').element.disabled).toBe(true);
+  await form.findAll('li')[1].findAll('button')[0].trigger('click');
+  await form.findAll('li')[2].findAll('button')[2].trigger('click');
+  const file = new File(['new'], 'new.png', { type: 'image/png' });
+  const input = form.get('input[type=file]');
+  Object.defineProperty(input.element, 'files', { value: [file] });
+  await input.trigger('change');
+  await flushPromises();
+  await form.trigger('submit');
+  await flushPromises();
+  const patches = requestApi.mock.calls.map(([request]) => request).filter(request => request.method === 'patch');
+  expect(patches).toHaveLength(1);
+  expect(patches[0].data.get('image_order')).toBe('[102,101,"new:0"]');
+  expect(patches[0].data.getAll('images')).toEqual([file]);
+  expect(patches[0].data.get('title')).toBe(row.title);
+  expect(patches[0].data.get('description')).toBe(row.description);
+  expect(patches[0].data.get('content_revision')).toBe(row.content_revision);
+  expect(reason.element.value).toBe('Unsaved evaluation');
+  expect(evaluation.get('button[type=submit]').element.disabled).toBe(false);
+});
+
 it('submits a document with a new requirement', async () => {
   const page = list(row);
   page.data.document_upload_available = true;
