@@ -1,4 +1,5 @@
 from io import BytesIO
+from itertools import islice
 import json
 import warnings
 
@@ -33,12 +34,14 @@ NEXT_STATUS = {
 }
 
 
-def available_statuses(user, status, assignee_id, can_review):
+def available_statuses(user, status, accepted_by_id, can_review, assignee_id=None):
     if not can_review:
         return ()
     if user.is_superuser and status == Status.COMPLETED:
         return (Status.IN_PROGRESS,)
-    if status == Status.PENDING or user.is_superuser or assignee_id == user.pk:
+    if status == Status.PENDING and assignee_id not in (None, user.pk):
+        return ()
+    if status == Status.PENDING or user.is_superuser or accepted_by_id == user.pk:
         return NEXT_STATUS.get(status, ())
     return ()
 
@@ -52,6 +55,18 @@ def scoped_requirements(user):
 
 def dispatcher_candidates(user):
     return get_user_model().objects.filter(tenant_id=user.tenant_id, user_type="internal", is_active=True)
+
+
+def can_complete_requirement(user):
+    return check_user_permission(user, "influencers.requirements.review")
+
+
+def validate_assignee(user, assignee_id):
+    if assignee_id is None:
+        return
+    candidate = dispatcher_candidates(user).filter(pk=assignee_id).first()
+    if candidate is None or not can_complete_requirement(candidate):
+        raise serializers.ValidationError({"assignee_id": "请选择本租户有需求处理权限的启用账号。"})
 
 
 def can_edit_requirement(user, author_id, status, can_review, can_submit):
@@ -118,6 +133,7 @@ class RequirementImpactInput(serializers.Serializer):
 class RequirementInput(RequirementImpactInput):
     title = serializers.CharField(max_length=120, label="需求标题")
     description = serializers.CharField(max_length=3000, label="需求说明")
+    assignee_id = serializers.IntegerField(required=False, min_value=1)
 
 
 class RequirementFeedbackPermission(BasePermission):
@@ -142,6 +158,19 @@ class InfluencerRequirementView(APIView):
     def get(self, request):
         can_review = check_user_permission(request.user, "influencers.requirements.review")
         can_submit = check_user_permission(request.user, "influencers.requirements.submit")
+        if "assignee_q" in request.query_params:
+            term = request.query_params["assignee_q"].strip()
+            if len(term) > 80:
+                raise serializers.ValidationError({"assignee_q": "姓名或账号不能超过 80 字。"})
+            matches = dispatcher_candidates(request.user)
+            if term:
+                matches = matches.filter(Q(full_name__icontains=term) | Q(username__icontains=term))
+            matches = matches.order_by("username", "id")
+            eligible = (person for person in matches.iterator(chunk_size=50) if can_complete_requirement(person))
+            return success_response({"results": [
+                {"id": person.pk, "full_name": person.full_name, "username": person.username}
+                for person in islice(eligible, 20)
+            ]})
         if "dispatcher_q" in request.query_params:
             if not can_review:
                 raise PermissionDenied()
@@ -158,6 +187,7 @@ class InfluencerRequirementView(APIView):
             "status", "accepted_at", "accepted_by_id", "accepted_by__username", "accepted_by__full_name",
             "rating", "problem_solved", "estimated_minutes_saved",
             "priority", "dispatcher_id", "dispatcher__full_name", "dispatcher__username",
+            "assignee_id", "assignee__full_name", "assignee__username",
         ), 20)
         page = paginator.get_page(request.query_params.get("page", 1))
         results = list(page)
@@ -181,15 +211,19 @@ class InfluencerRequirementView(APIView):
                     row["id"], row["title"], row["description"], row["status"], row["image_ids"],
                     [doc["id"] for doc in row["documents"]],
                 )
-            assignee_id = row.pop("accepted_by_id")
-            row["available_statuses"] = available_statuses(request.user, row["status"], assignee_id, can_review)
+            accepted_by_id = row.pop("accepted_by_id")
+            row["available_statuses"] = available_statuses(
+                request.user, row["status"], accepted_by_id, can_review, row["assignee_id"],
+            )
         return success_response({"results": results, "count": paginator.count, "page": page.number,
                                  "can_review": can_review, "task_dispatch_available": True,
+                                 "assignee_available": True,
                                  "image_edit_available": True, "document_upload_available": True})
 
     def post(self, request):
         form = RequirementInput(data=request.data)
         form.is_valid(raise_exception=True)
+        validate_assignee(request.user, form.validated_data.get("assignee_id"))
         uploads = request.FILES.getlist("images")
         if len(uploads) > 3:
             raise serializers.ValidationError("最多上传 3 张图片。")
@@ -212,6 +246,7 @@ class RequirementProgressInput(RequirementImpactInput):
     rating = serializers.ChoiceField(choices=InfluencerRequirement.Rating.choices, allow_blank=True, required=False)
     description = serializers.CharField(required=False, max_length=3000)
     dispatcher_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    assignee_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
 
     def validate(self, attrs):
         if not attrs:
@@ -309,6 +344,10 @@ class InfluencerRequirementProgressView(APIView):
         changes = form.validated_data
         target = changes.get("status")
         row = get_object_or_404(scoped_requirements(request.user).select_for_update(), pk=pk)
+        if "assignee_id" in changes:
+            if target is not None or row.status != Status.PENDING:
+                raise serializers.ValidationError({"assignee_id": "只能为待接收的需求指定完成人，请单独保存。"})
+            validate_assignee(request.user, changes["assignee_id"])
         if "dispatcher_id" in changes:
             dispatcher_id = changes["dispatcher_id"]
             if dispatcher_id is not None and dispatcher_id != row.dispatcher_id and not dispatcher_candidates(
@@ -318,7 +357,9 @@ class InfluencerRequirementProgressView(APIView):
         if target is not None:
             if row.accepted_by_id is not None and row.accepted_by_id != request.user.pk and not request.user.is_superuser:
                 raise PermissionDenied("该需求已由其他人员接收。")
-            if target not in available_statuses(request.user, row.status, row.accepted_by_id, True):
+            if row.status == Status.PENDING and row.assignee_id not in (None, request.user.pk):
+                raise PermissionDenied("该需求已指定其他完成人。")
+            if target not in available_statuses(request.user, row.status, row.accepted_by_id, True, row.assignee_id):
                 raise serializers.ValidationError({"status": "当前进度已变化，请刷新列表后重试。"})
         fields = list(changes)
         before = {field: getattr(row, field) for field in fields if field not in {"description", "problem_solved"}}

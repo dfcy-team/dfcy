@@ -342,6 +342,51 @@ def test_requirement_dispatch_metadata_and_candidate_scope(sample_records):
 
 
 @pytest.mark.django_db(transaction=True)
+def test_assignee_is_tenant_scoped_and_only_selected_reviewer_can_accept(sample_records):
+    author, assignee, outsider = (sample_records[key] for key in ("executor", "user", "other_user"))
+    grant(author, "submit")
+    grant(assignee, "review")
+    grant(outsider, "review")
+    reviewer = get_user_model().objects.create_user(
+        tenant=author.tenant, username="feedback-assignee-other-reviewer", user_type="internal",
+    )
+    role = UserRole.objects.get(user=assignee, role__code="review").role
+    UserRole.objects.create(tenant=author.tenant, user=reviewer, role=role)
+    inactive = get_user_model().objects.create_user(
+        tenant=author.tenant, username="feedback-inactive-reviewer", user_type="internal", is_active=False,
+    )
+    UserRole.objects.create(tenant=author.tenant, user=inactive, role=role)
+    base = {"title": "Assigned task", "description": "Details"}
+    for invalid in (author, outsider):
+        assert call(author, "post", {**base, "assignee_id": invalid.pk}).status_code == 400
+    results = call(author, payload={"assignee_q": reviewer.username}).data["data"]["results"]
+    assert [entry["id"] for entry in results] == [reviewer.pk]
+    assert call(author, payload={"assignee_q": outsider.username}).data["data"]["results"] == []
+    candidates = call(author, payload={"assignee_q": ""}).data["data"]["results"]
+    assert {entry["id"] for entry in candidates} == {assignee.pk, reviewer.pk}
+    created = call(author, "post", {**base, "assignee_id": reviewer.pk})
+    assert created.status_code == 201
+    pk = created.data["data"]["id"]
+
+    def update(user, **data):
+        request = APIRequestFactory().patch(f"/requirements/{pk}/progress/", data, format="json")
+        force_authenticate(request, user)
+        return InfluencerRequirementProgressView.as_view()(request, pk=pk)
+
+    assert update(author, assignee_id=assignee.pk).status_code == 403
+    assert list(call(assignee).data["data"]["results"][0]["available_statuses"]) == []
+    assert update(assignee, status="accepted").status_code == 403
+    assert update(assignee, assignee_id=assignee.pk).status_code == 200
+    assert update(reviewer, status="accepted").status_code == 403
+    assert update(assignee, status="accepted").status_code == 200
+    assert update(assignee, assignee_id=reviewer.pk).status_code == 400
+    assert update(assignee, status="completed").status_code == 200
+    row = InfluencerRequirement.objects.get(pk=pk)
+    assert row.assignee_id == row.accepted_by_id == assignee.pk
+    assert row.dispatcher_id is None
+
+
+@pytest.mark.django_db(transaction=True)
 def test_requirement_migrations_preserve_existing_feedback(sample_records):
     previous = ("influencers", "0053_tiktok_video_evidence_oss")
     target = ("influencers", "0054_requirement_progress")
@@ -353,8 +398,11 @@ def test_requirement_migrations_preserve_existing_feedback(sample_records):
     dispatch = loader.get_migration("influencers", "0056_requirement_dispatch")
     progress_state = migration.mutate_state(state)
     evaluation_state = evaluation.mutate_state(progress_state)
+    assignee = loader.get_migration("influencers", "0059_requirement_assignee")
+    documents_state = loader.project_state([("influencers", "0058_requirement_documents")])
     author = sample_records["executor"]
     with connection.schema_editor() as editor:
+        assignee.unapply(documents_state.clone(), editor)
         dispatch.unapply(evaluation_state.clone(), editor)
         evaluation.unapply(progress_state.clone(), editor)
         migration.unapply(state.clone(), editor)
@@ -368,6 +416,7 @@ def test_requirement_migrations_preserve_existing_feedback(sample_records):
             migration.apply(state.clone(), editor)
             evaluation.apply(progress_state.clone(), editor)
             dispatch.apply(evaluation_state.clone(), editor)
+            assignee.apply(documents_state.clone(), editor)
     row = InfluencerRequirement.objects.get(pk=pk)
     assert row.title == "Before migration"
     assert row.description == "Existing text"
@@ -376,7 +425,7 @@ def test_requirement_migrations_preserve_existing_feedback(sample_records):
     assert row.accepted_by_id is None
     assert row.accepted_at is None
     assert row.rating == "" and row.problem_solved == "" and row.estimated_minutes_saved is None
-    assert row.priority == "normal" and row.dispatcher_id is None
+    assert row.priority == "normal" and row.dispatcher_id is None and row.assignee_id is None
 
 
 def upload(user, files):

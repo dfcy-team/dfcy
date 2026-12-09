@@ -29,11 +29,11 @@
           <h3>{{ row.title }}</h3>
           <span v-if="taskDispatchAvailable" class="priority-badge" :data-priority="row.priority">优先级：{{ priorityLabels[row.priority] || '普通' }}</span>
           <span v-if="taskDispatchAvailable" class="progress-badge" :data-status="row.status">{{ progressLabels[row.status] || '待接收' }}</span>
-          <span v-if="row.rating" class="rating-badge" :data-rating="row.rating">评分：{{ ratingLabels[row.rating] }}</span>
         </div>
         <dl class="requirement-meta">
           <div><dt>发布人</dt><dd>{{ row.author__full_name || row.author__username || '未知' }}</dd></div>
           <div v-if="taskDispatchAvailable"><dt>任务派发人</dt><dd>{{ row.dispatcher__full_name || row.dispatcher__username || '未指定' }}</dd></div>
+          <div v-if="assigneeAvailable"><dt>指定完成人</dt><dd>{{ row.assignee__full_name || row.assignee__username || '未指定' }}</dd></div>
           <div v-if="taskDispatchAvailable"><dt>接收人</dt><dd>{{ row.accepted_by__full_name || row.accepted_by__username || '未接收' }}</dd></div>
           <div v-if="row.accepted_at"><dt>接收时间</dt><dd>{{ time(row.accepted_at) }}</dd></div>
           <div v-if="row.estimated_minutes_saved != null"><dt>预计每次节省</dt><dd>{{ row.estimated_minutes_saved }} 分钟</dd></div>
@@ -42,12 +42,46 @@
           <div><h4>任务需求</h4><p>{{ row.description }}</p></div>
           <div v-if="row.problem_solved"><h4>为什么做这个任务</h4><p>{{ row.problem_solved }}</p></div>
         </div>
-        <button v-if="row.can_edit && contentEditingId !== row.id" class="evaluation-toggle" type="button"
-          :disabled="loading || saving || updatingId !== null || editingId !== null || contentEditingId !== null"
-          @click="editContent(row)">修改</button>
-        <form v-if="row.can_edit && contentEditingId === row.id" class="evaluation-form" aria-label="修改需求" @submit.prevent="saveContent(row)">
-          <label>需求标题<input v-model="contentDraft.title" maxlength="120" required /></label>
-          <label>任务需求<textarea v-model="contentDraft.description" maxlength="3000" rows="4" required /></label>
+        <div v-if="row.can_edit || canReview || row.image_ids?.length" class="progress-actions">
+          <button v-if="row.can_edit && contentEditingId !== row.id" type="button"
+            :disabled="loading || saving || updatingId !== null || editingId !== null || contentEditingId !== null"
+            @click="editContent(row)">修改</button>
+          <template v-if="canReview">
+            <button v-for="status in row.available_statuses" :key="status" type="button"
+              :disabled="loading || saving || updatingId !== null || contentEditingId !== null || editingId !== null"
+              @click="updateProgress(row, status)">
+              {{ row.status === 'completed' && status === 'in_progress' ? '重新打开' : actionLabels[status] }}
+            </button>
+            <button v-if="editingId !== row.id" class="evaluation-toggle" type="button"
+              :disabled="saving || updatingId !== null || contentEditingId !== null"
+              @click="editEvaluation(row)">编辑任务安排和评估</button>
+          </template>
+          <button v-if="row.image_ids?.length && visibleImages(row).length < row.image_ids.length" type="button"
+            :disabled="imageStates[row.id]?.loading" @click="showImages(row)">
+            {{ imageStates[row.id]?.loading ? '加载图片中…' : imageStates[row.id]?.failed ? '重试未加载图片' : `查看图片（${row.image_ids.length}）` }}
+          </button>
+        </div>
+        <section v-if="contentEditingId !== row.id && (row.image_ids?.length || (row.can_edit && imageEditAvailable && row.content_revision))"
+          class="card-image-section" aria-label="需求图片">
+          <div class="progress-actions">
+            <button v-if="row.can_edit && imageEditAvailable && row.content_revision" type="button"
+              :disabled="loading || saving || updatingId !== null || contentEditingId !== null || (editingId !== null && editingId !== row.id)"
+              @click="editContent(row, true)">{{ row.image_ids?.length ? '新增 / 调整 / 删除图片' : '新增图片' }}</button>
+          </div>
+          <small v-if="imageStates[row.id]?.failed && !imageStates[row.id]?.loading" role="status">部分图片未加载，可单独重试。</small>
+          <div v-if="visibleImages(row).length" class="images">
+            <button v-for="image in visibleImages(row)" :key="image.id" type="button" class="thumbnail-button"
+              aria-label="查看原图" @click="openOriginal(row, image)">
+              <img :src="image.src" alt="需求反馈图片预览" />
+            </button>
+          </div>
+        </section>
+        <form v-if="row.can_edit && contentEditingId === row.id" class="evaluation-form"
+          :aria-label="editingImagesOnly ? '编辑需求图片' : '修改需求'" @submit.prevent="saveContent(row)">
+          <template v-if="!editingImagesOnly">
+            <label>需求标题<input v-model="contentDraft.title" maxlength="120" required /></label>
+            <label>任务需求<textarea v-model="contentDraft.description" maxlength="3000" rows="4" required /></label>
+          </template>
           <fieldset v-if="imageEditAvailable" class="attachment-panel edit-images">
             <legend>需求图片（{{ draftImages.length }}/3）</legend>
             <ol v-if="draftImages.length">
@@ -57,17 +91,17 @@
                 <span v-else>图片 {{ index + 1 }}</span>
                 <button type="button" :disabled="index === 0 || draftBusy" @click="moveDraftImage(index, -1)">前移</button>
                 <button type="button" :disabled="index === draftImages.length - 1 || draftBusy" @click="moveDraftImage(index, 1)">后移</button>
-                <button type="button" :disabled="draftBusy" @click="removeDraftImage(index)">移除</button>
+                <button type="button" :disabled="draftBusy" @click="removeDraftImage(index)">删除图片</button>
               </li>
             </ol>
-            <label>添加图片<input type="file" accept="image/jpeg,image/png,image/webp" multiple
+            <label>新增图片<input type="file" accept="image/jpeg,image/png,image/webp" multiple
               :disabled="draftBusy || draftImages.length >= 3" @change="selectDraftImages" /></label>
             <small v-if="draftPreparing" role="status">正在处理图片…</small>
             <small v-if="draftImageError" role="alert">{{ draftImageError }}</small>
             <button v-if="imageStates[row.id]?.failed" type="button" :disabled="imageStates[row.id]?.loading"
               @click="showImages(row)">重试图片预览</button>
           </fieldset>
-          <fieldset v-if="documentUploadAvailable" class="attachment-panel edit-images">
+          <fieldset v-if="!editingImagesOnly && documentUploadAvailable" class="attachment-panel edit-images">
             <legend>需求文档（{{ (row.documents?.length || 0) + draftDocuments.length }}/3）</legend>
             <label>添加文档<input type="file" :accept="documentAccept" multiple
               :disabled="draftBusy || (row.documents?.length || 0) + draftDocuments.length >= 3"
@@ -82,25 +116,13 @@
           </fieldset>
           <small v-if="contentError" role="alert">{{ contentError }}</small>
           <div class="progress-actions">
-            <button type="submit" :disabled="loading || saving || draftBusy || contentOutdated">保存修改</button>
+            <button type="submit" :disabled="loading || saving || draftBusy || contentOutdated">{{ editingImagesOnly ? '保存图片' : '保存修改' }}</button>
             <button type="button" :disabled="updatingId !== null" @click="closeEditContent">取消</button>
           </div>
         </form>
-        <div v-if="canReview && row.available_statuses?.length" class="progress-actions">
-          <button v-for="status in row.available_statuses" :key="status" type="button"
-            :disabled="loading || saving || updatingId !== null || contentEditingId !== null" @click="updateProgress(row, status)">
-            {{ row.status === 'completed' && status === 'in_progress' ? '重新打开' : actionLabels[status] }}
-          </button>
-        </div>
-        <button v-if="canReview && editingId !== row.id" class="evaluation-toggle" type="button"
-          :disabled="saving || updatingId !== null || contentEditingId !== null" @click="editEvaluation(row)">编辑任务安排和评估</button>
         <form v-if="canReview && editingId === row.id" class="evaluation-form" aria-label="编辑任务安排和评估" @submit.prevent="saveEvaluation(row)">
-          <label>评分
-            <select v-model="evaluation.rating" name="rating">
-              <option value="">未评分</option>
-              <option v-for="(label, key) in ratingLabels" :key="key" :value="key">{{ label }}</option>
-            </select>
-          </label>
+          <RequirementAssigneePicker v-if="assigneeAvailable && row.status === 'pending'"
+            v-model="evaluationAssignee" :url="url" :disabled="updatingId !== null" />
           <div class="dispatcher-search">
             <label>搜索派发人
               <input v-model.trim="dispatcherQuery" maxlength="80" placeholder="姓名或账号" @keydown.enter.prevent="searchDispatchers" />
@@ -126,21 +148,10 @@
             <input v-model="evaluation.estimated_minutes_saved" type="number" min="0" max="10080" step="1" />
           </label>
           <div class="progress-actions">
-            <button type="submit" :disabled="loading || saving || updatingId !== null">保存任务安排和评估</button>
+            <button type="submit" :disabled="loading || saving || updatingId !== null || contentEditingId !== null">保存任务安排和评估</button>
             <button type="button" :disabled="updatingId !== null" @click="editingId = null">取消</button>
           </div>
         </form>
-        <button v-if="row.image_ids?.length && visibleImages(row).length < row.image_ids.length" type="button"
-          :disabled="imageStates[row.id]?.loading" @click="showImages(row)">
-          {{ imageStates[row.id]?.loading ? '加载图片中…' : imageStates[row.id]?.failed ? '重试未加载图片' : `查看图片（${row.image_ids.length}）` }}
-        </button>
-        <small v-if="imageStates[row.id]?.failed && !imageStates[row.id]?.loading" role="status">部分图片未加载，可单独重试。</small>
-        <div class="images">
-          <button v-for="image in visibleImages(row)" :key="image.id" type="button" class="thumbnail-button"
-            aria-label="查看原图" @click="openOriginal(row, image)">
-            <img :src="image.src" alt="需求反馈图片预览" />
-          </button>
-        </div>
         <ul v-if="row.documents?.length" class="document-list" aria-label="需求文档">
           <li v-for="doc in row.documents" :key="doc.id" class="document-item">
             <strong>{{ doc.filename }}</strong><small>{{ Math.ceil(doc.size_bytes / 1024) }} KB</small>
@@ -163,6 +174,8 @@
       </div>
       <label>需求标题<input ref="titleInput" :value="title" @input="title = $event.target.value" required maxlength="120" placeholder="例如：送样列表希望支持按仓库筛选" /></label>
       <label>任务需求<textarea :value="description" @input="description = $event.target.value" required maxlength="3000" rows="4" /></label>
+      <RequirementAssigneePicker v-if="assigneeAvailable" :key="assigneePickerKey"
+        v-model="newAssignee" :url="url" :disabled="saving" />
       <label v-if="taskDispatchAvailable">为什么做这个任务（选填）<textarea v-model="problemSolved" maxlength="1000" rows="2" placeholder="例如：避免逐条查找并修改送样记录" /></label>
       <div v-if="taskDispatchAvailable" class="form-options">
         <label>任务优先级
@@ -215,9 +228,11 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { requestApi, fetchApiFile } from '../../api/request';
+import RequirementAssigneePicker from './RequirementAssigneePicker.vue';
 import { compressRequirementImage, IMAGE_INPUT_LIMIT, IMAGE_TYPES, IMAGE_UPLOAD_LIMIT } from './requirementImageCompression';
 
 const url = '/api/internal/influencers/requirements/';
+let listRequest = 0;
 const titleInput = ref(null);
 const title = ref('');
 const description = ref('');
@@ -227,6 +242,10 @@ const minutesSaved = ref('');
 const allowed = ref(false);
 const canReview = ref(false);
 const taskDispatchAvailable = ref(false);
+const assigneeAvailable = ref(false);
+const newAssignee = ref(null);
+const assigneePickerKey = ref(0);
+const evaluationAssignee = ref(null);
 const imageEditAvailable = ref(false);
 const documentUploadAvailable = ref(false);
 const rows = ref([]);
@@ -238,6 +257,7 @@ const loading = ref(false);
 const saving = ref(false);
 const updatingId = ref(null);
 const contentEditingId = ref(null);
+const editingImagesOnly = ref(false);
 const contentDraft = ref({});
 const contentError = ref('');
 const contentOutdated = ref(false);
@@ -262,7 +282,6 @@ const dispatcherSearching = ref(false);
 const dispatcherMessage = ref('');
 let dispatcherSearch = null;
 const priorityLabels = { urgent: '紧急', high: '高', normal: '普通' };
-const ratingLabels = { high: '高', medium: '中', low: '低' };
 const progressLabels = { pending: '待接收', accepted: '已接收', in_progress: '处理中', completed: '已完成' };
 const actionLabels = { accepted: '我来接收', in_progress: '开始处理', completed: '标记完成' };
 const preparingImages = ref(false);
@@ -461,10 +480,12 @@ const formatter = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', 
 const time = value => formatter.format(new Date(value));
 
 async function load(next = 1) {
+  const ticket = ++listRequest;
   loading.value = true;
   error.value = '';
   try {
     const result = await requestApi({ method: 'get', url, params: { page: next } });
+    if (disposed || ticket !== listRequest) return;
     if (!result.success) {
       allowed.value = false;
       error.value = result.http_status === 403 ? '当前账号没有需求反馈权限。' : '需求加载失败，请刷新重试。';
@@ -472,6 +493,7 @@ async function load(next = 1) {
     }
     allowed.value = true;
     taskDispatchAvailable.value = result.data.task_dispatch_available === true;
+    assigneeAvailable.value = result.data.assignee_available === true;
     imageEditAvailable.value = result.data.image_edit_available === true;
     documentUploadAvailable.value = result.data.document_upload_available === true;
     canReview.value = taskDispatchAvailable.value && result.data.can_review;
@@ -479,9 +501,9 @@ async function load(next = 1) {
     page.value = result.data.page;
     count.value = result.data.count;
   } catch {
-    error.value = '需求加载失败，请刷新重试。';
+    if (!disposed && ticket === listRequest) error.value = '需求加载失败，请刷新重试。';
   } finally {
-    loading.value = false;
+    if (!disposed && ticket === listRequest) loading.value = false;
   }
 }
 
@@ -495,6 +517,7 @@ async function submit(event) {
     const data = new FormData();
     data.append('title', title.value);
     data.append('description', description.value);
+    if (assigneeAvailable.value && newAssignee.value) data.append('assignee_id', String(newAssignee.value.id));
     if (taskDispatchAvailable.value) {
       data.append('priority', priority.value);
       if (problemSolved.value.trim()) data.append('problem_solved', problemSolved.value.trim());
@@ -511,6 +534,8 @@ async function submit(event) {
     }
     title.value = '';
     description.value = '';
+    newAssignee.value = null;
+    assigneePickerKey.value++;
     problemSolved.value = '';
     priority.value = 'normal';
     minutesSaved.value = '';
@@ -531,9 +556,10 @@ async function updateProgress(row, status) {
   await updateRequirement(row, { status }, '需求进度已更新。');
 }
 
-function editContent(row) {
-  if (!row.can_edit || !row.content_revision) return;
+function editContent(row, imagesOnly = false) {
+  if (!row.can_edit || !row.content_revision || (imagesOnly && !imageEditAvailable.value)) return;
   closeEditContent();
+  editingImagesOnly.value = imagesOnly;
   contentDraft.value = { title: row.title, description: row.description, content_revision: row.content_revision };
   contentError.value = '';
   contentOutdated.value = false;
@@ -551,6 +577,7 @@ function closeEditContent() {
   draftPreparing.value = false;
   draftImageError.value = '';
   contentEditingId.value = null;
+  editingImagesOnly.value = false;
 }
 
 function releaseDraftPreview(image) {
@@ -620,7 +647,9 @@ function contentPayload(row, data) {
 async function saveContent(row) {
   if (!row.can_edit || contentEditingId.value !== row.id || contentOutdated.value ||
       loading.value || saving.value || draftBusy.value) return;
-  const data = { ...contentDraft.value, title: contentDraft.value.title.trim(), description: contentDraft.value.description.trim() };
+  const data = editingImagesOnly.value ? contentDraft.value : {
+    ...contentDraft.value, title: contentDraft.value.title.trim(), description: contentDraft.value.description.trim(),
+  };
   if (!data.title || !data.description) {
     contentError.value = '请填写需求标题和正文。';
     return;
@@ -630,6 +659,10 @@ async function saveContent(row) {
   notice.value = '';
   try {
     const payload = contentPayload(row, data);
+    if (editingImagesOnly.value && !(payload instanceof FormData)) {
+      closeEditContent();
+      return;
+    }
     const result = await requestApi({ method: 'patch', url: `${url}${row.id}/content/`, data: payload });
     if (!result.success) {
       if (result.http_status === 409 || result.http_status === 403 || result.http_status === 404) {
@@ -668,10 +701,12 @@ async function saveContent(row) {
 }
 
 function editEvaluation(row) {
+  evaluationAssignee.value = row.assignee_id ? {
+    id: row.assignee_id, full_name: row.assignee__full_name, username: row.assignee__username,
+  } : null;
   evaluation.value = {
     dispatcher_id: row.dispatcher_id ?? null,
     priority: row.priority || 'normal',
-    rating: row.rating || '',
     problem_solved: row.problem_solved || '',
     estimated_minutes_saved: row.estimated_minutes_saved ?? '',
   };
@@ -707,10 +742,13 @@ async function searchDispatchers() {
 }
 
 async function saveEvaluation(row) {
-  if (editingId.value !== row.id) return;
+  if (editingId.value !== row.id || contentEditingId.value !== null) return;
   const minutes = evaluation.value.estimated_minutes_saved;
+  const assigneeId = evaluationAssignee.value?.id ?? null;
   const saved = await updateRequirement(row, {
     ...evaluation.value, estimated_minutes_saved: minutes === '' ? null : Number(minutes),
+    ...(assigneeAvailable.value && row.status === 'pending' && assigneeId !== (row.assignee_id ?? null)
+      ? { assignee_id: assigneeId } : {}),
   }, '需求评估已更新。');
   if (saved) editingId.value = null;
 }
@@ -809,19 +847,15 @@ article { padding: 14px; background: white; border: 1px solid var(--desk-line); 
 .card-details { display: grid; gap: 9px; margin: 11px 0; padding: 11px 12px; border-radius: 8px; background: #f6f9f7; }
 .card-details h4 { font-size: 12px; color: var(--desk-accent); }
 .card-details p { margin: 3px 0 0; white-space: pre-wrap; line-height: 1.55; }
-.priority-badge, .progress-badge, .rating-badge { border-radius: 999px; padding: 2px 7px; color: #475569; background: #f1f5f9; font-size: 12px; white-space: nowrap; }
+.priority-badge, .progress-badge { border-radius: 999px; padding: 2px 7px; color: #475569; background: #f1f5f9; font-size: 12px; white-space: nowrap; }
 .priority-badge[data-priority="urgent"] { color: #9f1239; background: #ffe4e6; }
 .priority-badge[data-priority="high"] { color: #92400e; background: #fef3c7; }
 .progress-badge[data-status="accepted"] { color: #1e40af; background: #dbeafe; }
 .progress-badge[data-status="in_progress"] { color: #92400e; background: #fef3c7; }
 .progress-badge[data-status="completed"] { color: #166534; background: #dcfce7; }
 .progress-actions { margin: 0 0 10px; }
-.rating-badge[data-rating="high"] { color: #9f1239; background: #ffe4e6; }
-.rating-badge[data-rating="medium"] { color: #92400e; background: #fef3c7; }
-.rating-badge[data-rating="low"] { color: #166534; background: #dcfce7; }
 .minutes-field { max-width: 360px; }
 .evaluation-form { padding: 12px; margin: 8px 0; background: #f5f8f6; border: 1px solid var(--desk-line); border-radius: 8px; }
-.evaluation-toggle { margin: 0 8px 8px 0; }
 .dispatcher-search { display: flex; align-items: end; gap: 8px; }
 .dispatcher-search label { flex: 1; max-width: 360px; }
 nav { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
