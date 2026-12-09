@@ -31590,6 +31590,120 @@
       "risk": "normal"
     },
     {
+      "route": "api/internal/influencers/requirements/<int:pk>/content/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers"
+    },
+    {
+      "route": "api/internal/influencers/requirements/<int:pk>/content/",
+      "method": "PATCH",
+      "action": "update",
+      "permission_code": "influencers.requirements.review",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "12ee86195af49ed302cbb427fcd952a311143b49e5e61719afa5c778587e7761",
+      "risk": "high"
+    },
+    {
+      "route": "api/internal/influencers/requirements/<int:pk>/content/",
+      "method": "PATCH",
+      "action": "update",
+      "permission_code": "influencers.requirements.submit",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "12ee86195af49ed302cbb427fcd952a311143b49e5e61719afa5c778587e7761",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/influencers/requirements/<int:pk>/documents/<int:document_id>/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "influencers.requirements.review",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "12ee86195af49ed302cbb427fcd952a311143b49e5e61719afa5c778587e7761",
+      "risk": "high"
+    },
+    {
+      "route": "api/internal/influencers/requirements/<int:pk>/documents/<int:document_id>/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "influencers.requirements.submit",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "12ee86195af49ed302cbb427fcd952a311143b49e5e61719afa5c778587e7761",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/influencers/requirements/<int:pk>/documents/<int:document_id>/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "influencers.requirements.review",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "12ee86195af49ed302cbb427fcd952a311143b49e5e61719afa5c778587e7761",
+      "risk": "high"
+    },
+    {
+      "route": "api/internal/influencers/requirements/<int:pk>/documents/<int:document_id>/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "influencers.requirements.submit",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "12ee86195af49ed302cbb427fcd952a311143b49e5e61719afa5c778587e7761",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/influencers/requirements/<int:pk>/documents/<int:document_id>/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers"
+    },
+    {
       "route": "api/internal/influencers/requirements/<int:pk>/images/<int:image_id>/",
       "method": "GET",
       "action": "read",
@@ -37819,7 +37933,7 @@
         "InternalOnly"
       ],
       "owner": "issue_tracking",
-      "guard_source_sha256": "744fbd14c9322b4a862cc062464a68126a64c54aa063e289b97b3a315492eb19"
+      "guard_source_sha256": "e789a05e8bd44d1e23be86b1e015a7cdff7df9d9164ec165e4137d220630387e"
     },
     {
       "route": "api/internal/issue-tracking/candidates/",
@@ -37831,7 +37945,7 @@
         "InternalOnly"
       ],
       "owner": "issue_tracking",
-      "guard_source_sha256": "744fbd14c9322b4a862cc062464a68126a64c54aa063e289b97b3a315492eb19"
+      "guard_source_sha256": "e789a05e8bd44d1e23be86b1e015a7cdff7df9d9164ec165e4137d220630387e"
     },
     {
       "route": "api/internal/issue-tracking/candidates/",
@@ -60580,5 +60694,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "f20d836a9661c3cb1039ca939430e2dbe0b69852fc4774aea2e4eb68761099d4"
+  "catalog_hash": "d7c62dc8586fc1d41548b78e38653165cfeec267a2567019504cf4c84b263d89"
 }
