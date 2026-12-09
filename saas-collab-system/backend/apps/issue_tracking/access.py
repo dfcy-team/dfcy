@@ -1,5 +1,4 @@
-from django.db.models import CharField, Q
-from django.db.models.functions import Cast
+from django.db.models import Q
 from django.utils import timezone
 from .models import ManagementGrant, Issue
 
@@ -24,14 +23,7 @@ def managed(user, permission='view'):
     return ids
 
 def visible(user):
-    rows = Issue.objects.filter(tenant_id=user.tenant_id).filter(
-        Q(creator=user) | Q(assignee=user) | Q(collaborators=user) | Q(department_id__in=managed(user)),
-    )
-    from apps.influencers.requirement_tracking import RECORD_TYPE, accessible_requirements, can_review
-    if not can_review(user):
-        records = accessible_requirements(user).order_by().annotate(identity=Cast("pk", CharField())).values("identity")
-        rows = rows.filter(~Q(record_type=RECORD_TYPE) | Q(record_id__in=records))
-    return rows.distinct()
+    return Issue.objects.filter(tenant_id=user.tenant_id).filter(Q(creator=user)|Q(assignee=user)|Q(collaborators=user)|Q(department_id__in=managed(user))).distinct()
 
 def allowed(user, issue, action):
     if action=='view': return visible(user).filter(pk=issue.pk).exists()

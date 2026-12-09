@@ -1,4 +1,6 @@
 """Bridge feedback records to the existing issue workflow without a second queue."""
+from django.db.models import CharField, Q
+from django.db.models.functions import Cast
 from django.http import Http404
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 
@@ -65,11 +67,19 @@ def require_tracking_operator(user):
         raise PermissionDenied("关联需求的处理人必须具有需求处理权限。")
 
 
-def tracking_rows(user, record_ids):
+def visible_tracking_issues(user):
     from apps.issue_tracking.access import visible
 
+    rows = visible(user)
+    if can_review(user):
+        return rows
+    records = accessible_requirements(user).order_by().annotate(identity=Cast("pk", CharField())).values("identity")
+    return rows.filter(~Q(record_type=RECORD_TYPE) | Q(record_id__in=records))
+
+
+def tracking_rows(user, record_ids):
     qs = linked_issues(user.tenant_id, record_ids)
-    visible_ids = set(visible(user).filter(pk__in=qs.order_by().values("pk")).values_list("pk", flat=True))
+    visible_ids = set(visible_tracking_issues(user).filter(pk__in=qs.order_by().values("pk")).values_list("pk", flat=True))
     return {issue.record_id: {
         "id": issue.pk if issue.pk in visible_ids else None,
         "status": issue.status if issue.pk in visible_ids else None,

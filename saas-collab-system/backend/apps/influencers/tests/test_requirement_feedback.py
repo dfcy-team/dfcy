@@ -2,6 +2,7 @@ import json
 import pytest
 from io import BytesIO
 from datetime import timedelta
+from unittest.mock import patch
 from zipfile import ZipFile
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -17,6 +18,7 @@ from apps.influencers.requirement_feedback import (
     InfluencerRequirementImageView, InfluencerRequirementProgressView,
 )
 from apps.influencers.models import InfluencerRequirement, InfluencerRequirementDocument, InfluencerRequirementImage
+from apps.influencers.requirement_tracking import visible_tracking_issues
 from apps.influencers.tests.test_import_compatibility import sample_records
 from apps.permissions.models import Permission, Role, UserRole
 from apps.issue_tracking.models import Issue, MenuRule, Notification
@@ -448,6 +450,25 @@ def test_feedback_uses_existing_issue_lifecycle_and_reminds_only_the_assignee(sa
     assert linked["tracking"]["status"] == "closed" and linked["tracking"]["close_reason"] == "completed"
     assert linked["available_statuses"] == ()
     assert not linked["can_start_tracking"]
+
+
+def test_requirement_visibility_preserves_additional_existing_issue_scope(sample_records):
+    actor, reviewer = (sample_records[key] for key in ("executor", "user"))
+    grant(actor, "submit")
+    department = Department.objects.create(tenant=actor.tenant, name="Support")
+    other_request = InfluencerRequirement.objects.create(
+        tenant=actor.tenant, author=reviewer, title="Different requirement", description="Details",
+    )
+    common = {
+        "tenant": actor.tenant, "creator": reviewer, "assignee": reviewer, "department": department,
+        "due_at": timezone.now() + timedelta(days=1),
+    }
+    inventory = Issue.objects.create(title="Existing inventory notification", **common)
+    private = Issue.objects.create(
+        title="Unauthorised feedback", record_type="influencer_requirement", record_id=str(other_request.pk), **common,
+    )
+    with patch("apps.issue_tracking.access.visible", return_value=Issue.objects.filter(pk__in=[inventory.pk, private.pk])):
+        assert list(visible_tracking_issues(actor).values_list("pk", flat=True)) == [inventory.pk]
 
 
 @pytest.mark.django_db(transaction=True)

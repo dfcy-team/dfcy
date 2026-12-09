@@ -37863,7 +37863,7 @@
         "InternalOnly"
       ],
       "owner": "issue_tracking",
-      "guard_source_sha256": "75fa7fd916c329eab9695f07b97a8648ad15857a6abe23d7b43f931c1dd138f0"
+      "guard_source_sha256": "7fc3e219855ee558174e22972a2149b138d83dd4e614fb42aac946cdfe5b7291"
     },
     {
       "route": "api/internal/issue-tracking/attachments/<int:pk>/download/",
@@ -37875,7 +37875,7 @@
         "InternalOnly"
       ],
       "owner": "issue_tracking",
-      "guard_source_sha256": "75fa7fd916c329eab9695f07b97a8648ad15857a6abe23d7b43f931c1dd138f0"
+      "guard_source_sha256": "7fc3e219855ee558174e22972a2149b138d83dd4e614fb42aac946cdfe5b7291"
     },
     {
       "route": "api/internal/issue-tracking/attachments/<int:pk>/download/",
@@ -38015,7 +38015,7 @@
         "InternalOnly"
       ],
       "owner": "issue_tracking",
-      "guard_source_sha256": "dd71b361a596ff07964106fbd8877b3b921939394d0f54d9621f2af9b99def72"
+      "guard_source_sha256": "87f136f5a07a08a2127186a45e8602a8b0d1cb9fa0dcad85f06fa81389c2a493"
     },
     {
       "route": "api/internal/issue-tracking/notifications/",
@@ -38027,7 +38027,7 @@
         "InternalOnly"
       ],
       "owner": "issue_tracking",
-      "guard_source_sha256": "dd71b361a596ff07964106fbd8877b3b921939394d0f54d9621f2af9b99def72"
+      "guard_source_sha256": "87f136f5a07a08a2127186a45e8602a8b0d1cb9fa0dcad85f06fa81389c2a493"
     },
     {
       "route": "api/internal/issue-tracking/notifications/",
@@ -38050,7 +38050,7 @@
         "InternalOnly"
       ],
       "owner": "issue_tracking",
-      "guard_source_sha256": "3986c9494811172799212b106897b79d787f34de34a30571108ea72a2dca694b"
+      "guard_source_sha256": "98b3873af1e742cc375a0943415e008a190f0aad0e1db083eb0ca1069ec67ccc"
     },
     {
       "route": "api/internal/issue-tracking/summary/",
@@ -38062,7 +38062,7 @@
         "InternalOnly"
       ],
       "owner": "issue_tracking",
-      "guard_source_sha256": "209c1f3e53311897c1bb9accebc8ac8d5c7ff5ea90683c8129d093b70449087c"
+      "guard_source_sha256": "84de7d5ce3962a6ef83efdc4d8937ff250bdd3b8673c238401c1fcea0a9b79ad"
     },
     {
       "route": "api/internal/issue-tracking/summary/",
@@ -38074,7 +38074,7 @@
         "InternalOnly"
       ],
       "owner": "issue_tracking",
-      "guard_source_sha256": "209c1f3e53311897c1bb9accebc8ac8d5c7ff5ea90683c8129d093b70449087c"
+      "guard_source_sha256": "84de7d5ce3962a6ef83efdc4d8937ff250bdd3b8673c238401c1fcea0a9b79ad"
     },
     {
       "route": "api/internal/issue-tracking/summary/",
@@ -60694,5 +60694,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "d7c62dc8586fc1d41548b78e38653165cfeec267a2567019504cf4c84b263d89"
+  "catalog_hash": "1ce83e393a2644b94f107c21e73d6eb85dec3b804934de83ca7188b73022e6c2"
 }

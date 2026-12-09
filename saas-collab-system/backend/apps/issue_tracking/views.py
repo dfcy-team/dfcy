@@ -15,10 +15,10 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from apps.tenants.models import Department
 from .models import *
 from .serializers import *
-from .access import visible, allowed, managed
+from .access import allowed, managed
 from apps.influencers.requirement_tracking import (
     RECORD_TYPE as REQUIREMENT_RECORD, can_review as can_review_requirement,
-    lock_requirement_for_issue, require_tracking_operator,
+    lock_requirement_for_issue, require_tracking_operator, visible_tracking_issues,
 )
 
 class InternalOnly(permissions.BasePermission):
@@ -30,7 +30,7 @@ class IssueViewSet(viewsets.GenericViewSet):
     serializer_class=IssueSerializer
     def get_queryset(self):
         metadata=Attachment.objects.only('id','issue_id','name','content_type','created_at')
-        qs=visible(self.request.user).select_related('creator','assignee','department').prefetch_related('collaborators',Prefetch('attachments',queryset=metadata,to_attr='_attachment_metadata'))
+        qs=visible_tracking_issues(self.request.user).select_related('creator','assignee','department').prefetch_related('collaborators',Prefetch('attachments',queryset=metadata,to_attr='_attachment_metadata'))
         if self.action!='list': return qs.prefetch_related('events')
         feedback_filter=Q(events__action='feedback',events__data__actor_role__in=['assignee','collaborator'])
         qs=qs.annotate(_list_first_feedback_at=Min('events__created_at',filter=feedback_filter),_list_last_feedback_at=Max('events__created_at',filter=feedback_filter))
@@ -250,13 +250,13 @@ class Candidates(APIView):
 class Summary(APIView):
     permission_classes=[InternalOnly]
     def get(self,request):
-        qs=visible(request.user)
+        qs=visible_tracking_issues(request.user)
         return Response({'pending':qs.filter(status='pending').count(),'processing':qs.filter(status='processing').count(),'confirming':qs.filter(status='confirming').count(),'overdue':qs.filter(status__in=['pending','processing'],due_at__lt=timezone.now()).count(),'items':IssueSerializer(qs.exclude(status='closed')[:5],many=True,context={'request':request}).data})
 class Notifications(APIView):
     permission_classes=[InternalOnly]
-    def get(self,request): return Response(list(Notification.objects.filter(recipient=request.user,issue__tenant_id=request.user.tenant_id,issue__in=visible(request.user)).order_by('-created_at').values('id','issue','action','read_at','created_at')[:100]))
+    def get(self,request): return Response(list(Notification.objects.filter(recipient=request.user,issue__tenant_id=request.user.tenant_id,issue__in=visible_tracking_issues(request.user)).order_by('-created_at').values('id','issue','action','read_at','created_at')[:100]))
     def post(self,request):
-        Notification.objects.filter(recipient=request.user,pk=request.data.get('id')).update(read_at=timezone.now())
+        Notification.objects.filter(recipient=request.user,issue__in=visible_tracking_issues(request.user),pk=request.data.get('id')).update(read_at=timezone.now())
         return Response({'ok':True})
 class NotificationCenter(APIView):
     """Current-user notifications; counts are never limited by the displayed page."""
@@ -266,7 +266,7 @@ class NotificationCenter(APIView):
         return Notification.objects.filter(
             recipient=request.user,
             issue__tenant_id=request.user.tenant_id,
-            issue__in=visible(request.user),
+            issue__in=visible_tracking_issues(request.user),
         )
 
     def get(self, request):
@@ -317,7 +317,7 @@ class Download(APIView):
     permission_classes=[InternalOnly]
     def get(self,request,pk):
         from django.shortcuts import get_object_or_404
-        obj=get_object_or_404(Attachment,pk=pk,issue__in=visible(request.user))
+        obj=get_object_or_404(Attachment,pk=pk,issue__in=visible_tracking_issues(request.user))
         response=HttpResponse(bytes(obj.content),content_type='application/octet-stream')
         from django.utils.http import content_disposition_header
         response['Content-Disposition']=content_disposition_header(True,obj.name)
