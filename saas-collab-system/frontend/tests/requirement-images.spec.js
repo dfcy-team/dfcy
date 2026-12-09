@@ -41,7 +41,6 @@ describe('requirement images', () => {
     await flushPromises();
     expect(wrapper.get('.progress-actions button').text()).toBe('重新打开');
     await wrapper.get('.evaluation-toggle').trigger('click');
-    await wrapper.get('.evaluation-form select').setValue('high');
     await wrapper.get('.dispatcher-search input').setValue('派发');
     await wrapper.get('.dispatcher-search button').trigger('click');
     await flushPromises();
@@ -54,8 +53,7 @@ describe('requirement images', () => {
     expect(api.requestApi).toHaveBeenCalledWith({ method: 'patch',
       url: '/api/internal/influencers/requirements/7/progress/',
       data: { dispatcher_id: 9, priority: 'urgent',
-        rating: 'high', problem_solved: '减少重复录入', estimated_minutes_saved: 15 } });
-    expect(wrapper.get('.rating-badge').text()).toContain('高');
+        problem_solved: '减少重复录入', estimated_minutes_saved: 15 } });
     expect(wrapper.get('article').text()).toContain('15 分钟');
     expect(wrapper.get('article').text()).toContain('派发员');
     expect(wrapper.get('article').text()).toContain('紧急');

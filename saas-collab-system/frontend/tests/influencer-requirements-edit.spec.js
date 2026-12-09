@@ -66,6 +66,27 @@ it('lets a non-reviewer with row edit permission save title and details only', a
   expect(wrapper.get('article h3').text()).toBe('New title');
 });
 
+it('hides legacy ratings and saves task arrangements without sending a rating', async () => {
+  const page = list({ ...row, rating: 'high' });
+  page.data.can_review = true;
+  requestApi.mockResolvedValueOnce(page).mockResolvedValueOnce({ success: true }).mockResolvedValueOnce(page);
+  wrapper = mount(InfluencerRequirements);
+  await flushPromises();
+  expect(wrapper.get('article').text()).not.toContain('评分');
+  await wrapper.get('.evaluation-toggle').trigger('click');
+  const form = wrapper.get('form[aria-label="编辑任务安排和评估"]');
+  expect(form.find('[name="rating"]').exists()).toBe(false);
+  await form.get('textarea[name="problem_solved"]').setValue('Keep task arrangements editable');
+  await form.trigger('submit');
+  await flushPromises();
+  expect(requestApi).toHaveBeenNthCalledWith(2, expect.objectContaining({
+    method: 'patch',
+    url: '/api/internal/influencers/requirements/1/progress/',
+    data: expect.objectContaining({ problem_solved: 'Keep task arrangements editable' }),
+  }));
+  expect(requestApi.mock.calls[1][0].data).not.toHaveProperty('rating');
+});
+
 it('does not display editing when the API has no per-row edit grant', async () => {
   requestApi.mockResolvedValue(list({ ...row, can_edit: undefined, content_revision: undefined }));
   wrapper = mount(InfluencerRequirements);

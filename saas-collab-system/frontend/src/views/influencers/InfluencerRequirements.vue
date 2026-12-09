@@ -29,7 +29,6 @@
           <h3>{{ row.title }}</h3>
           <span v-if="taskDispatchAvailable" class="priority-badge" :data-priority="row.priority">优先级：{{ priorityLabels[row.priority] || '普通' }}</span>
           <span v-if="taskDispatchAvailable" class="progress-badge" :data-status="row.status">{{ progressLabels[row.status] || '待接收' }}</span>
-          <span v-if="row.rating" class="rating-badge" :data-rating="row.rating">评分：{{ ratingLabels[row.rating] }}</span>
         </div>
         <dl class="requirement-meta">
           <div><dt>发布人</dt><dd>{{ row.author__full_name || row.author__username || '未知' }}</dd></div>
@@ -124,12 +123,6 @@
         <form v-if="canReview && editingId === row.id" class="evaluation-form" aria-label="编辑任务安排和评估" @submit.prevent="saveEvaluation(row)">
           <RequirementAssigneePicker v-if="assigneeAvailable && row.status === 'pending'"
             v-model="evaluationAssignee" :url="url" :disabled="updatingId !== null" />
-          <label>评分
-            <select v-model="evaluation.rating" name="rating">
-              <option value="">未评分</option>
-              <option v-for="(label, key) in ratingLabels" :key="key" :value="key">{{ label }}</option>
-            </select>
-          </label>
           <div class="dispatcher-search">
             <label>搜索派发人
               <input v-model.trim="dispatcherQuery" maxlength="80" placeholder="姓名或账号" @keydown.enter.prevent="searchDispatchers" />
@@ -289,7 +282,6 @@ const dispatcherSearching = ref(false);
 const dispatcherMessage = ref('');
 let dispatcherSearch = null;
 const priorityLabels = { urgent: '紧急', high: '高', normal: '普通' };
-const ratingLabels = { high: '高', medium: '中', low: '低' };
 const progressLabels = { pending: '待接收', accepted: '已接收', in_progress: '处理中', completed: '已完成' };
 const actionLabels = { accepted: '我来接收', in_progress: '开始处理', completed: '标记完成' };
 const preparingImages = ref(false);
@@ -715,7 +707,6 @@ function editEvaluation(row) {
   evaluation.value = {
     dispatcher_id: row.dispatcher_id ?? null,
     priority: row.priority || 'normal',
-    rating: row.rating || '',
     problem_solved: row.problem_solved || '',
     estimated_minutes_saved: row.estimated_minutes_saved ?? '',
   };
@@ -856,16 +847,13 @@ article { padding: 14px; background: white; border: 1px solid var(--desk-line); 
 .card-details { display: grid; gap: 9px; margin: 11px 0; padding: 11px 12px; border-radius: 8px; background: #f6f9f7; }
 .card-details h4 { font-size: 12px; color: var(--desk-accent); }
 .card-details p { margin: 3px 0 0; white-space: pre-wrap; line-height: 1.55; }
-.priority-badge, .progress-badge, .rating-badge { border-radius: 999px; padding: 2px 7px; color: #475569; background: #f1f5f9; font-size: 12px; white-space: nowrap; }
+.priority-badge, .progress-badge { border-radius: 999px; padding: 2px 7px; color: #475569; background: #f1f5f9; font-size: 12px; white-space: nowrap; }
 .priority-badge[data-priority="urgent"] { color: #9f1239; background: #ffe4e6; }
 .priority-badge[data-priority="high"] { color: #92400e; background: #fef3c7; }
 .progress-badge[data-status="accepted"] { color: #1e40af; background: #dbeafe; }
 .progress-badge[data-status="in_progress"] { color: #92400e; background: #fef3c7; }
 .progress-badge[data-status="completed"] { color: #166534; background: #dcfce7; }
 .progress-actions { margin: 0 0 10px; }
-.rating-badge[data-rating="high"] { color: #9f1239; background: #ffe4e6; }
-.rating-badge[data-rating="medium"] { color: #92400e; background: #fef3c7; }
-.rating-badge[data-rating="low"] { color: #166534; background: #dcfce7; }
 .minutes-field { max-width: 360px; }
 .evaluation-form { padding: 12px; margin: 8px 0; background: #f5f8f6; border: 1px solid var(--desk-line); border-radius: 8px; }
 .dispatcher-search { display: flex; align-items: end; gap: 8px; }
