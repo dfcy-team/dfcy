@@ -9,6 +9,7 @@ from django.utils import timezone
 
 from apps.influencers.management.commands import capture_outreach_cycle_samples as capture_command
 from apps.influencers.models import Influencer, OutreachCycleSnapshot, SampleFulfillment
+from apps.influencers.management.commands.capture_daily_pending_outreach import eligible_entries
 from apps.influencers.outreach_core import count_system_sample_creators
 from apps.influencers.outreach_cycle_scheduler import run_one_due_capture
 from apps.influencers.outreach_cycle_sent import record_sent_evidence
@@ -179,6 +180,10 @@ def test_outreach_cycle_workflow_from_baseline_to_final_card(monkeypatch):
         {**item(2004), "create_time": created - 2},
     ])
     daily_entries = ((tenant.pk, daily.pk, user.pk),)
+    preview = StringIO()
+    call_command("capture_daily_pending_outreach", tenant_id=tenant.pk, actor_id=user.pk, stdout=preview)
+    assert '"scoped_tasks": 1' in preview.getvalue()
+    assert tuple(eligible_entries(user, now)) == daily_entries
     assert run_one_due_capture(daily_entries, redis_client=cache, now=now, pending_daily=True)["status"] == "processed"
     assert run_one_due_capture(daily_entries, redis_client=cache, now=now, pending_daily=True)["status"] == "no_due_capture"
     assert OutreachCycleSnapshot.objects.get(task=daily).kind == "pending_day"
@@ -212,6 +217,7 @@ def test_outreach_cycle_workflow_from_baseline_to_final_card(monkeypatch):
     assert api.get(route).data["data"]["outreach_core"]["pending_review"] == 0
     transition_outreach_task(user=user, task=daily, status="completed", expected_version=daily.version)
     now += timedelta(days=1)
+    assert tuple(eligible_entries(user, now)) == ()
     assert run_one_due_capture(daily_entries, redis_client=cache, now=now, pending_daily=True)["status"] == "no_due_capture"
 
 

@@ -7,6 +7,18 @@ corresponding percentage blank.
 
 ## Outreach core metrics panel
 
+To discover in-progress TikTok tasks without keeping a task allowlist, run
+`python manage.py capture_daily_pending_outreach --tenant-id TENANT --actor-id ACTOR`.
+Without `--commit` it only reports the count in the actor's authorized tenant
+and task scope; no TikTok request is sent. With `--commit`, each invocation
+uses the existing shared lock and rate-limit cooldown to process at most one
+due task. An external scheduler can invoke it every minute during the intended
+business window, with a process timeout below the shared 360-second lease.
+Discovery includes newly started tasks and excludes stopped tasks. A successful
+snapshot for the Beijing date is not fetched again. Failed or limited requests
+do not produce a zero result. Use one authorized actor per tenant; store-level
+Affiliate authorization is independently rechecked by the collector.
+
 Open "建联数据" from a TikTok task in the outreach list. The panel separates verified
 successful-send recipients, pending-review applicants, and approved recipients.
 Approved and final total both use the task's distinct non-deleted, non-cancelled
