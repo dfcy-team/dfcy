@@ -7,7 +7,7 @@ import logging
 from django.core.management import call_command
 from django.core.management.base import CommandError
 
-from .management.commands.capture_outreach_cycle_samples import OutreachCycleRateLimited
+from .management.commands.capture_outreach_cycle_samples import OutreachCycleCaptureFailed, OutreachCycleRateLimited
 from .models import OutreachCycleSnapshot, OutreachTask
 from .outreach_cycle_storage import _expected_kind, _local_date, _scope, _start, completed_window, window_rows
 
@@ -95,10 +95,13 @@ def run_one_due_capture(entries, *, redis_client, now, use_completed_window=Fals
             except OutreachCycleRateLimited as exc:
                 redis_client.set(KEY + "cooldown", "1", ex=exc.retry_after)
                 return {"status": "rate_limited", "task_id": task_id, "retry_after": exc.retry_after}
-            except CommandError:
+            except CommandError as exc:
                 logger.warning("Outreach cycle capture rejected for tenant %s task %s", tenant_id, task_id)
                 redis_client.set(failure_key, "1", ex=86400 if use_completed_window else 1800)
-                return {"status": "rejected", "task_id": task_id}
+                result = {"status": "rejected", "task_id": task_id}
+                if isinstance(exc, OutreachCycleCaptureFailed):
+                    result.update(reason=exc.reason, platform_code=exc.platform_code, http_status=exc.http_status)
+                return result
             return {"status": "processed", "task_id": task_id}
         return {"status": "no_due_capture"}
     finally:
