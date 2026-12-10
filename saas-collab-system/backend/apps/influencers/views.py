@@ -84,7 +84,7 @@ from .services import (
     update_outreach_target,
 )
 from .bd_config import bd_performance_settings
-from .sample_nickname import allocate_sample_nickname_draft
+from .sample_nickname import allocate_sample_nickname_draft, is_sample_nickname_profile_id
 from .archive_associations import create_related_archive, get_related_archives
 from .platform_accounts import get_influencer_form, platform_account_prefetch, save_influencer_aggregate, require_influencer_nickname_access
 from .verified_market import filter_display_market, with_verified_market
@@ -859,9 +859,7 @@ class InfluencerResolveView(ScopedInfluencerView):
         influencer = None
         created = False
         if nickname:
-            if (nickname.isascii() and nickname.isdecimal() and len(nickname) <= 19
-                    and 0 < int(nickname) <= 2**63 - 1
-                    and Influencer.objects.filter(tenant=request.user.tenant, pk=int(nickname)).exists()):
+            if is_sample_nickname_profile_id(user=request.user, nickname=nickname):
                 raise ValidationError({"nickname": "该数字是系统达人档案 ID，请搜索并选择已有档案。"})
             identity_filter = Q(name__iexact=nickname) | Q(profile__display_name__iexact=nickname)
             nickname_as_account = normalize_tiktok_username(nickname)

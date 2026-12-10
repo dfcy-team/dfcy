@@ -8,8 +8,19 @@ from rest_framework.exceptions import ValidationError
 from .models import Influencer
 
 
+def is_sample_nickname_profile_id(*, user, nickname):
+    if not (nickname.isascii() and nickname.isdecimal() and len(nickname) <= 19):
+        return False
+    profile_id = int(nickname)
+    return 0 < profile_id <= 2**63 - 1 and Influencer.objects.filter(
+        tenant_id=user.tenant_id, pk=profile_id,
+    ).exists()
+
+
 def allocate_sample_nickname_draft(*, user, nickname, request_key=""):
     """Allocate only a nickname; callers hold the tenant lock and resolve first."""
+    if is_sample_nickname_profile_id(user=user, nickname=nickname):
+        raise ValidationError({"nickname": "该数字是系统达人档案 ID，请搜索并选择已有档案。"})
     nickname_identity = request_key or f"nickname:{nickname.casefold()}"
     digest = hashlib.sha256(
         f"{user.tenant_id}:nickname-draft:{nickname_identity}".encode("utf-8")

@@ -30,6 +30,20 @@ from apps.tenants.models import Tenant
 ROOT = "/api/internal/influencers/sample-import/"
 
 
+@pytest.mark.django_db
+def test_import_requires_explicit_selection_for_system_id_in_nickname():
+    data = _records("sample-id-nickname")
+    creator = Influencer.objects.create(
+        tenant=data.tenant, code="creator", name="Known creator", platform="TikTok",
+    )
+    with pytest.raises(sample_import.OrderIssue) as error:
+        sample_import._resolve_creator(data.actor, str(creator.pk), None, data.store)
+    assert error.value.result["code"] == "influencer_id_as_nickname"
+    assert error.value.result["candidate_ids"] == [creator.pk]
+    assert Influencer.objects.filter(tenant=data.tenant).count() == 1
+    assert sample_import._resolve_creator(data.actor, str(creator.pk), creator.pk, data.store) == creator
+
+
 def test_excel_preview_parser_preserves_text_ids():
     from io import BytesIO
     from openpyxl import Workbook
