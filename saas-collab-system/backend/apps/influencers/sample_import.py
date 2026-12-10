@@ -31,7 +31,7 @@ from .models import (
     active_influencer_restriction_subquery, influencer_has_active_restriction, influencer_identity_queryset,
 )
 from .sample_import_csv import MAX_FILE_BYTES, MAX_ROWS, SOURCE_TIME_ZONE, parse_order_csv
-from .sample_nickname import allocate_sample_nickname_draft
+from .sample_nickname import allocate_sample_nickname_draft, is_sample_nickname_profile_id
 from .scopes import authorized_warehouses, filter_queryset, require_scope
 from .services import SAMPLE_ORDER_CSV_SOURCE, _lock_tenant, create_sample_fulfillment
 
@@ -244,6 +244,10 @@ def _resolve_creator(user, nickname, selected_id, store):
         if creator is None:
             raise OrderIssue("influencer_unavailable", "所选达人不可用于当前送样。")
         return creator
+    if is_sample_nickname_profile_id(user=user, nickname=nickname):
+        raise OrderIssue("influencer_id_as_nickname", "该数字是系统达人档案 ID，请明确选择已有档案。",
+                         status="needs_influencer",
+                         candidate_ids=list(allowed.filter(pk=int(nickname)).values_list("pk", flat=True)))
     exact = Influencer.objects.filter(tenant_id=user.tenant_id, platform__iexact="TikTok").filter(
         Q(name__iexact=nickname)
         | Q(profile__tenant_id=user.tenant_id, profile__display_name__iexact=nickname)
