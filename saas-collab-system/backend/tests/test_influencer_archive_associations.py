@@ -108,6 +108,47 @@ def test_0031_adds_only_two_tables_without_backfill_or_parent_fields():
     assert not InfluenceArchiveGroup.objects.exists() and not InfluenceArchiveMembership.objects.exists()
 
 
+def test_archive_search_returns_linked_platforms_and_respects_filters():
+    record = _records("archive-catalog-search")
+    related = Influencer.objects.create(
+        tenant=record.tenant, code="facebook-sibling", name="Other account", platform="facebook", handle="fb.sibling",
+    )
+    group = _group(record)
+    for member in (record.source, related):
+        InfluenceArchiveMembership.objects.create(
+            tenant=record.tenant, group=group, influencer=member, created_by=record.user,
+        )
+    Influencer.objects.create(
+        tenant=record.tenant, code="unrelated", name="Unrelated", platform="facebook", handle="unrelated.fb",
+    )
+
+    def ids(search, **filters):
+        result = record.client.get("/api/internal/influencers/", {
+            "search": search, "include_nickname_id": "true", **filters,
+        })
+        assert result.status_code == 200, result.data
+        return {item["id"] for item in result.data["data"]["results"]}
+
+    assert ids("source.creator") == {record.source.pk, related.pk}
+    assert ids("fb.sibling") == {record.source.pk, related.pk}
+    assert ids("source.creator", platform="facebook") == {related.pk}
+    assert ids("source.creator", deleted_only="true") <= {record.source.pk}
+
+
+def test_catalog_permission_resolution_does_not_survive_role_revocation():
+    record = _records("archive-catalog-revocation", permissions=("influencers.view",))
+    url = "/api/internal/influencers/"
+    params = {"include_nickname_id": "true", "search": "source.creator"}
+    allowed = record.client.get(url, params)
+    assert allowed.status_code == 200
+    assert [item["id"] for item in allowed.data["data"]["results"]] == [record.source.pk]
+
+    UserRole.objects.filter(user=record.user, tenant=record.tenant).delete()
+    response = record.client.get(url, params)
+    assert response.status_code == 403
+    assert "source.creator" not in json.dumps(response.data)
+
+
 def test_complete_create_and_symmetric_self_including_read_contract():
     record = _records()
     source_before = record.source.updated_at

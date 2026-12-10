@@ -198,10 +198,10 @@ def _aggregate_form_requested(request):
     )
 
 
-def _nickname_read_requested(request):
+def _nickname_read_requested(request, *, cache=None):
     requested = _query_bool(request.query_params.get("include_nickname_id", "false"), field="include_nickname_id")
     if requested:
-        require_influencer_nickname_access(request.user)
+        require_influencer_nickname_access(request.user, cache=cache)
     return requested
 
 
@@ -323,8 +323,9 @@ class InfluencerCollectionView(ScopedInfluencerView):
     write_permission_code = "influencers.manage"
 
     def get(self, request):
-        require_scope(request.user, self.read_permission_code)
-        include_nickname_id = _nickname_read_requested(request)
+        permission_cache = getattr(request, "_permission_resolution_cache", None)
+        require_scope(request.user, self.read_permission_code, cache=permission_cache)
+        include_nickname_id = _nickname_read_requested(request, cache=permission_cache)
         blacklist_subquery = active_influencer_restriction_subquery(request.user.tenant)
         # Collection rows do not need contacts or audit history. Loading those
         # relations for every page made the 24k-profile library exceed the UI timeout.
@@ -348,6 +349,21 @@ class InfluencerCollectionView(ScopedInfluencerView):
                 search_filter |= Q(pk__in=InfluencerPlatformAccount.objects.filter(
                     tenant_id=request.user.tenant_id, is_active=True, handle__icontains=search,
                 ).values("influencer_id"))
+                if not _query_bool(request.query_params.get("deleted_only", "false"), field="deleted_only"):
+                    from .models import InfluenceArchiveMembership
+
+                    # Keep the soft-delete boundary on deployments with single-archive deletion.
+                    live_archive = Q(is_deleted=False) if hasattr(Influencer, "is_deleted") else Q()
+                    direct_hits = filter_queryset(
+                        request.user, queryset.filter(search_filter & live_archive), self.read_permission_code,
+                        cache=permission_cache,
+                    ).order_by().values("pk")
+                    memberships = InfluenceArchiveMembership.objects.filter(
+                        tenant_id=request.user.tenant_id, group__tenant_id=request.user.tenant_id,
+                    ).order_by()
+                    group_ids = memberships.filter(influencer_id__in=direct_hits).values("group_id")
+                    related_ids = memberships.filter(group_id__in=group_ids).values("influencer_id")
+                    search_filter |= Q(pk__in=related_ids) & live_archive
             queryset = queryset.filter(search_filter)
         profile_notes = request.query_params.get("profile_notes", "").strip()
         if profile_notes:
@@ -386,7 +402,7 @@ class InfluencerCollectionView(ScopedInfluencerView):
         if ordering not in allowed_ordering:
             raise ValidationError({"ordering": "Unsupported ordering field."})
         queryset = queryset.order_by(ordering, "-id")
-        queryset = filter_queryset(request.user, queryset, self.read_permission_code)
+        queryset = filter_queryset(request.user, queryset, self.read_permission_code, cache=permission_cache)
         page, page_size = _pagination(request)
         return success_response(paginated_data(
             request,
