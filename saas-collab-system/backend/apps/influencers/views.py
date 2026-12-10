@@ -348,6 +348,20 @@ class InfluencerCollectionView(ScopedInfluencerView):
                 search_filter |= Q(pk__in=InfluencerPlatformAccount.objects.filter(
                     tenant_id=request.user.tenant_id, is_active=True, handle__icontains=search,
                 ).values("influencer_id"))
+                if not _query_bool(request.query_params.get("deleted_only", "false"), field="deleted_only"):
+                    from .models import InfluenceArchiveMembership
+
+                    # Keep the soft-delete boundary on deployments with single-archive deletion.
+                    live_archive = Q(is_deleted=False) if hasattr(Influencer, "is_deleted") else Q()
+                    direct_hits = filter_queryset(
+                        request.user, queryset.filter(search_filter & live_archive), self.read_permission_code,
+                    ).order_by().values("pk")
+                    memberships = InfluenceArchiveMembership.objects.filter(
+                        tenant_id=request.user.tenant_id, group__tenant_id=request.user.tenant_id,
+                    ).order_by()
+                    group_ids = memberships.filter(influencer_id__in=direct_hits).values("group_id")
+                    related_ids = memberships.filter(group_id__in=group_ids).values("influencer_id")
+                    search_filter |= Q(pk__in=related_ids) & live_archive
             queryset = queryset.filter(search_filter)
         profile_notes = request.query_params.get("profile_notes", "").strip()
         if profile_notes:
