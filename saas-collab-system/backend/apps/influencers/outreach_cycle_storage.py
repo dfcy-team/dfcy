@@ -16,8 +16,8 @@ def _local_date(value):
     return value.astimezone(BUSINESS_TIMEZONE).date()
 
 
-def _start(task):
-    return task.outreach_at or task.started_at
+def _start(task, *, pending_daily=False):
+    return task.started_at if pending_daily else task.outreach_at or task.started_at
 
 
 def _scope(task):
@@ -110,7 +110,7 @@ def _completed_window_detail(task, through):
 def _expected_kind(task, moment, *, pending_daily=False):
     if task.status == OutreachTask.Status.CANCELLED:
         return None
-    start = _start(task)
+    start = _start(task, pending_daily=pending_daily)
     end = task.finalized_at
     if pending_daily:
         return "pending_day" if task.status == OutreachTask.Status.IN_PROGRESS and start and start < moment and end is None else None
@@ -138,7 +138,7 @@ def store_capture(capture, *, captured_at, cycle_started_at, pending_daily=False
         raise ValueError("Invalid observation time")
     scope = capture.scope
     task = OutreachTask.objects.select_for_update().get(pk=scope.task_id, tenant_id=scope.tenant_id, is_deleted=False)
-    if _scope(task) != scope or _start(task) != cycle_started_at:
+    if _scope(task) != scope or _start(task, pending_daily=pending_daily) != cycle_started_at:
         raise ValueError("Task scope changed while collecting evidence")
     kind = _expected_kind(task, captured_at, pending_daily=pending_daily)
     if not kind:

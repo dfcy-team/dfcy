@@ -35,6 +35,7 @@ def count_system_sample_creators(rows):
 
 def outreach_core_detail(task, *, user):
     start = _start(task)
+    pending_start = _start(task, pending_daily=True)
     if task.is_deleted or task.status == OutreachTask.Status.CANCELLED:
         return None
     scope = {"tenant_id": task.tenant_id, "task_id": task.pk, "store_id": task.store_id,
@@ -50,11 +51,12 @@ def outreach_core_detail(task, *, user):
     ).distinct())
     pending = None
     send = None
-    if start:
+    if pending_start:
         pending = OutreachCycleSnapshot.objects.filter(
-            **scope, kind="pending_day", captured_at__gte=start,
+            **{**scope, "cycle_started_at": pending_start}, kind="pending_day", captured_at__gte=pending_start,
             captured_at__lte=task.finalized_at or cutoff,
         ).order_by("-business_date", "-captured_at").first()
+    if start:
         coverage_end = task.finalized_at or (pending.captured_at if pending else None)
         if coverage_end:
             send = OutreachCycleSentEvidence.objects.filter(**scope, coverage_ends_at=coverage_end).first()

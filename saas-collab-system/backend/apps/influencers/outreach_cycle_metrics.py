@@ -90,7 +90,7 @@ def collect_product_capture(scope, business_date, fetch_page, *, max_pages=20, c
                 created = row.get("create_time")
                 if type(created) is not int or not 946684800 <= created < 4102444800:
                     raise ValueError("Missing or invalid sample application create_time")
-                if start < created <= end:
+                if (start <= created if pending_only else start < created) and created <= end:
                     in_window.add(key)
         if not token:
             complete = totals == {len(rows)}

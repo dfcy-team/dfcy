@@ -34,7 +34,7 @@ def pilot_entries(value):
 
 
 def _due(task, now, *, pending_daily=False):
-    start = _start(task)
+    start = _start(task, pending_daily=pending_daily)
     kind = _expected_kind(task, now, pending_daily=pending_daily)
     if start is None or kind not in {"periodic", "final", "pending_day"} or not task.external_product_id:
         return False

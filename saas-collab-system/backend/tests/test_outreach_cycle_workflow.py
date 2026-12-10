@@ -172,7 +172,10 @@ def test_outreach_cycle_workflow_from_baseline_to_final_card(monkeypatch):
     })
     daily = transition_outreach_task(user=user, task=daily, status="in_progress", expected_version=daily.version)
     now += timedelta(minutes=1)
-    created = int(daily.started_at.timestamp()) + 1
+    _cas_state_update(daily, tenant=tenant, expected_status=daily.status, expected_version=daily.version,
+                      outreach_at=daily.started_at + timedelta(seconds=30))
+    daily.refresh_from_db()
+    created = int(daily.started_at.timestamp())
     returns([
         {**item(2001), "create_time": created},
         {**item(2002), "create_time": created, "creator": {"creator_open_id": "creator-2001"}},
@@ -187,6 +190,7 @@ def test_outreach_cycle_workflow_from_baseline_to_final_card(monkeypatch):
     assert run_one_due_capture(daily_entries, redis_client=cache, now=now, pending_daily=True)["status"] == "processed"
     assert run_one_due_capture(daily_entries, redis_client=cache, now=now, pending_daily=True)["status"] == "no_due_capture"
     assert OutreachCycleSnapshot.objects.get(task=daily).kind == "pending_day"
+    assert OutreachCycleSnapshot.objects.get(task=daily).cycle_started_at == daily.started_at
 
     route = f"/api/internal/influencers/outreach-tasks/{daily.pk}/"
     first_core = api.get(route).data["data"]["outreach_core"]

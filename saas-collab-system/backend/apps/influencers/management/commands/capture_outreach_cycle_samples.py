@@ -77,7 +77,7 @@ class Command(BaseCommand):
             kind = "window_preview" if preview_task_window else _expected_kind(task, moment, pending_daily=pending_daily)
         if kind is None:
             raise CommandError("No eligible capture for the current task state")
-        day, start, scope = _local_date(moment), _start(task), _scope(task)
+        day, start, scope = _local_date(moment), _start(task, pending_daily=pending_daily), _scope(task)
         if pending_daily:
             window = (start, moment)
         existing = OutreachCycleSnapshot.objects.filter(

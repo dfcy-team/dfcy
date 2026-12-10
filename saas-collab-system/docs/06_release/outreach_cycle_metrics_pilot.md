@@ -27,7 +27,9 @@ to either figure. The pending figure is the latest successful Beijing-day
 snapshot, not a cumulative applicant count. A missing snapshot is not zero.
 
 The daily capture scopes the platform read to the exact store and product and
-only counts current pending applications created after the task started. It
+only counts applications that are still pending and were created from the task's
+recorded start time (not its outreach time or today's midnight) through the
+observation, inclusive. It
 does not run after task finalization or backfill missed days. Use
 `--pending-daily` for a single eligible task. The scheduler is still opt-in
 and uses the same allowlist and rate-limit guard. Once opted in, daily mode is
