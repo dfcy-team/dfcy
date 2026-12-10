@@ -18,8 +18,16 @@ def eligible_entries(actor, now):
         tenant_id=actor.tenant_id, is_deleted=False, status=OutreachTask.Status.IN_PROGRESS,
         finalized_at__isnull=True, started_at__lt=now, store__platform__platform_type="tiktok",
     ).exclude(external_product_id="")
-    ids = filter_queryset(actor, tasks, "influencers.outreach.manage").order_by("pk").values_list("pk", flat=True)
-    return ((actor.tenant_id, task_id, actor.pk) for task_id in ids.iterator(chunk_size=100))
+    scoped = filter_queryset(actor, tasks, "influencers.outreach.manage").order_by("pk").values_list("pk", flat=True)
+    last = 0
+    while True:
+        # Fully consume the page before the collector opens another DB cursor.
+        batch = list(scoped.filter(pk__gt=last)[:100])
+        if not batch:
+            return
+        for task_id in batch:
+            yield actor.tenant_id, task_id, actor.pk
+        last = batch[-1]
 
 
 class Command(BaseCommand):
