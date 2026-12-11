@@ -59,11 +59,11 @@ def test_busy_serial_lease_requeues_to_flash_sync_without_touching_business_sync
 
 def test_existing_execution_budget_guard_remains_effective():
     from apps.discounts.tasks import _bounded_sync_guard
-    from apps.discounts.provider import PlatformFailure
+    from apps.discounts.sync_checkpoint import SyncSliceExpired
     from unittest.mock import Mock
     lease=Mock();guard=_bounded_sync_guard(lease,180)
     with patch('apps.discounts.tasks.monotonic',return_value=181):
-        with pytest.raises(PlatformFailure,match='budget exhausted'):guard()
+        with pytest.raises(SyncSliceExpired,match='slice exhausted'):guard()
     lease.check.assert_not_called()
     with patch('apps.discounts.tasks.monotonic',side_effect=[1,2]):guard()
     lease.check.assert_called_once_with(None)

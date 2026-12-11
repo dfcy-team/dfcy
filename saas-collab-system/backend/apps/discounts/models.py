@@ -2,6 +2,17 @@ import uuid
 
 from django.conf import settings
 from django.db import models
+from django.db.models.functions import JSONObject
+
+
+READ_SOURCES = ("sync", "preview_read")
+
+
+def public_attempt_target():
+    # Project sync progress in SQL; polling must not load multi-page checkpoints.
+    fields = ("op", "scope", "started_at", "activities", "items", "unavailable_activities", "validation", "sync_slices")
+    return models.Case(models.When(batch__source__in=READ_SOURCES, then=JSONObject(**{k: models.F("target__" + k) for k in fields})),
+                       default=models.F("target"), output_field=models.JSONField())
 
 
 class Activity(models.Model):

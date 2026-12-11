@@ -1,6 +1,3 @@
-import discountSource from '../src/views/marketing/DiscountWorkspace.vue?raw';
-import { compileStyle, parse } from '@vue/compiler-sfc';
-import { ElCheckbox, ElCheckboxGroup } from 'element-plus';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import { defineComponent } from 'vue';
@@ -10,6 +7,7 @@ vi.mock('../src/api/request', () => ({ default: transport }));
 vi.mock('../src/stores/auth', () => ({useAuthStore:()=>({hasPermission:()=>true})}));
 import { changedItems, copyConfig, discountRequest } from '../src/api/discounts';
 import DiscountWorkspace from '../src/views/marketing/DiscountWorkspace.vue';
+import DiscountQuickSheet from '../src/views/marketing/DiscountQuickSheet.vue';
 
 const stub = defineComponent({props:['modelValue'],template:'<section><slot/><slot name="footer"/></section>'});
 const button = defineComponent({props:['disabled'],emits:['click'],template:'<button :disabled="disabled" @click="$emit(\'click\')"><slot/></button>'});
@@ -32,9 +30,9 @@ describe('discount request and configuration',()=>{
 });
 
 describe('real page without authorization',()=>{
-  it.each(['shopee','tiktok','lazada'])('%s shows three tabs and empty shop configuration',async platform=>{const wrapper=mountPage(platform);await flushPromises();expect(wrapper.find('.quick-table select').element.value).toBe('');expect(wrapper.text()).toContain('尚未接入可用的店铺授权');expect(wrapper.text()).not.toContain('自动延续');wrapper.unmount();});
-  it('does not query platform activities when selecting an unauthorized store',async()=>{const wrapper=mountPage();await flushPromises();await wrapper.find('.quick-table select').setValue(1);await flushPromises();expect(transport.mock.calls.filter(([c])=>c.url.endsWith('activities/'))).toHaveLength(0);wrapper.unmount();});
-  it('shop configuration is discarded across platforms',async()=>{const wrapper=mountPage();await flushPromises();await wrapper.find('.quick-table input').setValue('ABC');await wrapper.setProps({platform:'lazada'});await flushPromises();expect(wrapper.find('.quick-table input').element.value).toBe('');wrapper.unmount();});
+  it.each(['shopee','tiktok','lazada'])('%s shows three tabs and empty shop configuration',async platform=>{const wrapper=mountPage(platform);await flushPromises();expect(wrapper.find('.quick-table [data-col="0"]').text()).toBe('选择店铺');expect(wrapper.text()).toContain('尚未接入可用的店铺授权');expect(wrapper.text()).not.toContain('自动延续');wrapper.unmount();});
+  it('does not query platform activities when selecting an unauthorized store',async()=>{const wrapper=mountPage();await flushPromises();await wrapper.find('.quick-table [data-col="0"]').trigger('dblclick');expect(wrapper.findAll('.sheet-options button').some(b=>b.text().startsWith('SP1'))).toBe(false);await flushPromises();expect(transport.mock.calls.filter(([c])=>c.url.endsWith('activities/'))).toHaveLength(0);wrapper.unmount();});
+  it('shop configuration is discarded across platforms',async()=>{const wrapper=mountPage();await flushPromises();await wrapper.find('.quick-table [data-col="2"]').trigger('dblclick');await wrapper.find('.cell-editor').setValue('ABC');await wrapper.find('.cell-editor').trigger('blur');await wrapper.setProps({platform:'lazada'});await flushPromises();expect(wrapper.find('.quick-table [data-col="1"]').text()).toBe('');wrapper.unmount();});
   it('does not apply draft search until query',async()=>{const wrapper=mountPage();await flushPromises();const input=wrapper.find('input[placeholder="搜索"]');await input.setValue('Draft only');expect(transport.mock.calls.filter(([c])=>c.url.endsWith('activities/'))).toHaveLength(0);await input.trigger('keyup.enter');await flushPromises();expect(transport.mock.calls.find(([c])=>c.url.endsWith('activities/'))[0].params.search).toBe('Draft only');wrapper.unmount();});
   it('aborts in-flight reads on unmount',async()=>{let signal;transport.mockImplementation(config=>{signal=config.signal;return new Promise(()=>{});});const wrapper=mountPage();wrapper.unmount();expect(signal.aborted).toBe(true);});
 });
@@ -70,32 +68,23 @@ describe('prototype parity',()=>{
 it.each(['shopee','tiktok'])('%s keeps prototype quick-price columns and footer action',async platform=>{
   const wrapper=mountPage(platform);await flushPromises();
   const headers=wrapper.findAll('.quick-table th').map(node=>node.text());
-  expect(headers.slice(6,9)).toEqual(['原价','原折扣价','目标促销价']);
+  expect(headers.slice(6,9)).toEqual(['目标促销价','原价','原折扣价']);
   expect(wrapper.find('.quick-table select[multiple]').exists()).toBe(false);
-  expect(wrapper.find('.activity-trigger').attributes('disabled')).toBeDefined();
+  await wrapper.find('.quick-table [data-col="1"]').trigger('dblclick');
+  expect(wrapper.find('.sheet-message').text()).toContain('先选择店铺');
   expect(wrapper.find('.quick-footer button').text()).toBe('预览改价');
   wrapper.unmount();
 });
 
 
-it('keeps actual Element Plus copy checkboxes horizontal with component CSS',async()=>{
-  const source=discountSource;
-  const {descriptor}=parse(source);const style=document.createElement('style');
-  style.textContent=compileStyle({source:descriptor.styles[0].content,filename:'DiscountWorkspace.vue',id:DiscountWorkspace.__scopeId,scoped:true}).code;
-  document.head.append(style);
-  const wrapper=mountPage('tiktok',{ElDialog:stub,ElCheckbox,ElCheckboxGroup});await flushPromises();
-  await wrapper.find('.quick-table input').setValue('QA-COPY-SPU');
-  await wrapper.findAll('button').find(node=>node.text()==='向下复制').trigger('click');await flushPromises();
-  const checkbox=wrapper.find('.el-checkbox');
-  expect(checkbox.exists()).toBe(true);
-  expect(getComputedStyle(checkbox.element).flexDirection).toBe('row');
-  expect(getComputedStyle(checkbox.element).width).not.toBe('100%');
-  const spu=wrapper.findAll('.el-checkbox').find(node=>node.text()==='SPU');
-  await spu.find('input').setValue(false);
-  await wrapper.findAll('button').find(node=>node.text()==='添加相同配置').trigger('click');
-  const rows=wrapper.findAll('.quick-table tbody tr');
-  expect(rows).toHaveLength(2);expect(rows[0].find('input').element.value).toBe('QA-COPY-SPU');expect(rows[1].find('input').element.value).toBe('');
-  wrapper.unmount();style.remove();
+it('clears sheet rows with undo instead of using the retired copy dialog',async()=>{
+  const wrapper=mountPage('tiktok');await flushPromises();
+  await wrapper.find('.quick-table [data-col="2"]').trigger('dblclick');await wrapper.find('.cell-editor').setValue('QA-COPY-SPU');await wrapper.find('.cell-editor').trigger('blur');
+  await wrapper.findAll('button').find(b=>b.text()==='清空全部').trigger('click');
+  expect(wrapper.find('.quick-table [data-col="2"]').text()).toBe('QA-COPY-SPU');
+  await wrapper.findAll('button').find(b=>b.text()==='确认清空').trigger('click');expect(wrapper.find('.quick-table [data-col="2"]').text()).toBe('');
+  await wrapper.findAll('button').find(b=>b.text()==='撤销').trigger('click');expect(wrapper.find('.quick-table [data-col="2"]').text()).toBe('QA-COPY-SPU');
+  wrapper.unmount();
 });
 
 
@@ -105,5 +94,17 @@ it('shows record loading failures instead of leaving an unhandled promise',async
   const select=wrapper.findAll('select').find(node=>node.find('option[value="verify"]').exists());
   await select.setValue('manage');await flushPromises();
   expect(wrapper.text()).toContain('Synthetic record read failed');
+  wrapper.unmount();
+});
+
+it('remaps filtered blank rows to their displayed source lines and invalidates old prices on edits',async()=>{
+  transport.mockImplementation(async config=>({success:true,data:config.url.endsWith('workspace/')?{rows:[store],more:false}:config.url.endsWith('preview/')?{id:'preview-test',targets:[{rows:[1],store_id:1,before:{price:'9',original_price:'20'}}]}:{rows:[],more:false}}));
+  const wrapper=mountPage();await flushPromises();
+  const sheet=wrapper.findComponent(DiscountQuickSheet),blank=copyConfig({},[]),filled={...copyConfig({},[]),store_id:1,spu:'ABC',spec2:'I',price:'10',activity_ids:[7],activities:[{id:7,name:'Activity'}]};
+  sheet.vm.$emit('update:modelValue',[blank,filled]);await flushPromises();sheet.vm.$emit('preview',[filled]);await flushPromises();
+  const payload=transport.mock.calls.find(([c])=>c.url.endsWith('preview/'))[0].data;
+  expect(payload.configs).toHaveLength(1);expect(payload.configs[0]).toMatchObject({spu:'ABC',spec2:'I',price:'10'});
+  const rows=wrapper.findAll('.quick-table tbody tr');expect(rows[0].text()).toContain('待预览');expect(rows[1].text()).toContain('20');
+  sheet.vm.$emit('update:modelValue',[blank,{...filled,price:'11'}]);await flushPromises();expect(wrapper.findAll('.sheet-price').every(cell=>cell.text().includes('待预览')||cell.text().includes('店铺原币'))).toBe(true);
   wrapper.unmount();
 });

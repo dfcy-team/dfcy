@@ -14,7 +14,7 @@ from rest_framework.exceptions import ValidationError
 from apps.audit.services import write_operation_log
 from apps.integrations.credential_access import CredentialAccessError
 from .domain import MAX_TARGETS, digest, money, quick_targets
-from .models import Activity, AppPacer, Attempt, Batch, Item, Preview, StoreLease
+from .models import READ_SOURCES, Activity, AppPacer, Attempt, Batch, Item, Preview, StoreLease
 from .permissions import require_stores, stores_for
 from .provider import DiscountAdapter, PlatformFailure, authorization
 
@@ -69,8 +69,9 @@ def save_activity(store, platform, metadata, items, generation):
     if not activity.items_available:
         return activity
     activity.items.all().delete()
-    Item.objects.bulk_create([Item(activity=activity, promotion_status=lazada_status(i, store) if platform == "lazada" else metadata["status"],
-                                  **{k: i.get(k) for k in ITEM_FIELDS}) for i in items], batch_size=100)
+    for start in range(0, len(items), 100):
+        Item.objects.bulk_create([Item(activity=activity, promotion_status=lazada_status(i, store) if platform == "lazada" else metadata["status"],
+                                      **{k: i.get(k) for k in ITEM_FIELDS}) for i in items[start:start + 100]], batch_size=100)
     return activity
 
 
@@ -81,14 +82,20 @@ def queue(batch):
         Attempt.objects.filter(batch=batch, status="queued").update(status="dispatch_failed", message="执行服务未启用，未提交平台")
         return
     try:
-        execute.apply_async(args=[str(batch.pk)], queue="shopee-flash-sync" if batch.source == "sync" else "shopee-flash", retry=False)
+        execute.apply_async(args=[str(batch.pk)], queue="shopee-flash-sync" if batch.source in READ_SOURCES else "shopee-flash", retry=False)
     except Exception:
         Batch.objects.filter(pk=batch.pk, status="queued").update(status="dispatch_failed", message="任务投递失败，未调用平台；可手动重新提交。")
         Attempt.objects.filter(batch=batch, status="queued").update(status="dispatch_failed", message="任务未投递，未提交平台")
 
 
+def sync_scope_matches(batch, scope):
+    return {(value or "full") for value in batch.attempts.values_list("target__scope", flat=True)} == {scope}
+
+
 @transaction.atomic
-def sync(user, platform, store_ids, request_id):
+def sync(user, platform, store_ids, request_id, scope="full"):
+    if scope not in {"full", "quick"} or (scope == "quick" and platform not in {"shopee", "tiktok"}):
+        raise ValidationError("同步范围无效。")
     stores = require_stores(user, platform, store_ids, "sync")
     AppPacer.objects.get_or_create(pk="discounts:sync:enqueue", defaults={"next_at": timezone.now()})
     AppPacer.objects.select_for_update().get(pk="discounts:sync:enqueue")
@@ -96,11 +103,15 @@ def sync(user, platform, store_ids, request_id):
         authorization(store, platform)
     prior = Batch.objects.filter(tenant=user.tenant, request_id=request_id).first()
     if prior:
-        if prior.user_id != user.pk or prior.platform != platform or prior.source != "sync" or set(prior.attempts.values_list("store_id", flat=True)) != set(store_ids):
+        if prior.user_id != user.pk or prior.platform != platform or prior.source != "sync" or set(prior.attempts.values_list("store_id", flat=True)) != set(store_ids) or not sync_scope_matches(prior, scope):
             raise ValidationError("请求编号已被不同操作使用。")
         return prior
     existing = Batch.objects.filter(tenant=user.tenant, platform=platform, source="sync", status__in={"queued", "running"},
-        attempts__store_id__in=store_ids).distinct().first()
+        attempts__store_id__in=store_ids)
+    scope_filter = Q(attempts__target__scope=scope)
+    if scope == "full":
+        scope_filter |= ~Q(attempts__target__has_key="scope")
+    existing = existing.filter(scope_filter).distinct().first()
     if existing:
         if existing.user_id == user.pk and set(existing.attempts.values_list("store_id", flat=True)) == set(store_ids):
             return existing
@@ -108,16 +119,16 @@ def sync(user, platform, store_ids, request_id):
     batch, created = Batch.objects.get_or_create(tenant=user.tenant, request_id=request_id,
         defaults={"user": user, "platform": platform, "source": "sync"})
     if not created:
-        if batch.user_id != user.pk or batch.platform != platform or batch.source != "sync" or set(batch.attempts.values_list("store_id", flat=True)) != set(store_ids):
+        if batch.user_id != user.pk or batch.platform != platform or batch.source != "sync" or set(batch.attempts.values_list("store_id", flat=True)) != set(store_ids) or not sync_scope_matches(batch, scope):
             raise ValidationError("请求编号已被不同操作使用。")
         return batch
-    Attempt.objects.bulk_create([Attempt(batch=batch, store=s, target={"op": "sync"}) for s in stores])
+    Attempt.objects.bulk_create([Attempt(batch=batch, store=s, target={"op": "sync", "scope": scope}) for s in stores])
     audit(user, "discounts.sync", batch)
     transaction.on_commit(lambda: queue(batch))
     return batch
 
 
-def source(user, platform, request, action="execute"):
+def source(user, platform, request, action="execute", load_items=True):
     configs = request.get("configs") or []
     if request.get("source") == "quick":
         ids = list({r.get("store_id") for r in configs if isinstance(r, dict)})
@@ -134,7 +145,12 @@ def source(user, platform, request, action="execute"):
         for rule in configs:
             if any(activities[a]["store_id"] != rule["store_id"] for a in rule.get("activity_ids", []) if a in activities):
                 raise ValidationError("活动不属于该配置行店铺。")
+        if not load_items:
+            return stores, activities
         # Stream database rows, retain only bounded matched targets.
+        if platform == "shopee" and getattr(settings, "DISCOUNTS_LIVE_ENABLED", False):
+            from .quick_read import live_targets
+            return stores, live_targets(configs, activities, stores)
         matching = Q(pk__in=[])
         for rule in configs:
             spu = str(rule.get("spu") or "").strip()
@@ -264,6 +280,8 @@ def edit_targets(activity, request, store):
 
 def preview(user, platform, request):
     stores, targets = source(user, platform, request)
+    if platform == "shopee" and request.get("source") == "quick" and getattr(settings, "DISCOUNTS_LIVE_ENABLED", False):
+        request = {**request, "_live_source": True}
     unavailable = {}
     for store in stores:
         try:
@@ -289,7 +307,13 @@ def submit(user, platform, preview_id, request_id):
     obj = Preview.objects.select_for_update().filter(pk=preview_id, tenant=user.tenant, user=user, platform=platform).first()
     if not obj or obj.expires_at <= timezone.now():
         raise ValidationError("预览已失效，请重新预览。")
-    source_stores, targets = source(user, platform, obj.request)
+    if platform in {"shopee", "tiktok"} and obj.source == "quick" and obj.request.get("_live_source"):
+        # No platform I/O while holding the preview row lock. The worker re-reads
+        # every target immediately before the write and verifies it afterwards.
+        source_stores = require_stores(user, platform, sorted({t["store_id"] for t in obj.targets}), "execute")
+        targets = obj.targets
+    else:
+        source_stores, targets = source(user, platform, obj.request)
     for store in source_stores:
         authorization(store, platform)
     revisions = list(Activity.objects.filter(pk__in={t.get("activity_id") for t in targets}).order_by("pk").values_list("pk", "revision"))
@@ -318,6 +342,8 @@ def retry(user, platform, batch_id, request_id, *, verify=False):
     parent = Batch.objects.filter(pk=batch_id, tenant=user.tenant, platform=platform).first()
     if not parent or parent.status in {"queued", "running"}:
         raise ValidationError("当前批次不可重试。")
+    if parent.source == "preview_read":
+        raise ValidationError("预览读取失败后请重新预览；不会重放旧预览或改价。")
     attempts = list(parent.attempts.filter(status__in={"uncertain"} if verify else {"failed", "dispatch_failed"})[:MAX_TARGETS])
     if not attempts:
         raise ValidationError("没有可重试失败项；待核对的提交不能直接重试。")
@@ -364,8 +390,23 @@ def heartbeat(batch_id, store_id):
 def execute_target(adapter, attempt):
     target = attempt.target
     op = target["op"]
+    if op == "preview_read":
+        from .preview_read import read
+        return read(adapter, attempt)
     if op == "sync":
-        generation = uuid.uuid4()
+        if attempt.target.get("scope") == "quick":
+            from .quick_read import refresh_headers
+            headers = refresh_headers(attempt.store, adapter)
+            attempt.target["headers"] = sorted(headers)
+            Attempt.objects.filter(pk=attempt.pk).update(target=attempt.target)
+            return "succeeded", "进行中活动目录已读取；目标SKU将在预览时实时读取，非整店同步。"
+        generation = uuid.UUID(attempt.target["sync_generation"]) if attempt.target.get("sync_generation") else uuid.uuid4()
+        attempt.target["sync_generation"] = str(generation)
+        from .sync_checkpoint import SyncCheckpoint
+        checkpoint = SyncCheckpoint(attempt) if adapter.platform == "shopee" else None
+        if checkpoint:
+            adapter.save_checkpoint = checkpoint.save
+            adapter.sync_checkpoint = checkpoint
         for metadata, items in adapter.activities():
             if adapter.guard:
                 adapter.guard()
@@ -376,6 +417,8 @@ def execute_target(adapter, attempt):
                 attempt.target["unavailable_activities"] = attempt.target.get("unavailable_activities", 0) + 1
             Attempt.objects.filter(pk=attempt.pk).update(target=attempt.target, message="正在逐活动同步")
         Activity.objects.filter(store=attempt.store, platform=adapter.platform).exclude(generation=generation).delete()
+        attempt.target.pop("checkpoint", None)
+        Attempt.objects.filter(pk=attempt.pk).update(target=attempt.target)
         unavailable = attempt.target.get("unavailable_activities", 0)
         return "succeeded", f"同步完成；{unavailable}个历史活动明细未完整获取或规格待核对，已标注缺口并保留旧缓存" if unavailable else "同步完成"
     if op == "create":
@@ -483,22 +526,28 @@ def run_batch(batch_id, sync_guard=None):
     batch = Batch.objects.select_related("user", "tenant").get(pk=batch_id)
     if not Batch.objects.filter(pk=batch_id, status="queued").update(status="running"):
         return
-    pending = list(batch.attempts.filter(status="queued").select_related("store").order_by("store_id", "pk")[:MAX_TARGETS + 1])
+    pending_rows = batch.attempts.filter(status="queued").select_related("store").order_by("store_id", "pk")
+    pending = list(pending_rows.values_list("pk", flat=True)[:MAX_TARGETS + 1]) if batch.source in READ_SOURCES else list(pending_rows[:MAX_TARGETS + 1])
     if len(pending) > MAX_TARGETS:
         Batch.objects.filter(pk=batch_id).update(status="failed", message="批次超出安全上限", finished_at=timezone.now())
         return
     groups = []
     price_groups = {}
-    for attempt in pending:
+    for attempt in ([] if batch.source in READ_SOURCES else pending):
         if attempt.target.get("op") == "price" and not attempt.target.get("verify_only"):
             key = (attempt.store_id, attempt.target.get("external_id"))
             price_groups.setdefault(key, []).append(attempt)
         else:
             groups.append([attempt])
     groups = list(price_groups.values()) + groups
+    if batch.source in READ_SOURCES:
+        # Each checkpoint is bounded but can be several MiB. Load one store's
+        # attempt at a time, rather than expanding every store's JSON together.
+        groups = ([pending_rows.get(pk=pk)] for pk in pending)
     for group in groups:
         attempt = group[0]
         leased = False
+        adapter = None
         status, message = "failed", "执行未完成"
         try:
             require_stores(batch.user, batch.platform, [attempt.store_id], "sync" if batch.source == "sync" else "execute")
@@ -519,10 +568,11 @@ def run_batch(batch_id, sync_guard=None):
                     sync_guard(waiting)
                 heartbeat(batch.pk, attempt.store_id)
             adapter.guard = guard
-            if batch.source == "sync":
-                # A manual retry starts its own counters and actual-read result.
-                attempt.target.pop("validation", None)
-                attempt.target.update(activities=0, items=0, unavailable_activities=0)
+            if batch.source in READ_SOURCES:
+                # Read-only continuations retain counters and their generation.
+                if not attempt.target.get("checkpoint"):
+                    attempt.target.pop("validation", None)
+                    attempt.target.update(activities=0, items=0, unavailable_activities=0)
                 attempt.target["started_at"] = timezone.now().isoformat()
                 Attempt.objects.filter(pk=attempt.pk).update(target=attempt.target, message="正在同步此店铺")
                 def observed(passed, reason):
@@ -542,36 +592,66 @@ def run_batch(batch_id, sync_guard=None):
                 children = list(batch.attempts.filter(status="queued").exclude(pk__in=[a.pk for g in groups for a in g]).select_related("store"))
                 groups.extend([[child] for child in children])
         except Exception as exc:
-            # A post-write read failure is still an uncertain write, not a retryable failure.
-            sent = Attempt.objects.filter(pk=attempt.pk, status="uncertain").exists()
-            status = "uncertain" if sent or getattr(exc, "uncertain", False) else "failed"
-            message = safe_error(exc)
+            from .sync_checkpoint import SyncSliceExpired
+            if isinstance(exc, SyncSliceExpired) and batch.source in READ_SOURCES and attempt.target.get("checkpoint"):
+                slices = attempt.target.get("sync_slices", 0) + 1
+                attempt.target["sync_slices"] = slices
+                Attempt.objects.filter(pk=attempt.pk).update(target=attempt.target)
+                status = "queued" if slices < 20 else "failed"
+                message = "已保存同步断点，等待下一片继续读取；尚未完整同步。" if status == "queued" else "同步达到20片安全上限；请核对来源后重试。"
+            else:
+                # A post-write read failure is still an uncertain write, not a retryable failure.
+                sent = Attempt.objects.filter(pk=attempt.pk, status="uncertain").exists()
+                status = "uncertain" if sent or getattr(exc, "uncertain", False) else "failed"
+                message = safe_error(exc)
         finally:
+            if batch.source in READ_SOURCES and adapter is not None:
+                adapter.detail_checkpoint = None
+                adapter.sync_checkpoint = None
+                adapter.save_checkpoint = None
+                adapter.enrichment_cache = None
             queued_ids = [a.pk for a in group]
-            for current in Attempt.objects.filter(pk__in=queued_ids, status__in={"queued", "uncertain"}):
+            for current in Attempt.objects.filter(pk__in=queued_ids, status__in={"queued", "uncertain"}).only("pk", "status"):
                 price_group = attempt.target.get("op") == "price" and not attempt.target.get("verify_only")
                 final = ("uncertain" if current.status == "uncertain" else "failed") if price_group else status
                 detail = "本组前序操作中断，此项未提交；可手动重试" if price_group and current.status == "queued" else message
-                Attempt.objects.filter(pk=current.pk).update(status=final, message=detail, finished_at=timezone.now())
+                Attempt.objects.filter(pk=current.pk).update(status=final, message=detail, finished_at=None if final == "queued" else timezone.now())
             if leased:
                 StoreLease.objects.filter(store=attempt.store, batch=batch).update(batch=None, claimed_at=None)
+        if status == "queued" and batch.source in READ_SOURCES:
+            break
     counts = dict(batch.attempts.values_list("status").annotate(n=Count("id")))
-    state = "uncertain" if counts.get("uncertain") else "partial" if any(counts.get(s) for s in ("failed", "changed")) else "succeeded"
-    if not counts.get("succeeded") and any(counts.get(s) for s in ("failed", "changed")) and state != "uncertain":
+    state = "queued" if counts.get("queued") and batch.source in READ_SOURCES else "uncertain" if counts.get("uncertain") else "partial" if any(counts.get(s) for s in ("failed", "changed")) else "succeeded"
+    if not counts.get("succeeded") and any(counts.get(s) for s in ("failed", "changed")) and state not in {"uncertain", "queued"}:
         state = "failed"
-    Batch.objects.filter(pk=batch.pk, status="running").update(status=state, finished_at=timezone.now())
+    if batch.source == "preview_read" and state == "succeeded":
+        try:
+            from .preview_read import finish
+            finish(batch)
+        except Exception as exc:
+            state = "failed"
+            Batch.objects.filter(pk=batch.pk).update(message=safe_error(exc))
+    Batch.objects.filter(pk=batch.pk, status="running").update(status=state, finished_at=None if state == "queued" else timezone.now())
 
 
 def execute_price_group(adapter, attempts):
-    metadata, items = adapter.detail(attempts[0].target["external_id"])
-    fresh = save_activity(attempts[0].store, adapter.platform, metadata, items, uuid.uuid4())
+    scoped = adapter.platform in {"shopee", "tiktok"} and all(a.target.get("source_scope") == "quick" for a in attempts)
+    def read():
+        if scoped:
+            return adapter.detail_for_targets(attempts[0].target["external_id"], [a.target for a in attempts])
+        return adapter.detail(attempts[0].target["external_id"])
+    metadata, items = read()
+    if not scoped:
+        fresh = save_activity(attempts[0].store, adapter.platform, metadata, items, uuid.uuid4())
     current = {(i["product_id"], i["sku_id"]): i for i in items}
     valid = []
     for attempt in attempts:
         t = attempt.target
         item = current.get((t["product_id"], t["sku_id"]))
         state = message = None
-        if item and equivalent(item, t["after"]):
+        if scoped and adapter.platform == "tiktok" and item and not _tiktok_identity_matches(item, t):
+            state, message = "changed", "Seller SKU或原价已变化，请重新预览"
+        elif item and equivalent(item, t["after"]):
             state, message = "noop", "平台已达到目标"
         elif adapter.platform != "lazada" and metadata["status"] not in {"ongoing", "upcoming", "draft"}:
             state, message = "changed", "活动状态已变化，请重新预览"
@@ -579,7 +659,7 @@ def execute_price_group(adapter, attempts):
             state, message = "changed", "来源已变化，请重新预览"
         elif t.get("activity_before") and any(metadata.get(k) != v for k, v in t["activity_before"].items()):
             state, message = "changed", "活动名称、时间或类型已变化，请重新预览"
-        elif not t.get("retry_only") and t.get("revision") and fresh.revision != t["revision"]:
+        elif not scoped and not t.get("retry_only") and t.get("revision") and fresh.revision != t["revision"]:
             state, message = "changed", "活动时间、商品或价格已变化，请重新预览"
         elif metadata["kind"] != t.get("kind", "FIXED_PRICE") or metadata.get("product_level", "VARIATION") != t.get("product_level", "VARIATION"):
             state, message = "changed", "活动类型或商品层级已变化"
@@ -589,6 +669,10 @@ def execute_price_group(adapter, attempts):
             valid.append(attempt)
     for offset in range(0, len(valid), 20):
         chunk = valid[offset:offset + 20]
+        if scoped and adapter.platform == "tiktok":
+            chunk = _tiktok_recheck_chunk(adapter, chunk)
+            if not chunk:
+                continue
         Attempt.objects.filter(pk__in=[a.pk for a in chunk]).update(status="uncertain", message="正在提交，结果须回查")
         try:
             errors = adapter.write_prices([a.target for a in chunk])
@@ -596,11 +680,34 @@ def execute_price_group(adapter, attempts):
             if not exc.uncertain:
                 Attempt.objects.filter(pk__in=[a.pk for a in chunk]).update(status="failed", message=str(exc), finished_at=timezone.now())
             raise
-        metadata, items = adapter.detail(attempts[0].target["external_id"])
-        save_activity(attempts[0].store, adapter.platform, metadata, items, uuid.uuid4())
+        metadata, items = read()
+        if not scoped:
+            save_activity(attempts[0].store, adapter.platform, metadata, items, uuid.uuid4())
         current = {(i["product_id"], i["sku_id"]): i for i in items}
         for a in chunk:
             key = (a.target["product_id"], a.target["sku_id"])
             confirmed = key in current and equivalent(current[key], a.target["after"])
             state = "succeeded" if confirmed else "failed" if key in errors or (key[0], "None") in errors else "uncertain"
             Attempt.objects.filter(pk=a.pk).update(status=state, message="已回查确认" if confirmed else "平台逐项拒绝" if state == "failed" else "回查未确认，请勿直接重复提交", finished_at=timezone.now())
+
+
+def _tiktok_identity_matches(item, target):
+    before = target["before"]
+    return (item.get("seller_sku") == target.get("seller_sku")
+            and item.get("original_price") is not None and before.get("original_price") is not None
+            and Decimal(str(item["original_price"])) == Decimal(str(before["original_price"])))
+
+
+def _tiktok_recheck_chunk(adapter, attempts):
+    metadata, items = adapter.detail_for_targets(attempts[0].target["external_id"], [a.target for a in attempts])
+    current = {(i["product_id"], i["sku_id"]): i for i in items}
+    ready = []
+    for attempt in attempts:
+        target = attempt.target
+        item = current.get((target["product_id"], target["sku_id"]))
+        same_activity = all(metadata.get(k) == v for k, v in target.get("activity_before", {}).items())
+        if item and same_activity and _tiktok_identity_matches(item, target) and equivalent(item, target["before"]):
+            ready.append(attempt)
+        else:
+            Attempt.objects.filter(pk=attempt.pk).update(status="changed", message="提交前来源已变化，本项未发送，请重新预览", finished_at=timezone.now())
+    return ready

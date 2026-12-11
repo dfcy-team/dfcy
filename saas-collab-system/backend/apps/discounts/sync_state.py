@@ -3,10 +3,10 @@ import time
 from datetime import timedelta
 from pathlib import Path
 
-from django.db.models import OuterRef, Subquery
+from django.db.models import OuterRef, Subquery, Q
 from django.utils import timezone
 
-from .models import AppPacer, Attempt
+from .models import AppPacer, Attempt, public_attempt_target
 from .provider import PlatformFailure
 
 
@@ -68,19 +68,22 @@ class SyncLease:
 def store_sync_states(tenant, platform, ids):
     attempts = Attempt.objects.filter(batch__tenant=tenant, batch__platform=platform, batch__source="sync")
     latest = attempts.filter(store_id=OuterRef("store_id")).order_by("-created_at", "-pk")
-    success = attempts.filter(store_id=OuterRef("store_id"), status="succeeded").order_by("-finished_at", "-pk")
+    success = attempts.filter(store_id=OuterRef("store_id"), status="succeeded").filter(
+        Q(target__scope="full") | ~Q(target__has_key="scope")).order_by("-finished_at", "-pk")
     verified = latest.filter(target__has_key="validation")
     rows = attempts.filter(store_id__in=ids, pk=Subquery(latest.values("pk")[:1])).annotate(
-        last_success=Subquery(success.values("finished_at")[:1]), last_validation=Subquery(verified.values("target__validation")[:1])).values(
-            "store_id", "status", "message", "target", "batch_id", "batch__status", "last_success", "finished_at", "last_validation")
+        last_success=Subquery(success.values("finished_at")[:1]), last_validation=Subquery(verified.values("target__validation")[:1]),
+        public_target=public_attempt_target()).values(
+            "store_id", "status", "message", "public_target", "batch_id", "batch__status", "last_success", "finished_at", "last_validation")
     now = timezone.now()
     result = {}
     for row in rows:
+        row["target"] = row["public_target"]
         last = row["last_success"]
         pending = row["status"] == "queued" and row["batch__status"] in {"queued", "running"}
         status = "running" if pending and row["target"].get("started_at") else "queued" if pending else row["status"]
         validation = row["last_validation"] or {}
         result[row["store_id"]] = {"status": status, "message": row["message"], "batch_id": str(row["batch_id"]),
-            "last_success_at": last, "stale": last is None or now - last >= timedelta(hours=24),
+            "scope": row["target"].get("scope") or "full", "last_success_at": last, "stale": last is None or now - last >= timedelta(hours=24),
             "validation": validation, "activities": row["target"].get("activities", 0), "items": row["target"].get("items", 0)}
     return result

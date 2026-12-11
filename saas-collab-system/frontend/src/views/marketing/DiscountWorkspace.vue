@@ -6,18 +6,11 @@
     <el-alert v-if="stores.length && !stores.some(s => s.authorization.read)" title="尚未接入可用的店铺授权。请在店铺档案的 API 接入完成商城授权；本页不会使用模拟活动。" type="info" :closable="false" />
     <p v-if="stores.length && !stores.some(s => s.authorization.read)"><a href="/master-data/stores">前往店铺档案，打开 API 接入</a></p>
     <el-skeleton v-if="loading && !loaded" :rows="5" animated />
+    <p v-if="previewProgress" role="status">{{ previewProgress }}</p>
     <el-tabs class="discount-tabs" v-model="tab" @tab-change="changeTab">
       <el-tab-pane name="quick" label="快速改价">
-        <div class="quick-panel"><div class="toolbar quick-toolbar"><el-button @click="addRow">添加一行</el-button><span class="toolbar-hint">SPU-规格1-规格2 匹配 Seller SKU；规格留空表示批量范围，具体规格优先。</span></div>
-        <div class="table-scroll"><table class="quick-table"><thead><tr><th>序号</th><th>改动店铺</th><th v-if="!isLz">改动活动</th><th>SPU</th><th>规格1编码（可空）</th><th>规格2编码（可空）</th><th>原价</th><th>原折扣价</th><th>目标促销价</th><th v-if="isLz">促销时间（店铺当地）</th><th>操作</th></tr></thead>
-          <tbody><tr v-for="(row, i) in configs" :key="row.key" :id="`discount-config-${i+1}`"><td>{{ i+1 }}</td><td><select v-model="row.store_id" @change="selectStore(row)"><option value="">请选择店铺</option><option v-for="s in stores" :key="s.id" :value="s.id" :disabled="!s.authorization.read">{{ s.code }} · {{ s.authorization.label }}</option></select><small>{{ store(row.store_id)?.currency }}</small></td>
-            <td v-if="!isLz"><el-popover placement="bottom-start" trigger="click" :width="300" :disabled="!row.store_id || row.loading || Boolean(row.syncError)"><template #reference><el-button class="activity-trigger" :disabled="!row.store_id || row.loading || Boolean(row.syncError)">{{ !row.store_id ? '先选店铺' : row.loading ? '读取中…' : `已选 ${row.activity_ids.length} 个活动` }} ▾</el-button></template><div class="activity-options"><label class="field-label" v-if="row.activities.length"><input type="checkbox" :checked="row.activity_ids.length === row.activities.length" @change="row.activity_ids=$event.target.checked?row.activities.map(a=>a.id):[];loadCatalog(row)"/>全选进行中活动</label><label class="field-label" v-for="a in row.activities" :key="a.id"><input v-model="row.activity_ids" :value="a.id" type="checkbox" @change="loadCatalog(row)"/>{{ a.name }}</label><p v-if="!row.activities.length">尚无可选活动，请先核对授权并同步。</p></div></el-popover><small>{{ row.loading ? '检查同步时效 / 排队同步中…' : row.syncError || '仅进行中活动' }}</small><el-button v-if="row.syncError" link type="primary" :disabled="row.loading" @click="selectStore(row)">重试同步</el-button></td>
-            <td><input v-model="row.spu" @input="scheduleCatalog(row)" :list="`spu-${row.key}`" placeholder="输入SPU" /><datalist :id="`spu-${row.key}`"><option v-for="v in suggestions(row,'spu')" :key="v" :value="v" /></datalist><small v-if="row.spu" class="sku-match-preview">匹配：{{ skuPattern(row) }}</small></td>
-            <td><input v-model="row.spec1" placeholder="可不选" :list="`spec1-${row.key}`" /><datalist :id="`spec1-${row.key}`"><option v-for="v in suggestions(row,'spec1')" :key="v" :value="v" /></datalist></td>
-            <td><input v-model="row.spec2" placeholder="可不选" :list="`spec2-${row.key}`" /><datalist :id="`spec2-${row.key}`"><option v-for="v in suggestions(row,'spec2')" :key="v" :value="v" /></datalist></td>
-            <td><span>{{ priceRange(i+1,'original_price') }}</span><small>{{ store(row.store_id)?.currency || '店铺原币' }}</small></td><td class="price-cell"><span>{{ priceRange(i+1,'price') }}</span><el-button link type="primary" :disabled="!previewData" @click="openPrices(i+1)">展开价格</el-button></td><td><input v-model="row.price" inputmode="decimal" placeholder="店铺原币金额" /></td>
-            <td v-if="isLz"><select v-model="row.time_mode"><option value="keep">保留原时间</option><option value="set">统一设置日期</option></select><template v-if="row.time_mode === 'set'"><input v-model="row.start" type="datetime-local" aria-label="促销开始时间"/><input v-model="row.end" type="datetime-local" aria-label="促销结束时间"/><small>留空字段沿用原值，不清空已有日期</small></template></td><td><el-button link @click="copyOpen = row">向下复制</el-button><el-button link type="danger" :disabled="configs.length === 1" @click="configs.splice(i,1)">移除</el-button></td></tr></tbody></table></div>
-        <div class="quick-footer"><span>原价和原折扣价有差异时显示范围；预览展开实际 SKU 及覆盖规则。</span><el-button type="primary" :disabled="busy || !canExecute" @click="quickPreview">预览改价</el-button></div>
+        <div class="quick-panel">
+        <DiscountQuickSheet ref="quickSheet" :key="platform" v-model="configs" :stores="stores" :is-lz="isLz" :disabled="busy" :can-execute="canExecute" :has-preview="Boolean(previewData)" :price-label="priceRange" :load-activities="sheetActivities" @preview="quickPreview" @prices="openPrices" />
         <el-button v-if="storesMore" @click="act(()=>loadStores(true))">加载更多店铺</el-button></div>
       </el-tab-pane>
       <el-tab-pane name="manage" label="活动管理">
@@ -33,7 +26,7 @@
           <el-table-column label="操作" width="200"><template #default="{row}"><el-button link @click="openActivity(row)">详情 / 编辑</el-button><el-button link :disabled="!canSync" @click="syncStores([row.store_id])">同步</el-button><el-button v-if="!isLz && ['ongoing','upcoming'].includes(row.status)" link type="danger" :disabled="!canExecute" @click="endActivity(row)">结束 / 停用</el-button></template></el-table-column>
         </el-table><div class="pager"><el-button :disabled="activityPage === 1 || busy" @click="act(()=>loadActivities(activityPage-1))">上一页</el-button><span>第 {{ activityPage }} 页</span><el-button :disabled="!activitiesMore || busy" @click="act(()=>loadActivities(activityPage+1))">下一页</el-button></div>
       </el-tab-pane>
-      <el-tab-pane name="records" label="执行记录"><div class="toolbar"><label class="field-label">操作来源<select v-model="recordSource" @change="act(()=>loadRecords(1))"><option value="">全部</option><option value="quick">快速改价</option><option value="manage">活动管理</option><option value="sync">同步活动</option><option value="verify">结果回查</option></select></label><el-button @click="act(()=>loadRecords(1))">刷新记录</el-button></div><el-table :data="records" :empty-text="error ? '本次读取失败，不能判断是否存在记录' : '暂无执行记录'"><el-table-column prop="created_at" label="执行时间" min-width="190" /><el-table-column label="批次" min-width="160"><template #default="{row}">{{ row.id }}<small v-if="row.parent_id">重试 / 回查，来源 {{ row.parent_id }}</small></template></el-table-column><el-table-column prop="actor" label="操作者" width="120" /><el-table-column prop="store_count" label="店铺数" width="80" /><el-table-column label="SKU / 目标数" width="130"><template #default="{row}">{{ row.sku_count }} / {{ row.target_count }}</template></el-table-column><el-table-column label="来源" width="120"><template #default="{row}">{{ sourceLabel(row.source) }}</template></el-table-column><el-table-column label="结果" width="130"><template #default="{row}">{{ label(row.status) }}<small>{{ countText(row.counts) }}</small></template></el-table-column><el-table-column prop="message" label="说明" /><el-table-column label="操作"><template #default="{row}"><el-button link @click="openRecord(row)">查看详情</el-button><el-button link :disabled="!canExecute || ['queued','running','uncertain'].includes(row.status)" @click="retryBatch(row)">重试失败项</el-button></template></el-table-column></el-table><div class="pager"><el-button :disabled="recordPage === 1" @click="act(()=>loadRecords(recordPage-1))">上一页</el-button><span>第 {{ recordPage }} 页</span><el-button :disabled="!recordsMore" @click="act(()=>loadRecords(recordPage+1))">下一页</el-button></div></el-tab-pane>
+      <el-tab-pane name="records" label="执行记录"><div class="toolbar"><label class="field-label">操作来源<select v-model="recordSource" @change="act(()=>loadRecords(1))"><option value="">全部</option><option value="quick">快速改价</option><option value="manage">活动管理</option><option value="sync">同步活动</option><option value="verify">结果回查</option><option value="preview_read">读取预览</option></select></label><el-button @click="act(()=>loadRecords(1))">刷新记录</el-button></div><el-table :data="records" :empty-text="error ? '本次读取失败，不能判断是否存在记录' : '暂无执行记录'"><el-table-column prop="created_at" label="执行时间" min-width="190" /><el-table-column label="批次" min-width="160"><template #default="{row}">{{ row.id }}<small v-if="row.parent_id">重试 / 回查，来源 {{ row.parent_id }}</small></template></el-table-column><el-table-column prop="actor" label="操作者" width="120" /><el-table-column prop="store_count" label="店铺数" width="80" /><el-table-column label="SKU / 目标数" width="130"><template #default="{row}">{{ row.sku_count }} / {{ row.target_count }}</template></el-table-column><el-table-column label="来源" width="120"><template #default="{row}">{{ sourceLabel(row.source) }}</template></el-table-column><el-table-column label="结果" width="130"><template #default="{row}">{{ label(row.status) }}<small>{{ countText(row.counts) }}</small></template></el-table-column><el-table-column prop="message" label="说明" /><el-table-column label="操作"><template #default="{row}"><el-button link @click="openRecord(row)">查看详情</el-button><el-button link :disabled="!canExecute || row.source==='preview_read' || ['queued','running','uncertain'].includes(row.status)" @click="retryBatch(row)">重试失败项</el-button></template></el-table-column></el-table><div class="pager"><el-button :disabled="recordPage === 1" @click="act(()=>loadRecords(recordPage-1))">上一页</el-button><span>第 {{ recordPage }} 页</span><el-button :disabled="!recordsMore" @click="act(()=>loadRecords(recordPage+1))">下一页</el-button></div></el-tab-pane>
     </el-tabs>
 
     <el-drawer class="discount-overlay" v-model="editorOpen" :title="editor?.op === 'create' ? '创建折扣活动' : isLz ? '商品促销配置' : '活动商品与编辑'" size="min(1100px, 96vw)" :before-close="closeEditor" destroy-on-close>
@@ -49,7 +42,7 @@
     </el-drawer>
 
     <el-dialog align-center class="discount-overlay" v-model="pricesOpen" title="逐活动 / SKU原始价格" width="min(1000px, 96vw)"><p>本次预览读取的准确价格；缺失值保持待核对，不视为零。</p><el-table :data="priceRows" max-height="430"><el-table-column prop="activity_name" label="活动"/><el-table-column prop="seller_sku" label="Seller SKU"/><el-table-column label="规格"><template #default="{row}">{{ row.before?.spec1 }} / {{ row.before?.spec2 }}</template></el-table-column><el-table-column label="原价"><template #default="{row}">{{ row.before?.original_price ?? '待核对' }}</template></el-table-column><el-table-column label="原折扣价"><template #default="{row}">{{ row.before?.price ?? '待核对' }}</template></el-table-column><el-table-column label="币种"><template #default="{row}">{{ store(row.store_id)?.currency }}</template></el-table-column></el-table><div class="pager"><el-button :disabled="pricePage === 1" @click="pricePage--">上一页</el-button><span>第 {{ pricePage }} 页</span><el-button :disabled="pricePage*100 >= priceTargets.length" @click="pricePage++">下一页</el-button></div></el-dialog>
-    <el-dialog align-center class="discount-overlay" v-model="copyDialog" title="向下复制配置" width="min(620px, 94vw)"><div class="copy-content"><p>选择本次复制的字段。</p><el-checkbox-group class="copy-fields" v-model="copyFields"><el-checkbox v-for="[value,name] in copyOptions" :key="value" :value="value">{{ name }}</el-checkbox></el-checkbox-group></div><template #footer><el-button @click="copyOpen = null">取消</el-button><el-button type="primary" @click="copyRow">添加相同配置</el-button></template></el-dialog>
+
     <el-dialog align-center class="discount-overlay" v-model="previewOpen" title="确认改动" width="min(1200px, 96vw)" :close-on-click-modal="false"><el-alert v-if="error" :title="error" type="error" :closable="false" show-icon/><template v-if="previewData"><p>唯一SKU {{ previewSkuCount }} 个；活动×SKU及活动信息目标 {{ displayTargets.length }} 项。仅提交可执行项。</p><div class="toolbar"><select v-model="previewFilter"><option value="all">全部状态</option><option v-for="s in ['ready','conflict','blocked','skipped','noop']" :key="s" :value="s">{{ label(s) }}</option></select><strong>{{ displayTargets.filter(t => t.status === 'ready').length }} 项可执行</strong></div><el-table :data="previewRows" max-height="430"><el-table-column label="店铺 / 活动" min-width="190"><template #default="{row}">{{ store(row.store_id)?.code }}<small>{{ row.activity_name }}</small></template></el-table-column><el-table-column prop="seller_sku" label="SKU" /><el-table-column label="操作" width="100"><template #default="{row}">{{ operationLabel(row.op) }}</template></el-table-column><el-table-column label="修改前" min-width="220"><template #default="{row}"><div v-for="change in changes(row)" :key="change.field">{{ change.name }}：{{ change.before }}</div></template></el-table-column><el-table-column label="修改后" min-width="220"><template #default="{row}"><div v-for="change in changes(row)" :key="change.field">{{ change.name }}：{{ change.after }}</div></template></el-table-column><el-table-column label="状态 / 原因"><template #default="{row}">{{ label(row.status) }}<small>{{ row.message }}</small></template></el-table-column><el-table-column label="配置行" width="100"><template #default="{row}"><el-button v-for="i in row.rows || []" :key="i" link @click="locate(i)">第{{ i }}行</el-button></template></el-table-column></el-table><div class="pager"><el-button :disabled="previewPage === 1" @click="previewPage--">上一页</el-button><span>第 {{ previewPage }} 页 / 共 {{ Math.max(1,Math.ceil(filteredTargets.length/100)) }} 页</span><el-button :disabled="previewPage*100 >= filteredTargets.length" @click="previewPage++">下一页</el-button></div></template><template #footer><el-button @click="previewOpen = false">返回修改</el-button><el-button type="primary" :loading="busy" :disabled="!previewData?.targets.some(t => t.status === 'ready')" @click="confirmPreview">确认执行</el-button></template></el-dialog>
     <el-dialog v-model="syncDialogOpen" :title="`${platforms[platform]} 同步详情`" width="min(1000px,96vw)" class="discount-overlay discount-sync-dialog" append-to-body :close-on-click-modal="false">
       <div class="sync-summary" aria-live="polite"><strong>店铺同步 · 已结束 {{ syncFinishedCount }}/{{ syncProgress.length }}</strong><span>成功 {{ syncCounts.succeeded || 0 }} · 失败 {{ syncFailedCount }} · 执行中 {{ syncCounts.running || 0 }} · 排队 {{ syncCounts.queued || 0 }}</span></div>
@@ -67,15 +60,20 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { ElMessageBox } from 'element-plus';
+import DiscountQuickSheet from './DiscountQuickSheet.vue';
+import { hasSheetInput } from './discountSheet';
 import { useAuthStore } from '../../stores/auth';
 import { changedItems, copyConfig, discountRequest, platforms, statusLabels } from '../../api/discounts';
 const props = defineProps({ platform: { type: String, required: true } });
 const emit = defineEmits(['back']);
 const auth = useAuthStore(), tab = ref('quick'), stores = ref([]), loaded = ref(false), loading = ref(false), busy = ref(false), error = ref('');
+const quickSheet = ref(null);
 const configs = ref([]), activities = ref([]), selected = ref([]), filterStore = ref(''), filterStatus = ref('all'), draft = ref({ field: 'name', search: '', mode: 'exact' }), applied = ref({ ...draft.value });
 const storesMore = ref(false), activityPage = ref(1), activitiesMore = ref(false), recordPage = ref(1), recordsMore = ref(false), records = ref([]);
 const editorOpen = ref(false), editor = ref(null), originalEditor = ref(''), originals = ref({}), edits = ref({}), additions = ref([]), itemRows = ref([]), itemPage = ref(1), itemsMore = ref(false), itemSearch = ref(''), productFilter = ref(''), newItem = ref({product_id:'',sku_id:'',price:'',purchase_limit:0});
-const previewOpen = ref(false), previewData = ref(null), previewFilter = ref('all'), copyOpen = ref(null), copyFields = ref(['store_id','activity_ids','spu','spec1','spec2','price']);
+const previewProgress = ref('');
+let previewSnapshot='';
+const previewOpen = ref(false), previewData = ref(null), previewFilter = ref('all');
 const recordOpen = ref(false), record = ref(null), recordDetailPage = ref(1), recordSource = ref(''), historyPage = ref(1);
 const pricesOpen=ref(false), priceIndex=ref(1), pricePage=ref(1);
 const displayTargets=computed(()=>(previewData.value?.targets||[]).flatMap(t=>[t,...(t.children||[]).map(child=>({...child,status:t.status,message:t.message}))]));
@@ -83,15 +81,13 @@ const priceTargets=computed(()=>displayTargets.value.filter(t=>t.rows?.includes(
 const priceRows=computed(()=>priceTargets.value.slice((pricePage.value-1)*100,pricePage.value*100));
 function openPrices(index){priceIndex.value=index;pricePage.value=1;pricesOpen.value=true;}
 const isLz = computed(() => props.platform === 'lazada'), canExecute = computed(() => auth.hasPermission('marketing.discounts.execute')), canSync = computed(() => auth.hasPermission('marketing.discounts.sync'));
-const copyDialog = computed({get:()=>Boolean(copyOpen.value),set:value=>{if(!value)copyOpen.value=null;}});
-const copyOptions = computed(() => [['store_id','店铺'], ...(!isLz.value ? [['activity_ids','活动']] : []), ['spu','SPU'],['spec1','规格1'],['spec2','规格2'],['price','目标价'],...(isLz.value ? [['time','促销时间']] : [])]);
 const previewPage = ref(1);
 const filteredTargets = computed(()=>displayTargets.value.filter(t=>previewFilter.value==='all'||t.status===previewFilter.value));
 const previewRows = computed(() => filteredTargets.value.slice((previewPage.value-1)*100,previewPage.value*100));
 watch(previewFilter,()=>{previewPage.value=1;});
 const previewSkuCount = computed(() => new Set(displayTargets.value.filter(t => t.sku_id).map(t => `${t.store_id}:${t.product_id}:${t.sku_id}`)).size);
 let storePage = 1, generation = 0;
-const catalogTimers = new Map();
+
 const controllers = new Map();
 const syncProgress = ref([]), syncing = ref(0), syncDialogOpen = ref(false);
 const syncCounts = computed(() => syncProgress.value.reduce((counts,item) => {counts[item.status]=(counts[item.status] || 0)+1;return counts;},{}));
@@ -107,7 +103,7 @@ function restoreSyncProgress(){
 const syncWaits = new Map();
 let syncAbort = new AbortController();
 function label(state) { return statusLabels[state] || state; }
-function sourceLabel(source) { return {quick:'快速改价',manage:'活动管理',sync:'同步活动',verify:'结果回查'}[source] || source; }
+function sourceLabel(source) { return {quick:'快速改价',manage:'活动管理',sync:'同步活动',preview_read:'读取预览',verify:'结果回查',preview_read:'读取预览'}[source] || source; }
 function store(id) { return stores.value.find(s => s.id === id); }
 async function get(key, path, params = {}) {
   controllers.get(key)?.abort(); const controller = new AbortController(); controllers.set(key, controller);
@@ -132,44 +128,69 @@ async function selectStore(row, fresh = false, keepSelection = false) {
   row.activity_ids=[];row.activities=[];row.catalog=[];row.loading=true;const chosen=row.store_id, turn=generation;
   try {
     if(!chosen || !store(chosen)?.authorization.read) return;
-    if(!fresh){
+    if(!fresh && ['shopee','tiktok'].includes(props.platform)){
+      await loadStores(false,`quick-${row.key}`);
+      if(row.store_id!==chosen || turn!==generation)return;
+      const state=store(chosen)?.sync;
+      if(!canSync.value)throw new Error('请联系有同步权限的人员读取进行中活动目录');
+      if(['queued','running'].includes(state?.status) && state.scope==='quick')await waitSync(state.batch_id,turn);
+      else await startSync([chosen],turn,'quick',false);
+      if(row.store_id!==chosen || turn!==generation)return;
+    }else if(!fresh){
       await loadStores(false,`quick-${row.key}`);
       if(row.store_id!==chosen || turn!==generation)return;
       const state=store(chosen)?.sync;
       if(!state || state.stale || ['queued','running'].includes(state.status)){
         if(!canSync.value)throw new Error('活动已超过24小时或尚未同步，请联系有同步权限的人员');
-        if(['queued','running'].includes(state?.status)){syncDialogOpen.value=true;await waitSync(state.batch_id,turn);}
-        else await startSync([chosen],turn);
+        if(['queued','running'].includes(state?.status)){await waitSync(state.batch_id,turn);}
+        else await startSync([chosen],turn,'full',false);
         if(row.store_id!==chosen || turn!==generation)return;
         if(store(chosen)?.sync?.stale)throw new Error(store(chosen)?.sync?.message || '同步未成功，请重试');
       }
     }
     const list=[];
     for(let page=1;page<=3;page++) {const data=await get(`activities-${row.key}`,'activities/',{store_id:chosen,quick:1,page,page_size:100});if(row.store_id!==chosen || turn!==generation)return;list.push(...data.rows);if(!data.more)break;if(page===3)throw new Error('该店活动超过300项，请从活动管理缩小范围后配置');}
-    row.activities=list;row.activity_ids=previous ? previous.filter(id=>list.some(a=>a.id===id)) : list.map(a=>a.id);await loadCatalog(row);
+    row.activities=list;row.activity_ids=previous ? previous.filter(id=>list.some(a=>a.id===id)) : list.map(a=>a.id);
   }catch(e){if(row.store_id===chosen && turn===generation && e.name!=='AbortError'&&e.code!=='ERR_CANCELED'){row.syncError=e.message;error.value=e.message;}}finally{if(row.store_id===chosen && turn===generation)row.loading=false;}
 }
-function copyRow(){const row=copyOpen.value;const index=configs.value.indexOf(row);if(index>=0 && configs.value.length<200)configs.value.splice(index+1,0,copyConfig(row,copyFields.value));copyOpen.value=null;}
-function skuPattern(row){return row.spu ? `${row.spu.trim()}-${row.spec1?.trim() || '*'}-${row.spec2?.trim() || '*'}` : '';}
-function suggestions(row,field){
-  const items=[...(row.catalog || []),...(previewData.value?.targets || []).filter(t=>t.store_id===row.store_id).map(t=>t.before).filter(Boolean)];
-  const values=items.map(item=>{
-    const sku=String(item.seller_sku || '').trim();
-    if(field==='spu')return item.spu || sku.split('-')[0];
-    const prefix=String(row.spu || '').trim()+'-';if(!sku.toLowerCase().startsWith(prefix.toLowerCase()))return '';
-    const tail=sku.slice(prefix.length),at=tail.indexOf('-');
-    if(field==='spec1')return at<0 ? tail : tail.slice(0,at);
-    if(row.spec1){const first=row.spec1.trim()+'-';return tail.toLowerCase().startsWith(first.toLowerCase()) ? tail.slice(first.length) : '';}
-    return at<0 ? '' : tail.slice(at+1);
-  });
-  return [...new Set(values.filter(Boolean))].slice(0,100);
-}
-function scheduleCatalog(row){clearTimeout(catalogTimers.get(row.key));catalogTimers.set(row.key,setTimeout(()=>{catalogTimers.delete(row.key);loadCatalog(row);},300));}
-async function loadCatalog(row){const selected=row.store_id;if(!selected)return;try{const data=await get(`catalog-${row.key}`,'catalog/',{store_id:selected,activity_ids:row.activity_ids.join(','),search:row.spu,page_size:100});if(row.store_id===selected){row.catalog=data.rows;row.catalogMore=data.more;}}catch(e){if(e.name!=='AbortError'&&e.code!=='ERR_CANCELED')error.value=e.message;}}
 function priceRange(index,field){const values=(previewData.value?.targets||[]).filter(t=>t.rows?.includes(index)).map(t=>t.before?.[field]).filter(v=>v!=null).map(Number);if(!values.length)return '待预览';const min=Math.min(...values),max=Math.max(...values);return min===max?String(min):`${min} – ${max}`;}
-async function makePreview(payload){await act(async()=>{previewData.value=await discountRequest(props.platform,'preview/',{method:'post',data:payload});previewFilter.value='all';previewPage.value=1;previewOpen.value=true;});}
-function quickPreview(){return makePreview({source:'quick',configs:configs.value.map(({store_id,activity_ids,spu,spec1,spec2,price,time_mode,start,end})=>({store_id,activity_ids,spu,spec1,spec2,price,time_mode,start,end}))});}
-async function confirmPreview(){const turn=generation;await act(async()=>{const data=await discountRequest(props.platform,'submit/',{method:'post',data:{preview_id:previewData.value.id,request_id:crypto.randomUUID()}});if(turn!==generation)return;previewOpen.value=false;editorOpen.value=false;await openRecord(data);});}
+async function sheetActivities(id){
+  if(!store(id)?.authorization.read)throw new Error('店铺尚未授权，不能读取活动');
+  const row=copyConfig({},[]);row.store_id=id;
+  await selectStore(row);
+  if(row.syncError)throw new Error(row.syncError);
+  return row.activities;
+}
+function quickSignature(){return JSON.stringify(configs.value.map(row=>[row.key,row.store_id,row.activity_ids,row.spu,row.spec1,row.spec2,row.price,row.time_mode,row.start,row.end]));}
+watch(quickSignature,()=>{previewData.value=null;previewOpen.value=false;pricesOpen.value=false;});
+async function makePreview(payload,rowKeys=null){
+  const request=JSON.parse(JSON.stringify(payload)),turn=generation,platform=props.platform,signature=quickSignature();
+  const snapshot=request.source==='quick'?JSON.stringify(request):'';
+  previewData.value=null;previewProgress.value='正在读取实时预览，请稍候…';
+  await act(async()=>{try{
+    let data=await discountRequest(platform,'preview/',{method:'post',data:{...request,request_id:crypto.randomUUID()},signal:syncAbort.signal});
+    const started=Date.now();
+    if(data.read_batch_id){
+      const batchId=data.read_batch_id;
+      for(;;){
+        if(turn!==generation)throw new DOMException('Aborted','AbortError');
+        const batch=await discountRequest(platform,`batches/${batchId}/`,{params:{page_size:20},signal:syncAbort.signal});
+        previewProgress.value=(batch.rows||[]).map(row=>`${row.store__code || row.store_id}：${row.message || label(row.status)}`).join('；') || '预览正在排队读取…';
+        if(batch.preview){data=batch.preview;break;}
+        if(!['queued','running'].includes(batch.status))throw new Error(batch.message || batch.rows?.find(row=>row.status!=='succeeded')?.message || '预览读取未完成，请重新预览');
+        if(Date.now()-started>65*60*1000)throw new Error('读取尚未完成，请到执行记录核对，不要重复发起');
+        await syncDelay(syncAbort.signal);
+      }
+    }
+    if(turn!==generation)throw new DOMException('Aborted','AbortError');
+    if(snapshot && (snapshot!==JSON.stringify(quickPayload()) || signature!==quickSignature()))throw new Error('配置已改变，请重新预览');
+    if(rowKeys){const remap=target=>({...target,...(target.rows?{rows:target.rows.map(index=>configs.value.findIndex(row=>row.key===rowKeys[index-1])+1).filter(index=>index>0)}:{}),...(target.children?{children:target.children.map(remap)}:{})});data.targets=(data.targets||[]).map(remap);}
+    previewSnapshot=snapshot;previewData.value=data;previewFilter.value='all';previewPage.value=1;previewOpen.value=true;
+  }finally{if(turn===generation)previewProgress.value='';}});
+}
+function quickPayload(){return {source:'quick',configs:configs.value.filter(hasSheetInput).map(({store_id,activity_ids,spu,spec1,spec2,price,time_mode,start,end})=>({store_id,activity_ids,spu,spec1,spec2,price,time_mode,start,end}))};}
+function quickPreview(){return makePreview(quickPayload(),configs.value.filter(hasSheetInput).map(row=>row.key));}
+async function confirmPreview(){if(previewSnapshot && previewSnapshot!==JSON.stringify(quickPayload())){error.value='配置已改变，请重新预览';previewData.value=null;return;}const turn=generation;await act(async()=>{const data=await discountRequest(props.platform,'submit/',{method:'post',data:{preview_id:previewData.value.id,request_id:crypto.randomUUID()}});if(turn!==generation)return;previewOpen.value=false;editorOpen.value=false;await openRecord(data);});}
 async function loadActivities(page=1){const data=await get('activity-list','activities/',{...applied.value,store_id:filterStore.value||undefined,status:filterStatus.value,page});activities.value=data.rows;activitiesMore.value=data.more;activityPage.value=page;selected.value=[];}
 function search(){applied.value={...draft.value};act(()=>loadActivities(1));}
 function setStore(id){filterStore.value=id;act(()=>loadActivities(1));}
@@ -196,7 +217,7 @@ async function waitSync(batchId,turn){
       if(succeeded.length){
         await loadStores(false,`sync-${batchId}`);if(turn!==generation)throw new DOMException('Aborted','AbortError');
         await loadActivities(1);
-        for(const row of succeeded){refreshed.add(row.store_id);for(const config of configs.value.filter(c=>c.store_id===row.store_id&&!c.loading))await selectStore(config,true,true);}
+        for(const row of succeeded){refreshed.add(row.store_id);quickSheet.value?.refreshDirectory(row.store_id);}
       }
       if(!['queued','running'].includes(data.status)){
         await loadStores(false,`sync-${batchId}`);
@@ -210,18 +231,18 @@ async function waitSync(batchId,turn){
   syncWaits.set(batchId,promise);syncing.value++;
   try{return await promise;}finally{syncWaits.delete(batchId);if(turn===generation)syncing.value--;}
 }
-async function startSync(ids,turn){
+async function startSync(ids,turn,scope='full',showDetails=true){
   const unique=[...new Set(ids)];
   if(!unique.length || unique.some(id=>!store(id)?.authorization.read))throw new Error('只能同步已授权店铺');
   const batches=[];
   for(let offset=0;offset<unique.length;offset+=20){
-    const data=await discountRequest(props.platform,'sync/',{method:'post',data:{store_ids:unique.slice(offset,offset+20),request_id:crypto.randomUUID()},signal:syncAbort.signal});
+    const data=await discountRequest(props.platform,'sync/',{method:'post',data:{store_ids:unique.slice(offset,offset+20),scope,request_id:crypto.randomUUID()},signal:syncAbort.signal});
     if(turn!==generation)throw new DOMException('Aborted','AbortError');
     batches.push(data.id);
   }
   if(!syncing.value)syncProgress.value=[];
   for(const id of unique)if(!syncProgress.value.some(item=>item.store_id===id))syncProgress.value.push({store_id:id,status:'queued',message:'等待同步进度',activities:0,items:0});
-  syncDialogOpen.value=true;
+  if(showDetails)syncDialogOpen.value=true;
   const failures=[];
   for(const id of batches){try{await waitSync(id,turn);}catch(e){if(e.name==='AbortError')throw e;failures.push(e.message);}}
   if(failures.length)throw new Error(failures.join('；'));
@@ -251,15 +272,15 @@ function operationLabel(op){return {create:'新建活动',metadata:'修改活动
 function countText(counts){return Object.entries(counts||{}).map(([state,count])=>`${label(state)} ${count}`).join(' · ');}
 function changeValue(field,value,target){if(value==null)return '—';if(['start','end'].includes(field)){if(value==='')return '不限';if(typeof value==='number')return displayTime(value,store(target.store_id)?.timezone||'UTC');}return value;}
 function changes(target){const names={name:'名称',start:'开始',end:'结束',price:'促销价',original_price:'原价',discount:'折扣比例',purchase_limit:'限购',status:'状态'};const fields=new Set([...Object.keys(target.before||{}),...Object.keys(target.after||{})]);return [...fields].filter(k=>names[k]&&(target.op==='remove'||Object.hasOwn(target.after||{},k))&&String(target.before?.[k]??'')!==String(target.after?.[k]??'')).map(k=>({field:k,name:names[k],before:changeValue(k,target.before?.[k],target),after:changeValue(k,target.after?.[k],target)}));}
-function locate(index){previewOpen.value=false;tab.value='quick';setTimeout(()=>document.getElementById(`discount-config-${index}`)?.scrollIntoView({block:'center'}),0);}
+function locate(index){previewOpen.value=false;tab.value='quick';setTimeout(()=>quickSheet.value?.focusRow(index-1),0);}
 async function loadRecords(page=1){const data=await get('records','batches/',{page,source:recordSource.value||undefined});records.value=data.rows;recordPage.value=page;recordsMore.value=data.more;}
 async function openRecord(row,page=1,history=1){recordOpen.value=true;if(record.value?.id!==row.id)record.value=null;await act(async()=>{const data=await get('record',`batches/${row.id}/`,{page,history_page:history});if(recordOpen.value){record.value=data;recordDetailPage.value=page;historyPage.value=history;}});}
 async function retryBatch(row){const turn=generation;await act(async()=>{const data=await discountRequest(props.platform,'retry/',{method:'post',data:{batch_id:row.id,request_id:crypto.randomUUID()}});if(turn!==generation)return;await openRecord(data);});}
 async function recoverBatch(row){const turn=generation;await act(async()=>{await ElMessageBox.confirm('仅用于至少15分钟无执行心跳的中断任务。接管后不会自动重发改价，已提交项须先回查。','核对中断任务',{type:'warning'});const data=await discountRequest(props.platform,'recover/',{method:'post',data:{batch_id:row.id,request_id:crypto.randomUUID()}});if(turn===generation)await openRecord(data);});}
 async function verifyBatch(row){const turn=generation;await act(async()=>{const data=await discountRequest(props.platform,'verify/',{method:'post',data:{batch_id:row.id,request_id:crypto.randomUUID()}});if(turn!==generation)return;await openRecord(data);});}
 async function leave(){if(editorOpen.value){await closeEditor(()=>{editorOpen.value=false;emit('back');});return;}emit('back');}
-watch(()=>props.platform,()=>{syncAbort.abort();syncAbort=new AbortController();syncWaits.clear();syncProgress.value=[];syncDialogOpen.value=false;syncing.value=0;generation++;for(const c of controllers.values())c.abort();controllers.clear();configs.value=[];previewData.value=null;editorOpen.value=false;recordOpen.value=false;stores.value=[];activities.value=[];records.value=[];recordSource.value='';pricesOpen.value=false;loaded.value=false;tab.value='quick';addRow();refresh();},{immediate:true});
-onBeforeUnmount(()=>{syncAbort.abort();for(const timer of catalogTimers.values())clearTimeout(timer);catalogTimers.clear();generation++;for(const c of controllers.values())c.abort();controllers.clear();});
+watch(()=>props.platform,()=>{syncAbort.abort();syncAbort=new AbortController();syncWaits.clear();syncProgress.value=[];syncDialogOpen.value=false;syncing.value=0;previewProgress.value='';previewSnapshot='';generation++;for(const c of controllers.values())c.abort();controllers.clear();configs.value=[];previewData.value=null;editorOpen.value=false;recordOpen.value=false;stores.value=[];activities.value=[];records.value=[];recordSource.value='';pricesOpen.value=false;loaded.value=false;tab.value='quick';addRow();refresh();},{immediate:true});
+onBeforeUnmount(()=>{syncAbort.abort();generation++;for(const c of controllers.values())c.abort();controllers.clear();});
 </script>
 
 <style scoped>

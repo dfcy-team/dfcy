@@ -12,8 +12,11 @@ MAX_CONFIGS = 200
 
 
 def digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, default=str,
-                                     separators=(",", ":")).encode()).hexdigest()
+    serialized = json.dumps(value, sort_keys=True, ensure_ascii=False, default=str, separators=(",", ":"))
+    checksum = hashlib.sha256()
+    for start in range(0, len(serialized), 65536):
+        checksum.update(serialized[start:start + 65536].encode())
+    return checksum.hexdigest()
 
 
 def money(value, currency, *, original=None):

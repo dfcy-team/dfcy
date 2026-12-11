@@ -1,6 +1,7 @@
 import json
 import uuid
 
+from django.conf import settings
 from django.db.models import Case, Count, IntegerField, Q, Value, When
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
@@ -8,7 +9,7 @@ from rest_framework.views import APIView
 
 from apps.common.responses import success_response
 from apps.integrations.models import MarketplaceStoreAuthorization
-from .models import Activity, Attempt, Batch, Item
+from .models import Activity, Attempt, Batch, Item, Preview, public_attempt_target
 from .permissions import DiscountMutationPermission, DiscountViewPermission, require_stores, stores_for
 from .provider import capability
 from .sync_state import store_sync_states
@@ -86,6 +87,16 @@ class Activities(APIView):
             rows = rows.filter(status=state)
         if request.query_params.get("quick") == "1" and platform != "lazada":
             rows = rows.filter(status="ongoing", kind="FIXED_PRICE")
+            if platform in {"shopee", "tiktok"} and request.query_params.get("store_id"):
+                latest = Attempt.objects.filter(batch__tenant=request.user.tenant, batch__platform=platform,
+                    batch__source="sync", store_id=number(request.query_params["store_id"]),
+                    status="succeeded", target__scope="quick").order_by("-finished_at", "-pk").first()
+                if latest:
+                    newer_full = Attempt.objects.filter(batch__tenant=request.user.tenant, batch__platform=platform,
+                        batch__source="sync", store_id=latest.store_id, status="succeeded", finished_at__gt=latest.finished_at).filter(
+                            Q(target__scope="full") | ~Q(target__has_key="scope")).exists()
+                    if not newer_full:
+                        rows = rows.filter(external_id__in=latest.target.get("headers", []))
         term = str(request.query_params.get("search") or "").strip()[:255]
         field = request.query_params.get("field", "name")
         if field not in {"name", "external_id", "seller_sku"}:
@@ -183,11 +194,19 @@ class Mutation(APIView):
         if not isinstance(data, dict) or len(json.dumps(data, ensure_ascii=False).encode()) > 256 * 1024:
             raise ValidationError("请求格式无效或超过256KiB。")
         if operation == "preview":
-            allowed = {"source", "configs", "store_id", "activity_id", "op", "after", "items"}
+            allowed = {"request_id", "source", "configs", "store_id", "activity_id", "op", "after", "items"}
             if set(data) - allowed:
                 raise ValidationError("预览包含不支持的字段。")
             serializer = PreviewSerializer(data=data)
             serializer.is_valid(raise_exception=True)
+            if platform in {"shopee", "tiktok"} and data.get("source") == "quick" and getattr(settings, "DISCOUNTS_LIVE_ENABLED", False):
+                try:
+                    request_id = uuid.UUID(str(data.get("request_id")))
+                except (ValueError, TypeError):
+                    raise ValidationError("后台预览读取缺少有效请求编号。") from None
+                from .preview_read import enqueue
+                obj = enqueue(request.user, platform, serializer.validated_data, request_id)
+                return success_response({"read_batch_id": str(obj.pk), "status": obj.status}, status=202)
             obj = preview(request.user, platform, serializer.validated_data)
             return success_response({"id": str(obj.pk), "targets": obj.targets, "expires_at": obj.expires_at})
         try:
@@ -195,7 +214,7 @@ class Mutation(APIView):
         except (ValueError, TypeError):
             raise ValidationError("缺少有效的请求编号。") from None
         if operation == "sync":
-            obj = sync(request.user, platform, data.get("store_ids"), request_id)
+            obj = sync(request.user, platform, data.get("store_ids"), request_id, data.get("scope", "full"))
         elif operation == "submit":
             try:
                 preview_id = uuid.UUID(str(data.get("preview_id")))
@@ -252,17 +271,32 @@ class Batches(APIView):
             obj = rows.select_related("user").filter(pk=pk).first()
             if not obj:
                 raise ValidationError("执行记录不存在或无权查看。")
-            detail = page(obj.attempts.filter(store__in=visible).order_by("pk"), request,
-                          ["id", "store_id", "store__code", "target", "status", "message", "created_at", "finished_at"])
+            attempts = obj.attempts.filter(store__in=visible)
+            detail = page(attempts.order_by("pk"), request, ["id"])
+            ids = [row["id"] for row in detail["rows"]]
+            # MySQL filesort can retain the large JSON checkpoint even when only
+            # JSON progress is selected. Sort IDs first; fetch progress unsorted.
+            projected = attempts.filter(pk__in=ids).order_by().annotate(public_target=public_attempt_target()).values(
+                "id", "store_id", "store__code", "public_target", "status", "message", "created_at", "finished_at")
+            by_id = {row["id"]: row for row in projected}
+            detail["rows"] = [by_id[pk] for pk in ids if pk in by_id]
+            for row in detail["rows"]:
+                row["target"] = row.pop("public_target")
             # Direct retry links are paginated; parent navigation permits arbitrarily long chains.
             history = page(rows.filter(parent_id=obj.pk).order_by("created_at"), request, fields, page_key="history_page", page_size=20)
             record_summaries(history["rows"], visible)
             parent_id = str(obj.parent_id) if obj.parent_id and rows.filter(pk=obj.parent_id).exists() else None
-            return success_response({**batch_row(obj), **detail, "actor": obj.user.username, "parent_id": parent_id,
+            result = {}
+            if obj.source == "preview_read" and obj.status == "succeeded" and obj.user_id == request.user.pk:
+                from .preview_read import preview_id
+                saved = Preview.objects.filter(pk=preview_id(obj.pk), tenant=request.user.tenant, user=request.user).first()
+                if saved:
+                    result["preview"] = {"id": str(saved.pk), "targets": saved.targets, "expires_at": saved.expires_at}
+            return success_response({**batch_row(obj), **detail, **result, "actor": obj.user.username, "parent_id": parent_id,
                                      "history": history["rows"], "history_more": history["more"], "history_page": history["page"]})
         source = request.query_params.get("source")
         if source:
-            if source not in {"quick", "manage", "sync", "verify"}:
+            if source not in {"quick", "manage", "sync", "verify", "preview_read"}:
                 raise ValidationError("记录来源无效。")
             rows = rows.filter(source=source)
         data = page(rows, request, fields)
