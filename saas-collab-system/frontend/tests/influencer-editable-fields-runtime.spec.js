@@ -168,12 +168,39 @@ describe('editable task number and sample type', () => {
     const activity = wrapper.get('[aria-labelledby="activity-title"]');
     expect(activity.text()).toContain('Demonstrate the product');
     expect(activity.text()).toContain('已暂停');
-    const priority = wrapper.get('.priority-task');
-    expect(priority.text()).toBe('DRJL480480舒棉绒建联');
-    expect(wrapper.get('[aria-labelledby="priority-title"]').findAll('button')).toHaveLength(0);
+    expect(wrapper.findAll('[aria-labelledby="priority-title"]')).toHaveLength(1);
+    const card = wrapper.get('.activity-board > [aria-labelledby="priority-title"]');
+    const priority = card.get('.task');
+    expect(priority.get('strong').text()).toBe('DRJL480480');
+    expect(priority.get('.name').text()).toBe('舒棉绒建联');
+    expect(card.findAll('button')).toHaveLength(0);
     await priority.trigger('click');
     await flushPromises();
     expect(request.mock.calls.map(([config]) => config.url)).not.toContain('/api/internal/influencers/outreach-tasks/18/');
+    wrapper.unmount();
+  });
+
+  it('shows one task per priority in the only overview card', async () => {
+    const base = request.getMockImplementation();
+    const rows = [1, 2, 3, 4].map(id => ({ id, task_no: `PRIORITY-${id}`, task_name: `Task ${id}` }));
+    request.mockImplementation(config => config.params?.recent_requirements
+      ? Promise.resolve({ success: true, data: { results: [], priority_tasks: { urgent: rows.slice(0, 1), high: rows.slice(1, 3) } } })
+      : config.params?.normal_only && config.params.page_size === 3
+        ? Promise.resolve({ success: true, data: { results: [{ ...rows[3], priority: 'normal' }] } })
+        : base(config));
+    const wrapper = render(OutreachTaskList);
+    await flushPromises();
+    const card = wrapper.get('.activity-board > .priority-carousel');
+    expect(wrapper.findAll('.priority-carousel')).toHaveLength(1);
+    const taskNos = () => card.findAll('.task strong').map(row => row.text());
+    expect(taskNos()).toEqual(['PRIORITY-1', 'PRIORITY-2', 'PRIORITY-4']);
+    const nav = card.get('[aria-label="高任务翻页"]');
+    expect(nav.text()).toContain('1 / 2');
+    await nav.get('[aria-label="下一条高任务"]').trigger('click');
+    expect(taskNos()).toEqual(['PRIORITY-1', 'PRIORITY-3', 'PRIORITY-4']);
+    expect(nav.text()).toContain('2 / 2');
+    await nav.get('[aria-label="上一条高任务"]').trigger('click');
+    expect(taskNos()).toEqual(['PRIORITY-1', 'PRIORITY-2', 'PRIORITY-4']);
     wrapper.unmount();
   });
 
@@ -186,20 +213,22 @@ describe('editable task number and sample type', () => {
     await flushPromises();
     const priority = wrapper.get('[aria-labelledby="priority-title"]');
     expect(priority.text()).toContain('未能加载重点任务');
-    expect(priority.text()).not.toContain('暂无紧急或高优先级任务');
+    expect(priority.text()).not.toContain('暂无重点建联任务');
     wrapper.unmount();
   });
 
   it('uses 50-row defaults and requests 200 rows from page one after a size change', async () => {
     const wrapper = render(OutreachTaskList);
     await flushPromises();
-    expect(request.mock.calls.find(([config]) => config.url.endsWith('/outreach-tasks/') && config.params?.page_size)[0].params).toMatchObject({ page: 1, page_size: 50 });
+    const listCalls = () => request.mock.calls.filter(([config]) =>
+      config.url.endsWith('/outreach-tasks/') && config.params?.page_size && !config.params.normal_only);
+    expect(listCalls()[0][0].params).toMatchObject({ page: 1, page_size: 50 });
     wrapper.vm.page = 4;
     wrapper.vm.pageSize = 200;
     wrapper.vm.filters.search = 'synthetic';
     wrapper.vm.onPageSizeChange();
     await flushPromises();
-    expect(request.mock.calls.filter(([config]) => config.url.endsWith('/outreach-tasks/') && config.params?.page_size).at(-1)[0].params).toMatchObject({ page: 1, page_size: 200, search: 'synthetic' });
+    expect(listCalls().at(-1)[0].params).toMatchObject({ page: 1, page_size: 200, search: 'synthetic' });
     wrapper.unmount();
     const samples = render(SampleFulfillmentList);
     await flushPromises();
