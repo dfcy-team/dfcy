@@ -176,10 +176,14 @@ def test_outreach_cycle_workflow_from_baseline_to_final_card(monkeypatch):
                       outreach_at=daily.started_at + timedelta(seconds=30))
     daily.refresh_from_db()
     created = int(daily.started_at.timestamp())
+    returns([{**item(2003, "SHIPPED"), "create_time": created}])
+    with pytest.raises(CommandError, match="Pending-only query returned a different application status"):
+        call_command("capture_outreach_cycle_samples", tenant_id=tenant.pk, task_id=daily.pk, actor_id=user.pk,
+                     commit=True, pending_daily=True, stdout=StringIO())
+    assert not OutreachCycleSnapshot.objects.filter(task=daily).exists()
     returns([
         {**item(2001), "create_time": created},
         {**item(2002), "create_time": created, "creator": {"creator_open_id": "creator-2001"}},
-        {**item(2003, "SHIPPED"), "create_time": created},
         {**item(2004), "create_time": created - 2},
     ])
     daily_entries = ((tenant.pk, daily.pk, user.pk),)
@@ -188,7 +192,10 @@ def test_outreach_cycle_workflow_from_baseline_to_final_card(monkeypatch):
     assert '"scoped_tasks": 1' in preview.getvalue()
     assert tuple(eligible_entries(user, now)) == daily_entries
     assert run_one_due_capture(daily_entries, redis_client=cache, now=now, pending_daily=True)["status"] == "processed"
+    assert client._request.call_args.kwargs["body"] == {"product_id": "demo-product", "status": "PENDING"}
+    calls = client._request.call_count
     assert run_one_due_capture(daily_entries, redis_client=cache, now=now, pending_daily=True)["status"] == "no_due_capture"
+    assert client._request.call_count == calls
     assert OutreachCycleSnapshot.objects.get(task=daily).kind == "pending_day"
     assert OutreachCycleSnapshot.objects.get(task=daily).cycle_started_at == daily.started_at
 
@@ -214,7 +221,7 @@ def test_outreach_cycle_workflow_from_baseline_to_final_card(monkeypatch):
     assert core["conversion_rate"] is None
 
     now += timedelta(days=1)
-    returns([{**item(2003, "SHIPPED"), "create_time": created}])
+    returns([])
     assert api.get(route).data["data"]["outreach_core"]["pending_is_today"] is False
     assert run_one_due_capture(daily_entries, redis_client=cache, now=now, pending_daily=True)["status"] == "processed"
     assert OutreachCycleSnapshot.objects.filter(task=daily, kind="pending_day").count() == 2

@@ -79,6 +79,31 @@ def test_empty_listing_without_explicit_total_is_incomplete():
     assert not result.complete
 
 
+@pytest.mark.parametrize("reported_total,complete", [(1327, True), (1328, False)])
+def test_large_pending_capture_requires_all_reported_applications(reported_total, complete):
+    start = datetime(2026, 12, 2, tzinfo=timezone.utc)
+    end = start + timedelta(days=1)
+
+    def fetch(product, cursor):
+        offset = int(cursor or 0)
+        next_offset = min(offset + 50, 1327)
+        return {
+            "total_count": reported_total,
+            "next_page_token": str(next_offset) if next_offset < 1327 else "",
+            "sample_applications": [
+                {"id": str(i), "creator": {"creator_open_id": str(i)},
+                 "product": {"id": product}, "status": "PENDING", "create_time": int(start.timestamp())}
+                for i in range(offset, next_offset)
+            ],
+        }
+
+    options = {"created_between": (start, end), "pending_only": True}
+    assert not collect_product_capture(SCOPE, START, fetch, **options).complete
+    result = collect_product_capture(SCOPE, START, fetch, max_pages=40, **options)
+    assert result.complete is complete
+    assert len(result.applications) == (1327 if complete else 0)
+
+
 def test_task_window_uses_create_time_and_counts_all_statuses_without_duplicate_creators():
     start = datetime(2026, 12, 2, tzinfo=timezone.utc)
     end = start + timedelta(days=1)

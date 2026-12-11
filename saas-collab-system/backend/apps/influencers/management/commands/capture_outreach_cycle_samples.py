@@ -29,9 +29,12 @@ SAFE_VALIDATION_REASONS = frozenset({
     "Unexpected product or unresolved application identity",
     "Invalid sample application status",
     "Missing sample application status",
+    "Pending-only query returned a different application status",
     "Missing or invalid sample application create_time",
     "Task scope changed while collecting evidence",
 })
+
+PENDING_CAPTURE_MAX_PAGES = 40
 
 
 class OutreachCycleCaptureFailed(CommandError):
@@ -150,16 +153,29 @@ class Command(BaseCommand):
             query = {"shop_cipher": auth.shop_cipher, "page_size": 50}
             if cursor:
                 query["page_token"] = cursor
+            body = {"product_id": product}
+            if pending_daily:
+                body["status"] = "PENDING"
             payload = client._request(
                 "/affiliate_seller/202508/sample_applications/search", query=query,
-                body={"product_id": product}, method="POST",
+                body=body, method="POST",
             )
-            return payload.get("data") if isinstance(payload, dict) else None
+            data = payload.get("data") if isinstance(payload, dict) else None
+            if pending_daily and isinstance(data, dict):
+                rows = data.get("sample_applications")
+                if isinstance(rows, list) and any(
+                    isinstance(row, dict) and row.get("status") != "PENDING" for row in rows
+                ):
+                    raise ValueError("Pending-only query returned a different application status")
+            return data
 
         try:
             client = TikTokReadonlyClient(auth.integration_config, auth,
                                           http_client=PlatformHttpClient(max_retries=0, transport=transport))
-            capture = collect_product_capture(scope, day, fetch_page, created_between=window, pending_only=pending_daily)
+            capture = collect_product_capture(
+                scope, day, fetch_page, created_between=window, pending_only=pending_daily,
+                **({"max_pages": PENDING_CAPTURE_MAX_PAGES} if pending_daily else {}),
+            )
             if _local_date(timezone.now()) != day:
                 raise ValueError("Capture crossed a business-day boundary")
             if not capture.complete:
