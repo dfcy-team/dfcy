@@ -63,6 +63,25 @@ beforeEach(() => {
 });
 
 describe('editable task number and sample type', () => {
+  it('renders outreach metrics inside the task drawer before sample progress', async () => {
+    const fallback = request.getMockImplementation();
+    request.mockImplementation(config => config.url.endsWith('/outreach-tasks/17/')
+      ? Promise.resolve({ success: true, data: { ...task, outreach_core: { pending_review: 6, approved: 4, total: 4 } } })
+      : fallback(config));
+    const wrapper = mount(OutreachTaskList, { global: { stubs: {
+      ...stubs,
+      ElDrawer: { props: ['modelValue'], template: '<aside v-if="modelValue" data-task-drawer><slot /></aside>' },
+    } } });
+    await wrapper.vm.openDetail(task);
+    await flushPromises();
+    const drawer = wrapper.get('[data-task-drawer]');
+    const metrics = drawer.get('section[aria-label="建联核心数据"]');
+    expect(metrics.get('[data-tone="pending"] strong').text()).toBe('6');
+    expect(metrics.element.nextElementSibling).toBe(drawer.get('.detail-validation').element);
+    expect(wrapper.findAll('section[aria-label="建联核心数据"]')).toHaveLength(1);
+    wrapper.unmount();
+  });
+
   it('distinguishes writer verification from historical links and renders completion time', () => {
     const wrapper=render(SampleFulfillmentList);
     const at='2026-11-28T02:30:00Z';

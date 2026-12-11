@@ -19,7 +19,7 @@ snapshot for the Beijing date is not fetched again. Failed or limited requests
 do not produce a zero result. Use one authorized actor per tenant; store-level
 Affiliate authorization is independently rechecked by the collector.
 
-Open "建联数据" from a TikTok task in the outreach list. The panel separates verified
+Open the detail drawer for a TikTok task in the outreach list. The inline panel separates verified
 successful-send recipients, pending-review applicants, and approved recipients.
 Approved and final total both use the task's distinct non-deleted, non-cancelled
 sample recipients (including blacklisted recipients); pending review never adds
