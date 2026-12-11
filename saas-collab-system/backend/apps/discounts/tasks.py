@@ -1,17 +1,18 @@
 from celery import shared_task
 from django.conf import settings
+from .models import READ_SOURCES
 from time import monotonic
 
 
 def _bounded_sync_guard(lease, deadline):
-    from .provider import PlatformFailure
+    from .sync_checkpoint import SyncSliceExpired
 
     def check(progress=None):
         if monotonic() >= deadline:
-            raise PlatformFailure("Readonly discount sync execution budget exhausted; incomplete cache is not marked successful.")
+            raise SyncSliceExpired("Readonly discount sync execution slice exhausted.")
         lease.check(progress)
         if monotonic() >= deadline:
-            raise PlatformFailure("Readonly discount sync execution budget exhausted; incomplete cache is not marked successful.")
+            raise SyncSliceExpired("Readonly discount sync execution slice exhausted.")
     return check
 
 
@@ -24,7 +25,7 @@ def execute(batch_id):
         return
     from .services import run_batch
     from .models import Batch
-    if Batch.objects.filter(pk=batch_id, source="sync", status="queued").exists():
+    if Batch.objects.filter(pk=batch_id, source__in=READ_SOURCES, status="queued").exists():
         from .sync_state import SyncLease
         lease = SyncLease.claim()
         if lease is None:
@@ -34,5 +35,7 @@ def execute(batch_id):
             run_batch(batch_id, sync_guard=_bounded_sync_guard(lease, monotonic() + 180))
         finally:
             lease.release()
+        if Batch.objects.filter(pk=batch_id, source__in=READ_SOURCES, status="queued").exists():
+            execute.apply_async(args=[batch_id], queue="shopee-flash-sync", countdown=10, retry=False)
     else:
         run_batch(batch_id)
