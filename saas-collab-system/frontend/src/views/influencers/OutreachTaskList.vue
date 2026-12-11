@@ -16,21 +16,7 @@
       <div><span>送样记录（接口当前页）</span><strong>{{ displayValue(taskStats.fulfillments) }}</strong></div>
     </div>
     <div class="activity-board">
-    <section class="activity" aria-labelledby="priority-title">
-      <div class="activity-heading"><h2 id="priority-title">重点建联任务</h2></div>
-      <p v-if="activityError || priorityLoadError" class="activity-message" role="status">未能加载重点任务，请刷新动态重试。</p>
-      <p v-else-if="!priorityTasks.urgent.length && !priorityTasks.high.length" class="activity-message">{{ activityLoading ? '正在加载重点任务…' : '暂无紧急或高优先级任务' }}</p>
-      <div v-else class="priority-groups">
-        <div v-for="priority in ['urgent', 'high']" v-show="priorityTasks[priority].length" :key="priority" class="priority-group">
-          <h3><el-tag size="small" :type="priorityTagType(priority)">{{ OUTREACH_PRIORITY_LABELS[priority] }}</el-tag></h3>
-          <ul class="activity-list">
-            <li v-for="task in priorityTasks[priority]" :key="task.id" class="priority-task">
-              <strong>{{ task.task_no }}</strong><span>{{ displayValue(task.task_name) }}</span>
-            </li>
-          </ul>
-        </div>
-      </div>
-    </section>
+    <PriorityTaskCarousel :groups="priorityTasks" :loading="activityLoading" :error="activityError || priorityLoadError" :normal-error="normalPriorityLoadError" />
     <section class="activity" aria-labelledby="activity-title">
       <div class="activity-heading">
         <h2 id="activity-title">最新运营要求 / 任务动态</h2>
@@ -54,7 +40,6 @@
     </div>
     <p class="metrics-note">下发人和正常任务筛选适用于全部有权查看的记录；除任务总数外，其余指标按当前页统计。</p>
 
-    <PriorityTaskCarousel :groups="priorityTasks" :loading="priorityLoading" :error="priorityError" />
     <el-card class="workspace-card" shadow="never">
       <div class="toolbar">
         <el-input
@@ -155,10 +140,9 @@
         <el-table-column prop="finalized_at" label="任务完成时间" min-width="165">
           <template #default="{ row }">{{ formatTaskTime(row.finalized_at) }}</template>
         </el-table-column>
-        <el-table-column label="操作" min-width="300" fixed="right">
+        <el-table-column label="操作" min-width="240" fixed="right">
           <template #default="{ row }">
             <el-button link @click.stop="openDetail(row)">查看详情</el-button>
-            <el-button v-if="row.external_product_id && !row.is_deleted" link type="primary" @click.stop="openCoreMetrics(row)">建联数据</el-button>
             <el-button v-if="!row.is_deleted" link :disabled="!canManage" @click.stop="openEdit(row)">修改</el-button>
             <el-button v-if="TASK_REUSE_ENABLED && !row.is_deleted" link :disabled="!canManage" @click.stop="openReuse(row)">复用</el-button>
             <el-button v-if="!row.is_deleted" link type="danger" :disabled="!canManage" @click.stop="removeTask(row)">删除</el-button>
@@ -411,7 +395,7 @@
               <div><span>建联时间</span><b>{{ formatTaskTime(detailTask.outreach_at) }}</b></div>
               <div><span>任务完成时间</span><b>{{ formatTaskTime(detailTask.finalized_at) }}</b></div>
             </div>
-            <el-button v-if="detailTask.outreach_core" plain @click="openCoreMetrics(detailTask)">查看建联核心数据</el-button>
+            <OutreachCoreMetrics v-if="detailTask.outreach_core" :metrics="detailTask.outreach_core" />
             <div class="detail-validation">
               <b>送样记录进度</b>
               <span>{{ sampledInfluencerCount(detailTask) }} / {{ detailTask.target_count || 0 }}</span>
@@ -450,12 +434,6 @@
         <div v-else class="empty-state">任务详情不可用</div>
       </div>
     </el-drawer>
-    <el-dialog v-model="coreVisible" title="建联核心数据" width="min(94vw, 760px)" append-to-body destroy-on-close>
-      <p v-if="coreLoading" role="status">正在读取建联数据…</p>
-      <p v-else-if="coreError" role="alert">{{ coreError }}</p>
-      <OutreachCoreMetrics v-else-if="coreTask?.outreach_core" :task="coreTask" :metrics="coreTask.outreach_core" />
-      <p v-else>当前任务暂无建联核心数据。</p>
-    </el-dialog>
   </section>
 </template>
 
@@ -506,21 +484,9 @@ const auth = useAuthStore();
 const TASK_REUSE_ENABLED = true;
 const rows = ref([]);
 const recentRequirements = ref([]);
-const priorityTasks = ref({ urgent: [], high: [] });
+const priorityTasks = ref({ urgent: [], high: [], normal: [] });
+const normalPriorityLoadError = ref(false);
 const priorityLoadError = ref(false);
-const priorityLoading = ref(false);
-const priorityError = ref(false);
-async function loadPriorityTasks() {
-  priorityLoading.value = true;
-  try {
-    const response = await fetchOutreachTasks({ priority_only: 'true' });
-    const grouped = response.data?.priority_tasks;
-    if (!response.success || !Array.isArray(grouped?.urgent) || !Array.isArray(grouped?.high)) throw new Error('Invalid priority data');
-    priorityTasks.value = grouped;
-    priorityError.value = false;
-  } catch { priorityError.value = true; }
-  finally { priorityLoading.value = false; }
-}
 const activityLoading = ref(false);
 const activityError = ref(false);
 let activityTimer;
@@ -544,11 +510,6 @@ const detailTargets = ref([]);
 const detailSamples = ref([]);
 const detailSampleTargetId = ref(null);
 const detailError = ref('');
-const coreVisible = ref(false);
-const coreLoading = ref(false);
-const coreError = ref('');
-const coreTask = ref(null);
-let coreRequest = 0;
 const editingTask = ref(null);
 const editingTaskTerminal = computed(() => ['completed', 'cancelled'].includes(editingTask.value?.status));
 const storeOptions = ref([]);
@@ -695,18 +656,24 @@ async function loadRecentRequirements() {
   activityLoading.value = true;
   activityError.value = false;
   try {
-    const response = await fetchOutreachTasks({ recent_requirements: 'true' });
-    if (!response.success) throw new Error('Task activity unavailable');
+    const [activity, normal] = await Promise.allSettled([
+      fetchOutreachTasks({ recent_requirements: 'true' }),
+      fetchOutreachTasks({ normal_only: 'true', page: 1, page_size: 3, ordering: '-created_at' }),
+    ]);
+    const response = activity.value;
+    if (!response?.success) throw new Error('Task activity unavailable');
     recentRequirements.value = collectionRows(response.data);
     const grouped = response.data?.priority_tasks;
     priorityLoadError.value = !Array.isArray(grouped?.urgent) || !Array.isArray(grouped?.high);
+    normalPriorityLoadError.value = !normal.value?.success;
     priorityTasks.value = {
       urgent: priorityLoadError.value ? [] : grouped.urgent,
-      high: priorityLoadError.value ? [] : grouped.high
+      high: priorityLoadError.value ? [] : grouped.high,
+      normal: normalPriorityLoadError.value ? [] : collectionRows(normal.value.data).filter(task => task.priority === 'normal'),
     };
   } catch {
     recentRequirements.value = [];
-    priorityTasks.value = { urgent: [], high: [] };
+    priorityTasks.value = { urgent: [], high: [], normal: [] };
     activityError.value = true;
   } finally {
     activityLoading.value = false;
@@ -976,25 +943,6 @@ async function changeStatus(row, status) {
   if (detailTask.value?.id === row.id) {
     detailTask.value = { ...detailTask.value, ...row };
     await loadDetailData(detailTask.value, false);
-  }
-}
-
-async function openCoreMetrics(row) {
-  if (!row?.id) return;
-  const ticket = ++coreRequest;
-  coreTask.value = null;
-  coreError.value = '';
-  coreVisible.value = true;
-  coreLoading.value = true;
-  try {
-    const result = await fetchOutreachTask(row.id);
-    if (ticket !== coreRequest || !coreVisible.value) return;
-    if (result?.success) coreTask.value = { ...row, ...detailData(result.data) };
-    else coreError.value = '建联数据读取失败，请重新打开。';
-  } catch {
-    if (ticket === coreRequest && coreVisible.value) coreError.value = '建联数据读取失败，请重新打开。';
-  } finally {
-    if (ticket === coreRequest) coreLoading.value = false;
   }
 }
 
@@ -1378,13 +1326,6 @@ onUnmounted(() => window.clearInterval(activityTimer));
 .activity-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .activity-heading h2 { margin: 0; font-size: 14px; color: #14594c; }
 .activity-list { margin: 4px 0 0; padding: 0; list-style: none; }
-.priority-groups { display: grid; gap: 5px; margin-top: 5px; }
-.priority-group { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 6px; align-items: start; }
-.priority-group h3 { margin: 3px 0 0; font-size: 12px; }
-.priority-group .activity-list { margin: 0; }
-.priority-task { display: flex; align-items: baseline; gap: 8px; padding: 4px 0; color: #334155; font-size: 12px; }
-.priority-task strong { flex-shrink: 0; font-variant-numeric: tabular-nums; }
-.priority-task span { min-width: 0; overflow-wrap: anywhere; }
 .activity-message { margin: 8px 0; font-size: 12px; color: #64748b; }
 .activity-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 3px; border: 0; border-radius: 5px; background: transparent; color: #334155; text-align: left; font: inherit; font-size: 12px; cursor: pointer; }
 .activity-row:hover, .activity-row:focus-visible { background: #f0f7f4; }

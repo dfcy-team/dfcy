@@ -7,7 +7,19 @@ corresponding percentage blank.
 
 ## Outreach core metrics panel
 
-Open "建联数据" from a TikTok task in the outreach list. The panel separates verified
+To discover in-progress TikTok tasks without keeping a task allowlist, run
+`python manage.py capture_daily_pending_outreach --tenant-id TENANT --actor-id ACTOR`.
+Without `--commit` it only reports the count in the actor's authorized tenant
+and task scope; no TikTok request is sent. With `--commit`, each invocation
+uses the existing shared lock and rate-limit cooldown to process at most one
+due task. An external scheduler can invoke it every minute during the intended
+business window, with a process timeout below the shared 360-second lease.
+Discovery includes newly started tasks and excludes stopped tasks. A successful
+snapshot for the Beijing date is not fetched again. Failed or limited requests
+do not produce a zero result. Use one authorized actor per tenant; store-level
+Affiliate authorization is independently rechecked by the collector.
+
+Open the detail drawer for a TikTok task in the outreach list. The inline panel separates verified
 successful-send recipients, pending-review applicants, and approved recipients.
 Approved and final total both use the task's distinct non-deleted, non-cancelled
 sample recipients (including blacklisted recipients); pending review never adds
@@ -15,7 +27,9 @@ to either figure. The pending figure is the latest successful Beijing-day
 snapshot, not a cumulative applicant count. A missing snapshot is not zero.
 
 The daily capture scopes the platform read to the exact store and product and
-only counts current pending applications created after the task started. It
+only counts applications that are still pending and were created from the task's
+recorded start time (not its outreach time or today's midnight) through the
+observation, inclusive. It
 does not run after task finalization or backfill missed days. Use
 `--pending-daily` for a single eligible task. The scheduler is still opt-in
 and uses the same allowlist and rate-limit guard. Once opted in, daily mode is

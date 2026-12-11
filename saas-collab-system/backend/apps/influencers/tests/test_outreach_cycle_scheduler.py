@@ -44,3 +44,14 @@ def test_busy_lock_does_not_issue_provider_requests(monkeypatch):
     monkeypatch.setattr(scheduler, "call_command", command)
     assert scheduler.run_one_due_capture(((1, 2, 3),), redis_client=shared, now=None) == {"status": "busy"}
     command.assert_not_called()
+def test_capture_diagnostic_exposes_only_allowlisted_metadata():
+    from apps.influencers.management.commands.capture_outreach_cycle_samples import OutreachCycleCaptureFailed
+
+    known = OutreachCycleCaptureFailed(
+        ValueError("Missing or invalid sample application create_time"), platform_code=0, http_status=200,
+    )
+    assert known.reason == "Missing or invalid sample application create_time"
+    assert known.http_status == 200
+    assert known.platform_code == "0"
+    unknown = OutreachCycleCaptureFailed(ValueError("private provider payload"), platform_code="opaque", http_status=502)
+    assert (unknown.reason, unknown.platform_code, unknown.http_status) == ("ValueError", None, 502)

@@ -1,10 +1,7 @@
 <template>
   <section class="outreach-core" aria-label="建联核心数据">
     <header>
-      <div>
-        <strong>{{ task.task_no }} · {{ task.task_name || task.product_name_snapshot }}</strong>
-        <p>{{ task.store_name || '店铺' }} · 商品 ID {{ task.external_product_id }}</p>
-      </div>
+      <h3>建联核心数据</h3>
       <span class="snapshot-label">{{ metrics.pending_date ? `待审核快照 ${metrics.pending_date}` : '待审核未采集' }}</span>
     </header>
     <div class="metric-grid">
@@ -33,17 +30,17 @@
 </template>
 
 <script setup>
-defineProps({ task: { type: Object, required: true }, metrics: { type: Object, required: true } });
+defineProps({ metrics: { type: Object, required: true } });
 </script>
 
 <style scoped>
-.outreach-core { --ink: #172b38; --muted: #4d6570; color: var(--ink); }
-header { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
-header strong { font-size: 15px; }
+.outreach-core { --ink: #172b38; --muted: #4d6570; color: var(--ink); margin-top: 16px; padding: 14px; border: 1px solid #dce8e6; border-radius: 10px; background: linear-gradient(135deg, #edf8f5, #fafcfb); overflow-wrap: anywhere; }
+header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+header h3 { margin: 0; font-size: 15px; color: #155e50; }
 p { margin: 4px 0 0; color: var(--muted); line-height: 1.55; }
 .snapshot-label { padding: 5px 9px; border-radius: 6px; background: #edf5f2; color: #23564b; font-size: 12px; }
 .metric-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
-.metric { display: grid; gap: 5px; padding: 14px; border: 1px solid #dce8e6; border-radius: 9px; background: #f3f8f8; }
+.metric { display: grid; gap: 5px; padding: 10px; border: 1px solid #dce8e6; border-radius: 9px; background: #f3f8f8; }
 .metric[data-tone="pending"] { background: #fff8e9; border-color: #f1e1bc; }
 .metric[data-tone="approved"] { background: #ebf7ef; border-color: #d2e8d9; }
 .metric span { font-weight: 600; }

@@ -19,6 +19,35 @@ from ...outreach_cycle_storage import (
 from ...scopes import filter_queryset
 
 
+SAFE_VALIDATION_REASONS = frozenset({
+    "Capture crossed a business-day boundary",
+    "Platform pagination or total could not be verified",
+    "Invalid application time window",
+    "Invalid sample application response",
+    "Invalid sample application cursor",
+    "Invalid sample application row",
+    "Unexpected product or unresolved application identity",
+    "Invalid sample application status",
+    "Missing sample application status",
+    "Pending-only query returned a different application status",
+    "Missing or invalid sample application create_time",
+    "Task scope changed while collecting evidence",
+})
+
+PENDING_CAPTURE_MAX_PAGES = 40
+
+
+class OutreachCycleCaptureFailed(CommandError):
+    def __init__(self, exc, *, platform_code, http_status):
+        self.reason = type(exc).__name__
+        if isinstance(exc, ValueError) and str(exc) in SAFE_VALIDATION_REASONS:
+            self.reason = str(exc)
+        code = "" if platform_code is None else str(platform_code)
+        self.platform_code = code if code.isascii() and code.isdecimal() and len(code) <= 12 else None
+        self.http_status = http_status if type(http_status) is int and 100 <= http_status <= 599 else None
+        super().__init__(f"Capture failed without storing a snapshot: {self.reason}")
+
+
 class Command(BaseCommand):
     help = "Read one TikTok product's sample applications for a due outreach cycle observation."
 
@@ -77,7 +106,7 @@ class Command(BaseCommand):
             kind = "window_preview" if preview_task_window else _expected_kind(task, moment, pending_daily=pending_daily)
         if kind is None:
             raise CommandError("No eligible capture for the current task state")
-        day, start, scope = _local_date(moment), _start(task), _scope(task)
+        day, start, scope = _local_date(moment), _start(task, pending_daily=pending_daily), _scope(task)
         if pending_daily:
             window = (start, moment)
         existing = OutreachCycleSnapshot.objects.filter(
@@ -106,10 +135,13 @@ class Command(BaseCommand):
                 config_id=auth.integration_config_id, store_id=auth.store_id)):
             raise CommandError("Affiliate readonly capability or store permission is missing")
         platform_code = None
+        response_status = None
 
         def transport(*args, **kwargs):
-            nonlocal platform_code
+            nonlocal platform_code, response_status
+            platform_code = response_status = None
             response = _default_transport(*args, **kwargs)
+            response_status = response.status_code
             try:
                 payload = response.json()
             except (ValueError, TypeError):
@@ -121,16 +153,29 @@ class Command(BaseCommand):
             query = {"shop_cipher": auth.shop_cipher, "page_size": 50}
             if cursor:
                 query["page_token"] = cursor
+            body = {"product_id": product}
+            if pending_daily:
+                body["status"] = "PENDING"
             payload = client._request(
                 "/affiliate_seller/202508/sample_applications/search", query=query,
-                body={"product_id": product}, method="POST",
+                body=body, method="POST",
             )
-            return payload.get("data") if isinstance(payload, dict) else None
+            data = payload.get("data") if isinstance(payload, dict) else None
+            if pending_daily and isinstance(data, dict):
+                rows = data.get("sample_applications")
+                if isinstance(rows, list) and any(
+                    isinstance(row, dict) and row.get("status") != "PENDING" for row in rows
+                ):
+                    raise ValueError("Pending-only query returned a different application status")
+            return data
 
         try:
             client = TikTokReadonlyClient(auth.integration_config, auth,
                                           http_client=PlatformHttpClient(max_retries=0, transport=transport))
-            capture = collect_product_capture(scope, day, fetch_page, created_between=window, pending_only=pending_daily)
+            capture = collect_product_capture(
+                scope, day, fetch_page, created_between=window, pending_only=pending_daily,
+                **({"max_pages": PENDING_CAPTURE_MAX_PAGES} if pending_daily else {}),
+            )
             if _local_date(timezone.now()) != day:
                 raise ValueError("Capture crossed a business-day boundary")
             if not capture.complete:
@@ -147,8 +192,9 @@ class Command(BaseCommand):
                 if platform_code == "45101004":
                     delay = max(86400, delay)
                 raise OutreachCycleRateLimited(delay) from None
-            reason = type(exc).__name__
-            raise CommandError(f"Capture failed without storing a snapshot: {reason}") from None
+            raise OutreachCycleCaptureFailed(
+                exc, platform_code=platform_code, http_status=status or response_status,
+            ) from None
         if window is not None:
             applicants, approved, unverified = count_sample_creators(capture)
             self.stdout.write(f"{kind} {window[0].isoformat()} to {window[1].isoformat()}: "
