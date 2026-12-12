@@ -234,3 +234,26 @@ def test_week_snapshot_same_month_never_serves_month_result_directly(context, mo
     with pytest.raises(RuntimeError, match='month must recalculate from saved source'):
         scheduled.table_response(user, payload)
     assert child.call_args.args[2]['_database_query']['source_job'] == parent.pk
+
+
+def test_november_shopee_uses_active_store_snapshot(context, monkeypatch):
+    from apps.masterdata.models import StoreMaster
+
+    _, user, dataset, _ = context
+    assert user.tenant_id == 1
+    shop = StoreMaster.objects.get(pk=dataset.metadata['store_ids'][0])
+    month = scope(user, '2026-11')
+    parent = complete(scheduled.request_build(user, month), monkeypatch)
+    retired = StoreMaster.objects.create(tenant=user.tenant, platform=shop.platform, code='retired',
+        name='retired', country_code='PH', currency='PHP', timezone=shop.timezone, status='inactive')
+    monkeypatch.setattr('apps.finance.summary_scopes.store_ids', lambda actor: [shop.pk, retired.pk])
+    before = C.objects.count()
+    payload = dict(action='table', view='store', mode='operations', scope='store', page=1, page_size=20)
+    for extra in ({}, {'platform': 'shopee'}):
+        result = scheduled.table_response(user, {**payload, 'filters': {'month': '2026-11', **extra}})['result']
+        assert result['query_context'] == parent.pk
+        assert 'Shopee' in result['period_warning']
+        assert len(result['options']['stores']) == 2
+    for extra in ({'platform': 'tiktok'}, {'store': str(retired.pk)}):
+        assert scheduled.table_response(user, {**payload, 'filters': {'month': '2026-11', **extra}})['result']['total'] == 0
+    assert C.objects.count() == before
