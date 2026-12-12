@@ -238,7 +238,11 @@ class TikTokCollectionAdapter(ProductionReadonlyAdapter):
             else:
                 from apps.influencers.tiktok_creator_lookup import lookup_tiktok_creator
                 version = rotation.get("verified_version") if rotation else None
-                if rotation and _rotation_ids(job, rotation, int(unit) - 1, 1) != [int(unit)]:
+                eligible = (not rotation or _rotation_ids(job, rotation, int(unit) - 1, 1) == [int(unit)])
+                if (not eligible and not version and job.store_authorization_id):
+                    eligible = _rotation_ids(job, rotation, int(unit) - 1, 1, priority_job=job,
+                                             missing_id_first=True) == [int(unit)]
+                if not eligible:
                     result = {"status": "candidate", "reason": "rotation_candidate_no_longer_eligible"}
                 else:
                     if version:

@@ -71,6 +71,8 @@ def plan_market_rotation(*, tenant_id, market, after=0, limit=10, shard_count=1,
             created_at__gte=timezone.now() - timedelta(days=7),
             unit_key=Concat(Value("creator_profile:"), Cast(OuterRef("influencer_id"), CharField())),
         )
+        if missing_id_first:
+            recent = recent.exclude(result__reason="rotation_candidate_no_longer_eligible")
         pending_search = recent.filter(result__reason="handle_only_unverified",
                                        result__candidate__selection_region__iexact=market)
         store_id = priority_job.store_authorization.store_id

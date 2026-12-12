@@ -162,6 +162,23 @@ def test_video_priority_reserves_only_half_the_batch_and_preserves_regular_curso
     assert SyncCursor.objects.get(sync_job=saved_job).cursor_value == str(ids[0])
     assert [call.kwargs["influencer_id"] for call in lookup.call_args_list] == [ids[1], ids[0]]
     assert collection_sync._rotation_batch(job, rotation, 0) == ([ids[2]], [ids[0]])
+    missing = Influencer.objects.create(tenant=tenant, code="missing", name="Missing",
+                                        handle="missing_numeric", platform="tiktok")
+    InfluencerProfile.objects.create(tenant=tenant, influencer=missing, market="PH")
+    CollectionUnitReceipt.objects.create(sync_run=run, unit_key=f"creator_profile:{missing.pk}",
+                                        result={"reason": "rotation_candidate_no_longer_eligible"})
+    assert collection_sync._rotation_batch(job, rotation, 0)[0][0] == missing.pk
+    second_id = uuid4().hex
+    saved_job.lock_token = second_id
+    saved_job.save(update_fields=["lock_token"])
+    adapter.source_run = SyncRun.objects.create(tenant=tenant, sync_job=saved_job, run_id=second_id,
+                                               idempotency_key="missing-priority")
+    adapter.scope = {"collection_plan": {"units": [str(missing.pk)], "rotation": {**rotation, "origin": 0},
+                                          "priority_count": 1}}
+    job.resource_type = "creator_profile"
+    adapter.fetch_page(job)
+    assert lookup.call_args.kwargs["influencer_id"] == missing.pk
+    assert SyncCursor.objects.get(sync_job=saved_job).cursor_value == str(ids[0])
     creator = Influencer.objects.create(tenant=tenant, code="search-only", name="Creator",
                                         handle="search_only", platform="tiktok")
     InfluencerProfile.objects.create(tenant=tenant, influencer=creator, external_influencer_id="9999", market="PH")
