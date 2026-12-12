@@ -10,6 +10,7 @@ from scripts.production_build_only import (
     make_manifest, migration_digest, verify_reports, verify_sales_reports,
     verify_sync_workspace_report,
 )
+from tests.production_migration_fixtures import POST_BASELINE_MIGRATIONS
 
 
 def valid_args():
@@ -286,13 +287,18 @@ def test_archive_migrations_cannot_reuse_registered_release():
         "apps/demo_sync/migrations/0003_importedsnapshotreceipt.py",
         "apps/demo_sync/migrations/0004_snapshotbatch_heartbeat_at.py",
     }
-    assert all((root / name).is_file() for name in unregistered_migrations)
+    assert all((root / name).is_file() for name in unregistered_migrations | POST_BASELINE_MIGRATIONS)
     registered_digest = sha256()
+    baseline_digest = sha256()
     for path in sorted(root.glob("apps/*/migrations/*.py")):
         name = path.relative_to(root).as_posix()
+        if name in POST_BASELINE_MIGRATIONS:
+            continue
+        contents = path.read_bytes().replace(b"\r\n", b"\n")
+        baseline_digest.update(name.encode())
+        baseline_digest.update(contents)
         if name not in unregistered_migrations:
             registered_digest.update(name.encode())
-            contents = path.read_bytes().replace(b"\r\n", b"\n")
             if name == "apps/development/migrations/0002_product_sales_summary_view.py":
                 # Preserve the archived bytes while allowing only the reviewed
                 # transaction metadata fix, never a view SQL or state change.
@@ -307,12 +313,12 @@ def test_archive_migrations_cannot_reuse_registered_release():
                 )
             registered_digest.update(contents)
     assert registered_digest.hexdigest() == archived_migration_sha
+    assert baseline_digest.hexdigest() == MIGRATION_SHA
     current_digest = migration_digest(root)
-    assert current_digest != archived_migration_sha
-    assert current_digest == MIGRATION_SHA
-    args = valid_args()
-    args[-1] = current_digest
-    assert make_manifest(*args)["migration_sha256"] == current_digest
+    assert current_digest not in {archived_migration_sha, MIGRATION_SHA}
+    assert make_manifest(*valid_args())["migration_sha256"] == MIGRATION_SHA
+    with pytest.raises(ValueError, match="Unapproved repository, Redis or migration baseline"):
+        make_manifest(*valid_args()[:-1], current_digest)
 
 
 @pytest.mark.parametrize("line_endings", [(b"\n", b"\n"), (b"\r\n", b"\r\n"), (b"\r\n", b"\n")])

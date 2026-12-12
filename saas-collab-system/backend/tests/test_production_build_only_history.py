@@ -13,6 +13,7 @@ from scripts.production_build_only import (
     expected_testcases, make_manifest, verify_github_release_evidence, verify_junit,
     validate_historical_source, validate_v330_source, validate_v330_controller, migration_digest,
 )
+from tests.production_migration_fixtures import POST_BASELINE_MIGRATIONS
 
 
 @pytest.mark.parametrize("release_sha,tree_sha", HISTORICAL_TARGETS.items())
@@ -204,7 +205,7 @@ def test_controller_helper_imports_from_repo_root_and_fingerprints_business_tree
     historical_digest = sha256()
     for path in sorted(controller_backend.glob("apps/*/migrations/*.py")):
         relative = path.relative_to(controller_backend).as_posix()
-        if relative in {
+        if relative in POST_BASELINE_MIGRATIONS or relative in {
             # VM 370 alignment migrations postdate this frozen archive.
             "apps/commerce/migrations/0008_order_source_details.py",
             "apps/commerce/migrations/0010_merge_local_order_fields_vm_v289.py",
@@ -288,8 +289,7 @@ def test_controller_helper_imports_from_repo_root_and_fingerprints_business_tree
         historical_digest.update(relative.encode())
         historical_digest.update(path.read_bytes().replace(b"\r\n", b"\n"))
     assert historical_digest.hexdigest() == HISTORICAL_MIGRATION_SHA
-    assert current_digest != HISTORICAL_MIGRATION_SHA
-    assert current_digest == MIGRATION_SHA
+    assert current_digest not in {HISTORICAL_MIGRATION_SHA, MIGRATION_SHA}
     release_sha, tree_sha = next(iter(HISTORICAL_TARGETS.items()))
     with pytest.raises(ValueError, match="Unapproved historical source"):
         validate_historical_source(release_sha, tree_sha, current_digest)
