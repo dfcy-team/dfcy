@@ -228,6 +228,20 @@ describe('independent linked platform archives', () => {
     wrapper.unmount();
   });
 
+  it('preserves a historical multi-market value unless the user picks one TikTok market', async () => {
+    const legacy = record();
+    legacy.profile.market = '马来西亚、菲律宾';
+    api.direct.mockResolvedValue({ success: true, data: legacy });
+    const wrapper = await library();
+    await wrapper.vm.openEdit({ id: 7 });
+    expect(wrapper.get('[data-label="市场"]').text()).toContain('历史市场待核验');
+    expect(wrapper.vm.displayMarket(legacy)).toBe('待核验');
+    expect(wrapper.vm.payload().profile).not.toHaveProperty('market');
+    await wrapper.get('[data-label="市场"] select').setValue('PH');
+    expect(wrapper.vm.payload().profile.market).toBe('PH');
+    wrapper.unmount();
+  });
+
   it('creates another full archive with source CAS and no inherited identity or contacts', async () => {
     const wrapper = await library();
     await wrapper.vm.openRelatedCreate({ id: 7 });
