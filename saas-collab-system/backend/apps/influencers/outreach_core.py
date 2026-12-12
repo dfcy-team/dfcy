@@ -33,6 +33,26 @@ def count_system_sample_creators(rows):
     return len(identities)
 
 
+def daily_applications(task):
+    """Read the private report only for the current task, store and cycle."""
+    import json
+    from pathlib import Path
+    from zoneinfo import ZoneInfo
+
+    if task.is_deleted or task.status != OutreachTask.Status.IN_PROGRESS or not task.started_at or task.finalized_at:
+        return None
+    path = Path(__file__).with_name("daily_applications.json")
+    try:
+        row = json.loads(path.read_bytes()).get(f"{task.tenant_id}:{task.pk}")
+    except (OSError, ValueError):
+        return None
+    if not row or row["product"] != task.external_product_id or row["shop"] != task.store.code:
+        return None
+    if row["no"] != task.task_no or row["start"] != str(task.started_at.astimezone(ZoneInfo("Asia/Shanghai"))):
+        return None
+    return row["report"]
+
+
 def outreach_core_detail(task, *, user):
     start = _start(task)
     pending_start = _start(task, pending_daily=True)
@@ -69,6 +89,7 @@ def outreach_core_detail(task, *, user):
     )
     return {
         "sent": invited,
+        "daily_applications": daily_applications(task),
         "pending_review": len({row[1] for row in pending.applications}) if pending else None,
         "pending_date": pending.business_date if pending else None,
         "pending_is_today": bool(pending and pending.business_date == _local_date(cutoff)),

@@ -21,6 +21,13 @@
         <small>系统有效送样达人去重</small>
       </div>
     </div>
+    <details v-if="metrics.daily_applications" class="daily-applications" :key="metrics.daily_applications.start">
+      <summary>每日申请人数 · 全期去重 {{ metrics.daily_applications.people }} 人</summary>
+      <p>{{ metrics.daily_applications.start }} 至 {{ metrics.daily_applications.end }}（北京）</p>
+      <p>按申请创建日去重，含通过、取消和待审核。跨日可重复，不计入送样总人数。</p>
+      <p v-if="!metrics.daily_applications.complete" class="partial">平台分页未取完，人数为下限；未核实不等于 0。</p>
+      <pre tabindex="0" aria-label="按日期倒序排列的申请人数">{{ metrics.daily_applications.lines }}</pre>
+    </details>
     <footer>
       <div><b>最终总人数：{{ metrics.total }}</b><p>只算系统送样达人，不把待审核人数加进去。取消和删除的送样不计入。</p></div>
       <div v-if="metrics.conversion_rate"><b>综合建联转化率：{{ metrics.conversion_rate }}</b><p>通过人数 ÷ 已发送建联人数</p></div>
@@ -34,6 +41,10 @@ defineProps({ metrics: { type: Object, required: true } });
 </script>
 
 <style scoped>
+.daily-applications { margin-top: 12px; background: white; border: 1px solid #cfe5df; padding: 12px; border-radius: 9px; }
+.daily-applications summary { color: #105c50; cursor: pointer; font-weight: 600; }
+.daily-applications .partial { color: #925400; }
+.daily-applications pre { max-height: 224px; overflow: auto; margin: 10px 0 0; background: repeating-linear-gradient(#f0f8f6 0 32px, white 32px 64px); padding-inline: 10px; font: 14px/32px Consolas, monospace; }
 .outreach-core { --ink: #172b38; --muted: #4d6570; color: var(--ink); margin-top: 16px; padding: 14px; border: 1px solid #dce8e6; border-radius: 10px; background: linear-gradient(135deg, #edf8f5, #fafcfb); overflow-wrap: anywhere; }
 header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
 header h3 { margin: 0; font-size: 15px; color: #155e50; }
