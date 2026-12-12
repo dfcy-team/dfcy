@@ -75,3 +75,24 @@ def daily_spend_report(request, values):
                             DailySpendSerializer, page=values["page"], page_size=values["page_size"])
     return {**result, "platform": "lazada", "solution": "Sponsored Max", "stores": list(stores.values()),
             "summaries": summaries, "notice": "报表花费不等于账单扣费；不同币种不合并，缺失日期不视为零。期间收入为 API revenue 字段，未认定等于后台 Guided GMV。"}
+
+
+def analysis_report(request, store_id):
+    from apps.integrations.lazada_api_models import LazadaAdsState
+    from apps.masterdata.models import StoreMaster
+
+    user = request.user
+    shops = StoreMaster.objects.filter(tenant=user.tenant, platform__platform_type="lazada",
+                                       country_code="PH", currency="PHP").order_by("pk")
+    stores = [{"id": s.pk, "name": s.name} for s in shops if analytics_dimensions_allowed(
+        user, "analytics.view", {"platform": "lazada", "store_id": s.pk, "country": "PH"})]
+    if store_id is None:
+        ready = set(LazadaAdsState.objects.filter(tenant=user.tenant, store_id__in=[s["id"] for s in stores])
+                    .exclude(published={}).values_list("store_id", flat=True))
+        return {"stores": sorted(stores, key=lambda s: s["id"] not in ready)}
+    if store_id not in {s["id"] for s in stores}:
+        raise PermissionDenied("当前店铺不在可见范围。")
+    state = LazadaAdsState.objects.filter(tenant=user.tenant, store_id=store_id,
+        authorization__tenant=user.tenant, authorization__store_id=store_id).first()
+    return {"report": state.published if state else None, "scheduled": bool(state and state.enabled),
+            "warning": state.last_error if state else ""}

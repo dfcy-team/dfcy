@@ -37,8 +37,12 @@ OPERATIONS = (
     Operation("return_reasons", "售后原因", "售后", "/order/reverse/reason/list", ("reverse_order_line_id",), ("request_type",)),
     Operation("ad_overview", "广告消耗汇总", "广告", "/sponsor/solutions/report/getReportOverview", ("startDate", "endDate", "lastStartDate", "lastEndDate", "bizCode", "useRtTable")),
     Operation("ad_metrics", "广告指标", "广告", "/sponsor/solutions/report/getReportOverviewMetric", ("startDate", "endDate", "bizCode", "useRtTable", "metricType")),
-    Operation("smax_ad_overview", "Sponsored Max 广告汇总", "广告", "/sponsor/solution/smax/report/getReportOverview", ("startDate", "endDate", "lastStartDate", "lastEndDate", "useRtTable")),
-    Operation("smax_ad_metrics", "Sponsored Max 每日指标", "广告", "/sponsor/solution/smax/report/getReportOverviewMetric", ("startDate", "endDate", "useRtTable", "metricType")),
+    Operation("smax_ad_overview", "Sponsored Max 广告汇总", "广告", "/sponsor/solution/smax/report/getReportOverview", ("startDate", "endDate", "lastStartDate", "lastEndDate", "useRtTable"), ("attributionType",)),
+    Operation("smax_ad_metrics", "Sponsored Max 每日指标", "广告", "/sponsor/solution/smax/report/getReportOverviewMetric", ("startDate", "endDate", "useRtTable", "metricType"), ("attributionType",)),
+    Operation("ads_smax_list", "全站推广活动", "广告", "/sponsor/solution/smax/searchSmaxCampaign"),
+    Operation("ads_excluded", "排除商品", "广告", "/sponsor/solution/smax/getBlackItemDetail", ("campaignId",)),
+    Operation("ads_groups", "广告商品", "广告", "/sponsor/solutions/adgroup/searchAdgroupList", ("startDate", "endDate", "campaignId", "bizCode", "pageNo", "pageSize")),
+    Operation("ads_campaign_report", "活动效果", "广告", "/sponsor/solutions/report/getDiscoveryReportCampaign", ("startDate", "endDate", "campaignId", "pageNo", "pageSize", "useRtTable")),
     Operation("ad_terms", "广告协议状态（不签署）", "广告", "/sponsor/solutions/account/getAccountSignInfo"),
     Operation("campaigns", "广告计划", "广告", "/sponsor/solutions/campaign/searchCampaignList", ("startDate", "endDate", "pageNo", "pageSize", "bizCode"), ("onlineStatus",)),
     Operation("campaign", "广告计划详情", "广告", "/sponsor/solutions/campaign/getCampaign", ("campaignId", "bizCode")),
@@ -70,6 +74,8 @@ def prepare_operation(name, payload):
             maximum = 500 if key == "limit" else 100 if key in {"page_size", "pageSize"} else 1000000
             if type(value) is not int or not (0 if key == "offset" else 1) <= value <= maximum:
                 raise ValidationError("分页参数不合法。")
+    if "attributionType" in payload and (type(payload["attributionType"]) is not int or payload["attributionType"] not in (1, 2)):
+        raise ValidationError("无效的广告归因方式。")
     if name == "orders_items":
         ids = payload["order_ids"]
         if not isinstance(ids, list) or not 1 <= len(ids) <= 50 or any(not str(i).isdigit() for i in ids):
