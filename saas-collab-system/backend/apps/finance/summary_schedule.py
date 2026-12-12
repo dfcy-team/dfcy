@@ -197,14 +197,45 @@ def effective_display_filters(filters):
 
 def table_response(user, payload, *, refresh=False, context=None):
     from .summary_read_query import query_scope
-    from .summary_jobs import request_calculation, job_data
+    from .summary_jobs import job_data
     requested_scope = query_scope(user, payload['filters'])
     scope, _ = accounting_scope(user, requested_scope)
     if refresh:
         return job_data(request_build(user, requested_scope, display_filters=payload['filters']), user)
-    parent = find_source(user, scope, context)
-    if parent is None:
+    if not requested_scope['stores']:
         return {'pending': False, 'result': empty_result(user, payload, scope)}
+    parent = find_source(user, scope, context)
+    if parent is not None:
+        return _published_table(user, payload, scope, parent)
+    # A previously closed monthly batch covers only the participating Shopee stores.
+    filters = payload['filters']
+    if (user.tenant_id == 1 and filters.get('month') == '2026-11' and filters.get('period_type', 'month') == 'month'
+            and not filters.get('store') and not filters.get('country')
+            and filters.get('platform') in (None, 'shopee') and requested_scope == scope):
+        from apps.masterdata.models import StoreMaster
+        active = list(StoreMaster.objects.filter(tenant=user.tenant, pk__in=scope['stores'],
+            status='active', platform__platform_type='shopee').order_by('pk').values_list('pk', flat=True))
+        subset = {**scope, 'stores': active}
+        if active and active != scope['stores']:
+            record = Snapshot.objects.filter(tenant=user.tenant, scope_key=scope_key(subset),
+                active_job__status='ready').values_list('active_job_id', flat=True).first()
+            if record and (not context or context == record or Calculation.objects.filter(tenant=user.tenant, pk=context, request___database_query__source_job=record).exists()):
+                source = find_source(user, subset, context)
+                if source and source.pk == record and source.request['_database_query']['scope'] == subset:
+                    selected = dict(filters)
+                    selected.pop('platform', None)
+                    response = _published_table(user, {**payload, 'filters': selected}, subset, source)
+                    result = response.get('result')
+                    if result is not None:
+                        note = f"本版仅含 Shopee 在用店铺 {len(active)} 家，未包含其他平台及停用店铺。"
+                        result['period_warning'] = note + (result.get('period_warning') or '')
+                        result['options'] = {**result.get('options', {}), **empty_result(user, payload, scope)['options']}
+                    return response
+    return {'pending': False, 'result': empty_result(user, payload, scope)}
+
+
+def _published_table(user, payload, scope, parent):
+    from .summary_jobs import request_calculation, job_data
     # The common store table is already calculated, including its compositions.
     filters = payload['filters']
     if (payload['view'] == 'store' and payload['mode'] == 'operations'
