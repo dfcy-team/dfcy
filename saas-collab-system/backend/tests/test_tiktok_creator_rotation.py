@@ -105,6 +105,14 @@ def test_rotation_is_tenant_scoped_and_skips_matches_and_conflicting_ids():
               for i in (0, 1)]
     assert shards[0].isdisjoint(shards[1])
     assert set.union(*shards) == {a.pk, b.pk}
+    missing = add("")
+    add("", "TH")
+    job = SimpleNamespace(tenant_id=tenant.pk, pk=999, store_authorization_id=1,
+                          store_authorization=SimpleNamespace(store_id=store.pk))
+    assert collection_sync._rotation_batch(
+        job, {"market": "PH", "store_id": store.pk, "batch_size": 1,
+              "shard_count": 1, "shard_index": 0}, 0,
+    ) == ([missing.pk], [])
 
 
 @pytest.mark.django_db

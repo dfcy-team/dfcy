@@ -1,9 +1,10 @@
-"""Tenant-bound TikTok seller lookup for profiles with an already trusted creator ID."""
+"""Tenant-bound TikTok seller lookup with verified profile identity binding."""
 
 import re
 from datetime import timedelta
 
 from django.db import transaction
+from django.http import Http404
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
@@ -17,7 +18,11 @@ from apps.permissions.services import check_user_permission
 from apps.permissions.ui_p6_scopes import integration_values_allowed
 from apps.tenants.models import Tenant
 
-from .models import Influencer, InfluencerProfile, TikTokCreatorProfileSnapshot, TikTokShopVideo, normalize_tiktok_username
+from .models import (
+    Influencer, InfluencerProfile, TikTokCreatorProfileSnapshot, TikTokShopVideo,
+    influencer_has_active_restriction, influencer_identity_queryset,
+    is_valid_tiktok_username, normalize_tiktok_username,
+)
 from .scopes import allowed_countries
 from .tiktok_creator_rotation import MARKETS, PAIRED_CREATOR_SOURCE
 from .username_rename import profile_uri_matches_creator, verified_rename_preview
@@ -166,6 +171,7 @@ def lookup_tiktok_creator(*, actor, influencer_id, store_id, commit_receipt=None
         raise ValidationError("Only an existing TikTok influencer can be queried.")
     profile = InfluencerProfile.objects.filter(tenant_id=actor.tenant_id, influencer=influencer).first()
     creator_id = str(profile.external_influencer_id if profile else "").strip()
+    archive_creator_id = creator_id
     if not search_handle and not creator_id:
         return {"status": "candidate", "reason": "external_id_missing", "message": "请人工确认达人 ID 后再查询；不会按昵称自动绑定。"}
     if not search_handle and (not creator_id.isascii() or not creator_id.isdecimal() or not 1 <= len(creator_id) <= 20 or int(creator_id) == 0):
@@ -221,6 +227,11 @@ def lookup_tiktok_creator(*, actor, influencer_id, store_id, commit_receipt=None
                 client, open_id=open_id, region=authorization.region, handle=handle, source=source,
             )
         if video_candidate is not None:
+            if not creator_id and creator and lookup_job_id and commit_receipt is not None:
+                uri = creator.get("profile_tt_uri")
+                proof = re.match(r"^aweme://user/profile/([1-9][0-9]{0,19})(?:[?#]|$)", uri) if isinstance(uri, str) else None
+                if proof and profile_uri_matches_creator(uri, proof.group(1)):
+                    creator_id = proof.group(1)
             if (not creator or commit_receipt is None or
                     not profile_uri_matches_creator(creator.get("profile_tt_uri"), creator_id)):
                 return video_candidate
@@ -267,7 +278,7 @@ def lookup_tiktok_creator(*, actor, influencer_id, store_id, commit_receipt=None
         ).first()
         if current_profile is None:
             raise ValidationError("达人档案已在查询期间变化，请重新查询。")
-        if current_profile.external_influencer_id.strip() != creator_id:
+        if current_profile.external_influencer_id.strip() != archive_creator_id:
             raise ValidationError("达人 ID 已在查询期间变化，请重新查询。")
         if InfluencerProfile.objects.filter(
             tenant_id=actor.tenant_id, external_influencer_id=creator_id,
@@ -316,6 +327,20 @@ def lookup_tiktok_creator(*, actor, influencer_id, store_id, commit_receipt=None
                     and previous.selection_region == region):
                 nickname = nickname or previous.nickname
                 followers = previous.follower_count if followers is None else followers
+            if not archive_creator_id:
+                if (not direct_source or not lookup_job_id
+                        or not is_valid_tiktok_username(current.handle)
+                        or influencer_has_active_restriction(current, for_update=True)
+                        or influencer_identity_queryset(current, for_update=True).exclude(pk=current.pk).exists()):
+                    return {"status": "candidate", "reason": "archive_identity_conflict"}
+                from .platform_accounts import InfluencerFormConflict, save_influencer_aggregate
+                try:
+                    save_influencer_aggregate(
+                        user=actor, influencer_id=current.pk, expected_updated_at=current.updated_at,
+                        payload={"profile": {"external_influencer_id": creator_id}},
+                    )
+                except (PermissionDenied, ValidationError, Http404, InfluencerFormConflict):
+                    return {"status": "candidate", "reason": "numeric_id_binding_rejected"}
         snapshot, snapshot_created = TikTokCreatorProfileSnapshot.objects.update_or_create(
             tenant_id=actor.tenant_id, influencer=current, store=authorization.store,
             defaults={

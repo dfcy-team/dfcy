@@ -18,7 +18,7 @@ PAIRED_CREATOR_SOURCE = "/analytics/202605/shop_videos/performance"
 
 
 def plan_market_rotation(*, tenant_id, market, after=0, limit=10, shard_count=1, shard_index=0,
-                         verified_store_id=None, priority_job=None, exclude_ids=()):
+                         verified_store_id=None, priority_job=None, exclude_ids=(), missing_id_first=False):
     """Return a bounded batch; the caller advances the checkpoint after processing."""
     if type(tenant_id) is not int or tenant_id < 1 or market not in MARKETS:
         raise ValueError("invalid_creator_rotation_scope")
@@ -40,12 +40,17 @@ def plan_market_rotation(*, tenant_id, market, after=0, limit=10, shard_count=1,
     candidates = InfluencerProfile.objects.filter(
         tenant_id=tenant_id, is_active=True, influencer_id__gt=after, influencer__tenant_id=tenant_id,
         influencer__is_deleted=False, influencer__platform__iexact="tiktok",
-        external_influencer_id__regex=r"^[1-9][0-9]{0,19}$",
     ).annotate(
         rotation_market=Lower(Trim("market")), rotation_handle=Trim("influencer__handle"),
     ).filter(
         ~Exists(matched), rotation_market__in=MARKETS[market],
     ).exclude(rotation_handle__in=("", "@")).exclude(external_influencer_id__in=duplicate_ids)
+    if missing_id_first:
+        if priority_job is None or verified_store_id is not None:
+            raise ValueError("invalid_missing_creator_rotation")
+        candidates = candidates.filter(external_influencer_id="", rotation_handle__regex=r"^[a-zA-Z0-9._-]{1,255}$")
+    else:
+        candidates = candidates.filter(external_influencer_id__regex=r"^[1-9][0-9]{0,19}$")
     if shard_count > 1:
         candidates = candidates.annotate(rotation_shard=Mod("influencer_id", shard_count)).filter(
             rotation_shard=shard_index,
@@ -74,10 +79,16 @@ def plan_market_rotation(*, tenant_id, market, after=0, limit=10, shard_count=1,
             | Q(result__candidate_store_id__isnull=True,
                 sync_run__masked_log__runtime_budget__resolved_scope__collection_plan__rotation__store_id=store_id)
         )
-        candidates = candidates.filter(
-            (Exists(evidence) | Exists(pending_search)),
-            ~Exists(recent.exclude(result__reason="handle_only_unverified")),
-        )
+        if missing_id_first:
+            candidates = candidates.filter(
+                (~Exists(recent) | Exists(pending_search)),
+                ~Exists(recent.exclude(result__reason="handle_only_unverified")),
+            )
+        else:
+            candidates = candidates.filter(
+                (Exists(evidence) | Exists(pending_search)),
+                ~Exists(recent.exclude(result__reason="handle_only_unverified")),
+            )
     if verified_store_id is not None:
         if type(verified_store_id) is not int or verified_store_id <= 0:
             raise ValueError("invalid_creator_rotation_store")

@@ -46,19 +46,24 @@ def _rotation_position(queryset):
     return int(value)
 
 
-def _rotation_ids(job, rotation, after, limit, *, priority_job=None, exclude_ids=()):
+def _rotation_ids(job, rotation, after, limit, *, priority_job=None, exclude_ids=(), missing_id_first=False):
     return plan_market_rotation(tenant_id=job.tenant_id, market=rotation["market"], after=after, limit=limit,
                                 shard_count=rotation["shard_count"], shard_index=rotation["shard_index"],
                                 verified_store_id=rotation["store_id"] if rotation.get("verified_version") else None,
-                                priority_job=priority_job, exclude_ids=exclude_ids)
+                                priority_job=priority_job, exclude_ids=exclude_ids, missing_id_first=missing_id_first)
 
 
 def _rotation_batch(job, rotation, origin):
     limit = rotation["batch_size"]
     priority = []
-    if limit > 1 and job.store_authorization_id and not rotation.get("verified_version"):
-        priority = _rotation_ids(job, rotation, 0, limit // 2, priority_job=job)
+    if job.store_authorization_id and not rotation.get("verified_version"):
+        priority = _rotation_ids(job, rotation, 0, limit, priority_job=job, missing_id_first=True)
+        if len(priority) < limit and limit > 1:
+            priority += _rotation_ids(job, rotation, 0, min(limit - len(priority), limit // 2),
+                                      priority_job=job, exclude_ids=priority)
     rest = limit - len(priority)
+    if not rest:
+        return priority, []
     regular = _rotation_ids(job, rotation, origin, rest, exclude_ids=priority)
     if not regular and origin:
         regular = _rotation_ids(job, rotation, 0, rest, exclude_ids=priority)
