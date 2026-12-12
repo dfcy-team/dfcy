@@ -56,3 +56,36 @@ class LazadaAdvertisingDailySpend(models.Model):
             models.CheckConstraint(condition=models.Q(spend__gte=0), name="lazada_ads_spend_nonnegative"),
         ]
         indexes = [models.Index(fields=["tenant", "report_date", "store"], name="idx_lazada_ads_date")]
+
+
+class LazadaAdsState(models.Model):
+    """One PH reporting cursor per tenant/store. Published is a bounded read model."""
+    tenant = models.ForeignKey("tenants.Tenant", on_delete=models.PROTECT)
+    store = models.ForeignKey("masterdata.StoreMaster", on_delete=models.PROTECT)
+    authorization = models.ForeignKey("integrations.MarketplaceStoreAuthorization", on_delete=models.PROTECT)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    enabled = models.BooleanField(default=False)
+    intraday = models.BooleanField(default=False)
+    synced_day = models.DateField(null=True)
+    checked_day = models.DateField(null=True)
+    lease = models.UUIDField(null=True)
+    locked_until = models.DateTimeField(null=True)
+    pending = models.JSONField(default=dict)
+    published = models.JSONField(default=dict)
+    last_error = models.CharField(max_length=64, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["tenant", "store"], name="uniq_laz_ads_state")]
+
+
+class LazadaAdsPeriod(models.Model):
+    state = models.ForeignKey(LazadaAdsState, on_delete=models.CASCADE)
+    kind = models.CharField(max_length=16)
+    start = models.DateField()
+    end = models.DateField()
+    data = models.JSONField()
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["state", "kind", "start", "end"], name="uniq_laz_ads_period")]

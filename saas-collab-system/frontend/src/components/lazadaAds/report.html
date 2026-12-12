@@ -1,0 +1,53 @@
+<main><span hidden id="snapshot-label"></span><div hidden id="shop"></div>  <div class="workspace">
+    <nav class="tabs" aria-label="广告类型"><button data-tab="smax" class="tab active" aria-pressed="true">全站推广 <span>Sponsored Max</span></button><button data-tab="sd" class="tab" aria-pressed="false">全效宝 <span>Sponsored Discovery</span></button></nav>
+    <section class="performance" aria-label="广告效果">
+      <div class="section-head"><div><h2 id="performance-title">投放效果</h2><p id="period-label" class="secondary"></p></div><button id="export" class="button">导出日报 ↓</button></div>
+      <div class="filters">
+        <div id="quick" class="segments" aria-label="快捷日期"><button data-days="0">今天</button><button data-days="1">昨天</button><button data-days="7">过去7天</button><button data-days="30">过去30天</button><button data-days="90">过去90天</button></div>
+        <details id="dates" class="picker"><summary id="range"></summary>
+          <div class="flyout"><strong>选择日期范围</strong><p id="coverage" class="secondary"></p>
+            <form id="range-form"><label>开始<input required type="date" id="start"></label><label>结束<input required type="date" id="end"></label>
+            <p role="alert" id="date-error"></p>
+            <div class="toolbar"><button type="button" id="restore" class="text-button">恢复过去 7 天</button><button class="button primary">应用</button></div></form>
+          </div>
+        </details>
+        <label id="vs-label"><input type="checkbox" id="vs"> VS 上期</label><span id="vs-range"></span>
+        <select id="attribution" aria-label="归因方式"><option value="sd" hidden>平台默认归因</option><option value="order">按购买日期转化</option><option value="click">按点击日期转化</option></select>
+        <button class="text-button" id="archive" hidden>查看历史小时快照</button>
+      </div>
+      <div class="metrics" id="metrics"></div>
+      <div class="metric-footer"><span id="chart-guidance">点击指标卡切换曲线，最多同时选择 4 项</span><button id="more" class="text-button" aria-expanded="false">更多指标 ⌄</button></div>
+      <div class="chart-heading"><h3 id="chart-title">每日趋势</h3><div id="legend" class="legend"></div></div>
+      <p class="chart-note" id="chart-note"></p>
+      <div id="chart" class="chart" tabindex="0" role="group" aria-label="效果趋势，左右方向键查看各时点"><svg id="plot" role="img" aria-label="广告效果趋势图"></svg><div id="tooltip" class="tooltip" hidden></div></div>
+    </section>
+    <section id="overview" aria-label="广告活动概览"></section>
+    <section class="records">
+      <div class="section-head">
+        <nav id="views" aria-label="明细类型"><button data-view="report">每日效果明细</button><button data-view="exposed">有曝光的商品</button><button data-view="campaigns">广告活动</button><button data-view="items">已排除商品</button></nav>
+        <div class="toolbar">
+          <details id="columns" class="picker"><summary>自定义显示列</summary><div class="flyout"><div id="choices"></div><button id="default-cols" class="text-button">恢复默认</button></div></details>
+          <button class="button" id="download">导出明细 ↓</button>
+        </div>
+      </div>
+      <div class="toolbar" id="search-bar" hidden><input id="search" type="search" aria-label="搜索"><select id="status" aria-label="广告状态"><option value="all">全部状态</option><option value="active">进行中</option><option value="paused">已暂停</option></select>
+        <select id="stock" aria-label="库存筛选"><option value="all">全部库存</option><option value="yes">有库存</option><option value="no">无库存</option><option value="unknown">库存未知</option></select><button id="clear" class="text-button">重置</button></div>
+      <div class="table-meta"><p id="records-note" class="secondary"></p><span id="row-count" class="count"></span></div>
+      <div class="table-wrap"><table><thead id="report-head"></thead><tbody id="report-body"></tbody></table></div>
+      <div class="pagination"><label>每页 <select id="page-size"><option>10</option><option>20</option><option>50</option><option>100</option></select> 条</label><span id="page-label"></span><button id="prev" class="button" aria-label="上一页">上一页</button><button id="next" class="button" aria-label="下一页">下一页</button></div>
+    </section>
+  </div>
+  <details class="provenance"><summary>数据范围与计算说明 <span>菲律宾站 · PHP · GMT+8</span></summary>
+    <div class="explanation"><ul>
+      <li>日期以店铺时区为准。对比区间取紧邻本期、天数相同的上期。</li>
+      <li>全站推广的两种归因共用历史日报中的花费、曝光、点击和平台点击率。销售额、销售件数、订单和加购按归因分别采集。历史 CPC 和 ROAS 由日报计算，多日比率按合计数计算。当天小时趋势仅共用花费和点击数，其他小时指标和实时汇总按归因分别采集。点击率、ROAS、CPC、店铺转化率和每单成本按两位小数计算环比。ROAS 为 Guided GMV 除以花费，CTR 为点击除以曝光，CPC 为花费除以点击，CPM 为千次曝光成本，CPO 为花费除以订单，CVR 为订单除以点击。平台返回的零值按原值显示。自行计算的比率缺少分母或分母为零时显示 —。</li>
+      <li>广告活动、官方竞价建议和排除商品反映采样时的设置，不随报表日期变化。算法平均每单点击数由平台提供，统计周期未披露。未设预算上限时显示“无限制”。缺失的库存和价格在页面显示 —，导出时留空。</li>
+      <li>有曝光的商品仅覆盖全站推广的店铺广告活动。按活动 ID 查询广告组后，保留曝光大于零的商品。接口使用平台默认归因，切换上方归因方式不会改变商品明细。已删除的广告组也可能有历史曝光。商品明细与活动汇总分别取自平台，可能存在差异。</li>
+      <li>商品明细的店铺销售额和订单包含其他商品的成交。商品直接指标仅统计被推广商品，不能与店铺指标相加。可在“自定义显示列”中勾选直接成交指标和转化率。两种转化率均按对应订单数除以点击数计算，可能与平台显示值略有差异。点击为零时显示 —，导出留空。</li>
+      <li>小时数据为累计快照，不跨小时相加。</li>
+      <li>全效宝采用平台默认归因。预设历史区间内，本期和上期的 8 项日报均完整且全为零时，按日报显示零值。其余预设区间使用平台汇总。</li>
+    </ul></div>
+  </details>
+
+</main>
+<div id="toast" role="status" aria-live="polite" hidden></div>

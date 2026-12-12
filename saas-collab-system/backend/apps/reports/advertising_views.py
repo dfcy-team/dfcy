@@ -24,6 +24,7 @@ class AdvertisingQuerySerializer(serializers.Serializer):
     region = serializers.CharField(max_length=12, required=False)
     country = serializers.CharField(max_length=12, required=False)
     storecountry = serializers.CharField(max_length=12, required=False)
+    lazada_analysis = serializers.BooleanField(required=False)
     platform = serializers.ChoiceField(choices=["shopee", "lazada"], required=False)
     platforms = serializers.CharField(max_length=240, required=False)
     period_start = serializers.DateField(required=False)
@@ -64,6 +65,9 @@ def advertising_records(request):
     values = query.validated_data
     if values.get("period_start") and values.get("period_end") and values["period_start"] > values["period_end"]:
         raise ValidationError("开始日期不能晚于结束日期。")
+    if values.get("lazada_analysis") and values.get("platform") == "lazada":
+        from .lazada_advertising import analysis_report
+        return success_response(analysis_report(request, values.get("store_id")))
     if values.get("platform") == "lazada":
         from .lazada_advertising import daily_spend_report
         return success_response(daily_spend_report(request, values))
