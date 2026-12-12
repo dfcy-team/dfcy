@@ -15,6 +15,7 @@ MARKETS = {
     "PH": ("ph", "philippines", "\u83f2\u5f8b\u5bbe"),
 }
 PAIRED_CREATOR_SOURCE = "/analytics/202605/shop_videos/performance"
+REFRESH_MIN_AGE = timedelta(days=7)
 
 
 def plan_market_rotation(*, tenant_id, market, after=0, limit=10, shard_count=1, shard_index=0,
@@ -29,9 +30,10 @@ def plan_market_rotation(*, tenant_id, market, after=0, limit=10, shard_count=1,
         raise ValueError("invalid_creator_rotation_shard")
     matched = TikTokCreatorProfileSnapshot.objects.filter(
         tenant_id=tenant_id, influencer_id=OuterRef("influencer_id"), identity_status="matched",
+        fetched_at__gte=timezone.now() - REFRESH_MIN_AGE,
     )
     if verified_store_id is not None:
-        matched = matched.filter(store_id=verified_store_id, fetched_at__gte=timezone.now() - timedelta(days=7))
+        matched = matched.filter(store_id=verified_store_id)
     duplicate_ids = InfluencerProfile.objects.filter(tenant_id=tenant_id).exclude(
         external_influencer_id="",
     ).order_by().values("external_influencer_id").annotate(owners=Count("pk")).filter(

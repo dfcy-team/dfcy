@@ -281,3 +281,9 @@ class TikTokCollectionAdapter(ProductionReadonlyAdapter):
             "unverified": sum(r.get("identity_status") not in (None, "matched") for r in receipts),
             "count_unit": "video_daily_metric" if job.resource_type == "video_metrics" else "creator_snapshot",
         }}
+        if job.resource_type == "creator_profile":
+            from apps.influencers.creator_api_snapshot import FIELDS
+            verified = [r.get("creator_api_metrics") or {} for r in receipts if r.get("identity_status") == "matched"]
+            run.masked_log["collection_progress"]["api_metric_coverage"] = {
+                field: sum(field in item for item in verified) for field in FIELDS
+            }

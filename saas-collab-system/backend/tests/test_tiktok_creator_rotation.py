@@ -113,6 +113,10 @@ def test_rotation_is_tenant_scoped_and_skips_matches_and_conflicting_ids():
         job, {"market": "PH", "store_id": store.pk, "batch_size": 1,
               "shard_count": 1, "shard_index": 0}, 0,
     ) == ([missing.pk], [])
+    snapshot = TikTokCreatorProfileSnapshot.objects.get(influencer=done)
+    snapshot.fetched_at = timezone.now() - timedelta(days=8)
+    snapshot.save(update_fields=["fetched_at"])
+    assert done.pk in plan_market_rotation(tenant_id=tenant.pk, market="PH")
 
 
 @pytest.mark.django_db
@@ -179,6 +183,12 @@ def test_video_priority_reserves_only_half_the_batch_and_preserves_regular_curso
     adapter.fetch_page(job)
     assert lookup.call_args.kwargs["influencer_id"] == missing.pk
     assert SyncCursor.objects.get(sync_job=saved_job).cursor_value == str(ids[0])
+    CollectionUnitReceipt.objects.create(sync_run=adapter.source_run, unit_key="creator_profile:999999",
+                                        result={"identity_status": "matched", "created": 1,
+                                                "creator_api_metrics": {"avg_ec_live_uv": 0}})
+    adapter.after_page_persist(job, {}, [])
+    assert adapter.source_run.masked_log["collection_progress"]["api_metric_coverage"]["avg_ec_live_uv"] == 1
+    assert adapter.source_run.masked_log["collection_progress"]["api_metric_coverage"]["gmv"] == 0
     creator = Influencer.objects.create(tenant=tenant, code="search-only", name="Creator",
                                         handle="search_only", platform="tiktok")
     InfluencerProfile.objects.create(tenant=tenant, influencer=creator, external_influencer_id="9999", market="PH")

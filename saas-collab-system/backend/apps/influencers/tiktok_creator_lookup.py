@@ -24,11 +24,12 @@ from .models import (
     is_valid_tiktok_username, normalize_tiktok_username,
 )
 from .scopes import allowed_countries
+from .creator_api_snapshot import observed_metrics, snapshot_metrics, update_snapshot_metrics
 from .tiktok_creator_rotation import MARKETS, PAIRED_CREATOR_SOURCE
 from .username_rename import profile_uri_matches_creator, verified_rename_preview
 
 
-def _snapshot_data(snapshot):
+def _snapshot_data(snapshot, history=None):
     return {
         "store_id": snapshot.store_id,
         "external_influencer_id": snapshot.external_influencer_id,
@@ -38,12 +39,16 @@ def _snapshot_data(snapshot):
         "selection_region": snapshot.selection_region,
         "identity_status": snapshot.identity_status,
         "fetched_at": snapshot.fetched_at.isoformat(),
+        **snapshot_metrics(snapshot, history),
     }
 
 
 def creator_snapshots_for_influencer(*, tenant_id, influencer_id):
+    history = InfluencerProfile.objects.filter(tenant_id=tenant_id, influencer_id=influencer_id).values_list(
+        "historical_performance", flat=True,
+    ).first()
     return [
-        _snapshot_data(row)
+        _snapshot_data(row, history)
         for row in TikTokCreatorProfileSnapshot.objects.filter(
             tenant_id=tenant_id, influencer_id=influencer_id,
         ).order_by("-fetched_at", "-pk")
@@ -104,7 +109,7 @@ def video_candidate_open_id(*, tenant_id, store_id, handle):
     return None if aliases.exists() else ids[0]
 
 
-def cached_search_open_id(*, tenant_id, store_id, region, handle, influencer_id, job_id):
+def cached_search_evidence(*, tenant_id, store_id, region, handle, influencer_id, job_id):
     if not job_id:
         return None
     receipt = CollectionUnitReceipt.objects.filter(
@@ -126,7 +131,12 @@ def cached_search_open_id(*, tenant_id, store_id, region, handle, influencer_id,
             or not isinstance(open_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{20,160}", open_id)
             or open_id.isdecimal()):
         return None
-    return open_id
+    return candidate, receipt.created_at
+
+
+def cached_search_open_id(**kwargs):
+    evidence = cached_search_evidence(**kwargs)
+    return evidence[0]["creator_open_id"] if evidence is not None else None
 
 
 def _open_id_creator_lookup(client, *, open_id, region, handle, source):
@@ -210,19 +220,26 @@ def lookup_tiktok_creator(*, actor, influencer_id, store_id, commit_receipt=None
     client = TikTokReadonlyClient(authorization.integration_config, authorization)
     observed_at = timezone.now()
     direct_source = None
+    search_evidence = None
     if search_handle:
         handle = (influencer.handle or "").strip().lstrip("@")
         if not handle:
             return {"status": "candidate", "reason": "handle_missing"}
-        # Video analytics can identify the account but may not carry the archive's numeric ID.
-        video_candidate, open_id, creator = _video_creator_lookup(
-            client, tenant_id=actor.tenant_id, store_id=store_id, region=authorization.region, handle=handle,
-        )
+        # Refreshes and unknown numeric IDs need a fresh nickname search observation.
+        refresh = lookup_job_id and (not archive_creator_id or TikTokCreatorProfileSnapshot.objects.filter(
+            tenant_id=actor.tenant_id, influencer_id=influencer_id, store_id=store_id, identity_status="matched",
+        ).exists())
+        video_candidate, open_id, creator = None, None, None
+        if not refresh:
+            video_candidate, open_id, creator = _video_creator_lookup(
+                client, tenant_id=actor.tenant_id, store_id=store_id, region=authorization.region, handle=handle,
+            )
         source = "video"
         if video_candidate is None and lookup_job_id:
             source = "search"
-            open_id = cached_search_open_id(tenant_id=actor.tenant_id, store_id=store_id, region=authorization.region,
-                                            handle=handle, influencer_id=influencer_id, job_id=lookup_job_id)
+            search_evidence = cached_search_evidence(tenant_id=actor.tenant_id, store_id=store_id,
+                region=authorization.region, handle=handle, influencer_id=influencer_id, job_id=lookup_job_id)
+            open_id = search_evidence[0]["creator_open_id"] if search_evidence else None
             video_candidate, open_id, creator = _open_id_creator_lookup(
                 client, open_id=open_id, region=authorization.region, handle=handle, source=source,
             )
@@ -249,9 +266,18 @@ def lookup_tiktok_creator(*, actor, influencer_id, store_id, commit_receipt=None
             matches = [row for row in rows if str(row.get("username") or "").strip().lstrip("@").casefold() == handle.casefold()]
             if len(matches) != 1:
                 return {"status": "candidate", "reason": "ambiguous" if matches else "not_on_first_page"}
+            candidate = {key: str(matches[0].get(key) or "")[:255]
+                         for key in ("username", "creator_open_id", "selection_region")}
+            search_nickname = matches[0].get("nickname")
+            if isinstance(search_nickname, str) and len(search_nickname) <= 160:
+                candidate["nickname"] = search_nickname
+            search_followers = matches[0].get("follower_count")
+            if isinstance(search_followers, str) and re.fullmatch(r"[0-9]{1,19}", search_followers):
+                search_followers = int(search_followers)
+            if type(search_followers) is int and 0 <= search_followers <= 2**63 - 1:
+                candidate["follower_count"] = search_followers
             return {"status": "candidate", "reason": "handle_only_unverified",
-                    "candidate": {key: str(matches[0].get(key) or "")[:255]
-                                  for key in ("username", "creator_open_id", "selection_region")}}
+                    "candidate": candidate | observed_metrics(matches[0])}
     elif verified_version is None:
         creator = client.fetch_marketplace_creator(creator_id)
     else:
@@ -262,6 +288,12 @@ def lookup_tiktok_creator(*, actor, influencer_id, store_id, commit_receipt=None
     nickname = str(creator.get("nickname") or "").strip()
     region = str(creator.get("selection_region") or "").strip().upper()
     followers = creator.get("follower_count")
+    if search_evidence:
+        candidate = search_evidence[0]
+        if not nickname and isinstance(candidate.get("nickname"), str):
+            nickname = candidate["nickname"].strip()
+        if followers is None:
+            followers = candidate.get("follower_count")
     verified_lookup = direct_source is not None or verified_version is not None
     if verified_lookup and isinstance(followers, str) and re.fullmatch(r"[0-9]{1,19}", followers):
         followers = int(followers)
@@ -350,6 +382,14 @@ def lookup_tiktok_creator(*, actor, influencer_id, store_id, commit_receipt=None
                 "fetched_at": observed_at if verified_lookup else timezone.now(),
             },
         )
+        metric_record = None
+        if verified_lookup and status == TikTokCreatorProfileSnapshot.IdentityStatus.MATCHED:
+            observations = [(creator, observed_at)]
+            if search_evidence:
+                observations.append(search_evidence)
+            if not archive_creator_id:
+                current_profile.refresh_from_db(fields=["historical_performance"])
+            metric_record = update_snapshot_metrics(current_profile, snapshot, observations)
         write_operation_log(
             tenant=actor.tenant, user=actor, module="influencers", action="tiktok_creator_lookup",
             object_type="influencer", object_id=current.pk,
@@ -359,6 +399,10 @@ def lookup_tiktok_creator(*, actor, influencer_id, store_id, commit_receipt=None
             actor=actor, influencer=current, snapshot=snapshot, creator=creator,
         )
         if commit_receipt is not None:
-            commit_receipt({"created": int(snapshot_created), "updated": int(not snapshot_created),
-                            "skipped": 0, "identity_status": status, "snapshot_id": snapshot.pk})
-    return {"status": "saved", "snapshot": _snapshot_data(snapshot), "rename_preview": preview}
+            receipt = {"created": int(snapshot_created), "updated": int(not snapshot_created),
+                       "skipped": 0, "identity_status": status, "snapshot_id": snapshot.pk}
+            if metric_record and metric_record["metrics"]:
+                receipt["creator_api_metrics"] = metric_record["metrics"]
+                receipt["metric_observed_at"] = metric_record["metric_observed_at"]
+            commit_receipt(receipt)
+    return {"status": "saved", "snapshot": _snapshot_data(snapshot, current_profile.historical_performance), "rename_preview": preview}

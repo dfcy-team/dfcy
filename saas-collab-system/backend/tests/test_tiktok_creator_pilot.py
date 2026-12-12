@@ -13,6 +13,7 @@ from apps.influencers.models import Influencer, InfluencerProfile, TikTokCreator
 from apps.influencers.serializers import InfluencerPublicSerializer
 from apps.influencers.tiktok_creator_lookup import available_tiktok_lookup_stores, lookup_tiktok_creator
 from apps.influencers.tiktok_creator_lookup import _video_creator_lookup
+from apps.influencers.creator_api_snapshot import NAMESPACE, observed_metrics, update_snapshot_metrics, snapshot_metrics
 from apps.influencers.verified_market import filter_display_market, with_verified_market
 from apps.integrations import automatic_refresh
 from apps.integrations.models import (
@@ -179,6 +180,12 @@ def test_search_candidate_reuses_only_bound_receipt(marketplace_callback, monkey
     result = {"reason": "handle_only_unverified", "candidate": {
         "creator_open_id": open_id, "username": creator.handle, "selection_region": record.region,
     }}
+    if case in ("missing_numeric", "missing_first_search"):
+        result["candidate"].update({
+            "avatar_url": "https://p16.tiktokcdn.com/avatar.jpg", "category_ids": ["123", "456"],
+            "avg_ec_video_view_count": 300, "avg_ec_live_uv": 0,
+            "gmv": {"amount": "125.34", "currency": "PHP"},
+        })
     if case != "frozen_legacy":
         result["candidate_store_id"] = store.pk + (1 if case == "wrong_store" else 0)
     old = None if case == "missing_first_search" else CollectionUnitReceipt.objects.create(
@@ -205,10 +212,19 @@ def test_search_candidate_reuses_only_bound_receipt(marketplace_callback, monkey
         detail.assert_called_once_with(open_id, version="202608")
         search.assert_not_called()
         if case == "missing_numeric":
-            assert InfluencerProfile.objects.get(influencer=creator).external_influencer_id == "123456789"
+            profile = InfluencerProfile.objects.get(influencer=creator)
+            assert profile.external_influencer_id == "123456789"
+            assert result["snapshot"]["avg_ec_video_view_count"] == 300
+            assert result["snapshot"]["avg_ec_live_uv"] == 0
+            assert result["snapshot"]["gmv"] == {"amount": "125.34", "currency": "PHP"}
+            assert result["snapshot"]["category_ids"] == ["123", "456"]
+            assert result["snapshot"]["avatar_url"].startswith("https://")
+            assert NAMESPACE in profile.historical_performance
     elif case == "missing_first_search":
         assert result["reason"] == "handle_only_unverified"
         assert result["candidate"]["creator_open_id"] == open_id
+        assert result["candidate"]["gmv"] == {"amount": "125.34", "currency": "PHP"}
+        assert result["candidate"]["avg_ec_live_uv"] == 0
         assert InfluencerProfile.objects.get(influencer=creator).external_influencer_id == ""
         search.assert_called_once_with(creator.handle)
         detail.assert_not_called()
@@ -223,6 +239,95 @@ def test_search_candidate_reuses_only_bound_receipt(marketplace_callback, monkey
         detail.assert_not_called()
         search.assert_called_once_with(creator.handle)
         assert not TikTokCreatorProfileSnapshot.objects.filter(influencer=creator).exists()
+
+
+def test_creator_api_metrics_preserve_verified_values_and_business_history(marketplace_callback):
+    _, store, _, record, _ = _tiktok_context(marketplace_callback)
+    creator = Influencer.objects.create(tenant=record.tenant, code="metrics-creator", name="Original",
+                                        handle="creator.metrics", platform="TikTok")
+    profile = InfluencerProfile.objects.create(
+        tenant=record.tenant, influencer=creator, market=record.region, external_influencer_id="987654321",
+        historical_performance={"business": {"gmv": "9.50"}},
+    )
+    now = timezone.now()
+    snapshot = TikTokCreatorProfileSnapshot.objects.create(
+        tenant=record.tenant, influencer=creator, store=store, fetched_by=record.updated_by,
+        external_influencer_id="987654321", username=creator.handle, selection_region=record.region,
+        identity_status="matched", fetched_at=now,
+    )
+    older = now - timedelta(days=1)
+    update_snapshot_metrics(profile, snapshot, [({
+        "avatar": {"url": "https://p16.tiktokcdn.com/profile.png"},
+        "category_ids": ["123"], "avg_ec_video_view_count": "25", "avg_ec_live_uv": 0,
+        "gmv": {"amount": "42.10", "currency": "USD"},
+    }, older), ({"avg_ec_video_view_count": 30}, now)])
+    data = snapshot_metrics(snapshot, profile.historical_performance)
+    assert data["avg_ec_video_view_count"] == 30
+    assert data["avg_ec_live_uv"] == 0
+    assert data["gmv"] == {"amount": "42.10", "currency": "USD"}
+    assert data["metric_observed_at"]["gmv"] == older.isoformat()
+    snapshot.fetched_at = now + timedelta(days=1)
+    snapshot.save(update_fields=["fetched_at"])
+    update_snapshot_metrics(profile, snapshot, [({
+        "avatar": {"url": "http://untrusted.example/avatar"}, "avg_ec_live_uv": 12,
+        "gmv": {"amount": "-2", "currency": "USD"},
+    }, snapshot.fetched_at)])
+    data = snapshot_metrics(snapshot, profile.historical_performance)
+    assert data["avg_ec_live_uv"] == 12 and data["avg_ec_video_view_count"] == 30
+    assert data["gmv"]["amount"] == "42.10" and data["avatar_url"].startswith("https://")
+    assert profile.historical_performance["business"] == {"gmv": "9.50"}
+    assert observed_metrics({"avg_ec_live_uv": False, "category_ids": ["bad"]}) == {}
+
+
+def test_existing_creator_refreshes_by_nickname_then_updates_same_snapshot(marketplace_callback, monkeypatch):
+    _, store, config, record, binding = _tiktok_context(marketplace_callback)
+    creator = Influencer.objects.create(tenant=record.tenant, code="repeat", name="Original",
+                                        handle="creator.repeat", platform="TikTok")
+    profile = InfluencerProfile.objects.create(tenant=record.tenant, influencer=creator,
+                                               market=record.region, external_influencer_id="123456789")
+    old_snapshot = TikTokCreatorProfileSnapshot.objects.create(
+        tenant=record.tenant, influencer=creator, store=store, fetched_by=record.updated_by,
+        external_influencer_id="123456789", username=creator.handle, selection_region=record.region,
+        identity_status="matched", fetched_at=timezone.now() - timedelta(days=8), follower_count=10,
+    )
+    job = SyncJob.objects.create(tenant=record.tenant, integration_config=config, store_authorization=record,
+                                 resource_type="creator_profile")
+    run = SyncRun.objects.create(tenant=record.tenant, sync_job=job, run_id="metric-refresh",
+                                idempotency_key="metric-refresh")
+    open_id = "creator_" + "a" * 30
+    monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.get_runtime_platform_config",
+                        lambda platform: {"creator_query_bindings": [binding]})
+    monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.check_user_permission", lambda *args: True)
+    monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.allowed_countries", lambda *args: {record.region})
+    monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.integration_values_allowed", lambda *args, **kwargs: True)
+    monkeypatch.setattr("apps.integrations.readonly_clients.get_custody_backend", Mock())
+    search = Mock(return_value=[{"username": creator.handle, "creator_open_id": open_id,
+                                "selection_region": record.region, "nickname": "New name", "follower_count": 42,
+                                "avg_ec_video_view_count": 125, "gmv": {"amount": "7.50", "currency": "USD"}}])
+    detail = Mock(return_value={"username": creator.handle, "selection_region": record.region,
+                               "profile_tt_uri": "aweme://user/profile/123456789"})
+    monkeypatch.setattr(TikTokReadonlyClient, "search_marketplace_creator_handle", search)
+    monkeypatch.setattr(TikTokReadonlyClient, "fetch_verified_marketplace_creator", detail)
+    callback = Mock()
+    args = dict(actor=record.updated_by, influencer_id=creator.pk, store_id=store.pk, search_handle=True,
+                commit_receipt=callback, lookup_job_id=job.pk)
+    result = lookup_tiktok_creator(**args)
+    assert result["reason"] == "handle_only_unverified"
+    detail.assert_not_called()
+    CollectionUnitReceipt.objects.create(sync_run=run, unit_key=f"creator_profile:{creator.pk}",
+                                        result={**result, "candidate_store_id": store.pk})
+    result = lookup_tiktok_creator(**args)
+    assert result["snapshot"]["follower_count"] == 42
+    assert result["snapshot"]["nickname"] == "New name"
+    assert result["snapshot"]["avg_ec_video_view_count"] == 125
+    assert callback.call_args.args[0]["updated"] == 1
+    assert callback.call_args.args[0]["snapshot_id"] == old_snapshot.pk
+    assert callback.call_args.args[0]["creator_api_metrics"]["gmv"]["amount"] == "7.50"
+    assert TikTokCreatorProfileSnapshot.objects.filter(influencer=creator).count() == 1
+    profile.refresh_from_db()
+    assert profile.external_influencer_id == "123456789"
+    search.assert_called_once_with(creator.handle)
+    detail.assert_called_once_with(open_id, version="202608")
 
 
 def test_even_exact_tiktok_binding_cannot_refresh_when_global_switch_is_off(monkeypatch):
