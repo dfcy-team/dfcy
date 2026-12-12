@@ -91,10 +91,13 @@ export function sheetIssues(rows, stores, isLz) {
     if (!isLz && row.activityError) errors.push({ field: 'activity_ids', message: row.activityError });
     if (!row.spu.trim()) errors.push({ field: 'spu', message: '缺少SPU' });
     if (!row.price || !/^\d+(\.\d+)?$/.test(row.price) || !Number.isFinite(Number(row.price)) || Number(row.price) <= 0) errors.push({ field: 'price', message: '请输入有效价格' });
+    else if (Number(row.price)>999999999999 || row.price.length>40 || (String(row.price).split('.')[1] || '').replace(/0+$/, '').length > (['VND','IDR','JPY'].includes(shop?.currency)?0:2)) errors.push({field:'price',message:'价格超出金额或币种精度限制'});
     if (isLz && row.time_mode === 'set') {
+      if (!row.start && !row.end) errors.push({field:'start',message:'请至少填写一个日期，或选择保留'});
+      for(const field of ['start','end']) if(row[field] && !Number.isFinite(Date.parse(row[field]))) errors.push({field,message:'日期无效'});
       if (row.start && row.end && row.start >= row.end) errors.push({ field: 'end', message: '结束时间须晚于开始时间' });
     }
-    const peers = rows.filter((other, n) => n !== index && row.store_id && row.spu && other.store_id === row.store_id && other.spu.trim() === row.spu.trim() && other.spec1.trim() === row.spec1.trim() && other.spec2.trim() === row.spec2.trim() && (isLz || other.activity_ids.some(id => row.activity_ids.includes(id))));
+    const peers = rows.filter((other, n) => n !== index && row.store_id && row.spu && other.store_id === row.store_id && other.spu.trim().toLowerCase() === row.spu.trim().toLowerCase() && other.spec1.trim().toLowerCase() === row.spec1.trim().toLowerCase() && other.spec2.trim().toLowerCase() === row.spec2.trim().toLowerCase() && (isLz || other.activity_ids.some(id => row.activity_ids.includes(id))));
     if (peers.length) errors.push({ field: 'price', message: peers.some(other => Number(other.price) !== Number(row.price) || (isLz && [other.time_mode, other.start, other.end].join('|') !== [row.time_mode, row.start, row.end].join('|'))) ? '同级配置冲突' : '重复配置' });
     return errors;
   });

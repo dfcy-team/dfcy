@@ -37,6 +37,89 @@ LZ_HOSTS = {"PH": "https://api.lazada.com.ph/rest", "MY": "https://api.lazada.co
             "VN": "https://api.lazada.vn/rest", "ID": "https://api.lazada.co.id/rest"}
 
 
+_LZ_REASONS = {
+    "ApiCallLimit": "接口限流", "IllegalAccessToken": "授权凭据无效",
+    "IncompleteSignature": "签名不完整", "InvalidSignature": "签名无效",
+    "MissingParameter": "缺少参数", "InvalidParameter": "参数无效",
+    "InsufficientPermission": "接口权限不足", "ServiceUnavailable": "平台服务不可用",
+    "BIZ_CHECK_NO_EDIT_ITEM_LOCK": "商品编辑受限",
+}
+
+
+def _platform_hint(row):
+    # Free text can contain credentials or customer data. Only return fixed labels.
+    text = next((row[k][:512].lower() for k in ("message", "msg", "fail_message", "error_msg", "fail_msg")
+                 if isinstance(row.get(k), str) and row[k]), "")
+    for marker, label in (
+        ("seller_not_permitted", "卖家权限受限"), ("invalid signature", "签名无效"),
+        ("price is locked", "平台提示价格锁定"), ("price has been locked", "平台提示价格锁定"),
+        ("specialprice must be lower than price", "促销价须低于原价"),
+        ("invalid price", "价格无效"), ("invalid model_id", "规格标识无效 model_id"),
+        ("invalid item_id", "商品标识无效 item_id"), ("too many requests", "接口限流"),
+        ("permission denied", "接口权限不足"), ("access token expired", "授权已过期"),
+        ("discount has ended", "活动已结束"), ("products is required", "缺少商品列表 products"),
+    ):
+        if marker in text:
+            return label
+    return ""
+
+
+def _shopee_reason(row):
+    code = row.get("error") or row.get("error_code") or row.get("fail_error")
+    reasons = {"error_auth": "授权校验失败", "error_sign": "签名无效", "error_param": "参数无效",
+               "error_permission": "接口权限不足", "error_server": "平台服务异常",
+               "error_limit": "接口限流", "error_token": "授权凭据无效"}
+    reason = _platform_hint(row)
+    if isinstance(code, str) and code in reasons:
+        return f"code={code} {reason or reasons[code]}"
+    if type(code) in (str, int) and re.fullmatch("[0-9]{1,8}", str(code)):
+        return f"code={code} {reason}"
+    return reason
+
+
+def _lazada_diagnostic(response, payload):
+    # Only emit fixed labels, short numeric codes and irreversible identifiers.
+    parts = []
+    status = getattr(response, "status_code", None)
+    if type(status) is int and 100 <= status <= 599:
+        parts.append(f"HTTP {status}")
+    if not isinstance(payload, dict):
+        return " ".join(parts)
+    request = payload.get("request_id")
+    if isinstance(request, str) and request:
+        parts.append("req-" + hashlib.sha256(request.encode(errors="replace")).hexdigest()[:16])
+    data = payload.get("data")
+    detail = payload.get("detail") or (data.get("detail") if isinstance(data, dict) else None)
+    entries = detail[:8] if isinstance(detail, list) else [detail]
+    for row in [payload, *entries]:
+        if not isinstance(row, dict):
+            continue
+        code = row.get("code") or row.get("error_code")
+        if type(code) in (str, int) and code:
+            key = str(code)
+            if key in _LZ_REASONS:
+                label = f"code={key} {_LZ_REASONS[key]}"
+            elif re.fullmatch("(?:E)?[0-9]{1,8}", key):
+                label = "code=" + key
+            else:
+                label = "未分类#" + hashlib.sha256(key.encode(errors="replace")).hexdigest()[:12]
+            if label not in parts:
+                parts.append(label)
+        reason = _platform_hint(row)
+        if reason and reason not in parts:
+            parts.append(reason)
+        message = row.get("message") or row.get("msg")
+        if isinstance(message, str):
+            hint = message[:512].lower()
+            if "sku_price" in hint and "SKU_PRICE" not in parts:
+                parts.append("SKU_PRICE")
+        field = row.get("field")
+        if field in ("SKU_PRICE", "SellerSku", "SkuId", "SpecialPrice", "SpecialFromDate", "SpecialToDate"):
+            if field not in parts:
+                parts.append(field)
+    return " ".join(parts)[:156]
+
+
 class PlatformFailure(Exception):
     def __init__(self, message, *, uncertain=False):
         super().__init__(message)
@@ -282,22 +365,46 @@ class DiscountAdapter:
                 wire_diagnostic["fields"] = [field for field in ("activity_id", "activity_price_amount", "quantity_limit", "quantity_per_user", "products", "sku", "app_key", "shop_cipher", "access_token", "signature", "timestamp", "version") if field in message]
                 wire_diagnostic["hints"] = [hint for hint in ("required", "missing", "invalid", "empty", "integer", "string", "json", "type", "format", "body") if hint in message]
             return response
+        transport = gateway_transport
+        lz_http = ""
+        if self.platform == "lazada":
+            def transport(*args, **kwargs):
+                nonlocal lz_http
+                result = gateway_transport(*args, **kwargs)
+                if result.status_code >= 300:
+                    try:
+                        error = result.json()
+                    except (TypeError, ValueError):
+                        error = None
+                    lz_http = _lazada_diagnostic(result, error)
+                return result
         try:
             kwargs = {"headers": headers, "retry": False, "connect_timeout": 3, "read_timeout": 20}
             if self.platform == "lazada" and method == "POST":
-                response = PlatformHttpClient(transport=gateway_transport, max_retries=0).request(method, host + path, form_body=params, **kwargs)
+                response = PlatformHttpClient(transport=transport, max_retries=0).request(method, host + path, form_body=params, **kwargs)
             else:
                 if self.platform == "tiktok":
                     kwargs["raw_body"] = raw
                     kwargs["diagnostic_platform"] = self.platform
                 else:
                     kwargs["json_body"] = body
-                response = PlatformHttpClient(transport=tiktok_transport if self.platform == "tiktok" else gateway_transport, max_retries=0).request(method, host + path + "?" + urlencode(params), **kwargs)
+                response = PlatformHttpClient(transport=tiktok_transport if self.platform == "tiktok" else transport, max_retries=0).request(method, host + path + "?" + urlencode(params), **kwargs)
             payload = response.json()
         except Exception as exc:
             if not write and self.read_observer:
                 self.read_observer(False, "平台读取失败，请稍后重试。")
             diagnostic = ""
+            if self.platform == "lazada":
+                category = getattr(exc, "category", "")
+                reason = {"timeout_uncertain": "请求超时", "network_uncertain": "网络异常",
+                          "tls_failure": "TLS校验失败"}.get(category, "响应异常")
+                diagnostic = " Lazada " + (lz_http or reason)
+            if self.platform == "shopee":
+                status = getattr(exc, "http_status", None)
+                if type(status) is int and 100 <= status <= 599:
+                    diagnostic = f" HTTP {status}"
+                diagnostic += {"timeout_uncertain": " 请求超时", "network_uncertain": " 网络异常",
+                               "tls_failure": " TLS校验失败"}.get(getattr(exc, "category", ""), "")
             if self.platform == "tiktok":
                 # Closed values only: never copy provider messages, URLs or exception text.
                 status = getattr(exc, "http_status", None)
@@ -323,6 +430,11 @@ class DiscountAdapter:
         if code not in (None, "", 0, "0"):
             if not write and self.read_observer:
                 self.read_observer(False, "平台拒绝读取，请核对授权和接口权限。")
+            action = "写入" if write else "读取"
+            if self.platform == "shopee":
+                raise PlatformFailure(f"Shopee {action}被拒绝。 " + _shopee_reason(payload))
+            if self.platform == "lazada":
+                raise PlatformFailure(f"Lazada {action}被拒绝。 " + _lazada_diagnostic(response, payload))
             # Do not persist arbitrary provider messages (may contain credentials or raw requests).
             diagnostic = ""
             if self.platform == "tiktok":
@@ -332,7 +444,10 @@ class DiscountAdapter:
                 fields = [field for field in ("activity_id", "quantity_limit", "quantity_per_user", "activity_price_amount", "product_level", "sku", "stock", "discount", "scope", "price", "increase", "decrease") if field in message]
                 if fields:
                     diagnostic += " fields=" + "/".join(fields)
-            raise PlatformFailure("平台拒绝本次操作，请核对授权、活动状态、价格和限额。" + diagnostic)
+            hint = _platform_hint(payload)
+            if str(code) in {"106001", "106013", "36004001", "36004004", "36009004"} and "code=" not in diagnostic:
+                diagnostic += " code=" + str(code)
+            raise PlatformFailure((f"TikTok {action}被拒绝。{hint}" + diagnostic)[:240])
         data = payload.get("response" if self.platform == "shopee" else "data")
         if not isinstance(data, dict):
             raise PlatformFailure("平台响应缺少业务结果。", uncertain=write)
@@ -440,7 +555,9 @@ class DiscountAdapter:
             errors = data.get("error_list", [])
             if not isinstance(errors, list):
                 raise PlatformFailure("平台逐项结果格式无效。", uncertain=True)
-            return {(str(e.get("item_id")), str(e.get("model_id"))) for e in errors}
+            self.price_errors = {(str(e.get("item_id")), str(e.get("model_id"))): _shopee_reason(e)
+                                 for e in errors}
+            return set(self.price_errors)
         self._tiktok_preserve_limits(first["external_id"], list(products.values()))
         self.call(TK_BASE + "/" + first["external_id"] + "/products", "PUT", body={"activity_id": first["external_id"], "products": list(products.values())}, write=True)
         return set()

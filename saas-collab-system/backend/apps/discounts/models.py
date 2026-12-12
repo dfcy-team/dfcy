@@ -5,7 +5,7 @@ from django.db import models
 from django.db.models.functions import JSONObject
 
 
-READ_SOURCES = ("sync", "preview_read")
+READ_SOURCES = ("sync", "preview_read", "quick_check")
 
 
 def public_attempt_target():
