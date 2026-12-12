@@ -9,6 +9,18 @@ from apps.influencers.management.commands import refresh_outreach_applications a
 NOW = datetime(2026, 12, 12, 21, 5, tzinfo=m.BJ)
 
 
+def test_pending_cross_day_union():
+    from apps.influencers.outreach_core import pending_summary
+    start = NOW - timedelta(days=12)
+    snapshots = [SimpleNamespace(business_date=(NOW - timedelta(days=i)).date(),
+                                 applications=[("app", creator, None) for creator in ids])
+                 for i, ids in enumerate([range(6), range(6, 13), range(12)])]
+    assert pending_summary(snapshots, start, NOW) == {
+        "pending_unique": 13, "pending_days": 3, "pending_expected_days": 13,
+    }
+    assert pending_summary([], start, NOW)["pending_unique"] is None
+
+
 def task(pk=1):
     return SimpleNamespace(pk=pk, tenant_id=1, task_no=str(pk), started_at=NOW - timedelta(days=1),
                            store=SimpleNamespace(code="TK"), store_id=2, external_product_id="p")

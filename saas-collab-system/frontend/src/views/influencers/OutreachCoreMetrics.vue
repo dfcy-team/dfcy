@@ -11,9 +11,10 @@
         <small>成功发送记录去重</small>
       </div>
       <div class="metric" data-tone="pending">
-        <span>待审核申请人数</span>
-        <strong>{{ metrics.pending_review ?? '待采集' }}</strong>
-        <small>{{ metrics.pending_date && !metrics.pending_is_today ? '最近一次快照，不是今日数据' : '每天按达人去重，不计入总人数' }}</small>
+        <span>{{ metrics.pending_unique != null ? '累计待审核人数' : '待审核人数' }}</span>
+        <strong>{{ metrics.pending_days < metrics.pending_expected_days && metrics.pending_unique != null ? '至少 ' : '' }}{{ metrics.pending_unique ?? metrics.pending_review ?? '待采集' }}</strong>
+        <small v-if="metrics.pending_unique != null">跨日去重 · 快照覆盖 {{ metrics.pending_days }}/{{ metrics.pending_expected_days }} 天</small>
+        <small v-if="metrics.pending_review != null">最近快照 {{ metrics.pending_review }} 人{{ metrics.pending_is_today ? '' : '（不是今日数据）' }}</small>
       </div>
       <div class="metric" data-tone="approved">
         <span>通过人数</span>

@@ -3,6 +3,16 @@ import { mount } from '@vue/test-utils';
 import { expect, it } from 'vitest';
 import OutreachCoreMetrics from '../src/views/influencers/OutreachCoreMetrics.vue';
 
+it('shows a lower bound and keeps the latest observation separate', () => {
+  const panel = mount(OutreachCoreMetrics, {
+    props: { metrics: { pending_unique: 13, pending_days: 3, pending_expected_days: 13,
+      pending_review: 6, pending_is_today: true, approved: 13, total: 13 } },
+  });
+  expect(panel.get('[data-tone="pending"] strong').text()).toBe('至少 13');
+  expect(panel.text()).toContain('快照覆盖 3/13 天');
+  expect(panel.text()).toContain('最近快照 6 人');
+});
+
 it('shows pending separately from the deduplicated final total', () => {
   const panel = mount(OutreachCoreMetrics, {
     props: {
