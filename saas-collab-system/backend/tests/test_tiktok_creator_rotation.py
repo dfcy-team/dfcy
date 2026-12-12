@@ -105,6 +105,18 @@ def test_rotation_is_tenant_scoped_and_skips_matches_and_conflicting_ids():
               for i in (0, 1)]
     assert shards[0].isdisjoint(shards[1])
     assert set.union(*shards) == {a.pk, b.pk}
+    missing = add("")
+    add("", "TH")
+    job = SimpleNamespace(tenant_id=tenant.pk, pk=999, store_authorization_id=1,
+                          store_authorization=SimpleNamespace(store_id=store.pk))
+    assert collection_sync._rotation_batch(
+        job, {"market": "PH", "store_id": store.pk, "batch_size": 1,
+              "shard_count": 1, "shard_index": 0}, 0,
+    ) == ([missing.pk], [])
+    snapshot = TikTokCreatorProfileSnapshot.objects.get(influencer=done)
+    snapshot.fetched_at = timezone.now() - timedelta(days=8)
+    snapshot.save(update_fields=["fetched_at"])
+    assert done.pk in plan_market_rotation(tenant_id=tenant.pk, market="PH")
 
 
 @pytest.mark.django_db
@@ -154,6 +166,29 @@ def test_video_priority_reserves_only_half_the_batch_and_preserves_regular_curso
     assert SyncCursor.objects.get(sync_job=saved_job).cursor_value == str(ids[0])
     assert [call.kwargs["influencer_id"] for call in lookup.call_args_list] == [ids[1], ids[0]]
     assert collection_sync._rotation_batch(job, rotation, 0) == ([ids[2]], [ids[0]])
+    missing = Influencer.objects.create(tenant=tenant, code="missing", name="Missing",
+                                        handle="missing_numeric", platform="tiktok")
+    InfluencerProfile.objects.create(tenant=tenant, influencer=missing, market="PH")
+    CollectionUnitReceipt.objects.create(sync_run=run, unit_key=f"creator_profile:{missing.pk}",
+                                        result={"reason": "rotation_candidate_no_longer_eligible"})
+    assert collection_sync._rotation_batch(job, rotation, 0)[0][0] == missing.pk
+    second_id = uuid4().hex
+    saved_job.lock_token = second_id
+    saved_job.save(update_fields=["lock_token"])
+    adapter.source_run = SyncRun.objects.create(tenant=tenant, sync_job=saved_job, run_id=second_id,
+                                               idempotency_key="missing-priority")
+    adapter.scope = {"collection_plan": {"units": [str(missing.pk)], "rotation": {**rotation, "origin": 0},
+                                          "priority_count": 1}}
+    job.resource_type = "creator_profile"
+    adapter.fetch_page(job)
+    assert lookup.call_args.kwargs["influencer_id"] == missing.pk
+    assert SyncCursor.objects.get(sync_job=saved_job).cursor_value == str(ids[0])
+    CollectionUnitReceipt.objects.create(sync_run=adapter.source_run, unit_key="creator_profile:999999",
+                                        result={"identity_status": "matched", "created": 1,
+                                                "creator_api_metrics": {"avg_ec_live_uv": 0}})
+    adapter.after_page_persist(job, {}, [])
+    assert adapter.source_run.masked_log["collection_progress"]["api_metric_coverage"]["avg_ec_live_uv"] == 1
+    assert adapter.source_run.masked_log["collection_progress"]["api_metric_coverage"]["gmv"] == 0
     creator = Influencer.objects.create(tenant=tenant, code="search-only", name="Creator",
                                         handle="search_only", platform="tiktok")
     InfluencerProfile.objects.create(tenant=tenant, influencer=creator, external_influencer_id="9999", market="PH")
