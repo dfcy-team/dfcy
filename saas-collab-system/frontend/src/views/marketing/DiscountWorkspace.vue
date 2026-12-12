@@ -1,7 +1,14 @@
 <template>
-  <section class="discount-page">
+  <section class="discount-page" :class="{'records-page':tab==='records'}">
+    <div v-if="tab==='records'" class="records-title">
+      <el-button link @click="leave"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10H4m6-6-6 6 6 6"/></svg>平台活动</el-button>
+      <h1>{{ platforms[platform] }} {{ isLz ? '促销价管理' : '折扣活动' }}</h1>
+      <el-button class="record-refresh" :loading="loading" @click="refresh"><svg v-if="!loading" viewBox="0 0 20 20" aria-hidden="true"><path d="M16.5 9A6.6 6.6 0 1 0 15 14M16.5 4v5h-5"/></svg>刷新</el-button>
+    </div>
+    <template v-else>
     <el-button link @click="leave">← 返回平台活动</el-button>
     <header><div><small>营销管理 / 平台活动</small><h1>{{ platforms[platform] }} {{ isLz ? '促销价管理' : '折扣活动' }}</h1><p>按店铺币种改价；活动时间按店铺时区显示。</p></div><el-button :loading="loading" @click="refresh">刷新</el-button></header>
+    </template>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
     <el-alert v-if="stores.length && !stores.some(s => s.authorization.read)" title="尚未接入可用的店铺授权。请在店铺档案的 API 接入完成商城授权；本页不会使用模拟活动。" type="info" :closable="false" />
     <p v-if="stores.length && !stores.some(s => s.authorization.read)"><a href="/master-data/stores">前往店铺档案，打开 API 接入</a></p>
@@ -26,7 +33,48 @@
           <el-table-column label="操作" width="200"><template #default="{row}"><el-button link @click="openActivity(row)">详情 / 编辑</el-button><el-button link :disabled="!canSync" @click="syncStores([row.store_id])">同步</el-button><el-button v-if="!isLz && ['ongoing','upcoming'].includes(row.status)" link type="danger" :disabled="!canExecute" @click="endActivity(row)">结束 / 停用</el-button></template></el-table-column>
         </el-table><div class="pager"><el-button :disabled="activityPage === 1 || busy" @click="act(()=>loadActivities(activityPage-1))">上一页</el-button><span>第 {{ activityPage }} 页</span><el-button :disabled="!activitiesMore || busy" @click="act(()=>loadActivities(activityPage+1))">下一页</el-button></div>
       </el-tab-pane>
-      <el-tab-pane name="records" label="执行记录"><div class="toolbar"><label class="field-label">操作来源<select v-model="recordSource" @change="act(()=>loadRecords(1))"><option value="">全部</option><option value="quick">快速改价</option><option value="manage">活动管理</option><option value="sync">同步活动</option><option value="verify">结果回查</option><option value="preview_read">读取预览</option></select></label><el-button @click="act(()=>loadRecords(1))">刷新记录</el-button></div><el-table :data="records" :empty-text="error ? '本次读取失败，不能判断是否存在记录' : '暂无执行记录'"><el-table-column prop="created_at" label="执行时间" min-width="190" /><el-table-column label="批次" min-width="160"><template #default="{row}">{{ row.id }}<small v-if="row.parent_id">重试 / 回查，来源 {{ row.parent_id }}</small></template></el-table-column><el-table-column prop="actor" label="操作者" width="120" /><el-table-column prop="store_count" label="店铺数" width="80" /><el-table-column label="SKU / 目标数" width="130"><template #default="{row}">{{ row.sku_count }} / {{ row.target_count }}</template></el-table-column><el-table-column label="来源" width="120"><template #default="{row}">{{ sourceLabel(row.source) }}</template></el-table-column><el-table-column label="结果" width="130"><template #default="{row}">{{ label(row.status) }}<small>{{ countText(row.counts) }}</small></template></el-table-column><el-table-column prop="message" label="说明" /><el-table-column label="操作"><template #default="{row}"><el-button link @click="openRecord(row)">查看详情</el-button><el-button link :disabled="!canExecute || row.source==='preview_read' || ['queued','running','uncertain'].includes(row.status)" @click="retryBatch(row)">重试失败项</el-button></template></el-table-column></el-table><div class="pager"><el-button :disabled="recordPage === 1" @click="act(()=>loadRecords(recordPage-1))">上一页</el-button><span>第 {{ recordPage }} 页</span><el-button :disabled="!recordsMore" @click="act(()=>loadRecords(recordPage+1))">下一页</el-button></div></el-tab-pane>
+      <el-tab-pane name="records" label="执行记录">
+        <section class="record-panel" aria-label="执行记录列表">
+        <form class="record-search" @submit.prevent="act(()=>loadRecords(1))">
+          <label>操作来源<select v-model="recordSource" @change="act(()=>loadRecords(1))"><option value="">全部</option><option value="quick">快速改价</option><option value="restore">价格恢复</option><option value="manage">活动管理</option><option value="sync">同步活动</option><option value="verify">结果回查</option><option value="preview_read">读取预览</option></select></label>
+          <label v-for="(title,key) in {store:'店铺',spu:'SPU',sku:'Seller SKU',actor:'执行人'}" :key="key">{{ title }}
+            <input :aria-label="title" :placeholder="'输入'+title" v-model.trim="recordQuery[key]">
+          </label>
+          <div class="record-dates">执行日期（北京）
+            <div><input type="date" aria-label="开始日期" v-model="recordQuery.from"><span>至</span><input type="date" aria-label="结束日期" v-model="recordQuery.to"></div>
+          </div>
+          <el-button native-type="submit" type="primary" :loading="recordsLoading">
+            <svg v-if="!recordsLoading" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.8"/><path d="m13 13 4 4"/></svg>查询
+          </el-button>
+        </form>
+        <div class="record-stats" aria-label="按执行结果筛选">
+          <button v-for="stat in batchStats" :key="stat.key" type="button" :data-record-filter="stat.key"
+            :aria-pressed="recordQuery.status===stat.key" @click="selectStatus(stat.key)">
+            {{ stat.name }} <strong>{{ stat.count ?? '—' }}</strong>
+          </button>
+        </div>
+        <el-table class="batch-list" :data="records" :aria-busy="recordsLoading"
+          :empty-text="recordsLoading ? '正在查询执行记录…' : error ? '读取失败，请刷新重试' : '未找到记录，请调整日期或筛选条件'">
+          <el-table-column label="执行时间（北京）" min-width="164"><template #default="{row}">{{ beijing(row.created_at) }}</template></el-table-column>
+          <el-table-column label="店铺" min-width="121"><template #default="{row}"><b class="store-name">{{ storeSummary(row) }}</b></template></el-table-column>
+          <el-table-column label="操作类型" min-width="138"><template #default="{row}">{{ sourceLabel(row.source) }}
+            <button class="batch-copy" :aria-label="'复制批次 '+row.id" :title="'复制批次 '+row.id" @click="copyId(row.id)">{{ String(row.id).slice(0,8) }}
+              <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M4 13H3V3h10v1"/></svg>
+            </button></template></el-table-column>
+          <el-table-column label="执行人" min-width="95"><template #default="{row}">{{ row.actor || '—' }}<small v-if="row.notification" class="notify">{{ noticeText(row.notification) }}</small></template></el-table-column>
+          <el-table-column label="配置行" width="76" align="right"><template #default="{row}">{{ row.config_count || '—' }}</template></el-table-column>
+          <el-table-column prop="sku_count" label="SKU 数" width="82" align="right"/>
+          <el-table-column label="执行结果" min-width="214"><template #default="{row}">
+            <span class="batch-state" :data-state="row.status">{{ label(row.status) }}</span>
+            <small>{{ countText(row.result_counts || row.counts) }}</small>
+            <small v-if="row.message" class="short-reason" :title="batchReason(row)">{{ batchReason(row) }}</small>
+          </template></el-table-column>
+          <el-table-column label="耗时" min-width="82"><template #default="{row}">{{ elapsed(row) }}</template></el-table-column>
+          <el-table-column label="操作" :width="canExecute?164:102" fixed="right"><template #default="{row}"><el-button link type="primary" @click="openRecord(row)">查看详情</el-button><el-button v-if="canExecute && !['preview_read','quick_check','restore'].includes(row.source) && !active(row) && row.status!=='uncertain' && (row.counts?.failed||row.counts?.dispatch_failed)" link @click="retryBatch(row)">重试失败项</el-button></template></el-table-column>
+        </el-table>
+        <div class="pager record-pager"><span v-if="statusCounts">共 {{ batchStats.find(s=>s.key===recordQuery.status)?.count }} 条记录</span><el-button :disabled="recordPage===1" @click="act(()=>loadRecords(recordPage-1))">上一页</el-button>第 {{ recordPage }} 页<el-button :disabled="!recordsMore" @click="act(()=>loadRecords(recordPage+1))">下一页</el-button></div>
+        </section>
+      </el-tab-pane>
     </el-tabs>
 
     <el-drawer class="discount-overlay" v-model="editorOpen" :title="editor?.op === 'create' ? '创建折扣活动' : isLz ? '商品促销配置' : '活动商品与编辑'" size="min(1100px, 96vw)" :before-close="closeEditor" destroy-on-close>
@@ -53,7 +101,147 @@
       <template #footer><el-button @click="syncDialogOpen=false">收起</el-button><el-button v-if="syncFinished" @click="closeSyncHint">关闭任务提示</el-button></template>
     </el-dialog>
     <aside v-if="syncProgress.length && !syncDialogOpen" class="sync-task-bar" aria-live="polite"><span>{{ platforms[platform] }} 同步 · {{ syncFinishedCount }}/{{ syncProgress.length }} 店已结束<template v-if="syncFailedCount"> · {{ syncFailedCount }} 店失败</template></span><el-button link type="primary" @click="syncDialogOpen=true">展开</el-button><el-button v-if="syncFinished" link @click="closeSyncHint">关闭</el-button></aside>
-    <el-drawer class="discount-overlay" v-model="recordOpen" title="执行详情" size="min(1000px,96vw)"><el-alert v-if="error" :title="error" type="error" :closable="false" show-icon/><el-skeleton v-if="busy && !record" :rows="5" animated/><template v-if="record"><p>{{ sourceLabel(record.source) }} · {{ label(record.status) }} · {{ record.message }}</p><p>操作者：{{ record.actor }} · {{ record.created_at }} · 批次 {{ record.id }}</p><el-button v-if="record.parent_id" link @click="openRecord({id:record.parent_id})">查看上次执行 / 首次结果</el-button><details class="attempt-history"><summary>后续重试与回查（当前页 {{ record.history?.length || 0 }} 次）</summary><p v-for="attempt in record.history || []" :key="attempt.id"><el-button link @click="openRecord(attempt)">{{ attempt.created_at }} · {{ attempt.actor }} · {{ label(attempt.status) }}</el-button><small>{{ countText(attempt.counts) }}</small></p><div class="pager"><el-button :disabled="historyPage === 1" @click="openRecord(record,recordDetailPage,historyPage-1)">上一页重试</el-button><span>第 {{ historyPage }} 页</span><el-button :disabled="!record.history_more" @click="openRecord(record,recordDetailPage,historyPage+1)">下一页重试</el-button></div></details><el-button @click="openRecord(record, recordDetailPage)">刷新结果</el-button><el-button :disabled="busy || !canExecute || record.status !== 'uncertain'" @click="verifyBatch(record)">只读回查待核对项</el-button><el-button :disabled="busy || !canExecute || record.status !== 'running'" @click="recoverBatch(record)">核对并接管中断任务</el-button><el-table :data="record.rows"><el-table-column prop="store__code" label="店铺" /><el-table-column label="目标 / 修改"><template #default="{row}">{{ row.target.activity_name }}<small>{{ row.target.seller_sku }}</small><small>{{ operationLabel(row.target.op) }}</small></template></el-table-column><el-table-column label="修改前" min-width="200"><template #default="{row}"><div v-for="change in changes(row.target)" :key="change.field">{{ change.name }}：{{ change.before }}</div></template></el-table-column><el-table-column label="修改后" min-width="200"><template #default="{row}"><div v-for="change in changes(row.target)" :key="change.field">{{ change.name }}：{{ change.after }}</div></template></el-table-column><el-table-column label="结果"><template #default="{row}">{{ label(row.status) }}<small>{{ row.message }}</small></template></el-table-column></el-table><div class="pager"><el-button :disabled="recordDetailPage === 1" @click="openRecord(record,recordDetailPage-1)">上一页</el-button><span>第 {{ recordDetailPage }} 页</span><el-button :disabled="!record.more" @click="openRecord(record,recordDetailPage+1)">下一页</el-button></div></template></el-drawer>
+    <aside v-if="runningRecord" class="record-progress" aria-live="polite">
+      <strong>{{ sourceLabel(runningRecord.source) }} · {{ stageText(runningRecord) }}</strong>
+      <el-button link @click="collapsed=!collapsed">{{ collapsed?'展开':'收起' }}</el-button>
+      <div v-if="!collapsed">{{ countText(runningRecord.counts) }} <el-button link type="primary" @click="openRecord(runningRecord)">查看进度</el-button></div>
+    </aside>
+    <el-drawer class="discount-overlay record-drawer" v-model="recordOpen" title="执行详情" size="min(1280px,96vw)">
+      <template #header>
+        <div class="record-heading">
+          <b>执行详情</b>
+          <template v-if="record">
+            <span>{{ sourceLabel(record.source) }}</span>
+            <span class="batch-state" :data-state="record.status">{{ label(record.status) }}</span>
+          </template>
+        </div>
+      </template>
+      <el-alert v-if="error" :title="error" type="error" :closable="false"/>
+      <el-skeleton v-if="busy && !record" :rows="5" animated/>
+      <template v-if="record">
+        <div class="record-meta">
+          <span v-if="record.actor">执行人 <b>{{ record.actor }}</b></span>
+          <span>{{ beijing(record.created_at) }}（北京）</span>
+          <span>耗时 {{ elapsed(record) }}</span>
+          <span v-if="record.notification">{{ noticeText(record.notification) }}</span>
+          <button class="batch-copy" :title="record.id" @click="copyId(record.id)">批次 {{ String(record.id).slice(0,8) }} · 复制</button>
+        </div>
+        <p v-if="record.message">{{ batchReason(record) }}</p>
+        <div v-if="record.result_counts" class="record-totals" aria-label="整批结果">
+          <b>整批结果</b>
+          <span v-if="record.configs?.length">配置 <b>{{ record.configs.length }}</b> 行</span>
+          <span v-for="(count,key) in record.result_counts" :key="key" :data-state="key" class="total-item">{{ label(key) }} <b>{{ count }}</b></span>
+        </div>
+        <section v-if="reasonGroups.length" class="record-reasons" aria-label="本页异常原因">
+          <div class="reason-heading">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.6"/><path d="M10 6v5m0 2.7v.1"/></svg>
+            <b>本页异常原因</b><span v-if="showLines">按当前 SKU 明细页统计</span>
+          </div>
+          <div v-for="g in reasonGroups.slice(0,3)" :key="g.key" class="reason-line">
+            <b>{{ g.count }} 项 · {{ g.stage }}</b>
+            <span>{{ g.reason }}</span>
+            <span class="reason-advice">{{ g.advice }}</span>
+          </div>
+          <small v-if="reasonGroups.length>3">另有 {{ reasonGroups.length-3 }} 类原因，见下方执行明细。</small>
+        </section>
+        <el-button v-if="record.parent_id" link @click="openRecord({id:record.parent_id})">查看来源批次</el-button>
+        <details v-if="record.history?.length"><summary>后续恢复、重试与回查</summary>
+          <p v-for="a in record.history" :key="a.id"><el-button link @click="openRecord(a)">{{ beijing(a.created_at) }} · {{ a.actor }} · {{ sourceLabel(a.source) }} · {{ label(a.status) }} · {{ countText(a.result_counts || a.counts) }}</el-button></p>
+          <el-button :disabled="historyPage===1" @click="openRecord(record,recordDetailPage,historyPage-1)">上一页</el-button><el-button :disabled="!record.history_more" @click="openRecord(record,recordDetailPage,historyPage+1)">下一页</el-button>
+        </details>
+        <div class="toolbar record-actions">
+          <div v-if="isPriceRecord && record.configs?.length" class="record-views" role="group" aria-label="明细视图">
+            <button :aria-pressed="showLines" @click="showLines=true">原始配置</button>
+            <button :aria-pressed="!showLines" @click="showLines=false">SKU 明细</button>
+          </div>
+          <b v-else>{{ isPriceRecord ? 'SKU 明细' : '执行明细' }}</b>
+          <span class="grow"></span>
+          <el-button @click="openRecord(record,recordDetailPage)">刷新结果</el-button>
+          <el-button v-if="canExecute && record.status==='uncertain'" :disabled="busy" @click="verifyBatch(record)">只读回查待核对项</el-button>
+          <el-button v-if="canExecute && record.status==='running'" :disabled="busy" @click="recoverBatch(record)">核对并接管中断任务</el-button>
+          <template v-if="isPriceRecord">
+            <el-button :disabled="busy || active(record)" @click="exportRecord">导出 Excel</el-button>
+            <template v-if="record.source==='quick' && !active(record) && canExecute">
+              <el-button :disabled="busy||!chosen.length" @click="prepareRestore(false)">恢复选中（{{ chosen.length }}）</el-button>
+              <el-button :disabled="busy" @click="prepareRestore(true)">恢复整批成功项</el-button>
+            </template>
+          </template>
+        </div>
+        <p v-if="record.source==='quick' && !record.configs">此记录未保存原始配置，仅显示已记录的执行明细。</p>
+        <el-table v-if="showLines && record.configs?.length" :data="record.configs" max-height="500" @row-click="showLine" class="config-trace">
+          <el-table-column prop="line" label="原行" width="62" fixed="left"/>
+          <el-table-column label="店铺 / 活动" min-width="155"><template #default="{row}">{{ row.store }}<small>{{ row.activities.join('、') }}</small></template></el-table-column>
+          <el-table-column prop="spu" label="SPU" min-width="104"/>
+          <el-table-column label="规格1"><template #default="{row}">{{ row.spec1 || '全部' }}</template></el-table-column><el-table-column label="规格2"><template #default="{row}">{{ row.spec2 || '全部' }}</template></el-table-column>
+          <el-table-column label="目标促销价" min-width="108" align="right"><template #default="{row}">{{ amount(row.price) }}<small v-if="isLz">{{ row.time_mode==='set' ? (row.start||'沿用')+' → '+(row.end||'沿用') : '保留时间' }}</small></template></el-table-column>
+          <el-table-column label="匹配 SKU" width="114"><template #default="{row}">
+            {{ row.matched }}<small v-if="row.covered">已被覆盖 {{ row.covered }} 项</small>
+          </template></el-table-column>
+          <el-table-column label="处理结果" min-width="182"><template #default="{row}">{{ countText(row.result_counts || row.counts) || '—' }}
+            <small v-if="row.counts.skipped && row.hint">相近 SKU {{ row.hint }}，仅供核对</small>
+          </template></el-table-column>
+          <el-table-column label="操作" fixed="right" width="108"><template #default="{row}">
+            <el-button link type="primary" :disabled="active(record)" @click.stop="showLine(row)">查看明细</el-button>
+          </template></el-table-column>
+        </el-table>
+        <template v-else>
+          <div v-if="isPriceRecord" class="toolbar record-filter">
+            <el-button v-if="lineFilter" link @click="lineFilter='';openRecord(record)">原始配置 · 第 {{ lineFilter }} 行 ×</el-button>
+            <select v-model="resultFilter" aria-label="明细筛选" @change="openRecord(record)"><option value="">全部明细</option><option value="changed">改价成功</option><option value="errors">失败</option><option value="uncertain">待核对</option><option value="not_submitted">未提交</option><option value="unmatched">未匹配</option><option value="noop">无需修改</option></select>
+          </div>
+          <el-table :data="resultRows" class="execution-items" max-height="560">
+            <el-table-column v-if="record.source==='quick' && canExecute" width="44"><template #default="{row}"><input type="checkbox" v-if="row.reversible" aria-label="选择恢复项" v-model="chosen" :value="row.id"></template></el-table-column>
+            <el-table-column :label="hasPrices?'Seller SKU / 原行':'店铺 / 操作'" min-width="170" fixed="left">
+              <template #default="{row}">
+                <b>{{ hasPrices ? row.target.seller_sku || row.target.spu || '—' : row.store__code }}</b>
+                <small v-if="hasPrices">{{ row.store__code }} · {{ row.target.currency || store(row.store_id)?.currency || '—' }}<span v-if="row.target.rows?.length"> · 第 {{ row.target.rows.join('、') }} 行</span></small>
+                <small v-if="!hasPrices && row.target.rows?.length">第 {{ row.target.rows.join('、') }} 行</small>
+                <small v-if="row.target.activity_name || !hasPrices">{{ row.target.activity_name }} {{ operationLabel(row.target.op) }}</small>
+                <details v-if="hasPrices && (row.target.external_id || row.target.product_id || row.target.sku_id)">
+                  <summary class="copy-id">平台标识</summary>
+                  <small>活动 {{ row.target.external_id || '—' }}</small><small>商品 {{ row.target.product_id || '—' }}</small><small>SKU {{ row.target.sku_id || '—' }}</small>
+                </details>
+              </template>
+            </el-table-column>
+            <el-table-column label="结果与原因" min-width="210">
+              <template #default="{row}">
+                <template v-if="row.failure">
+                  <span class="batch-state" :data-state="row.status">{{ row.failure.stage }}</span>
+                  <div style="overflow-wrap:anywhere">{{ row.failure.reason }}</div>
+                  <details style="margin:4px 0;overflow-wrap:anywhere">
+                    <summary style="cursor:pointer;color:#2457ad">{{ row.failure.details ? '处理建议与错误码' : '处理建议' }}</summary>
+                    <div>{{ row.failure.advice }}</div>
+                    <small v-if="row.failure.details">{{ row.failure.details }}</small>
+                  </details>
+                </template>
+                <template v-else><span class="batch-state" :data-state="row.status">{{ label(row.status) }}</span><small>{{ row.message }}</small></template>
+              </template>
+            </el-table-column>
+            <template v-if="hasPrices">
+              <el-table-column v-for="col in priceColumns" :key="col.name" :label="col.name" min-width="84" align="right">
+                <template #default="{row}">{{ row.target.op==='price' ? amount(col.value(row.target)) : '—' }}</template>
+              </el-table-column>
+              <el-table-column label="实际变动" min-width="84" align="right">
+                <template #default="{row}"><b :class="{'price-up':delta(row)>0,'price-down':delta(row)<0}">{{ deltaText(row) || '—' }}</b></template>
+              </el-table-column>
+            </template>
+            <el-table-column v-if="!isPriceRecord || (isLz && resultRows.some(row=>recordChanges(row.target).length))" :label="hasPrices && isLz ? '促销时间变更' : '字段变更'" min-width="180"><template #default="{row}"><div v-for="change in recordChanges(row.target)" :key="change.field">{{ change.name }} {{ change.before }} → {{ change.after }}</div></template></el-table-column>
+          </el-table>
+          <div class="pager"><el-button :disabled="recordDetailPage===1" @click="openRecord(record,recordDetailPage-1)">上一页</el-button>第 {{ recordDetailPage }} 页<el-button :disabled="!record.more" @click="openRecord(record,recordDetailPage+1)">下一页</el-button></div>
+        </template>
+      </template>
+    </el-drawer>
+    <el-dialog :model-value="!!restorePlan" title="核对恢复价格" width="min(840px,96vw)" @close="restorePlan=null">
+      <template v-if="restorePlan">
+        <p>共 {{ restorePlan.rows.length }} 项，仅恢复价格。当前价与原批次回读价不一致时跳过，已恢复的无需修改。</p>
+        <el-table :data="restorePlan.rows.slice((planPage-1)*50,planPage*50)">
+          <el-table-column prop="store" label="店铺"/><el-table-column prop="activity" label="活动 ID"/><el-table-column prop="sku" label="Seller SKU"/>
+          <el-table-column prop="skuId" label="SKU ID"/><el-table-column prop="from" label="原批次回读价"/><el-table-column prop="to" label="恢复至"/>
+        </el-table>
+        <el-button :disabled="planPage===1" @click="planPage--">上一页</el-button> {{ planPage }} <el-button :disabled="planPage*50>=restorePlan.rows.length" @click="planPage++">下一页</el-button>
+        <el-button type="primary" :disabled="busy" @click="confirmRestore">确认恢复价格</el-button>
+      </template>
+    </el-dialog>
   </section>
 </template>
 
@@ -61,6 +249,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { ElMessageBox } from 'element-plus';
 import DiscountQuickSheet from './DiscountQuickSheet.vue';
+import { failureReason, failureGroups } from './discountFailure';
 import { hasSheetInput } from './discountSheet';
 import { useAuthStore } from '../../stores/auth';
 import { changedItems, copyConfig, discountRequest, platforms, statusLabels } from '../../api/discounts';
@@ -74,7 +263,7 @@ const editorOpen = ref(false), editor = ref(null), originalEditor = ref(''), ori
 const previewProgress = ref('');
 let previewSnapshot='';
 const previewOpen = ref(false), previewData = ref(null), previewFilter = ref('all');
-const recordOpen = ref(false), record = ref(null), recordDetailPage = ref(1), recordSource = ref(''), historyPage = ref(1);
+const recordOpen = ref(false), record = ref(null), recordDetailPage = ref(1), recordSource = ref('quick'), historyPage = ref(1);
 const pricesOpen=ref(false), priceIndex=ref(1), pricePage=ref(1);
 const displayTargets=computed(()=>(previewData.value?.targets||[]).flatMap(t=>[t,...(t.children||[]).map(child=>({...child,status:t.status,message:t.message}))]));
 const priceTargets=computed(()=>displayTargets.value.filter(t=>t.rows?.includes(priceIndex.value)&&t.sku_id));
@@ -102,8 +291,12 @@ function restoreSyncProgress(){
 }
 const syncWaits = new Map();
 let syncAbort = new AbortController();
-function label(state) { return statusLabels[state] || state; }
-function sourceLabel(source) { return {quick:'快速改价',manage:'活动管理',sync:'同步活动',preview_read:'读取预览',verify:'结果回查',preview_read:'读取预览'}[source] || source; }
+const resultRows = computed(() => (record.value?.rows || []).map(row => ({
+  ...row, failure: failureReason(props.platform, row)
+})));
+const reasonGroups = computed(() => failureGroups(resultRows.value));
+function label(state) { return state==='not_submitted' ? '未提交' : statusLabels[state] || state; }
+function sourceLabel(source) { return {restore:'价格恢复',quick_check:'快速改价 · 后台核对',quick:'快速改价',manage:'活动管理',sync:'同步活动',preview_read:'读取预览',verify:'结果回查',preview_read:'读取预览'}[source] || source; }
 function store(id) { return stores.value.find(s => s.id === id); }
 async function get(key, path, params = {}) {
   controllers.get(key)?.abort(); const controller = new AbortController(); controllers.set(key, controller);
@@ -270,17 +463,187 @@ async function managePreview(){const row=editor.value,zone=store(row.store_id)?.
 function endActivity(row){makePreview({source:'manage',store_id:row.store_id,activity_id:row.id,op:'end'});}
 function operationLabel(op){return {create:'新建活动',metadata:'修改活动',add:'添加商品',remove:'移除商品',price:'修改价格',end:'结束 / 停用',delete:'删除活动',sync:'同步活动'}[op]||op;}
 function countText(counts){return Object.entries(counts||{}).map(([state,count])=>`${label(state)} ${count}`).join(' · ');}
-function changeValue(field,value,target){if(value==null)return '—';if(['start','end'].includes(field)){if(value==='')return '不限';if(typeof value==='number')return displayTime(value,store(target.store_id)?.timezone||'UTC');}return value;}
+function changeValue(field,value,target){if(value==null)return '—';if(['price','original_price'].includes(field))return amount(value);if(['start','end'].includes(field)){if(value==='')return '不限';if(typeof value==='number')return displayTime(value,store(target.store_id)?.timezone||'UTC');}return value;}
 function changes(target){const names={name:'名称',start:'开始',end:'结束',price:'促销价',original_price:'原价',discount:'折扣比例',purchase_limit:'限购',status:'状态'};const fields=new Set([...Object.keys(target.before||{}),...Object.keys(target.after||{})]);return [...fields].filter(k=>names[k]&&(target.op==='remove'||Object.hasOwn(target.after||{},k))&&String(target.before?.[k]??'')!==String(target.after?.[k]??'')).map(k=>({field:k,name:names[k],before:changeValue(k,target.before?.[k],target),after:changeValue(k,target.after?.[k],target)}));}
+function recordChanges(target){
+  const fields=changes(target);
+  return hasPrices.value && isLz && target.op==='price' ? fields.filter(item=>['start','end'].includes(item.field)) : fields;
+}
 function locate(index){previewOpen.value=false;tab.value='quick';setTimeout(()=>quickSheet.value?.focusRow(index-1),0);}
-async function loadRecords(page=1){const data=await get('records','batches/',{page,source:recordSource.value||undefined});records.value=data.rows;recordPage.value=page;recordsMore.value=data.more;}
-async function openRecord(row,page=1,history=1){recordOpen.value=true;if(record.value?.id!==row.id)record.value=null;await act(async()=>{const data=await get('record',`batches/${row.id}/`,{page,history_page:history});if(recordOpen.value){record.value=data;recordDetailPage.value=page;historyPage.value=history;}});}
+const recordQuery=ref({status:''}), showLines=ref(false), chosen=ref([]), resultFilter=ref(''), lineFilter=ref('');
+const runningRecord=ref(null), collapsed=ref(false), restorePlan=ref(null), planPage=ref(1);
+const isPriceRecord=computed(()=>['quick','quick_check','restore'].includes(record.value?.source));
+const hasPrices=computed(()=>isPriceRecord.value || record.value?.source==='verify');
+const active=row=>['queued','running'].includes(row?.status);
+const beijing=s=>s?new Date(s).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—';
+const elapsed=r=>r.finished_at?Math.max(0,Math.round((Date.parse(r.finished_at)-Date.parse(r.created_at))/1000))+' 秒':active(r)?'进行中':'—';
+const noticeText=s=>({sent:'飞书已发送',unbound:'飞书未绑定或不可用',failed:'飞书发送失败',pending:'飞书等待发送',processing:'飞书发送中'})[s]||'';
+const stageText=r=>r.source==='quick_check'?'核对商品与价格':r.counts?.uncertain?'提交及回读中':r.status==='queued'?'等待执行':'执行中';
+const priceColumns=[
+  {name:'原价',value:t=>t.before?.original_price},
+  {name:'原折扣价',value:t=>t.before?.price},
+  {name:'目标促销价',value:t=>t.after?.price ?? t.requested_price},
+  {name:'回读价',value:t=>t.readback_price},
+];
+function amount(value){
+  if(value==null || String(value).trim()==='')return '—';
+  return String(value).replace(/(\.\d*?[1-9])0+$|\.0+$/,'$1');
+}
+function delta({target}){
+  const current=amount(target.readback_price), before=amount(target.before?.price);
+  if(target.op!=='price' || !Number.isFinite(Number(current)) || !Number.isFinite(Number(before)))return null;
+  return Number((Number(current)-Number(before)).toFixed(6));
+}
+function deltaText(row){
+  const value=delta(row);
+  return value==null?'':(value>0?'+':'')+value;
+}
+const statusCounts=ref(null), recordsLoading=ref(false);
+const batchStats=computed(()=>[
+  ['', '全部记录'], ['in_progress','执行中','queued','running'], ['succeeded','全部成功'],
+  ['partial','部分成功'], ['errors','执行失败','failed','dispatch_failed'], ['uncertain','待核对']
+].map(([key,name,...states])=>{
+  const values=statusCounts.value;
+  const keys=key ? (states.length?states:[key]) : Object.keys(values||{});
+  return {key,name,count:values ? keys.reduce((sum,k)=>sum+(values[k]||0),0) : null};
+}));
+function selectStatus(status){
+  recordQuery.value.status=status;
+  act(()=>loadRecords(1));
+}
+function storeSummary(row){
+  if(!row.store_code)return row.store_count ? row.store_count+' 家':'—';
+  return row.store_count>1 ? row.store_code+' 等 '+row.store_count+' 家' : row.store_code;
+}
+function batchReason(row){
+  if(!row.message)return '';
+  return failureReason(props.platform,row)?.reason || row.message;
+}
+async function copyId(id){try{await navigator.clipboard.writeText(id);}catch{error.value='请手动复制批次 '+id;}}
+async function loadRecords(page=1){
+  recordsLoading.value=true;
+  try{
+    const data=await get('records','batches/',{...recordQuery.value,stats:1,page,page_size:20,source:recordSource.value||undefined});
+    statusCounts.value=data.status_counts;records.value=data.rows;recordPage.value=page;recordsMore.value=data.more;
+  }finally{
+    if(!controllers.has('records'))recordsLoading.value=false;
+  }
+}
+let progressTimer;
+function track(row){
+  clearTimeout(progressTimer);
+  runningRecord.value=row;
+  const turn=generation;
+  progressTimer=setTimeout(async()=>{
+    try{
+      const data=await get('execution','batches/'+row.id+'/',{progress:1});
+      if(turn!==generation||runningRecord.value?.id!==row.id)return;
+      if(active(data)){track(data);return;}
+      runningRecord.value=null;
+      if(recordOpen.value && record.value?.id===row.id)await openRecord(data,1,1,true);
+      if(turn===generation && tab.value==='records')await loadRecords(1);
+      if(turn===generation && !runningRecord.value)await resumeExecution();
+    }catch(e){
+      if(turn===generation && runningRecord.value?.id===row.id && e.name!=='AbortError'){
+        runningRecord.value=null;error.value='进度读取失败，请到执行记录刷新。';
+      }
+    }
+  },5000);
+}
+async function resumeExecution(){
+  const params=new URLSearchParams(window.location.search);
+  const id=params.get('batch');
+  if(params.get('platform')===props.platform && params.get('tab')==='records' && /^[a-f0-9-]{36}$/i.test(id||'') && !linked){
+    linked=true;tab.value='records';await openRecord({id});
+    if(record.value?.id===id){
+      recordSource.value=record.value.source==='quick_check'?'quick':record.value.source;
+      await act(()=>loadRecords(1));
+    }
+    return;
+  }
+  const data=await get('active-records','batches/',{active:1});
+  const current=data.rows?.find(active);
+  if(current && !runningRecord.value)track(current);
+}
+async function openRecord(row,page=1,history=1,reset=false){
+  const fresh=reset || record.value?.id!==row.id;
+  if(fresh){
+    record.value=null; chosen.value=[]; resultFilter.value=''; lineFilter.value=''; showLines.value=false;
+  }
+  recordOpen.value=true;
+  await act(async()=>{
+    const data=await get('record','batches/'+row.id+'/',{page,history_page:history,summary:1,line:lineFilter.value,result:resultFilter.value});
+    if(!recordOpen.value)return;
+    record.value=data;recordDetailPage.value=page;historyPage.value=history;
+    if(fresh)showLines.value=!!data.configs?.length && data.source==='quick';
+    if(active(data) && isPriceRecord.value)track(data);
+  });
+}
+function showLine(row){
+  if(active(record.value))return;
+  lineFilter.value=row.line;resultFilter.value='';showLines.value=false;openRecord(record.value);
+}
+async function eachDetail(id,filter,visit){
+  for(let page=1;page<=40;page++){
+    const data=await get('record-download','batches/'+id+'/',{...filter,page,page_size:50});
+    if(record.value?.id!==id||!recordOpen.value)throw new DOMException('Aborted','AbortError');
+    data.rows.forEach(visit);
+    if(!data.more)return;
+  }
+  throw new Error('超过 2000 项，已停止处理。');
+}
+function prepareRestore(all){
+  const id=record.value.id, ids=new Set(chosen.value);
+  act(async()=>{
+    const rows=[];
+    await eachDetail(id,{result:'changed'},r=>{
+      if(!all&&!ids.has(r.id))return;
+      if(!r.reversible)throw new Error('存在无法确认原价或身份的明细，请改为选择可恢复项。');
+      const t=r.target;
+      rows.push({id:r.id,store:r.store__code,activity:t.external_id,sku:t.seller_sku,skuId:t.sku_id,from:t.readback_price+' '+t.currency,to:t.before.price+' '+t.currency});
+    });
+    if(!rows.length||(!all&&ids.size!==rows.length))throw new Error('没有可恢复的完整明细，请刷新后核对。');
+    restorePlan.value={id,rows,request_id:crypto.randomUUID()};planPage.value=1;
+  });
+}
+async function confirmRestore(){
+  if(busy.value)return;
+  const plan=restorePlan.value,turn=generation;
+  try{await ElMessageBox.confirm('将实际恢复 '+plan.rows.length+' 项促销价，确认提交？','再次确认恢复',{type:'warning',confirmButtonText:'提交恢复'});}catch{return;}
+  if(turn!==generation || restorePlan.value!==plan || busy.value)return;
+  await act(async()=>{
+    const data=await discountRequest(props.platform,'submit/',{method:'post',data:{source:'restore',batch_id:plan.id,attempt_ids:plan.rows.map(r=>r.id),request_id:plan.request_id}});
+    if(turn!==generation)return;
+    restorePlan.value=null;recordSource.value='restore';tab.value='records';await openRecord(data);await loadRecords(1);
+  });
+}
+function exportRecord(){
+  const id=record.value.id;
+  act(async()=>{
+    const parts=['<?xml version="1.0" encoding="UTF-8"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="执行记录"><Table>'];
+    const write=values=>parts.push('<Row>'+values.map(v=>'<Cell><Data ss:Type="String">'+String(v??'').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')+'</Data></Cell>').join('')+'</Row>');
+    write(['批次','店铺','活动ID','商品ID','SKU ID','Seller SKU','应用行','币种','原价','原折扣价','目标促销价','回读价','价差','结果','说明']);
+    await eachDetail(id,showLines.value?{}:{line:lineFilter.value,result:resultFilter.value},r=>{
+      const t=r.target;
+      const failure=failureReason(props.platform,r);
+      const explanation=failure?[failure.stage,failure.reason,failure.advice,failure.details].filter(Boolean).join(' · '):r.message;
+      write([id,r.store__code,t.external_id,t.product_id,t.sku_id,t.seller_sku,t.rows?.join(','),t.currency,t.before?.original_price,t.before?.price,t.after?.price??t.requested_price,t.readback_price,deltaText(r),label(r.status),explanation]);
+    });
+    parts.push('</Table></Worksheet></Workbook>');
+    const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(parts,{type:'application/vnd.ms-excel'}));
+    a.download='折扣执行-'+id+'.xml';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+  });
+}
+let linked=false;
+function resetTracking(){
+  linked=false;clearTimeout(progressTimer);runningRecord.value=null;record.value=null;restorePlan.value=null;recordQuery.value={status:''};statusCounts.value=null;
+}
 async function retryBatch(row){const turn=generation;await act(async()=>{const data=await discountRequest(props.platform,'retry/',{method:'post',data:{batch_id:row.id,request_id:crypto.randomUUID()}});if(turn!==generation)return;await openRecord(data);});}
 async function recoverBatch(row){const turn=generation;await act(async()=>{await ElMessageBox.confirm('仅用于至少15分钟无执行心跳的中断任务。接管后不会自动重发改价，已提交项须先回查。','核对中断任务',{type:'warning'});const data=await discountRequest(props.platform,'recover/',{method:'post',data:{batch_id:row.id,request_id:crypto.randomUUID()}});if(turn===generation)await openRecord(data);});}
 async function verifyBatch(row){const turn=generation;await act(async()=>{const data=await discountRequest(props.platform,'verify/',{method:'post',data:{batch_id:row.id,request_id:crypto.randomUUID()}});if(turn!==generation)return;await openRecord(data);});}
 async function leave(){if(editorOpen.value){await closeEditor(()=>{editorOpen.value=false;emit('back');});return;}emit('back');}
-watch(()=>props.platform,()=>{syncAbort.abort();syncAbort=new AbortController();syncWaits.clear();syncProgress.value=[];syncDialogOpen.value=false;syncing.value=0;previewProgress.value='';previewSnapshot='';generation++;for(const c of controllers.values())c.abort();controllers.clear();configs.value=[];previewData.value=null;editorOpen.value=false;recordOpen.value=false;stores.value=[];activities.value=[];records.value=[];recordSource.value='';pricesOpen.value=false;loaded.value=false;tab.value='quick';addRow();refresh();},{immediate:true});
-onBeforeUnmount(()=>{syncAbort.abort();generation++;for(const c of controllers.values())c.abort();controllers.clear();});
+watch(()=>props.platform,()=>{resetTracking();syncAbort.abort();syncAbort=new AbortController();syncWaits.clear();syncProgress.value=[];syncDialogOpen.value=false;syncing.value=0;previewProgress.value='';previewSnapshot='';generation++;for(const c of controllers.values())c.abort();controllers.clear();configs.value=[];previewData.value=null;editorOpen.value=false;recordOpen.value=false;stores.value=[];activities.value=[];records.value=[];recordSource.value='quick';pricesOpen.value=false;loaded.value=false;tab.value='quick';addRow();refresh();resumeExecution().catch(()=>{});},{immediate:true});
+onBeforeUnmount(()=>{resetTracking();syncAbort.abort();generation++;for(const c of controllers.values())c.abort();controllers.clear();});
 </script>
 
 <style scoped>
@@ -309,4 +672,108 @@ th,td {text-align:left;padding:14px 12px;border-bottom:1px solid var(--el-border
 @media(max-width:700px) {.discount-page {padding:12px}.metadata {grid-template-columns:1fr}.toolbar > input,.filter-card .toolbar > input {width:100%}.discount-tabs :deep(.el-tabs__item) {padding:0 14px!important}.toolbar-hint {flex-basis:100%;order:3}.filter-card {padding:12px}header {gap:14px}}
 @media(prefers-reduced-motion:reduce) {input,select,.discount-page :deep(.el-button),:deep(.discount-overlay .el-button),.discount-tabs :deep(.el-tabs__item) {transition:none}.discount-page :deep(.el-button:not(.is-disabled):active),:deep(.discount-overlay .el-button:not(.is-disabled):active) {transform:none}}
 .missing-items {color:var(--el-text-color-secondary);cursor:help}
+
+.records-page,.record-drawer{
+  --ink:#192c46;--muted:#607188;--line:#e3e9f1;--accent:#225ad8;
+  color:var(--ink);font:13px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;
+  font-variant-numeric:tabular-nums;
+}
+.records-page{background:#f5f7fa;min-height:100%;box-sizing:border-box}
+.records-title,.record-heading,.record-meta,.record-stats,.record-totals,.reason-heading,.record-views,.batch-copy{display:flex;align-items:center}
+.records-title{margin:2px 0 18px;gap:16px}
+.records-title h1{margin:0;border-left:1px solid #cdd7e4;padding-left:16px;font-size:20px;line-height:24px}
+.records-title svg,.record-search svg,.record-reasons svg,.batch-copy svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none;margin-right:5px}
+.record-refresh{margin-left:auto}
+.records-page .discount-tabs :deep(.el-tabs__header){margin:0}
+.records-page .discount-tabs :deep(.el-tabs__nav){background:#e8edf4;border-radius:8px;padding:3px}
+.records-page .discount-tabs :deep(.el-tabs__item){color:#52647c;height:32px;padding:0 18px!important}
+.records-page .discount-tabs :deep(.el-tabs__item.is-active){color:var(--accent);box-shadow:0 1px 3px #20355214}
+.record-panel{background:white;margin-top:16px;border:1px solid var(--line);border-radius:12px;overflow:hidden;container-type:inline-size}
+.record-search{display:grid;grid-template-columns:1.1fr 1fr 1fr 1.2fr 1fr 282px auto;gap:14px;align-items:end;padding:20px 22px 16px}
+.record-search label,.record-dates{display:grid;gap:6px;color:#42546c;font-size:12px;font-weight:500;min-width:0}
+.record-search input,.record-search select,.record-dates>div,.record-filter select{
+  border:1px solid #d8e0eb;border-radius:6px;background:white;color:var(--ink);padding:0 10px;
+  font:400 13px "Segoe UI","Microsoft YaHei",sans-serif;height:35px;min-width:0;box-sizing:border-box;
+}
+.record-search input::placeholder{color:#8b99ad}
+.record-search .el-button{height:35px;background:var(--accent);border-color:var(--accent)}
+.record-dates>div{display:flex;align-items:center;gap:6px;padding:0 7px;color:var(--muted)}
+.record-dates input{border:0;padding:0 2px;height:28px;flex:1;background:transparent}
+.record-dates input::-webkit-calendar-picker-indicator{opacity:.6}
+.record-panel :is(input,select,button):focus-visible,.record-views button:focus-visible{outline:2px solid #4a83ee;outline-offset:1px}
+.record-stats{padding:0 22px;gap:26px;overflow-x:auto;scrollbar-width:thin}
+.record-stats button,.batch-copy,.record-views button{font:inherit;border:0;background:none;cursor:pointer;color:var(--muted)}
+.record-stats button{height:47px;padding:0 2px;white-space:nowrap;border-bottom:2px solid transparent}
+.record-stats strong{margin-left:4px;font-size:12px;font-weight:600;padding:1px 7px;border-radius:5px;background:#f0f3f8;color:#546780}
+.record-stats button:hover,.record-stats button[aria-pressed=true],.batch-copy:hover{color:var(--accent)}
+.record-stats button[aria-pressed=true]{border-color:var(--accent);font-weight:600}
+.record-stats button[aria-pressed=true] strong,.record-filter .el-button{background:#eaf1ff;color:var(--accent)}
+.records-page :deep(.batch-list.el-table){border:0;border-radius:0;border-top:1px solid var(--line)}
+.record-panel :deep(.el-table .el-table__cell),:deep(.record-drawer .el-table .el-table__cell){padding:10px 0}
+.record-panel :deep(.el-table .cell),:deep(.record-drawer .el-table .cell){font:13px/1.5 "Segoe UI","Microsoft YaHei",sans-serif;color:#263b53;font-variant-numeric:tabular-nums}
+.record-panel :deep(.el-table th .cell),:deep(.record-drawer .el-table th .cell){font-size:12px;font-weight:600;color:#52647c}
+.record-panel :deep(.el-table .cell:first-child){padding-inline:14px}
+.record-panel :deep(.el-table td:first-child .cell),.record-panel :deep(.el-table th:first-child .cell){padding-left:22px}
+.record-panel small,.record-drawer small{font-size:12px;color:var(--muted);line-height:1.5;margin-top:3px}
+.store-name{font-weight:600;color:var(--ink)}
+.record-panel .notify{font-size:11px}
+.batch-copy{gap:5px;padding:0;font-size:12px;margin-top:3px;line-height:18px}
+.batch-copy svg{width:13px;height:13px}
+.short-reason{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.batch-state,.total-item{--tone:#45617b;--tint:#eff3f7;display:inline-flex;gap:6px;align-items:center}
+.batch-state{font-size:12px;font-weight:600;padding:2px 8px;border-radius:5px;color:var(--tone);background:var(--tint);line-height:18px}
+.batch-state::before,.total-item::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--tone)}
+[data-state=succeeded]{--tone:#087755;--tint:#e6f7ef}
+[data-state=running],[data-state=queued]{--tone:#205ccd;--tint:#e9f1ff}
+[data-state=partial],[data-state=uncertain]{--tone:#985604;--tint:#fff3db}
+[data-state=failed],[data-state=dispatch_failed],[data-state=blocked],[data-state=conflict],[data-state=changed]{--tone:#b52c2c;--tint:#ffefee}
+.record-pager{padding-inline:22px}.record-pager>span{margin-right:auto;color:var(--muted);font-size:12px}
+:deep(.record-drawer .el-drawer__header){padding:17px 22px;margin:0}
+.record-heading{gap:12px;font-size:14px;color:var(--muted)}.record-heading>b{font-size:18px;color:var(--ink)}
+.record-heading>b+span{border-left:1px solid var(--line);padding-left:12px}
+:deep(.record-drawer .el-drawer__body){padding:16px 22px 22px}
+.record-meta{gap:6px 18px;flex-wrap:wrap;color:var(--muted);font-size:12px}
+.record-meta b,.record-totals b{color:var(--ink);font-weight:600}
+.record-meta button{margin:0 0 0 auto;color:var(--accent)}
+.record-totals{gap:10px 24px;flex-wrap:wrap;padding:13px 16px;margin:16px 0 10px;border-radius:8px;background:#f4f7fb;color:#52647c}
+.record-totals span b{font-size:16px}
+.record-reasons{padding:12px 16px;background:#fffaef;border:1px solid #f4e5c2;border-radius:8px;color:#724615;overflow-wrap:anywhere}
+.reason-heading svg{color:#b8720c;margin-right:7px}
+.reason-heading span{margin-left:10px;font-size:12px;color:#826839}
+.reason-line{display:flex;flex-wrap:wrap;gap:2px 16px;margin:5px 0 0 23px}
+.reason-advice{color:#765d3b}
+.record-actions{margin:20px 0 12px;gap:8px}
+.record-actions .el-button+.el-button{margin:0}
+.record-views{padding:3px;gap:3px;background:#eef2f7;border-radius:8px}
+.record-views button{padding:5px 14px;border-radius:6px}
+.record-views button[aria-pressed=true]{background:white;box-shadow:0 1px 3px #24446a18;color:var(--accent);font-weight:600}
+.record-filter{margin:0 0 12px}.record-filter select{height:31px}
+.record-filter .el-button{padding:6px 10px}
+:deep(.record-drawer .execution-items .el-table__cell){vertical-align:top}
+.execution-items :deep(.el-table__cell .cell){padding-inline:9px}
+.execution-items details{border:0;padding:0;margin:3px 0 0;line-height:1.55;font-size:12px}
+.execution-items summary{display:inline-flex;align-items:center;color:var(--accent)}
+.execution-items summary::before{content:"";display:inline-block;width:5px;height:5px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg);margin-right:7px}
+.execution-items details[open] summary::before{transform:rotate(45deg)}
+.execution-items .batch-state{margin-bottom:3px}
+.price-up{color:#b52c2c}.price-down{color:#087755}
+@container(max-width:1100px){
+  .record-search{grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}
+  .record-dates{grid-column:span 3}
+  .record-stats{gap:18px}
+}
+@container(max-width:700px){
+  .record-search{grid-template-columns:repeat(2,minmax(0,1fr));padding:14px;gap:10px}
+  .record-dates{grid-column:span 2}.record-search>.el-button{grid-area:3/2}
+  .record-stats{padding:0 14px;gap:12px}
+}
+@media(max-width:700px){
+  .records-title{gap:8px}.records-title h1{font-size:16px;padding-left:8px}
+  .records-title .record-refresh{padding:0 8px}
+  :deep(.record-drawer .el-drawer__body){padding:12px}
+  .record-actions .grow{display:none}
+  .record-meta button{margin-left:0}
+  .record-totals{gap:8px 14px}
+}
+.copy-id{border:0;background:none;padding:0;color:#2458b8;cursor:pointer}.record-progress{position:fixed;right:24px;bottom:76px;background:white;box-shadow:0 5px 20px #1e365923;border:1px solid #dde5ec;border-radius:10px;padding:12px 18px;z-index:101;max-width:85vw}.config-trace{cursor:pointer}
 </style>

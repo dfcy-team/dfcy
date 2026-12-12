@@ -1,0 +1,99 @@
+const failed = new Set(['failed', 'uncertain', 'dispatch_failed', 'changed', 'blocked', 'conflict']);
+
+export function failureReason(platform, row) {
+  if (!failed.has(row.status)) return null;
+  const message = String(row.message || '').replace('未分类#fc7cecfa5ec2', 'code=E0501');
+  const uncertain = row.status === 'uncertain';
+  const before = /写前核对/.test(message);
+  const readback = /写后回读|回查未确认/.test(message);
+  const read = /读取被拒绝|平台读取失败/.test(message);
+  let stage = readback ? '写后回读' : before ? '写前核对，未提交' : read ? '读取失败' :
+    /写入被拒绝|平台逐项拒绝/.test(message) ? '平台拒绝' : '执行失败';
+  let reason = '';
+  let advice = '请核对活动状态、商品规格和价格规则。';
+  const codes = Array.from(message.matchAll(/\bcode=([a-zA-Z0-9_]{1,32})\b/g), m => m[1]);
+  const details = [message.match(/\bHTTP [1-5]\d\d\b/)?.[0], codes.join(' / '),
+    message.includes('SKU_PRICE') ? 'SKU_PRICE' : '', message.match(/\breq-[a-f0-9]{16}\b/)?.[0]].filter(Boolean).join(' · ');
+  if (row.status === 'dispatch_failed') {
+    stage = '任务投递';
+    reason = message.includes('未启用') ? '任务服务未启用，未提交' : '任务未投递到平台';
+    advice = '请先检查任务服务和队列状态。';
+  } else if (/前序操作中断/.test(message)) {
+    stage = '未提交';
+    reason = '前序中断，本项未提交';
+    advice = '请先处理同组前面失败或待核对的记录。';
+  } else if (/Readonly discount sync execution budget exhausted/i.test(message)) {
+    stage = '读取中断';
+    reason = '同步读取超时，未完成的数据未标为成功';
+    advice = '请检查当前同步进度，必要时缩小活动范围。';
+  } else if (/预算|达到20片/.test(message)) {
+    stage = '读取中断';
+    reason = '读取任务达到时间或分片上限';
+    advice = '请缩小活动范围，并核对已有同步进度。';
+  } else if (/内存/.test(message)) {
+    stage = '资源保护';
+    reason = '可用内存不足或任务内存达到上限';
+    advice = '请等任务释放内存，或缩小单批范围。';
+  } else if (/活动SKU未在店铺商品中找到/.test(message)) {
+    reason = '活动 SKU 与店铺商品不匹配';
+    advice = '请核对当前商品链接、规格和 Seller SKU。';
+  } else if (row.status === 'changed' || /来源已变化/.test(message)) {
+    stage = '写前核对';
+    reason = '商品、活动或价格已变化';
+    advice = '请刷新商品和活动，核实当前价格后重新预览。';
+  } else if (/价格锁定/.test(message)) {
+    reason = '平台明确提示价格锁定';
+    advice = '请在卖家中心核对锁价活动和结束时间。';
+  } else if (/卖家权限受限|接口权限不足|商品编辑受限/.test(message)) {
+    reason = message.match(/卖家权限受限|接口权限不足|商品编辑受限/)[0];
+    advice = '请核对店铺权限和商品可编辑状态。';
+  } else if (/签名无效|签名不完整|code=106001\b/.test(message)) {
+    reason = '接口签名校验失败';
+    advice = '请技术人员核对签名参数和请求时间。';
+  } else if (/授权校验失败|授权已过期|授权凭据无效|code=IllegalAccessToken\b/.test(message)) {
+    reason = '店铺授权校验失败';
+    advice = '请在授权中心核对店铺连接和授权有效期。';
+  } else if (/限流|HTTP 429|ApiCallLimit/.test(message)) {
+    reason = '接口限流';
+    advice = '请等平台限流解除后再检查。';
+  } else if (/超时|timeout_uncertain|network_uncertain|网络异常/.test(message)) {
+    reason = /超时|timeout/.test(message) ? '平台请求超时' : '网络连接异常';
+    advice = '请检查网络和平台响应情况。';
+  } else if (/平台响应格式无效|平台响应缺少业务结果|平台逐项结果格式无效/.test(message)) {
+    reason = '平台响应格式异常，无法确认结果';
+    advice = '请技术人员检查接口返回字段。';
+  } else if (platform === 'tiktok' && /products/.test(message) && /required|缺少商品列表/.test(message)) {
+    reason = '平台提示缺少商品列表';
+    advice = '请技术人员核对商品列表及必填字段。';
+  } else if (/促销价须低于原价|价格无效|商品标识无效|规格标识无效|活动已结束|参数无效|缺少参数/.test(message)) {
+    reason = message.match(/促销价须低于原价|价格无效|商品标识无效|规格标识无效|活动已结束|参数无效|缺少参数/)[0];
+  } else if (platform === 'lazada' && message.includes('SKU_PRICE')) {
+    reason = '本次请求涉及 SKU 价格，具体原因未确认';
+    if (!read && !before && !readback && !uncertain) reason = '本次请求的价格更新被拒绝，具体原因未确认';
+    advice = '请在卖家中心核对活动锁价、促销价限制和商品编辑权限。';
+  } else if (/平台拒绝本次操作|写入被拒绝|平台逐项拒绝|读取被拒绝|平台读取失败|待核对|回查未确认/.test(message)) {
+    reason = readback ? '未确认平台最终价格' : read || before ? '未能读取平台数据' :
+      uncertain ? '未收到可确认的执行结果' : '平台拒绝请求，未记录更具体的原因';
+  } else if (message && !/https?:|token|secret|signature|cookie|未分类#|code=|req-/i.test(message)) {
+    reason = message;
+  } else {
+    reason = '未记录具体原因';
+  }
+  if (/未提交/.test(message) && !before && !stage.includes('未提交') && !reason.includes('未提交') && !uncertain) stage += '，未提交';
+  if (uncertain) {
+    stage = readback ? '写后回读 · 待核对' : '结果待核对';
+    advice = '先只读回查平台结果，请勿重复提交。';
+  }
+  return {stage, reason, advice, details};
+}
+
+export function failureGroups(rows) {
+  const groups = new Map();
+  for (const {failure} of rows) {
+    if (!failure) continue;
+    const key = failure.stage + '/' + failure.reason;
+    if (!groups.has(key)) groups.set(key, {...failure, key, count:0});
+    groups.get(key).count++;
+  }
+  return [...groups.values()].sort((a,b) => b.count - a.count);
+}
