@@ -53,6 +53,7 @@ def test_verify_pages():
 
 
 def test_one_product_and_recheck(monkeypatch):
+    run = mock_logs(monkeypatch)
     first, second = task(), task(2)
     eligible = Mock()
     eligible.filter.return_value = [second]
@@ -65,8 +66,40 @@ def test_one_product_and_recheck(monkeypatch):
     saved = {}
     assert m.refresh(first, client, NOW, saved) == "updated=[2]"
     assert list(saved) == ["1:2"]
+    assert (run.status, run.updated_count, run.skipped_count) == ("success", 1, 1)
     fetcher.assert_called_once()
     monkeypatch.setattr(m, "active", lambda *_: [first, second])
     client.set.return_value = False
     assert m.refresh(first, client, NOW, saved) == "idle"
     fetcher.assert_called_once()
+
+
+def mock_logs(monkeypatch):
+    run = Mock()
+    monkeypatch.setattr(m, "job_for", lambda *_: SimpleNamespace(pk=4, is_enabled=True, schedule_type="cron"))
+    monkeypatch.setattr(m.SyncRun.objects, "get_or_create", Mock(return_value=(run, True)))
+    monkeypatch.setattr(m.SyncJob.objects, "filter", Mock())
+    return run
+
+
+def test_evening_refresh_after_morning():
+    t = task()
+    saved = {m.key(t): m.aggregate(t, [], NOW.replace(hour=10))}
+    assert m.due(t, saved, NOW)
+    assert not m.due(t, saved, NOW.replace(hour=15))
+
+
+def test_failed_and_duplicate_log(monkeypatch):
+    run = mock_logs(monkeypatch)
+    client = Mock()
+    client.exists.return_value = False
+    t = task()
+    monkeypatch.setattr(m, "active", lambda *_: [t])
+    fetch = Mock(side_effect=ValueError("private"))
+    monkeypatch.setattr(m, "fetcher", fetch)
+    with pytest.raises(m.CommandError):
+        m.refresh(t, client, NOW, {})
+    assert run.status == "failed" and "private" not in run.masked_error_message
+    m.SyncRun.objects.get_or_create.return_value = run, False
+    assert m.refresh(t, client, NOW, {}) == "idle"
+    fetch.assert_called_once()
