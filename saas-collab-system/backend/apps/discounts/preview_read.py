@@ -31,11 +31,28 @@ def enqueue(user, platform, request, request_id):
             raise ValidationError("请求编号已被不同操作使用。")
         return batch
     rows = []
+    from .preview_reuse import source_identity, reusable_source
+    identities = {store.pk: source_identity(store, platform) for store in stores}
     for store in stores:
         configs = [{**r, "_row": index + 1} for index, r in enumerate(request["configs"]) if r["store_id"] == store.pk]
         selected = {str(k): v for k, v in activities.items() if v["store_id"] == store.pk}
         rows.append(Attempt(batch=batch, store=store, target={"op": "preview_read", "scope": "quick",
-            "configs": configs, "selected": selected, "request_hash": signature}))
+            "configs": configs, "selected": selected, "request_hash": signature,
+            "source_identity": identities[store.pk]}))
+    reused = reusable_source(user, platform, request, stores, activities, identities)
+    if reused:
+        expires_at, source_read_at, targets = reused
+        message = "复用原有效期内已核对来源；仅重新计算目标价，未调用平台。"
+        for row in rows:
+            row.status, row.message, row.finished_at = "succeeded", message, timezone.now()
+            row.target.update(source_read_at=source_read_at.isoformat(),
+                              preview_targets=[t for t in targets if t.get("store_id") == row.store_id])
+        Attempt.objects.bulk_create(rows)
+        finish(batch, expires_at=expires_at)
+        batch.status, batch.message, batch.finished_at = "succeeded", message, timezone.now()
+        batch.save(update_fields=["status", "message", "finished_at"])
+        audit(user, "discounts.preview.read", batch)
+        return batch
     Attempt.objects.bulk_create(rows)
     audit(user, "discounts.preview.read", batch)
     transaction.on_commit(lambda: queue(batch))
@@ -94,7 +111,7 @@ def read(adapter, attempt):
 
 
 @transaction.atomic
-def finish(batch):
+def finish(batch, *, expires_at=None):
     targets, configs = [], []
     for attempt in batch.attempts.order_by("store_id", "pk").iterator(chunk_size=1):
         targets.extend(attempt.target.get("preview_targets", []))
@@ -107,5 +124,5 @@ def finish(batch):
     obj, _ = Preview.objects.get_or_create(pk=preview_id(batch.pk), defaults={"tenant": batch.tenant,
         "user": batch.user, "platform": batch.platform, "source": "quick", "request": request,
         "targets": targets, "fingerprint": digest({"targets": targets, "revisions": revisions}),
-        "expires_at": timezone.now() + timedelta(minutes=10)})
+        "expires_at": expires_at if expires_at is not None else timezone.now() + timedelta(minutes=10)})
     return obj

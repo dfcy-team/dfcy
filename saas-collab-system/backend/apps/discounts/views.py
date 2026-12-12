@@ -15,7 +15,7 @@ from .provider import capability
 from .sync_state import store_sync_states
 from .services import ACTIVITY_FIELDS, ITEM_FIELDS, plain_item, preview, recover, retry, submit, sync
 from .serializers import PreviewSerializer
-from . import records, notice
+from . import records, notice, drafts
 
 
 def number(value, default=1, maximum=1000000):
@@ -46,6 +46,8 @@ class Workspace(APIView):
     permission_classes = [IsAuthenticated, DiscountViewPermission]
 
     def get(self, request, platform):
+        if "draft" in request.query_params:
+            return success_response(drafts.read(request.user,platform,request.query_params["draft"],number(request.query_params.get("page"))))
         rows = page(stores_for(request.user, platform).order_by("code"), request,
                     ["id", "code", "name", "currency", "timezone", "status"])
         ids = [s["id"] for s in rows["rows"]]
@@ -194,6 +196,8 @@ class Mutation(APIView):
         data = request.data
         if not isinstance(data, dict) or len(json.dumps(data, ensure_ascii=False).encode()) > 256 * 1024:
             raise ValidationError("请求格式无效或超过256KiB。")
+        if operation == "draft":
+            return success_response(drafts.mutate(request.user, platform, data))
         if operation == "preview":
             allowed = {"request_id", "source", "configs", "store_id", "activity_id", "op", "after", "items"}
             if set(data) - allowed:
@@ -216,6 +220,12 @@ class Mutation(APIView):
             raise ValidationError("缺少有效的请求编号。") from None
         if operation == "sync":
             obj = sync(request.user, platform, data.get("store_ids"), request_id, data.get("scope", "full"))
+        elif operation == "submit" and data.get("source") == "quick":
+            if set(data) - {"source", "configs", "request_id", "row_numbers", "draft"}:
+                raise ValidationError("快速改价包含不支持的字段。")
+            serializer = PreviewSerializer(data=data)
+            serializer.is_valid(raise_exception=True)
+            obj = drafts.submit(request.user, platform, serializer.validated_data, request_id, data.get("row_numbers"), data.get("draft"))
         elif operation == "submit" and data.get("source") == "restore":
             if set(data) != {"source", "batch_id", "attempt_ids", "request_id"}:
                 raise ValidationError("恢复只接受原批次、明细编号和请求编号。")

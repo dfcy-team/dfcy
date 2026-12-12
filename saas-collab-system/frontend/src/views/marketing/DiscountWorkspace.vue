@@ -14,10 +14,12 @@
     <p v-if="stores.length && !stores.some(s => s.authorization.read)"><a href="/master-data/stores">前往店铺档案，打开 API 接入</a></p>
     <el-skeleton v-if="loading && !loaded" :rows="5" animated />
     <p v-if="previewProgress" role="status">{{ previewProgress }}</p>
+    <p v-if="pendingPreview && !busy"><el-button @click="resumePreview">继续读取预览</el-button><span>复用本次后台读取，不重复排队；修改配置后需重新预览。</span></p>
     <el-tabs class="discount-tabs" v-model="tab" @tab-change="changeTab">
       <el-tab-pane name="quick" label="快速改价">
         <div class="quick-panel">
-        <DiscountQuickSheet ref="quickSheet" :key="platform" v-model="configs" :stores="stores" :is-lz="isLz" :disabled="busy" :can-execute="canExecute" :has-preview="Boolean(previewData)" :price-label="priceRange" :load-activities="sheetActivities" @preview="quickPreview" @prices="openPrices" />
+        <DiscountDrafts v-if="canExecute" ref="sheetDrafts" :key="platform" :platform="platform" :rows="configs" :stores="stores" :disabled="busy||loading||submitting" @loading="restoring=$event" @restore="restoreRows"/>
+        <DiscountQuickSheet ref="quickSheet" :key="platform+sheetVersion" v-model="configs" :stores="stores" :is-lz="isLz" :disabled="busy||restoring" :can-execute="canExecute" :load-activities="sheetActivities" @preview="quickPreview" />
         <el-button v-if="storesMore" @click="act(()=>loadStores(true))">加载更多店铺</el-button></div>
       </el-tab-pane>
       <el-tab-pane name="manage" label="活动管理">
@@ -89,8 +91,24 @@
       <template #footer><el-button @click="closeEditor(() => editorOpen = false)">取消</el-button><el-button type="primary" :disabled="busy || !canExecute" @click="managePreview">预览修改</el-button></template>
     </el-drawer>
 
-    <el-dialog align-center class="discount-overlay" v-model="pricesOpen" title="逐活动 / SKU原始价格" width="min(1000px, 96vw)"><p>本次预览读取的准确价格；缺失值保持待核对，不视为零。</p><el-table :data="priceRows" max-height="430"><el-table-column prop="activity_name" label="活动"/><el-table-column prop="seller_sku" label="Seller SKU"/><el-table-column label="规格"><template #default="{row}">{{ row.before?.spec1 }} / {{ row.before?.spec2 }}</template></el-table-column><el-table-column label="原价"><template #default="{row}">{{ row.before?.original_price ?? '待核对' }}</template></el-table-column><el-table-column label="原折扣价"><template #default="{row}">{{ row.before?.price ?? '待核对' }}</template></el-table-column><el-table-column label="币种"><template #default="{row}">{{ store(row.store_id)?.currency }}</template></el-table-column></el-table><div class="pager"><el-button :disabled="pricePage === 1" @click="pricePage--">上一页</el-button><span>第 {{ pricePage }} 页</span><el-button :disabled="pricePage*100 >= priceTargets.length" @click="pricePage++">下一页</el-button></div></el-dialog>
-
+    <el-dialog align-center class="discount-overlay" v-model="quickOpen" title="预览改价" width="min(1050px,96vw)" :close-on-click-modal="false">
+      <template v-if="quickDraft">
+        <p>共 {{ quickDraft.configs.length }} 行，仅检查了填写内容。确认执行后，后台会核对活动、商品和当前价格，自动改价并回读。请在执行记录中查看价格明细。</p>
+        <p>空规格匹配该范围内的全部规格，具体规格优先。仅修改已参与活动的商品，未匹配项不新增。</p>
+        <el-alert v-if="error" :title="error" type="error" :closable="false" />
+        <el-table :data="quickDraft.configs" max-height="420">
+          <el-table-column label="行号" width="68"><template #default="scope">{{ quickDraft.row_numbers[scope.$index] }}</template></el-table-column>
+          <el-table-column label="店铺"><template #default="{row}">{{ store(row.store_id)?.code }}</template></el-table-column>
+          <el-table-column v-if="!isLz" label="改动活动" min-width="160"><template #default="scope">{{ quickDraft.activities[scope.$index] }}</template></el-table-column>
+          <el-table-column prop="spu" label="SPU" />
+          <el-table-column label="规格1"><template #default="{row}">{{ row.spec1 || '全部' }}</template></el-table-column>
+          <el-table-column label="规格2"><template #default="{row}">{{ row.spec2 || '全部' }}</template></el-table-column>
+          <el-table-column label="目标促销价" min-width="120"><template #default="{row}">{{ row.price }} {{ store(row.store_id)?.currency }}</template></el-table-column>
+          <el-table-column v-if="isLz" label="促销时间" min-width="180"><template #default="{row}">{{ row.time_mode==='set' ? (row.start || '沿用开始时间')+' 至 '+(row.end || '沿用结束时间') : '保留原时间' }}</template></el-table-column>
+        </el-table>
+      </template>
+      <template #footer><el-button :disabled="submitting" @click="quickOpen=false">取消</el-button><el-button type="primary" :loading="submitting" :disabled="busy || !canExecute" @click="confirmQuick">确认执行</el-button></template>
+    </el-dialog>
     <el-dialog align-center class="discount-overlay" v-model="previewOpen" title="确认改动" width="min(1200px, 96vw)" :close-on-click-modal="false"><el-alert v-if="error" :title="error" type="error" :closable="false" show-icon/><template v-if="previewData"><p>唯一SKU {{ previewSkuCount }} 个；活动×SKU及活动信息目标 {{ displayTargets.length }} 项。仅提交可执行项。</p><div class="toolbar"><select v-model="previewFilter"><option value="all">全部状态</option><option v-for="s in ['ready','conflict','blocked','skipped','noop']" :key="s" :value="s">{{ label(s) }}</option></select><strong>{{ displayTargets.filter(t => t.status === 'ready').length }} 项可执行</strong></div><el-table :data="previewRows" max-height="430"><el-table-column label="店铺 / 活动" min-width="190"><template #default="{row}">{{ store(row.store_id)?.code }}<small>{{ row.activity_name }}</small></template></el-table-column><el-table-column prop="seller_sku" label="SKU" /><el-table-column label="操作" width="100"><template #default="{row}">{{ operationLabel(row.op) }}</template></el-table-column><el-table-column label="修改前" min-width="220"><template #default="{row}"><div v-for="change in changes(row)" :key="change.field">{{ change.name }}：{{ change.before }}</div></template></el-table-column><el-table-column label="修改后" min-width="220"><template #default="{row}"><div v-for="change in changes(row)" :key="change.field">{{ change.name }}：{{ change.after }}</div></template></el-table-column><el-table-column label="状态 / 原因"><template #default="{row}">{{ label(row.status) }}<small>{{ row.message }}</small></template></el-table-column><el-table-column label="配置行" width="100"><template #default="{row}"><el-button v-for="i in row.rows || []" :key="i" link @click="locate(i)">第{{ i }}行</el-button></template></el-table-column></el-table><div class="pager"><el-button :disabled="previewPage === 1" @click="previewPage--">上一页</el-button><span>第 {{ previewPage }} 页 / 共 {{ Math.max(1,Math.ceil(filteredTargets.length/100)) }} 页</span><el-button :disabled="previewPage*100 >= filteredTargets.length" @click="previewPage++">下一页</el-button></div></template><template #footer><el-button @click="previewOpen = false">返回修改</el-button><el-button type="primary" :loading="busy" :disabled="!previewData?.targets.some(t => t.status === 'ready')" @click="confirmPreview">确认执行</el-button></template></el-dialog>
     <el-dialog v-model="syncDialogOpen" :title="`${platforms[platform]} 同步详情`" width="min(1000px,96vw)" class="discount-overlay discount-sync-dialog" append-to-body :close-on-click-modal="false">
       <div class="sync-summary" aria-live="polite"><strong>店铺同步 · 已结束 {{ syncFinishedCount }}/{{ syncProgress.length }}</strong><span>成功 {{ syncCounts.succeeded || 0 }} · 失败 {{ syncFailedCount }} · 执行中 {{ syncCounts.running || 0 }} · 排队 {{ syncCounts.queued || 0 }}</span></div>
@@ -246,29 +264,28 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import { ElMessageBox } from 'element-plus';
 import DiscountQuickSheet from './DiscountQuickSheet.vue';
+import DiscountDrafts from './DiscountDrafts.vue';
 import { failureReason, failureGroups } from './discountFailure';
-import { hasSheetInput } from './discountSheet';
+import { hasSheetInput, sheetIssues } from './discountSheet';
 import { useAuthStore } from '../../stores/auth';
 import { changedItems, copyConfig, discountRequest, platforms, statusLabels } from '../../api/discounts';
 const props = defineProps({ platform: { type: String, required: true } });
 const emit = defineEmits(['back']);
 const auth = useAuthStore(), tab = ref('quick'), stores = ref([]), loaded = ref(false), loading = ref(false), busy = ref(false), error = ref('');
-const quickSheet = ref(null);
+const quickSheet = ref(null),sheetDrafts=ref(null),sheetVersion=ref(0),restoring=ref(false);
+function restoreRows(rows){
+  configs.value=rows;sheetVersion.value++;error.value='';
+}
 const configs = ref([]), activities = ref([]), selected = ref([]), filterStore = ref(''), filterStatus = ref('all'), draft = ref({ field: 'name', search: '', mode: 'exact' }), applied = ref({ ...draft.value });
 const storesMore = ref(false), activityPage = ref(1), activitiesMore = ref(false), recordPage = ref(1), recordsMore = ref(false), records = ref([]);
 const editorOpen = ref(false), editor = ref(null), originalEditor = ref(''), originals = ref({}), edits = ref({}), additions = ref([]), itemRows = ref([]), itemPage = ref(1), itemsMore = ref(false), itemSearch = ref(''), productFilter = ref(''), newItem = ref({product_id:'',sku_id:'',price:'',purchase_limit:0});
-const previewProgress = ref('');
-let previewSnapshot='';
+const previewProgress = ref(''), pendingPreview = shallowRef(null);
 const previewOpen = ref(false), previewData = ref(null), previewFilter = ref('all');
 const recordOpen = ref(false), record = ref(null), recordDetailPage = ref(1), recordSource = ref('quick'), historyPage = ref(1);
-const pricesOpen=ref(false), priceIndex=ref(1), pricePage=ref(1);
 const displayTargets=computed(()=>(previewData.value?.targets||[]).flatMap(t=>[t,...(t.children||[]).map(child=>({...child,status:t.status,message:t.message}))]));
-const priceTargets=computed(()=>displayTargets.value.filter(t=>t.rows?.includes(priceIndex.value)&&t.sku_id));
-const priceRows=computed(()=>priceTargets.value.slice((pricePage.value-1)*100,pricePage.value*100));
-function openPrices(index){priceIndex.value=index;pricePage.value=1;pricesOpen.value=true;}
 const isLz = computed(() => props.platform === 'lazada'), canExecute = computed(() => auth.hasPermission('marketing.discounts.execute')), canSync = computed(() => auth.hasPermission('marketing.discounts.sync'));
 const previewPage = ref(1);
 const filteredTargets = computed(()=>displayTargets.value.filter(t=>previewFilter.value==='all'||t.status===previewFilter.value));
@@ -346,7 +363,6 @@ async function selectStore(row, fresh = false, keepSelection = false) {
     row.activities=list;row.activity_ids=previous ? previous.filter(id=>list.some(a=>a.id===id)) : list.map(a=>a.id);
   }catch(e){if(row.store_id===chosen && turn===generation && e.name!=='AbortError'&&e.code!=='ERR_CANCELED'){row.syncError=e.message;error.value=e.message;}}finally{if(row.store_id===chosen && turn===generation)row.loading=false;}
 }
-function priceRange(index,field){const values=(previewData.value?.targets||[]).filter(t=>t.rows?.includes(index)).map(t=>t.before?.[field]).filter(v=>v!=null).map(Number);if(!values.length)return '待预览';const min=Math.min(...values),max=Math.max(...values);return min===max?String(min):`${min} – ${max}`;}
 async function sheetActivities(id){
   if(!store(id)?.authorization.read)throw new Error('店铺尚未授权，不能读取活动');
   const row=copyConfig({},[]);row.store_id=id;
@@ -355,35 +371,94 @@ async function sheetActivities(id){
   return row.activities;
 }
 function quickSignature(){return JSON.stringify(configs.value.map(row=>[row.key,row.store_id,row.activity_ids,row.spu,row.spec1,row.spec2,row.price,row.time_mode,row.start,row.end]));}
-watch(quickSignature,()=>{previewData.value=null;previewOpen.value=false;pricesOpen.value=false;});
-async function makePreview(payload,rowKeys=null){
-  const request=JSON.parse(JSON.stringify(payload)),turn=generation,platform=props.platform,signature=quickSignature();
-  const snapshot=request.source==='quick'?JSON.stringify(request):'';
-  previewData.value=null;previewProgress.value='正在读取实时预览，请稍候…';
-  await act(async()=>{try{
-    let data=await discountRequest(platform,'preview/',{method:'post',data:{...request,request_id:crypto.randomUUID()},signal:syncAbort.signal});
-    const started=Date.now();
-    if(data.read_batch_id){
-      const batchId=data.read_batch_id;
-      for(;;){
-        if(turn!==generation)throw new DOMException('Aborted','AbortError');
-        const batch=await discountRequest(platform,`batches/${batchId}/`,{params:{page_size:20},signal:syncAbort.signal});
+function clearPendingPreview(){pendingPreview.value?.controller.abort();pendingPreview.value=null;previewProgress.value='';}
+const quickOpen=ref(false), quickDraft=shallowRef(null);
+const submitting=ref(false);
+watch(quickSignature,()=>{quickOpen.value=false;quickDraft.value=null;},{flush:'sync'});
+function previewCurrent(ctx){return pendingPreview.value===ctx && ctx.turn===generation && ctx.platform===props.platform && !ctx.controller.signal.aborted;}
+function transientPreviewError(e){return ['ECONNABORTED','ETIMEDOUT','ERR_NETWORK'].includes(e.code) || e.response?.status>=500;}
+async function makePreview(payload){
+  const request=JSON.parse(JSON.stringify(payload));
+  let ctx=pendingPreview.value;
+  if(!ctx || !previewCurrent(ctx) || JSON.stringify(ctx.request)!==JSON.stringify(request)){
+    clearPendingPreview();
+    ctx={request,platform:props.platform,turn:generation,requestId:crypto.randomUUID(),batchId:null,controller:new AbortController(),running:null};
+    pendingPreview.value=ctx;previewData.value=null;
+  }
+  return readPreview(ctx);
+}
+function resumePreview(){return pendingPreview.value ? readPreview(pendingPreview.value) : undefined;}
+function readPreview(ctx){
+  if(ctx.running)return ctx.running;
+  if(!previewCurrent(ctx))return;
+  ctx.running=act(async()=>{
+    previewProgress.value='正在读取实时预览，请稍候…';
+    const signal=ctx.controller.signal;
+    const check=()=>{if(!previewCurrent(ctx))throw new DOMException('Aborted','AbortError');};
+    try{
+      let data;
+      if(!ctx.batchId){data=await discountRequest(ctx.platform,'preview/',{method:'post',data:{...ctx.request,request_id:ctx.requestId},signal});check();ctx.batchId=data.read_batch_id;}
+      const started=Date.now();let failures=0;
+      while(ctx.batchId){
+        check();let batch;
+        try{batch=await discountRequest(ctx.platform,`batches/${ctx.batchId}/`,{params:{page_size:20},signal});check();failures=0;}
+        catch(e){check();if(!transientPreviewError(e) || ++failures>=3)throw e;previewProgress.value='读取连接暂时中断，正在恢复同一后台预览…';await syncDelay(signal);continue;}
         previewProgress.value=(batch.rows||[]).map(row=>`${row.store__code || row.store_id}：${row.message || label(row.status)}`).join('；') || '预览正在排队读取…';
         if(batch.preview){data=batch.preview;break;}
-        if(!['queued','running'].includes(batch.status))throw new Error(batch.message || batch.rows?.find(row=>row.status!=='succeeded')?.message || '预览读取未完成，请重新预览');
-        if(Date.now()-started>65*60*1000)throw new Error('读取尚未完成，请到执行记录核对，不要重复发起');
-        await syncDelay(syncAbort.signal);
+        if(!['queued','running'].includes(batch.status)){clearPendingPreview();throw new Error(batch.message || batch.rows?.find(row=>row.status!=='succeeded')?.message || '预览读取未完成，请重新预览');}
+        if(Date.now()-started>65*60*1000)throw Object.assign(new Error('读取尚未完成，可稍后继续读取本次预览'),{code:'ETIMEDOUT'});
+        await syncDelay(signal);
       }
-    }
-    if(turn!==generation)throw new DOMException('Aborted','AbortError');
-    if(snapshot && (snapshot!==JSON.stringify(quickPayload()) || signature!==quickSignature()))throw new Error('配置已改变，请重新预览');
-    if(rowKeys){const remap=target=>({...target,...(target.rows?{rows:target.rows.map(index=>configs.value.findIndex(row=>row.key===rowKeys[index-1])+1).filter(index=>index>0)}:{}),...(target.children?{children:target.children.map(remap)}:{})});data.targets=(data.targets||[]).map(remap);}
-    previewSnapshot=snapshot;previewData.value=data;previewFilter.value='all';previewPage.value=1;previewOpen.value=true;
-  }finally{if(turn===generation)previewProgress.value='';}});
+      check();
+      if(data.expires_at && Date.parse(data.expires_at)<=Date.now()){clearPendingPreview();throw new Error('预览已过期，请重新预览');}
+      previewData.value=data;previewFilter.value='all';previewPage.value=1;previewOpen.value=true;pendingPreview.value=null;
+    }catch(e){
+      if(previewCurrent(ctx) && !transientPreviewError(e))clearPendingPreview();
+      throw e;
+    }finally{if(ctx.turn===generation && (!pendingPreview.value || pendingPreview.value===ctx))previewProgress.value='';ctx.running=null;}
+  });
+  return ctx.running;
 }
-function quickPayload(){return {source:'quick',configs:configs.value.filter(hasSheetInput).map(({store_id,activity_ids,spu,spec1,spec2,price,time_mode,start,end})=>({store_id,activity_ids,spu,spec1,spec2,price,time_mode,start,end}))};}
-function quickPreview(){return makePreview(quickPayload(),configs.value.filter(hasSheetInput).map(row=>row.key));}
-async function confirmPreview(){if(previewSnapshot && previewSnapshot!==JSON.stringify(quickPayload())){error.value='配置已改变，请重新预览';previewData.value=null;return;}const turn=generation;await act(async()=>{const data=await discountRequest(props.platform,'submit/',{method:'post',data:{preview_id:previewData.value.id,request_id:crypto.randomUUID()}});if(turn!==generation)return;previewOpen.value=false;editorOpen.value=false;await openRecord(data);});}
+function quickPreview(){
+  if(busy.value || !canExecute.value || submitting.value)return;
+  const rows=configs.value;
+  if(rows.length>200 || !rows.some(hasSheetInput) || sheetIssues(rows,stores.value,isLz.value).some(issues=>issues.length)){
+    error.value='请检查表格中的问题行';return;
+  }
+  error.value='';
+  if(!quickDraft.value){
+    const payload=[],numbers=[],activities=[];
+    rows.forEach((row,index)=>{
+      if(!hasSheetInput(row))return;
+      const {store_id,spu,spec1,spec2,price,time_mode,start,end}=row;
+      const activity_ids=isLz.value?[]:[...row.activity_ids];
+      payload.push({store_id,activity_ids,spu,spec1,spec2,price,time_mode,start,end});
+      numbers.push(index+1);
+      activities.push(activity_ids.map(id=>row.activities?.find(a=>a.id===id)?.name || id).join('、'));
+    });
+    quickDraft.value={signature:quickSignature(),request_id:crypto.randomUUID(),configs:payload,row_numbers:numbers,activities};
+  }
+  quickOpen.value=true;
+}
+async function confirmQuick(){
+  const draft=quickDraft.value, turn=generation;
+  if(!quickOpen.value || !draft || submitting.value || busy.value || !canExecute.value || draft.signature!==quickSignature())return;
+  submitting.value=true;
+  try{
+    await act(async()=>{
+      const {configs,row_numbers,request_id}=draft;
+      const saved=await sheetDrafts.value.flush();
+      if(turn!==generation||draft.signature!==quickSignature())return;
+      const batch=await discountRequest(props.platform,'submit/',{method:'post',data:{source:'quick',configs,row_numbers,request_id,draft:saved}});
+      if(turn!==generation)return;
+      sheetDrafts.value.submitted(batch.id,saved);
+      quickOpen.value=false;
+      tab.value='records';
+      await openRecord(batch);
+    });
+  }finally{submitting.value=false;}
+}
+async function confirmPreview(){const turn=generation;await act(async()=>{const data=await discountRequest(props.platform,'submit/',{method:'post',data:{preview_id:previewData.value.id,request_id:crypto.randomUUID()}});if(turn!==generation)return;previewOpen.value=false;editorOpen.value=false;await openRecord(data);});}
 async function loadActivities(page=1){const data=await get('activity-list','activities/',{...applied.value,store_id:filterStore.value||undefined,status:filterStatus.value,page});activities.value=data.rows;activitiesMore.value=data.more;activityPage.value=page;selected.value=[];}
 function search(){applied.value={...draft.value};act(()=>loadActivities(1));}
 function setStore(id){filterStore.value=id;act(()=>loadActivities(1));}
@@ -461,7 +536,7 @@ function addItem(){if(!/^\d+$/.test(newItem.value.product_id)||!/^\d+$/.test(new
 async function closeEditor(done){if(editorSnapshot()!==originalEditor.value){try{await ElMessageBox.confirm('存在未提交修改，是否放弃？','保留编辑内容',{confirmButtonText:'放弃修改',cancelButtonText:'继续编辑',type:'warning'});}catch{return;}}controllers.get('items')?.abort();done();}
 async function managePreview(){const row=editor.value,zone=store(row.store_id)?.timezone||'UTC';const payload={source:'manage',store_id:row.store_id,activity_id:row.activity_id,op:row.op};if(!isLz.value)payload.after={name:row.name,start:parseLocal(row.startText,zone),end:parseLocal(row.endText,zone)};payload.items=[...(row.op==='create'?Object.values(edits.value).filter(item=>item.selected).map(item=>({product_id:item.product_id,sku_id:item.sku_id,price:item.price,purchase_limit:item.purchase_limit,op:'add'})):changedItems(originals.value,edits.value)),...additions.value];await makePreview(payload);}
 function endActivity(row){makePreview({source:'manage',store_id:row.store_id,activity_id:row.id,op:'end'});}
-function operationLabel(op){return {create:'新建活动',metadata:'修改活动',add:'添加商品',remove:'移除商品',price:'修改价格',end:'结束 / 停用',delete:'删除活动',sync:'同步活动'}[op]||op;}
+function operationLabel(op){return {quick_check:'核对活动与商品价格',create:'新建活动',metadata:'修改活动',add:'添加商品',remove:'移除商品',price:'修改价格',end:'结束 / 停用',delete:'删除活动',sync:'同步活动'}[op]||op;}
 function countText(counts){return Object.entries(counts||{}).map(([state,count])=>`${label(state)} ${count}`).join(' · ');}
 function changeValue(field,value,target){if(value==null)return '—';if(['price','original_price'].includes(field))return amount(value);if(['start','end'].includes(field)){if(value==='')return '不限';if(typeof value==='number')return displayTime(value,store(target.store_id)?.timezone||'UTC');}return value;}
 function changes(target){const names={name:'名称',start:'开始',end:'结束',price:'促销价',original_price:'原价',discount:'折扣比例',purchase_limit:'限购',status:'状态'};const fields=new Set([...Object.keys(target.before||{}),...Object.keys(target.after||{})]);return [...fields].filter(k=>names[k]&&(target.op==='remove'||Object.hasOwn(target.after||{},k))&&String(target.before?.[k]??'')!==String(target.after?.[k]??'')).map(k=>({field:k,name:names[k],before:changeValue(k,target.before?.[k],target),after:changeValue(k,target.after?.[k],target)}));}
@@ -540,6 +615,7 @@ function track(row){
       if(turn!==generation||runningRecord.value?.id!==row.id)return;
       if(active(data)){track(data);return;}
       runningRecord.value=null;
+      sheetDrafts.value?.finished(data);
       if(recordOpen.value && record.value?.id===row.id)await openRecord(data,1,1,true);
       if(turn===generation && tab.value==='records')await loadRecords(1);
       if(turn===generation && !runningRecord.value)await resumeExecution();
@@ -577,6 +653,7 @@ async function openRecord(row,page=1,history=1,reset=false){
     record.value=data;recordDetailPage.value=page;historyPage.value=history;
     if(fresh)showLines.value=!!data.configs?.length && data.source==='quick';
     if(active(data) && isPriceRecord.value)track(data);
+    else if(isPriceRecord.value)sheetDrafts.value?.finished(data);
   });
 }
 function showLine(row){
@@ -642,8 +719,8 @@ async function retryBatch(row){const turn=generation;await act(async()=>{const d
 async function recoverBatch(row){const turn=generation;await act(async()=>{await ElMessageBox.confirm('仅用于至少15分钟无执行心跳的中断任务。接管后不会自动重发改价，已提交项须先回查。','核对中断任务',{type:'warning'});const data=await discountRequest(props.platform,'recover/',{method:'post',data:{batch_id:row.id,request_id:crypto.randomUUID()}});if(turn===generation)await openRecord(data);});}
 async function verifyBatch(row){const turn=generation;await act(async()=>{const data=await discountRequest(props.platform,'verify/',{method:'post',data:{batch_id:row.id,request_id:crypto.randomUUID()}});if(turn!==generation)return;await openRecord(data);});}
 async function leave(){if(editorOpen.value){await closeEditor(()=>{editorOpen.value=false;emit('back');});return;}emit('back');}
-watch(()=>props.platform,()=>{resetTracking();syncAbort.abort();syncAbort=new AbortController();syncWaits.clear();syncProgress.value=[];syncDialogOpen.value=false;syncing.value=0;previewProgress.value='';previewSnapshot='';generation++;for(const c of controllers.values())c.abort();controllers.clear();configs.value=[];previewData.value=null;editorOpen.value=false;recordOpen.value=false;stores.value=[];activities.value=[];records.value=[];recordSource.value='quick';pricesOpen.value=false;loaded.value=false;tab.value='quick';addRow();refresh();resumeExecution().catch(()=>{});},{immediate:true});
-onBeforeUnmount(()=>{resetTracking();syncAbort.abort();generation++;for(const c of controllers.values())c.abort();controllers.clear();});
+watch(()=>props.platform,()=>{restoring.value=false;resetTracking();clearPendingPreview();syncAbort.abort();syncAbort=new AbortController();syncWaits.clear();syncProgress.value=[];syncDialogOpen.value=false;syncing.value=0;previewProgress.value='';generation++;for(const c of controllers.values())c.abort();controllers.clear();configs.value=[];previewData.value=null;editorOpen.value=false;recordOpen.value=false;stores.value=[];activities.value=[];records.value=[];recordSource.value='quick';loaded.value=false;tab.value='quick';addRow();refresh();resumeExecution().catch(()=>{});},{immediate:true});
+onBeforeUnmount(()=>{resetTracking();clearPendingPreview();syncAbort.abort();generation++;for(const c of controllers.values())c.abort();controllers.clear();});
 </script>
 
 <style scoped>

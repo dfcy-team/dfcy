@@ -17,6 +17,17 @@ def result(user, store, *, status='succeeded', age=0, validation=None):
     return Attempt.objects.create(batch=batch,store=store,status=status,finished_at=timezone.now()-timedelta(hours=age),target={'op':'sync','validation':validation or {'status':'passed','checked_at':timezone.now().isoformat(),'message':'读取验证通过'}})
 
 
+def test_latest_validation_survives_a_page_of_newer_progress_only_rows(shop):
+    user,store,_=shop
+    first=result(user,store,validation={'status':'passed'})
+    Attempt.objects.bulk_create([
+        Attempt(batch=first.batch,store=store,status='succeeded',target={'op':'sync'})
+        for _ in range(201)
+    ])
+    state=store_sync_states(user.tenant,'shopee',[store.pk])[store.pk]
+    assert state['validation']=={'status':'passed'}
+
+
 def test_empty_success_is_fresh_without_activity_rows(shop):
     user,store,_=shop;result(user,store)
     state=store_sync_states(user.tenant,'shopee',[store.pk])[store.pk]

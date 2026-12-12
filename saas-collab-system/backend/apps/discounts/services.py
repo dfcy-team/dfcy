@@ -394,6 +394,9 @@ def heartbeat(batch_id, store_id):
 def execute_target(adapter, attempt):
     target = attempt.target
     op = target["op"]
+    if op == "quick_check":
+        from .direct import read
+        return read(adapter, attempt)
     if op == "preview_read":
         from .preview_read import read
         return read(adapter, attempt)
@@ -600,6 +603,9 @@ def _run_batch(batch_id, sync_guard=None):
                 adapter.read_observer = observed
                 adapter.enrichment_cache = {}
             if attempt.target.get("op") == "price" and not attempt.target.get("verify_only"):
+                if attempt.target.get("auth_id"):
+                    from .direct import check_store
+                    check_store(attempt, batch.platform)
                 execute_price_group(adapter, group)
                 continue
             status, message = execute_target(adapter, attempt)
@@ -639,6 +645,18 @@ def _run_batch(batch_id, sync_guard=None):
     state = "queued" if counts.get("queued") and batch.source in READ_SOURCES else "uncertain" if counts.get("uncertain") else "partial" if any(counts.get(s) for s in ("failed", "changed")) else "succeeded"
     if not counts.get("succeeded") and any(counts.get(s) for s in ("failed", "changed")) and state not in {"uncertain", "queued"}:
         state = "failed"
+    if batch.source == "quick_check":
+        if state == "succeeded":
+            try:
+                from .direct import promote
+                promote(batch)
+                return
+            except Exception as exc:
+                state = "failed"
+                Batch.objects.filter(pk=batch.pk, status="running").update(message=safe_error(exc))
+        elif state != "queued":
+            state = "failed"
+            Batch.objects.filter(pk=batch.pk).update(message="核对失败，整批未提交改价，请查看店铺详情")
     if batch.source in {"quick","restore"}:
         if state == "succeeded" and any(counts.get(s) for s in ("skipped", "blocked", "conflict")):
             state = "partial"
@@ -659,8 +677,13 @@ def execute_price_group(adapter, attempts):
         if scoped:
             return adapter.detail_for_targets(attempts[0].target["external_id"], [a.target for a in attempts])
         return adapter.detail(attempts[0].target["external_id"])
-    metadata, items = read()
-    if not scoped:
+    try:
+        metadata, items = read()
+    except (PlatformFailure, ValidationError) as exc:
+        Attempt.objects.filter(pk__in=[a.pk for a in attempts], status="queued").update(
+            status="failed", message=("写前核对失败，未提交。" + safe_error(exc))[:240], finished_at=timezone.now())
+        raise
+    if not scoped and not attempts[0].target.get("auth_id"):
         fresh = save_activity(attempts[0].store, adapter.platform, metadata, items, uuid.uuid4())
     current = {(i["product_id"], i["sku_id"]): i for i in items}
     valid = []
@@ -678,7 +701,7 @@ def execute_price_group(adapter, attempts):
             state, message = "changed", "来源已变化，请重新预览"
         elif t.get("activity_before") and any(metadata.get(k) != v for k, v in t["activity_before"].items()):
             state, message = "changed", "活动名称、时间或类型已变化，请重新预览"
-        elif not scoped and not t.get("retry_only") and t.get("revision") and fresh.revision != t["revision"]:
+        elif not scoped and not t.get("auth_id") and not t.get("retry_only") and t.get("revision") and fresh.revision != t["revision"]:
             state, message = "changed", "活动时间、商品或价格已变化，请重新预览"
         elif metadata["kind"] != t.get("kind", "FIXED_PRICE") or metadata.get("product_level", "VARIATION") != t.get("product_level", "VARIATION"):
             state, message = "changed", "活动类型或商品层级已变化"
@@ -688,6 +711,20 @@ def execute_price_group(adapter, attempts):
             valid.append(attempt)
     for offset in range(0, len(valid), 20):
         chunk = valid[offset:offset + 20]
+        if offset and adapter.platform != "tiktok" and attempts[0].target.get("auth_id"):
+            # The previous chunk's readback is the freshest snapshot of this activity.
+            unchanged = []
+            for a in chunk:
+                t = a.target
+                item = current.get((t["product_id"], t["sku_id"]))
+                if (item and _tiktok_identity_matches(item, t) and equivalent(item, t["before"])
+                        and all(metadata.get(k) == v for k, v in t["activity_before"].items())):
+                    unchanged.append(a)
+                else:
+                    Attempt.objects.filter(pk=a.pk).update(status="changed", message="来源已变化，未提交此项", finished_at=timezone.now())
+            chunk = unchanged
+            if not chunk:
+                continue
         if scoped and adapter.platform == "tiktok":
             chunk = _tiktok_recheck_chunk(adapter, chunk)
             if not chunk:
@@ -699,8 +736,11 @@ def execute_price_group(adapter, attempts):
             if not exc.uncertain:
                 Attempt.objects.filter(pk__in=[a.pk for a in chunk]).update(status="failed", message=str(exc), finished_at=timezone.now())
             raise
-        metadata, items = read()
-        if not scoped:
+        try:
+            metadata, items = read()
+        except (PlatformFailure, ValidationError) as exc:
+            raise PlatformFailure(("写后回读失败，结果待核对，请勿重复提交。" + safe_error(exc))[:240], uncertain=True) from None
+        if not scoped and not attempts[0].target.get("auth_id"):
             save_activity(attempts[0].store, adapter.platform, metadata, items, uuid.uuid4())
         current = {(i["product_id"], i["sku_id"]): i for i in items}
         for a in chunk:
@@ -711,7 +751,12 @@ def execute_price_group(adapter, attempts):
             a.target["readback_price"] = actual.get("price") if actual else None
             confirmed = actual is not None and equivalent(actual, a.target["after"])
             state = "succeeded" if confirmed else "failed" if key in errors or (key[0], "None") in errors else "uncertain"
-            Attempt.objects.filter(pk=a.pk).update(target=a.target, status=state, message="已回查确认" if confirmed else "平台逐项拒绝" if state == "failed" else "回查未确认，请勿直接重复提交", finished_at=timezone.now())
+            message = "已回查确认" if confirmed else "回查未确认，请勿直接重复提交"
+            if state == "failed":
+                reasons = getattr(adapter, "price_errors", {})
+                reason = reasons.get(key) or reasons.get((key[0], "None")) if isinstance(reasons, dict) else ""
+                message = "平台逐项拒绝" + ("。" + reason if reason else "")
+            Attempt.objects.filter(pk=a.pk).update(target=a.target, status=state, message=message, finished_at=timezone.now())
 
 
 def _tiktok_identity_matches(item, target):

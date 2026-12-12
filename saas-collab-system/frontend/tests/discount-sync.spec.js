@@ -51,31 +51,24 @@ it('joining a queued TikTok quick sync after store selection does not open detai
   expect(transport.mock.calls.some(([c])=>c.url.endsWith('sync/'))).toBe(false);
   expect(state().configs[0].activities).toEqual([{id:101,name:'Current'}]);
 });
-it('waits for a background preview without submitting prices',async()=>{
-  await flushPromises();let resolve;
-  const prior=transport.getMockImplementation();
-  transport.mockImplementation(c=>{
-    if(c.url.endsWith('/preview/'))return Promise.resolve({success:true,data:{read_batch_id:'read-preview'}});
-    if(c.url.endsWith('batches/read-preview/'))return new Promise(r=>{resolve=r;});
-    return prior(c);
-  });
-  const pending=state().quickPreview();await flushPromises();
-  expect(state().previewOpen).toBe(false);expect(state().busy).toBe(true);
-  resolve({success:true,data:{status:'succeeded',preview:{id:'p',targets:[]}}});
-  await pending;await flushPromises();expect(state().previewOpen).toBe(true);
-  expect(transport.mock.calls.some(([c])=>c.url.endsWith('submit/'))).toBe(false);
+it('checks a quick sheet locally without preview or price submission',async()=>{
+  await flushPromises();
+  state().configs=[{...state().configs[0],store_id:1,activities:[{id:10,name:'Sale'}],activity_ids:[10],spu:'ABC',spec1:'01',spec2:'80',price:'225'}];
+  await flushPromises();transport.mockClear();
+  state().quickPreview();
+  expect(state().quickOpen).toBe(true);
+  expect(state().busy).toBe(false);
+  expect(transport).not.toHaveBeenCalled();
 });
-it('rejects a completed preview if the draft changed while reading',async()=>{
-  await flushPromises();let resolve;const prior=transport.getMockImplementation();
-  transport.mockImplementation(c=>{
-    if(c.url.endsWith('/preview/'))return Promise.resolve({success:true,data:{read_batch_id:'read-preview'}});
-    if(c.url.endsWith('batches/read-preview/'))return new Promise(r=>{resolve=r;});
-    return prior(c);
-  });
-  const pending=state().quickPreview();await flushPromises();state().configs[0].price='999';
-  resolve({success:true,data:{status:'succeeded',preview:{id:'p',targets:[]}}});
-  await pending;await flushPromises();expect(state().previewData).toBe(null);
-  expect(state().error).toContain('配置已改变');
+it('invalidates confirmation when the sheet changes before submission',async()=>{
+  await flushPromises();
+  state().configs=[{...state().configs[0],store_id:1,activities:[{id:10,name:'Sale'}],activity_ids:[10],spu:'ABC',spec1:'01',spec2:'80',price:'225'}];
+  await flushPromises();state().quickPreview();
+  expect(state().quickOpen).toBe(true);
+  state().configs[0].price='999';await flushPromises();
+  expect(state().quickOpen).toBe(false);
+  expect(state().quickDraft).toBeNull();
+  expect(transport.mock.calls.some(([c])=>c.url.endsWith('submit/'))).toBe(false);
 });
 it('all queues only authorized stores and refreshes counts and lists',async()=>{
   await flushPromises();await state().syncCommand('store');await flushPromises();

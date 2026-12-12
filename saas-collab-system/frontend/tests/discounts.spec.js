@@ -68,7 +68,7 @@ describe('prototype parity',()=>{
 it.each(['shopee','tiktok'])('%s keeps prototype quick-price columns and footer action',async platform=>{
   const wrapper=mountPage(platform);await flushPromises();
   const headers=wrapper.findAll('.quick-table th').map(node=>node.text());
-  expect(headers.slice(6,9)).toEqual(['目标促销价','原价','原折扣价']);
+  expect(headers.slice(6,9)).toEqual(['目标促销价','校验']);
   expect(wrapper.find('.quick-table select[multiple]').exists()).toBe(false);
   await wrapper.find('.quick-table [data-col="1"]').trigger('dblclick');
   expect(wrapper.find('.sheet-message').text()).toContain('先选择店铺');
@@ -97,14 +97,17 @@ it('shows record loading failures instead of leaving an unhandled promise',async
   wrapper.unmount();
 });
 
-it('remaps filtered blank rows to their displayed source lines and invalidates old prices on edits',async()=>{
-  transport.mockImplementation(async config=>({success:true,data:config.url.endsWith('workspace/')?{rows:[store],more:false}:config.url.endsWith('preview/')?{id:'preview-test',targets:[{rows:[1],store_id:1,before:{price:'9',original_price:'20'}}]}:{rows:[],more:false}}));
+it('keeps original row numbers in local review and invalidates it on edits',async()=>{
+  transport.mockImplementation(async config=>({success:true,data:config.url.endsWith('workspace/')?{rows:[{...store,authorization:{read:true,write:true}}],more:false}:config.url.endsWith('preview/')?{id:'preview-test',targets:[{rows:[1],store_id:1,before:{price:'9',original_price:'20'}}]}:{rows:[],more:false}}));
   const wrapper=mountPage();await flushPromises();
   const sheet=wrapper.findComponent(DiscountQuickSheet),blank=copyConfig({},[]),filled={...copyConfig({},[]),store_id:1,spu:'ABC',spec2:'I',price:'10',activity_ids:[7],activities:[{id:7,name:'Activity'}]};
   sheet.vm.$emit('update:modelValue',[blank,filled]);await flushPromises();sheet.vm.$emit('preview',[filled]);await flushPromises();
-  const payload=transport.mock.calls.find(([c])=>c.url.endsWith('preview/'))[0].data;
-  expect(payload.configs).toHaveLength(1);expect(payload.configs[0]).toMatchObject({spu:'ABC',spec2:'I',price:'10'});
-  const rows=wrapper.findAll('.quick-table tbody tr');expect(rows[0].text()).toContain('待预览');expect(rows[1].text()).toContain('20');
-  sheet.vm.$emit('update:modelValue',[blank,{...filled,price:'11'}]);await flushPromises();expect(wrapper.findAll('.sheet-price').every(cell=>cell.text().includes('待预览')||cell.text().includes('店铺原币'))).toBe(true);
+  expect(transport.mock.calls.some(([c])=>c.url.endsWith('preview/'))).toBe(false);
+  const state=wrapper.vm.$.setupState;
+  expect(state.quickDraft.row_numbers).toEqual([2]);
+  expect(state.quickDraft.configs[0]).toMatchObject({spu:'ABC',spec2:'I',price:'10'});
+  expect(wrapper.findAll('.sheet-price')).toHaveLength(0);
+  sheet.vm.$emit('update:modelValue',[blank,{...filled,price:'11'}]);await flushPromises();
+  expect(state.quickOpen).toBe(false);
   wrapper.unmount();
 });

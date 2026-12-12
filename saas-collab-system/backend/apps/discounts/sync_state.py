@@ -65,16 +65,36 @@ class SyncLease:
             self.token = None
 
 
+def latest_validations(attempts, ids):
+    # Sort only narrow metadata. MySQL filesort must never carry validation JSON.
+    pending, result, cursor = set(ids), {}, None
+    while pending:
+        query = attempts.filter(store_id__in=pending)
+        if cursor:
+            query = query.filter(Q(created_at__lt=cursor[0]) | Q(created_at=cursor[0], pk__lt=cursor[1]))
+        rows = list(query.order_by("-created_at", "-pk").values("pk", "store_id", "created_at")[:200])
+        if not rows:
+            break
+        values = dict(attempts.filter(pk__in=[row["pk"] for row in rows], target__has_key="validation").order_by().values_list("pk", "target__validation"))
+        for row in rows:
+            if row["store_id"] in pending and row["pk"] in values:
+                result[row["store_id"]] = values[row["pk"]]
+                pending.remove(row["store_id"])
+        cursor = rows[-1]["created_at"], rows[-1]["pk"]
+    return result
+
+
 def store_sync_states(tenant, platform, ids):
     attempts = Attempt.objects.filter(batch__tenant=tenant, batch__platform=platform, batch__source="sync")
     latest = attempts.filter(store_id=OuterRef("store_id")).order_by("-created_at", "-pk")
     success = attempts.filter(store_id=OuterRef("store_id"), status="succeeded").filter(
         Q(target__scope="full") | ~Q(target__has_key="scope")).order_by("-finished_at", "-pk")
-    verified = latest.filter(target__has_key="validation")
     rows = attempts.filter(store_id__in=ids, pk=Subquery(latest.values("pk")[:1])).annotate(
-        last_success=Subquery(success.values("finished_at")[:1]), last_validation=Subquery(verified.values("target__validation")[:1]),
+        last_success=Subquery(success.values("finished_at")[:1]),
         public_target=public_attempt_target()).values(
-            "store_id", "status", "message", "public_target", "batch_id", "batch__status", "last_success", "finished_at", "last_validation")
+            "store_id", "status", "message", "public_target", "batch_id", "batch__status", "last_success", "finished_at")
+    rows = list(rows)
+    validations = latest_validations(attempts, [row["store_id"] for row in rows])
     now = timezone.now()
     result = {}
     for row in rows:
@@ -82,7 +102,7 @@ def store_sync_states(tenant, platform, ids):
         last = row["last_success"]
         pending = row["status"] == "queued" and row["batch__status"] in {"queued", "running"}
         status = "running" if pending and row["target"].get("started_at") else "queued" if pending else row["status"]
-        validation = row["last_validation"] or {}
+        validation = validations.get(row["store_id"]) or {}
         result[row["store_id"]] = {"status": status, "message": row["message"], "batch_id": str(row["batch_id"]),
             "scope": row["target"].get("scope") or "full", "last_success_at": last, "stale": last is None or now - last >= timedelta(hours=24),
             "validation": validation, "activities": row["target"].get("activities", 0), "items": row["target"].get("items", 0)}
