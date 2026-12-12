@@ -2,7 +2,7 @@
   <section class="outreach-core" aria-label="建联核心数据">
     <header>
       <h3>建联核心数据</h3>
-      <span class="snapshot-label">{{ metrics.pending_date ? `待审核快照 ${metrics.pending_date}` : '待审核未采集' }}</span>
+      <span v-if="metrics.daily_applications" class="snapshot-label">申请统计截至 {{ metrics.daily_applications.end }}</span>
     </header>
     <div class="metric-grid">
       <div class="metric" data-tone="sent">
@@ -10,11 +10,10 @@
         <strong>{{ metrics.sent ?? '待核验' }}</strong>
         <small>成功发送记录去重</small>
       </div>
-      <div class="metric" data-tone="pending">
-        <span>{{ metrics.pending_unique != null ? '累计待审核人数' : '待审核人数' }}</span>
-        <strong>{{ metrics.pending_days < metrics.pending_expected_days && metrics.pending_unique != null ? '至少 ' : '' }}{{ metrics.pending_unique ?? metrics.pending_review ?? '待采集' }}</strong>
-        <small v-if="metrics.pending_unique != null">跨日去重 · 快照覆盖 {{ metrics.pending_days }}/{{ metrics.pending_expected_days }} 天</small>
-        <small v-if="metrics.pending_review != null">最近快照 {{ metrics.pending_review }} 人{{ metrics.pending_is_today ? '' : '（不是今日数据）' }}</small>
+      <div class="metric" data-tone="applications">
+        <span>累计申请达人</span>
+        <strong>{{ metrics.daily_applications?.people ?? '待采集' }}</strong>
+        <small>任务期间按达人跨天去重</small>
       </div>
       <div class="metric" data-tone="approved">
         <span>通过人数</span>
@@ -28,6 +27,10 @@
       <p>按申请创建日去重，含通过、取消和待审核。跨日可重复，不计入送样总人数。</p>
       <p v-if="!metrics.daily_applications.complete" class="partial">平台分页未取完，人数为下限；未核实不等于 0。</p>
       <pre tabindex="0" aria-label="按日期倒序排列的申请人数">{{ metrics.daily_applications.lines }}</pre>
+    </details>
+    <details v-if="metrics.pending_review != null" class="daily-applications">
+      <summary>待审核快照 · {{ metrics.pending_date }} · {{ metrics.pending_review }} 人</summary>
+      <p v-if="metrics.pending_unique != null">跨日去重：{{ metrics.pending_days < metrics.pending_expected_days ? '至少 ' : '' }}{{ metrics.pending_unique }} 人，快照覆盖 {{ metrics.pending_days }}/{{ metrics.pending_expected_days }} 天。</p>
     </details>
     <footer>
       <div><b>最终总人数：{{ metrics.total }}</b><p>只算系统送样达人，不把待审核人数加进去。取消和删除的送样不计入。</p></div>
@@ -53,7 +56,7 @@ p { margin: 4px 0 0; color: var(--muted); line-height: 1.55; }
 .snapshot-label { padding: 5px 9px; border-radius: 6px; background: #edf5f2; color: #23564b; font-size: 12px; }
 .metric-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .metric { display: grid; gap: 5px; padding: 10px; border: 1px solid #dce8e6; border-radius: 9px; background: #f3f8f8; }
-.metric[data-tone="pending"] { background: #fff8e9; border-color: #f1e1bc; }
+.metric[data-tone="applications"] { background: #fff8e9; border-color: #f1e1bc; }
 .metric[data-tone="approved"] { background: #ebf7ef; border-color: #d2e8d9; }
 .metric span { font-weight: 600; }
 .metric strong { font-size: 29px; font-variant-numeric: tabular-nums; line-height: 1.25; }
