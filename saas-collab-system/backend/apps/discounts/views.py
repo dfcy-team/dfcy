@@ -15,6 +15,7 @@ from .provider import capability
 from .sync_state import store_sync_states
 from .services import ACTIVITY_FIELDS, ITEM_FIELDS, plain_item, preview, recover, retry, submit, sync
 from .serializers import PreviewSerializer
+from . import records, notice
 
 
 def number(value, default=1, maximum=1000000):
@@ -215,6 +216,10 @@ class Mutation(APIView):
             raise ValidationError("缺少有效的请求编号。") from None
         if operation == "sync":
             obj = sync(request.user, platform, data.get("store_ids"), request_id, data.get("scope", "full"))
+        elif operation == "submit" and data.get("source") == "restore":
+            if set(data) != {"source", "batch_id", "attempt_ids", "request_id"}:
+                raise ValidationError("恢复只接受原批次、明细编号和请求编号。")
+            obj = records.restore(request.user, platform, self.batch_id(data), request_id, data["attempt_ids"])
         elif operation == "submit":
             try:
                 preview_id = uuid.UUID(str(data.get("preview_id")))
@@ -242,19 +247,33 @@ class Mutation(APIView):
 def record_summaries(batches, visible):
     ids = [row["id"] for row in batches]
     # Only aggregate the requested batch page and visible stores; never load target snapshots here.
-    summaries = {str(pk): {"counts": {}, "stores": set(), "skus": set(), "target_count": 0} for pk in ids}
+    summaries = {str(pk): {"counts": {}, "result_counts": {}, "stores": set(), "skus": set(), "target_count": 0} for pk in ids}
     attempts = Attempt.objects.filter(batch_id__in=ids, store__in=visible)
-    for batch_id, store_id, status, count in attempts.values_list("batch_id", "store_id", "status").annotate(n=Count("id")).iterator(chunk_size=100):
+    for batch_id, store_id, code, status, result, count in attempts.values_list(
+            "batch_id", "store_id", "store__code", "status", records.outcome()).annotate(n=Count("id")).iterator(chunk_size=100):
         summary = summaries[str(batch_id)]
         summary["counts"][status] = summary["counts"].get(status, 0) + count
+        summary["result_counts"][result] = summary["result_counts"].get(result, 0) + count
         summary["stores"].add(store_id)
+        summary["store_code"] = min(summary.get("store_code", code), code)
         summary["target_count"] += count
     for batch_id, store_id, product_id, sku_id in attempts.values_list("batch_id", "store_id", "target__product_id", "target__sku_id").distinct().iterator(chunk_size=100):
         if sku_id is not None:
             summaries[str(batch_id)]["skus"].add((store_id, product_id, sku_id))
+    notifications = notice.status_for(ids)
+    config_rows = {}
+    for batch_id, nums in attempts.filter(batch__source__in=["quick","restore"]).order_by().values_list(
+            "batch_id","target__rows").iterator(chunk_size=100):
+        config_rows.setdefault(str(batch_id),set()).update(nums or [])
+    for batch_id, configs in Batch.objects.filter(pk__in=ids,preview__source="record").values_list("pk","preview__request__configs"):
+        stores = summaries[str(batch_id)]["stores"]
+        config_rows[str(batch_id)] = [r for r in configs if r.get("store_id") in stores]
     for row in batches:
+        row["notification"] = notifications.get(str(row["id"]))
+        row["config_count"] = len(config_rows.get(str(row["id"]),[]))
         summary = summaries[str(row["id"])]
         row.update(actor=row.pop("user__username", ""), counts=summary["counts"], store_count=len(summary["stores"]),
+                   store_code=summary.get("store_code", ""), result_counts=summary["result_counts"],
                    sku_count=len(summary["skus"]), target_count=summary["target_count"])
     return batches
 
@@ -265,13 +284,22 @@ class Batches(APIView):
     def get(self, request, platform, pk=None):
         visible = stores_for(request.user, platform)
         rows = Batch.objects.filter(tenant=request.user.tenant, platform=platform,
-            attempts__store__in=visible).distinct().order_by("-created_at")
+            attempts__store__in=visible).distinct().order_by("-created_at", "-pk")
         fields = ["id", "source", "status", "message", "created_at", "finished_at", "parent_id", "user__username"]
         if pk:
             obj = rows.select_related("user").filter(pk=pk).first()
             if not obj:
                 raise ValidationError("执行记录不存在或无权查看。")
             attempts = obj.attempts.filter(store__in=visible)
+            if request.query_params.get("progress"):
+                counts = dict(attempts.values_list("status").annotate(n=Count("pk")))
+                return success_response({**batch_row(obj), "counts":counts, "parent_id":None})
+            summary = {}
+            if request.query_params.get("summary"):
+                summary["configs"] = records.lines(obj, attempts)
+                summary["result_counts"] = records.result_counts(attempts)
+                summary["notification"] = notice.status_for([pk]).get(str(pk))
+            attempts = records.detail_filter(attempts,request.query_params)
             detail = page(attempts.order_by("pk"), request, ["id"])
             ids = [row["id"] for row in detail["rows"]]
             # MySQL filesort can retain the large JSON checkpoint even when only
@@ -282,6 +310,11 @@ class Batches(APIView):
             detail["rows"] = [by_id[pk] for pk in ids if pk in by_id]
             for row in detail["rows"]:
                 row["target"] = row.pop("public_target")
+                if obj.source == "quick" and row["status"] == "succeeded" and obj.status not in ("running","queued"):
+                    try:
+                        row["reversible"] = records.reversible(row["target"])
+                    except ValueError:
+                        row["reversible"] = False
             # Direct retry links are paginated; parent navigation permits arbitrarily long chains.
             history = page(rows.filter(parent_id=obj.pk).order_by("created_at"), request, fields, page_key="history_page", page_size=20)
             record_summaries(history["rows"], visible)
@@ -292,13 +325,24 @@ class Batches(APIView):
                 saved = Preview.objects.filter(pk=preview_id(obj.pk), tenant=request.user.tenant, user=request.user).first()
                 if saved:
                     result["preview"] = {"id": str(saved.pk), "targets": saved.targets, "expires_at": saved.expires_at}
-            return success_response({**batch_row(obj), **detail, **result, "actor": obj.user.username, "parent_id": parent_id,
+            return success_response({**batch_row(obj), **summary, **detail, **result, "actor": obj.user.username, "parent_id": parent_id,
                                      "history": history["rows"], "history_more": history["more"], "history_page": history["page"]})
+        rows = records.filtered(rows, visible, request.query_params, request.user)
         source = request.query_params.get("source")
         if source:
-            if source not in {"quick", "manage", "sync", "verify", "preview_read"}:
+            if source not in {"quick", "manage", "sync", "verify", "preview_read", "restore"}:
                 raise ValidationError("记录来源无效。")
-            rows = rows.filter(source=source)
-        data = page(rows, request, fields)
+            rows = rows.filter(source__in=["quick", "quick_check"]) if source == "quick" else rows.filter(source=source)
+        # Count distinct batches across all pages, before applying the selected status.
+        counts = None
+        if request.query_params.get("stats") == "1":
+            counts = dict(rows.order_by().values_list("status").annotate(n=Count("pk", distinct=True)))
+        status = request.query_params.get("status")
+        if status:
+            groups = {"in_progress": ["queued", "running"], "errors": ["failed", "dispatch_failed"]}
+            rows = rows.filter(status__in=groups.get(status, [status]))
+        data = page(rows, request, fields, page_size=20)
+        if counts is not None:
+            data["status_counts"] = counts
         record_summaries(data["rows"], visible)
         return success_response(data)

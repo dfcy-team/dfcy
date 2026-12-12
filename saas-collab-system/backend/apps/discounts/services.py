@@ -13,6 +13,7 @@ from rest_framework.exceptions import ValidationError
 
 from apps.audit.services import write_operation_log
 from apps.integrations.credential_access import CredentialAccessError
+from .notice import after_finish
 from .domain import MAX_TARGETS, digest, money, quick_targets
 from .models import READ_SOURCES, Activity, AppPacer, Attempt, Batch, Item, Preview, StoreLease
 from .permissions import require_stores, stores_for
@@ -80,12 +81,14 @@ def queue(batch):
     if not getattr(settings, "DISCOUNTS_WORKERS_ENABLED", False):
         Batch.objects.filter(pk=batch.pk, status="queued").update(status="dispatch_failed", message="折扣执行服务未启用；未投递、未调用平台。")
         Attempt.objects.filter(batch=batch, status="queued").update(status="dispatch_failed", message="执行服务未启用，未提交平台")
+        after_finish(batch.pk)
         return
     try:
         execute.apply_async(args=[str(batch.pk)], queue="shopee-flash-sync" if batch.source in READ_SOURCES else "shopee-flash", retry=False)
     except Exception:
         Batch.objects.filter(pk=batch.pk, status="queued").update(status="dispatch_failed", message="任务投递失败，未调用平台；可手动重新提交。")
         Attempt.objects.filter(batch=batch, status="queued").update(status="dispatch_failed", message="任务未投递，未提交平台")
+        after_finish(batch.pk)
 
 
 def sync_scope_matches(batch, scope):
@@ -305,7 +308,7 @@ def preview(user, platform, request):
 @transaction.atomic
 def submit(user, platform, preview_id, request_id):
     obj = Preview.objects.select_for_update().filter(pk=preview_id, tenant=user.tenant, user=user, platform=platform).first()
-    if not obj or obj.expires_at <= timezone.now():
+    if not obj or obj.source not in {"quick","manage"} or obj.expires_at <= timezone.now():
         raise ValidationError("预览已失效，请重新预览。")
     if platform in {"shopee", "tiktok"} and obj.source == "quick" and obj.request.get("_live_source"):
         # No platform I/O while holding the preview row lock. The worker re-reads
@@ -342,7 +345,7 @@ def retry(user, platform, batch_id, request_id, *, verify=False):
     parent = Batch.objects.filter(pk=batch_id, tenant=user.tenant, platform=platform).first()
     if not parent or parent.status in {"queued", "running"}:
         raise ValidationError("当前批次不可重试。")
-    if parent.source == "preview_read":
+    if parent.source in {"preview_read", "quick_check"} or (parent.source == "restore" and not verify):
         raise ValidationError("预览读取失败后请重新预览；不会重放旧预览或改价。")
     attempts = list(parent.attempts.filter(status__in={"uncertain"} if verify else {"failed", "dispatch_failed"})[:MAX_TARGETS])
     if not attempts:
@@ -377,6 +380,7 @@ def recover(user, platform, batch_id):
     batch.attempts.filter(status="queued").update(status="dispatch_failed", message="中断前未提交，可手动重试", finished_at=timezone.now())
     StoreLease.objects.filter(batch=batch).update(batch=None, claimed_at=None)
     audit(user, "discounts.recover", batch)
+    after_finish(batch.pk)
     return batch
 
 
@@ -523,6 +527,13 @@ def equivalent(current, expected):
 
 
 def run_batch(batch_id, sync_guard=None):
+    try:
+        return _run_batch(batch_id, sync_guard)
+    finally:
+        after_finish(batch_id)
+
+
+def _run_batch(batch_id, sync_guard=None):
     batch = Batch.objects.select_related("user", "tenant").get(pk=batch_id)
     if not Batch.objects.filter(pk=batch_id, status="queued").update(status="running"):
         return
@@ -559,6 +570,10 @@ def run_batch(batch_id, sync_guard=None):
                 lease.batch, lease.claimed_at = batch, timezone.now()
                 lease.save()
                 leased = True
+            if batch.source == "restore":
+                auth = authorization(attempt.store, batch.platform)
+                if any(row.target.get("auth_id") != auth.pk or row.target.get("currency") != attempt.store.currency for row in group):
+                    raise ValidationError("店铺币种或授权已变更，请重新确认。")
             adapter = DiscountAdapter(attempt.store, batch.platform)
             def guard():
                 if sync_guard:
@@ -624,6 +639,10 @@ def run_batch(batch_id, sync_guard=None):
     state = "queued" if counts.get("queued") and batch.source in READ_SOURCES else "uncertain" if counts.get("uncertain") else "partial" if any(counts.get(s) for s in ("failed", "changed")) else "succeeded"
     if not counts.get("succeeded") and any(counts.get(s) for s in ("failed", "changed")) and state not in {"uncertain", "queued"}:
         state = "failed"
+    if batch.source in {"quick","restore"}:
+        if state == "succeeded" and any(counts.get(s) for s in ("skipped", "blocked", "conflict")):
+            state = "partial"
+        Batch.objects.filter(pk=batch.pk, message="已核对，等待执行").update(message="请查看逐项执行和回读结果")
     if batch.source == "preview_read" and state == "succeeded":
         try:
             from .preview_read import finish
@@ -649,7 +668,7 @@ def execute_price_group(adapter, attempts):
         t = attempt.target
         item = current.get((t["product_id"], t["sku_id"]))
         state = message = None
-        if scoped and adapter.platform == "tiktok" and item and not _tiktok_identity_matches(item, t):
+        if (t.get("auth_id") or (scoped and adapter.platform == "tiktok")) and item and not _tiktok_identity_matches(item, t):
             state, message = "changed", "Seller SKU或原价已变化，请重新预览"
         elif item and equivalent(item, t["after"]):
             state, message = "noop", "平台已达到目标"
@@ -686,9 +705,13 @@ def execute_price_group(adapter, attempts):
         current = {(i["product_id"], i["sku_id"]): i for i in items}
         for a in chunk:
             key = (a.target["product_id"], a.target["sku_id"])
-            confirmed = key in current and equivalent(current[key], a.target["after"])
+            actual = current.get(key)
+            if actual and a.target.get("auth_id") and not _tiktok_identity_matches(actual, a.target):
+                actual = None
+            a.target["readback_price"] = actual.get("price") if actual else None
+            confirmed = actual is not None and equivalent(actual, a.target["after"])
             state = "succeeded" if confirmed else "failed" if key in errors or (key[0], "None") in errors else "uncertain"
-            Attempt.objects.filter(pk=a.pk).update(status=state, message="已回查确认" if confirmed else "平台逐项拒绝" if state == "failed" else "回查未确认，请勿直接重复提交", finished_at=timezone.now())
+            Attempt.objects.filter(pk=a.pk).update(target=a.target, status=state, message="已回查确认" if confirmed else "平台逐项拒绝" if state == "failed" else "回查未确认，请勿直接重复提交", finished_at=timezone.now())
 
 
 def _tiktok_identity_matches(item, target):
