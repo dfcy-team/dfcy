@@ -33,6 +33,38 @@ def count_system_sample_creators(rows):
     return len(identities)
 
 
+def daily_applications(task):
+    """Read the private report only for the current task, store and cycle."""
+    import json
+    from pathlib import Path
+    from zoneinfo import ZoneInfo
+
+    if task.is_deleted or task.status != OutreachTask.Status.IN_PROGRESS or not task.started_at or task.finalized_at:
+        return None
+    path = Path(__file__).with_name("daily_applications.json")
+    try:
+        row = json.loads(path.read_bytes()).get(f"{task.tenant_id}:{task.pk}")
+    except (OSError, ValueError):
+        return None
+    if not row or row["product"] != task.external_product_id or row["shop"] != task.store.code:
+        return None
+    if row["no"] != task.task_no or row["start"] != str(task.started_at.astimezone(ZoneInfo("Asia/Shanghai"))):
+        return None
+    return row["report"]
+
+
+def pending_summary(snapshots, start, end):
+    creators, dates = set(), set()
+    for snapshot in snapshots:
+        dates.add(snapshot.business_date)
+        creators.update(row[1] for row in snapshot.applications)
+    return {
+        "pending_unique": len(creators) if dates else None,
+        "pending_days": len(dates),
+        "pending_expected_days": (_local_date(end) - _local_date(start)).days + 1,
+    }
+
+
 def outreach_core_detail(task, *, user):
     start = _start(task)
     pending_start = _start(task, pending_daily=True)
@@ -50,12 +82,18 @@ def outreach_core_detail(task, *, user):
         "influencer_id", "influencer__platform", "influencer__handle", "influencer__profile__external_influencer_id",
     ).distinct())
     pending = None
+    summary = {}
     send = None
     if pending_start:
-        pending = OutreachCycleSnapshot.objects.filter(
+        end = min(task.finalized_at or cutoff, cutoff)
+        snapshots = OutreachCycleSnapshot.objects.filter(
             **{**scope, "cycle_started_at": pending_start}, kind="pending_day", captured_at__gte=pending_start,
-            captured_at__lte=task.finalized_at or cutoff,
-        ).order_by("-business_date", "-captured_at").first()
+            captured_at__lte=end,
+        ).only("business_date", "captured_at", "applications").order_by("-business_date", "-captured_at").iterator()
+        pending = next(snapshots, None)
+        if pending:
+            from itertools import chain
+            summary = pending_summary(chain([pending], snapshots), pending_start, end)
     if start:
         coverage_end = task.finalized_at or (pending.captured_at if pending else None)
         if coverage_end:
@@ -69,6 +107,8 @@ def outreach_core_detail(task, *, user):
     )
     return {
         "sent": invited,
+        "daily_applications": daily_applications(task),
+        **summary,
         "pending_review": len({row[1] for row in pending.applications}) if pending else None,
         "pending_date": pending.business_date if pending else None,
         "pending_is_today": bool(pending and pending.business_date == _local_date(cutoff)),

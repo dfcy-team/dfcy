@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh a due active outreach product application report
+After=docker.service
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/python3 /opt/saas-collab/production/operations/outreach-applications/runner.py
+TimeoutStartSec=330

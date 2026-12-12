@@ -1,0 +1,10 @@
+[Unit]
+Description=Process daily application queue after pending snapshot collection
+
+[Timer]
+OnCalendar=*-*-* 21..23:05/2:00 Asia/Shanghai
+AccuracySec=5s
+Persistent=false
+
+[Install]
+WantedBy=timers.target
