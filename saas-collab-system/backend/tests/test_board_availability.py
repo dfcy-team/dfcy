@@ -62,7 +62,7 @@ def test_publish_only_when_authority_unchanged(env,monkeypatch,changed):
 
 @pytest.mark.django_db
 def test_real_scope_revocation_changes_key():
- from tests.test_sales_realtime_board import _fixture
+ from tests.test_sales_realtime_board import _board_fixture as _fixture
  from apps.permissions.models import DataScope
  user,tenant,platform,shop,run,client=_fixture('board-cache-auth');q=QueryDict('date_from=2026-08-17&date_to=2026-08-17&defer_inventory=1&display_currency=CNY');r=SimpleNamespace(user=user,query_params=q,_permission_resolution_cache={});before=b.specification(r)
  shop.name='Routine sync heartbeat';shop.save();r._permission_resolution_cache={}
@@ -90,7 +90,7 @@ def test_prewarm_skips_revoked_member_and_continues(env,monkeypatch):
 @pytest.mark.django_db
 def test_async_view_returns_scope_tag_on_store_failure(monkeypatch):
  import redis
- from tests.test_sales_realtime_board import _fixture,URL,DAY
+ from tests.test_sales_realtime_board import _board_fixture as _fixture,URL,DAY
  _,_,_,_,_,client=_fixture('board-cache-store-fail')
  monkeypatch.setenv('BOARD_AVAILABILITY_ENABLED','1')
  def fail():raise redis.ConnectionError('unavailable')
@@ -103,7 +103,7 @@ def test_async_view_returns_scope_tag_on_store_failure(monkeypatch):
 
 @pytest.mark.django_db
 def test_warming_is_transient_for_legacy_clients_and_deduplicates(monkeypatch):
- from tests.test_sales_realtime_board import _fixture,URL,DAY
+ from tests.test_sales_realtime_board import _board_fixture as _fixture,URL,DAY
  *_,client=_fixture('board-cache-warming-protocol')
  monkeypatch.setenv('BOARD_AVAILABILITY_ENABLED','1')
  c=MemoryStore();monkeypatch.setattr(b,'store',lambda:c);sender=Mock();monkeypatch.setattr(b.current_app,'send_task',sender)

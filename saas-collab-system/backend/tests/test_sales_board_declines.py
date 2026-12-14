@@ -11,7 +11,7 @@ from rest_framework.exceptions import ValidationError
 from apps.commerce.models import SalesOrder, SalesOrderItem
 from apps.permissions.models import DataScope, Role
 from apps.sales_management.board_declines import _params
-from tests.test_sales_realtime_board import DAY, _fixture, _grant, _order
+from tests.test_sales_realtime_board import DAY, _board_fixture as _fixture, _grant, _order
 
 
 URL = "/api/internal/commerce/board-declines/"

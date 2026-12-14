@@ -10,7 +10,7 @@ from apps.listings.models import PlatformProductDetail
 from apps.masterdata.models import StoreMaster
 from apps.tenants.models import Tenant
 
-from tests.test_sales_realtime_board import DAY, URL, _fixture, _order
+from tests.test_sales_realtime_board import DAY, URL, _board_fixture as _fixture, _order
 
 
 @pytest.mark.django_db

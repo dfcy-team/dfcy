@@ -11,8 +11,24 @@ import { readFileSync } from 'node:fs';
 vi.mock('../src/api/realtimeBoard', () => ({ fetchRealtimeBoard: vi.fn(), fetchBoardDeclines: vi.fn(async () => ({ success: true, data: { rows: [], filters: {} } })), fetchBoardFilters: vi.fn(async () => ({ success: true, data: { platforms: ['shopee'], stores: [] } })) }));
 vi.mock('../src/api/salesManagement', () => ({ fetchSalesFilters: vi.fn(async () => ({ success: true, data: { platforms: ['shopee'], stores: [] } })) }));
 const push = vi.fn();
+const opened = vi.fn();
+beforeEach(() => { vi.spyOn(window, 'open').mockImplementation(() => ({
+  location: { replace: href => {
+    const url = new URL(href);
+    opened({path:url.pathname, query:Object.fromEntries(url.searchParams)});
+  } },
+})); });
+afterEach(() => { vi.restoreAllMocks(); });
 const routeQuery = reactive({});
-vi.mock('vue-router', () => ({ useRouter: () => ({ push }), useRoute: () => ({ query: routeQuery }) }));
+vi.mock('vue-router', () => ({
+  useRouter: () => ({
+    push,
+    resolve: ({ path, query = {} }) => ({
+      href: `${path}?${new URLSearchParams(query).toString()}`,
+    }),
+  }),
+  useRoute: () => ({ query: routeQuery }),
+}));
 const payload = (rate = null) => ({ success: true, data: { cny_summary: { sales_amount: null, ad_spend: null, roi: null, roi_sales_scope: '可比店铺 GMV', rate_dates: [], excluded_currencies: ['PHP'], ad_partial: true }, currency_groups: [{ currency: 'PHP', sales_amount: '1000.00', order_count: 12, valid_order_count: 10, units_sold: 20, ad_spend: rate === null ? null : '100', ad_clicks: null, ad_clicks_partial: false, ad_rate: rate, ad_reason: rate === null ? '广告数据待齐' : '', trend: [{ date: '2026-10-22', sales_amount: '1000' }], store_ranking: [{ store_id: 2, store_name: '测试店铺', sales_amount: '1000' }], sku_ranking: [] }], notices: [] } });
 let wrapper;
 beforeEach(() => { Object.keys(routeQuery).forEach(key => delete routeQuery[key]); vi.useFakeTimers(); setActivePinia(createPinia()); useAuthStore().currentUser = { user_type: 'internal', permissions: ['sales_management.view', 'sales_management.orders.view'] }; fetchRealtimeBoard.mockReset().mockResolvedValue(payload()); });
@@ -162,7 +178,7 @@ describe('实时数据大屏', () => {
     const button=wrapper.findAll('button').find(b=>b.text().includes('补全映射'));
     expect(button).toBeDefined();
     await button.trigger('click');
-    expect(push).toHaveBeenCalledWith({path:'/products/platform-details',query:{store_id:'2',variant_id:'V456',search:'P123'}});
+    expect(opened).toHaveBeenCalledWith({path:'/products/platform-details',query:{store_id:'2',variant_id:'V456',search:'P123'}});
   });
   it('keeps mapped product rows visible with an omitted mapping notice', async () => {
     const data = payload();
@@ -191,7 +207,7 @@ describe('实时数据大屏', () => {
     fetchRealtimeBoard.mockResolvedValue(payload(10)); wrapper = mount(RealtimeBoard); await flushPromises();
     expect(wrapper.text()).toContain('10.00%');
     await wrapper.find('.trend-footer button').trigger('click');
-    expect(push).toHaveBeenCalledWith(expect.objectContaining({ path: '/sales-management/orders', query: expect.objectContaining({ currency: 'PHP' }) }));
+    expect(opened).toHaveBeenCalledWith(expect.objectContaining({ path: '/sales-management/orders', query: expect.objectContaining({ currency: 'PHP' }) }));
     expect(wrapper.text()).not.toContain('查看广告明细');
   });
   it('shows estimated partial advertising coverage beside the returned rate and ROI', async () => {
@@ -405,9 +421,9 @@ describe('实时数据大屏', () => {
     response.data.currency_groups[0].sku_ranking = [{ sku: 'A', name: '商品A', sales_amount: '1000', units_sold: 20 }];
     fetchRealtimeBoard.mockResolvedValue(response); wrapper = mount(RealtimeBoard); await flushPromises();
     await wrapper.find('.product-table button').trigger('click');
-    expect(push).toHaveBeenLastCalledWith(expect.objectContaining({ query: expect.objectContaining({ sku: 'A', sku_exact: 'true', exclude_cancelled: 'true' }) }));
+    expect(opened).toHaveBeenLastCalledWith(expect.objectContaining({ query: expect.objectContaining({ sku: 'A', sku_exact: 'true', exclude_cancelled: 'true' }) }));
     await wrapper.find('.text-action').trigger('click');
-    expect(push).toHaveBeenLastCalledWith(expect.objectContaining({ query: expect.objectContaining({ platform: 'shopee', store_ids: '2,4' }) }));
+    expect(opened).toHaveBeenLastCalledWith(expect.objectContaining({ query: expect.objectContaining({ platform: 'shopee', store_ids: '2,4' }) }));
   });
   it('switches all five dimensions and metrics without extra requests', async () => {
     const response = payload(), group = response.data.currency_groups[0];
@@ -440,7 +456,7 @@ describe('实时数据大屏', () => {
     fetchRealtimeBoard.mockResolvedValue(response); wrapper = mount(RealtimeBoard); await flushPromises();
     const buttons = wrapper.findAll('.product-table button');
     await buttons[0].trigger('click');
-    expect(push).toHaveBeenLastCalledWith(expect.objectContaining({ query: expect.objectContaining({ internal_sku_id: 7, exclude_cancelled: 'true' }) }));
+    expect(opened).toHaveBeenLastCalledWith(expect.objectContaining({ query: expect.objectContaining({ internal_sku_id: '7', exclude_cancelled: 'true' }) }));
     expect(buttons[1].attributes('disabled')).toBeDefined();
   });
 
@@ -496,7 +512,7 @@ describe('实时数据大屏', () => {
     expect(wrapper.find('.store-ranking').text()).toContain('高订单店');
     expect(wrapper.find('.store-ranking').text()).toContain('20 单');
     await wrapper.find('.store-ranking li:first-child .store-detail button').trigger('click');
-    expect(push.mock.lastCall[0].query.exclude_cancelled).toBeUndefined();
+    expect(opened.mock.lastCall[0].query.exclude_cancelled).toBeUndefined();
     expect(wrapper.find('.store-ranking').text()).not.toContain('其他店铺（其余范围）');
     expect(wrapper.find('.store-donut').attributes('aria-label')).toContain('当前范围');
     expect(wrapper.findAll('.donut-slice')).toHaveLength(0);
@@ -544,10 +560,10 @@ describe('实时数据大屏', () => {
     fetchRealtimeBoard.mockResolvedValue(response); wrapper = mount(RealtimeBoard); await flushPromises();
     const rows = wrapper.findAll('.product-table tbody tr');
     expect(rows[0].find('.inventory-quantity').text()).toContain('0');
-    expect(rows[1].find('.inventory-quantity').text()).toBe('—');
-    expect(rows[0].text()).toContain('已匹配仓库存为0');
-    expect(rows[0].text()).toContain('菲律宾共享仓');
-    expect(rows[0].text()).toContain('共享仓需求口径未齐');
+    expect(rows[1].find('.inventory-quantity').text()).toBe('—未关联库存');
+    expect(rows[0].get('.inventory-quantity').attributes('title')).toContain('已匹配仓库存为0');
+    expect(rows[0].get('.inventory-quantity').attributes('title')).toContain('菲律宾共享仓');
+    expect(rows[0].get('.inventory-quantity').attributes('title')).toContain('共享仓需求口径未齐');
     expect(rows[1].text()).toContain('未关联库存');
     expect(wrapper.text()).toContain('不表示店铺独占');
   });
@@ -569,7 +585,7 @@ describe('国家范围和整店ROI', () => {
     await wrapper.find('form').trigger('submit'); await flushPromises();
     expect(fetchRealtimeBoard.mock.calls.at(-1)[0].region).toBe('PH');
     await wrapper.find('.trend-footer button').trigger('click');
-    expect(push).toHaveBeenLastCalledWith(expect.objectContaining({query: expect.objectContaining({region:'PH'})}));
+    expect(opened).toHaveBeenLastCalledWith(expect.objectContaining({query: expect.objectContaining({region:'PH'})}));
   });
   it('applies multiple stores together and clears them on country changes', async () => {
     fetchBoardFilters.mockResolvedValueOnce({ success: true, data: { platforms: ['shopee'], stores: [
@@ -604,8 +620,7 @@ it('loads decline module on demand and does not attach it to board polling', asy
   useAuthStore().currentUser.permissions.push('sales_management.skus.view');
   wrapper = mount(RealtimeBoard); await flushPromises();
   expect(fetchBoardDeclines).not.toHaveBeenCalled();
-  const dates = wrapper.findAll('input[type="date"]');
-  await dates[0].setValue('2025-01-02'); await dates[1].setValue('2025-01-02');
+  wrapper.getComponent({name:'ElDatePicker'}).vm.$emit('update:modelValue', ['2025-01-02', '2025-01-02']);
   await wrapper.find('form').trigger('submit'); await flushPromises();
   await wrapper.find('[aria-label="排行视图"]').findAll('button')[1].trigger('click');
   await vi.dynamicImportSettled(); await flushPromises();
@@ -627,7 +642,7 @@ it('restores returned board scope and metric, and blocks malformed return filter
   Object.keys(routeQuery).forEach(key => delete routeQuery[key]); Object.assign(routeQuery, { view: 'declines', date_from: ['2026-10-22'], date_to: '2026-10-22' });
   fetchRealtimeBoard.mockClear(); fetchBoardDeclines.mockClear(); wrapper = mount(RealtimeBoard); await flushPromises();
   expect(fetchRealtimeBoard).not.toHaveBeenCalled(); expect(wrapper.text()).toContain('返回的大屏筛选参数无效');
-  const dates = wrapper.findAll('input[type="date"]'); await dates[0].setValue('2026-10-21'); await dates[1].setValue('2026-10-22'); await wrapper.find('form').trigger('submit'); await flushPromises();
+  wrapper.getComponent({name:'ElDatePicker'}).vm.$emit('update:modelValue', ['2026-10-21', '2026-10-22']); await wrapper.find('form').trigger('submit'); await flushPromises();
   expect(fetchRealtimeBoard).toHaveBeenCalledTimes(1);
 });
 
@@ -642,8 +657,8 @@ it('clears returned board scope and reloads the default board once without decli
   Object.keys(routeQuery).forEach(key => delete routeQuery[key]);
   await flushPromises();
   expect(fetchRealtimeBoard).toHaveBeenCalledTimes(2);
-  const dates = wrapper.findAll('input[type="date"]');
-  expect(fetchRealtimeBoard.mock.calls[1][0]).toMatchObject({ date_from: await dates[0].element.value, date_to: await dates[1].element.value, platform: '', region: '', store_id: '' });
+  const dates = wrapper.getComponent({name:'ElDatePicker'}).props('modelValue');
+  expect(fetchRealtimeBoard.mock.calls[1][0]).toMatchObject({ date_from: dates[0], date_to: dates[1], platform: '', region: '', store_id: '' });
   expect(wrapper.find('[aria-label="排行视图"]').findAll('button')[0].attributes('aria-pressed')).toBe('true');
   expect(fetchBoardDeclines).toHaveBeenCalledTimes(1);
 });

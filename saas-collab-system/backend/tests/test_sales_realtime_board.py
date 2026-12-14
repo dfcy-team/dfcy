@@ -32,13 +32,17 @@ def _grant(user, code, config=None):
     )
 
 
-def _fixture(suffix):
+def _board_fixture(suffix):
+    return _fixture(suffix, assigned=True)
+
+
+def _fixture(suffix, *, assigned=False):
     tenant = Tenant.objects.create(name=suffix, code=suffix)
     user = CustomUser.objects.create_user(username=f"board-{suffix}", tenant=tenant, user_type=CustomUser.UserType.INTERNAL)
     _grant(user, "sales_management.view")
     platform = PlatformMaster.objects.create(tenant=tenant, code=f"p-{suffix}", name="Shopee", platform_type="shopee")
     store = StoreMaster.objects.create(
-        tenant=tenant, platform=platform, operator=user, code=f"s-{suffix}", name=f"Store {suffix}", country_code="PH",
+        tenant=tenant, platform=platform, operator=user if assigned else None, code=f"s-{suffix}", name=f"Store {suffix}", country_code="PH",
         currency="PHP", timezone="Asia/Manila",
     )
     auth = PlatformIntegrationConfig.objects.create(
@@ -70,7 +74,7 @@ def _order(tenant, platform, store, run, suffix, *, currency="PHP", amount="100.
 
 @pytest.mark.django_db
 def test_realtime_board_groups_amounts_by_currency_and_excludes_cancelled_sales():
-    user, tenant, platform, store, run, client = _fixture("board-currency")
+    user, tenant, platform, store, run, client = _board_fixture("board-currency")
     _order(tenant, platform, store, run, "php", amount="100.25")
     _order(tenant, platform, store, run, "cancelled", amount="900", status="cancelled")
     _order(tenant, platform, store, run, "thb", currency="THB", amount="50")
@@ -88,7 +92,7 @@ def test_realtime_board_groups_amounts_by_currency_and_excludes_cancelled_sales(
 
 @pytest.mark.django_db
 def test_hourly_ads_are_separate_scoped_observations_with_real_gaps_and_zero_values():
-    user, tenant, platform, store, run, client = _fixture("board-hourly-ads")
+    user, tenant, platform, store, run, client = _board_fixture("board-hourly-ads")
     _order(tenant, platform, store, run, "hourly-sale")
     _grant(user, "analytics.view", {"analytics_dimensions": [{"platform": "shopee", "store_id": str(store.id)}]})
     auth = PlatformIntegrationConfig.objects.get(tenant=tenant, platform="shopee")
@@ -117,7 +121,7 @@ def test_hourly_ads_are_separate_scoped_observations_with_real_gaps_and_zero_val
 
 @pytest.mark.django_db
 def test_realtime_board_empty_data_and_unverified_ads_are_explicit():
-    user, tenant, platform, store, run, client = _fixture("board-empty")
+    user, tenant, platform, store, run, client = _board_fixture("board-empty")
     empty = client.get(URL, {"date_from": DAY, "date_to": DAY}).json()["data"]
     assert empty["currency_groups"] == []
 
@@ -136,7 +140,7 @@ def test_realtime_board_empty_data_and_unverified_ads_are_explicit():
 
 @pytest.mark.django_db
 def test_realtime_board_calculates_ads_reference_for_historical_coverage():
-    user, tenant, platform, store, run, client = _fixture("board-ads-complete")
+    user, tenant, platform, store, run, client = _board_fixture("board-ads-complete")
     _order(tenant, platform, store, run, "sale", amount="200")
     no_sales_store = StoreMaster.objects.create(
         tenant=tenant, platform=platform, leader=user, code="ads-only", name="Ads only", country_code="PH",
@@ -187,7 +191,7 @@ def test_realtime_board_calculates_ads_reference_for_historical_coverage():
 
 @pytest.mark.django_db
 def test_realtime_board_estimates_roi_from_observed_expense_when_daily_facts_are_partial():
-    user, tenant, platform, store, run, client = _fixture("board-ads-partial")
+    user, tenant, platform, store, run, client = _board_fixture("board-ads-partial")
     _order(tenant, platform, store, run, "sale", amount="200")
     _grant(user, "analytics.view")
     auth = PlatformIntegrationConfig.objects.get(tenant=tenant, platform="shopee")
@@ -223,7 +227,7 @@ def test_realtime_board_estimates_roi_from_observed_expense_when_daily_facts_are
 
 @pytest.mark.django_db
 def test_mixed_platform_currency_uses_authorized_shopee_sales_for_roi_numerator():
-    user, tenant, platform, store, run, client = _fixture("board-mixed-platform-roi")
+    user, tenant, platform, store, run, client = _board_fixture("board-mixed-platform-roi")
     # An unassigned tenant admin can see sales while analytics is restricted by role.
     from apps.permissions.role_catalog import TENANT_ADMIN_ROLE_CODE
     Role.objects.filter(tenant=tenant, name="sales_management.view").update(code=TENANT_ADMIN_ROLE_CODE)
@@ -278,7 +282,7 @@ def test_mixed_platform_currency_uses_authorized_shopee_sales_for_roi_numerator(
 
 @pytest.mark.django_db
 def test_board_region_filters_by_store_country_and_returns_country_on_store_ranking():
-    user, tenant, platform, store, run, client = _fixture("board-region-filter")
+    user, tenant, platform, store, run, client = _board_fixture("board-region-filter")
     _order(tenant, platform, store, run, "ph-sale")
     other_country = StoreMaster.objects.create(
         tenant=tenant, platform=platform, code="my-store", name="Malaysia Store", country_code="MY",
@@ -299,7 +303,7 @@ def test_board_region_filters_by_store_country_and_returns_country_on_store_rank
 
 @pytest.mark.django_db
 def test_board_region_filter_respects_sales_store_scope():
-    user, tenant, platform, store, run, client = _fixture("board-region-scope")
+    user, tenant, platform, store, run, client = _board_fixture("board-region-scope")
     _order(tenant, platform, store, run, "ph-visible")
     hidden = StoreMaster.objects.create(
         tenant=tenant, platform=platform, code="my-store", name="Malaysia Store", country_code="MY",
@@ -319,7 +323,7 @@ def test_board_region_filter_respects_sales_store_scope():
 
 @pytest.mark.django_db
 def test_board_roi_is_null_for_zero_ad_spend_with_complete_coverage():
-    user, tenant, platform, store, run, client = _fixture("board-zero-ads-roi")
+    user, tenant, platform, store, run, client = _board_fixture("board-zero-ads-roi")
     _order(tenant, platform, store, run, "sale", amount="200")
     _grant(user, "analytics.view")
     auth = PlatformIntegrationConfig.objects.get(tenant=tenant)
@@ -345,7 +349,7 @@ def test_board_roi_is_null_for_zero_ad_spend_with_complete_coverage():
 
 @pytest.mark.django_db
 def test_board_disables_ad_metrics_when_order_region_conflicts_with_store_country():
-    user, tenant, platform, store, run, client = _fixture("board-country-conflict")
+    user, tenant, platform, store, run, client = _board_fixture("board-country-conflict")
     _order(tenant, platform, store, run, "ph-sale", amount="100")
     _order(tenant, platform, store, run, "my-sale", amount="100")
     from apps.commerce.models import SalesOrder
@@ -377,7 +381,7 @@ def test_board_disables_ad_metrics_when_order_region_conflicts_with_store_countr
 
 @pytest.mark.django_db
 def test_board_detects_country_conflict_hidden_by_region_filter_when_selected_order_cancelled():
-    user, tenant, platform, store, run, client = _fixture("board-country-conflict-cancelled")
+    user, tenant, platform, store, run, client = _board_fixture("board-country-conflict-cancelled")
     _order(tenant, platform, store, run, "ph-cancelled", status="cancelled")
     _order(tenant, platform, store, run, "my-sale", amount="100")
     from apps.commerce.models import SalesOrder
@@ -408,7 +412,7 @@ def test_board_detects_country_conflict_hidden_by_region_filter_when_selected_or
 
 @pytest.mark.django_db
 def test_realtime_board_rejects_oversized_range_and_applies_store_scope():
-    user, tenant, platform, store, run, client = _fixture("board-scope")
+    user, tenant, platform, store, run, client = _board_fixture("board-scope")
     hidden = StoreMaster.objects.create(
         tenant=tenant, platform=platform, code="hidden", name="Hidden", country_code="PH",
         currency="PHP", timezone="Asia/Manila",
@@ -431,7 +435,7 @@ def test_realtime_board_rejects_oversized_range_and_applies_store_scope():
 
 @pytest.mark.django_db
 def test_realtime_board_uses_bounded_query_count():
-    user, tenant, platform, store, run, client = _fixture("board-query-count")
+    user, tenant, platform, store, run, client = _board_fixture("board-query-count")
     for index in range(12):
         _order(tenant, platform, store, run, f"order-{index}")
 
@@ -449,7 +453,7 @@ def test_realtime_board_uses_bounded_query_count():
 
 @pytest.mark.django_db
 def test_board_rejects_unshared_filter_aliases_and_repeated_parameters():
-    *_, client = _fixture("board-filter-alias")
+    *_, client = _board_fixture("board-filter-alias")
     for key in ("platforms", "region", "country"):
         assert client.get(URL, {"date_from": DAY, "date_to": DAY, key: "1"}).status_code == 400
     assert client.get(URL + "?store_id=1&store_id=2").status_code == 400
@@ -460,7 +464,7 @@ def test_board_merges_seller_aliases_for_same_internal_sku_before_ranking():
     from apps.commerce.models import SalesOrderItem
     from apps.products.models import ProductSKU, ProductSPU
 
-    user, tenant, platform, store, run, client = _fixture("board-sku-alias")
+    user, tenant, platform, store, run, client = _board_fixture("board-sku-alias")
     _order(tenant, platform, store, run, "alias-a", amount="30")
     _order(tenant, platform, store, run, "alias-b", amount="70")
     spu = ProductSPU.objects.create(tenant=tenant, spu_code="BOARD-SPU", product_name="Board product")
@@ -479,7 +483,7 @@ def test_board_merges_seller_aliases_for_same_internal_sku_before_ranking():
 def test_store_rankings_include_all_selling_stores_but_exclude_cancelled_only_stores():
     from apps.commerce.models import SalesOrderItem
 
-    user, tenant, platform, low_store, run, client = _fixture("board-ranking-switch")
+    user, tenant, platform, low_store, run, client = _board_fixture("board-ranking-switch")
     for index in range(4):
         _order(tenant, platform, low_store, run, f"low-{index}", amount="1")
     SalesOrderItem.objects.filter(sales_order__store=low_store).update(seller_sku="LOW-PRICE-HIGH-VOLUME")
@@ -523,7 +527,7 @@ def test_full_board_attaches_shared_stock_and_does_not_revive_unmapped_latest_sn
     from apps.masterdata.models import WarehouseMaster
     from apps.products.models import ProductSKU, ProductSPU
 
-    user, tenant, platform, store, run, client = _fixture("board-stock-integration")
+    user, tenant, platform, store, run, client = _board_fixture("board-stock-integration")
     _order(tenant, platform, store, run, "stock-sale", amount="100")
     spu = ProductSPU.objects.create(tenant=tenant, spu_code="STOCK-SPU", product_name="Stock product")
     sku = ProductSKU.objects.create(tenant=tenant, spu=spu, sku_code="STOCK-SKU", inventory_type="physical")
@@ -552,7 +556,7 @@ def test_inventory_database_read_failure_preserves_sales_response():
     from unittest.mock import patch
     from django.db import OperationalError
 
-    user, tenant, platform, store, run, client = _fixture("board-stock-failure")
+    user, tenant, platform, store, run, client = _board_fixture("board-stock-failure")
     _order(tenant, platform, store, run, "stock-failure-sale", amount="100")
     with patch("apps.sales_management.board_inventory.attach_board_inventory", side_effect=OperationalError("synthetic inventory timeout")):
         response = client.get(URL, {"date_from": DAY, "date_to": DAY})
@@ -568,7 +572,7 @@ def test_today_trend_uses_local_hours_and_previous_day_comparison():
     from unittest.mock import patch
     from datetime import date
     from apps.commerce.models import SalesOrder
-    _, tenant, platform, store, run, client = _fixture("hourly-trend")
+    _, tenant, platform, store, run, client = _board_fixture("hourly-trend")
     _order(tenant, platform, store, run, "today", amount="100")
     old = _order(tenant, platform, store, run, "previous", amount="40")
     SalesOrder.objects.filter(pk=old.pk).update(created_at_utc=datetime(2026,8,16,8,tzinfo=UTC))
@@ -585,7 +589,7 @@ def test_today_trend_uses_local_hours_and_previous_day_comparison():
 
 @pytest.mark.django_db
 def test_board_accepts_inventory_deferral_without_reading_inventory(monkeypatch):
-    _, tenant, platform, store, run, client = _fixture("deferred-stock")
+    _, tenant, platform, store, run, client = _board_fixture("deferred-stock")
     _order(tenant, platform, store, run, "deferred-stock")
 
     def unexpected_inventory_read(*args):
@@ -604,7 +608,7 @@ def test_board_accepts_inventory_deferral_without_reading_inventory(monkeypatch)
 
 @pytest.mark.django_db
 def test_inventory_only_preserves_stock_without_recalculating_ads(monkeypatch):
-    _, tenant, platform, store, run, client = _fixture("stock-only")
+    _, tenant, platform, store, run, client = _board_fixture("stock-only")
     _order(tenant, platform, store, run, "stock-only")
     params = {"date_from": DAY, "date_to": DAY}
     full = client.get(URL, params).json()["data"]["currency_groups"][0]
@@ -629,7 +633,7 @@ def test_product_ranking_converts_before_global_top_ten():
     from apps.sales_management.board_products import attach_product_rankings
     from apps.commerce.models import SalesOrder
 
-    _, tenant, platform, store, run, _ = _fixture("display-rank")
+    _, tenant, platform, store, run, _ = _board_fixture("display-rank")
     _order(tenant, platform, store, run, "display-php", currency="PHP", amount="800")
     _order(tenant, platform, store, run, "display-myr", currency="MYR", amount="300")
     groups = {"CNY": {"currency": "CNY"}}
@@ -642,7 +646,7 @@ def test_product_ranking_converts_before_global_top_ten():
 
 @pytest.mark.django_db
 def test_board_display_currency_cny_aggregates_all_source_stores(monkeypatch):
-    _, tenant, platform, store, run, client = _fixture("cny-view")
+    _, tenant, platform, store, run, client = _board_fixture("cny-view")
     _order(tenant, platform, store, run, "cny-php", currency="PHP", amount="800")
     _order(tenant, platform, store, run, "cny-myr", currency="MYR", amount="300")
     rates = {"PHP": {"rate": Decimal(8)}, "MYR": {"rate": Decimal(2)}, "CNY": {"rate": Decimal(1)}}
@@ -662,7 +666,7 @@ def test_board_display_currency_cny_aggregates_all_source_stores(monkeypatch):
 
 @pytest.mark.django_db
 def test_store_roi_uses_tiktok_audited_spend_for_that_store(monkeypatch):
-    user, tenant, platform, store, run, client = _fixture("board-store-tiktok-roi")
+    user, tenant, platform, store, run, client = _board_fixture("board-store-tiktok-roi")
     _grant(user, "analytics.view")
     platform.platform_type = "tiktok"
     platform.save(update_fields=["platform_type"])

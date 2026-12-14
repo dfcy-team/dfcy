@@ -12,7 +12,7 @@ import { fetchBoardDeclines } from '../src/api/realtimeBoard';
 vi.mock('../src/api/realtimeBoard', () => ({ fetchBoardFilters: vi.fn(async () => ({ success: true, data: { stores: [] } })), fetchBoardDeclines: vi.fn(async () => ({ success: true, data: { rows: [] } })) }));
 const push = vi.fn();
 const routeQuery = reactive({});
-vi.mock('vue-router', () => ({ useRouter: () => ({ push }), useRoute: () => ({ query: routeQuery }) }));
+vi.mock('vue-router', () => ({ useRouter: () => ({ push, resolve: ({path,query}) => ({href:path+'?'+new URLSearchParams(query)}) }), useRoute: () => ({ query: routeQuery }) }));
 const row = { store_id: 2, store_name: '菲律宾店铺', country: 'PH', currency: 'PHP', sales_amount: '70', previous_sales_amount: '100', change_percent: '-30', ad_spend: null, roi: null, order_count: 2 };
 const response = (rows = [row]) => ({ success: true, data: { cny_summary: { sales_amount: null, ad_spend: null, roi: null, roi_sales_scope: '符合 ROI 口径的店铺 GMV', rate_dates: [], excluded_currencies: ['PHP'], ad_partial: false }, rows, currency_groups: [{ ...row }], has_next: false } });
 let wrapper;
@@ -179,8 +179,11 @@ describe('销售日常经营', () => {
     expect(fetchSalesOperations.mock.calls[0][0]).toMatchObject({ ...range, view: 'products', store_id: '2', platform: 'shopee', region: 'PH', currency: 'PHP', product_id: 'P-Exact' });
     expect(wrapper.find('dialog').attributes('open')).toBeDefined();
     expect(wrapper.text()).not.toContain('筛选已修改');
-    await wrapper.find('.results-head button').trigger('click');
-    expect(push).toHaveBeenCalledWith({ path: '/sales-management/realtime-board', query: { date_from: range.date_from, date_to: range.date_to, platform: 'lazada', region: 'MY', store_id: '', currency: 'THB', metric: 'percent', view: 'declines' } });
+    const link = wrapper.get('a[href*="realtime-board"]');
+    expect(link.text()).toContain('返回大屏下降排行');
+    const target = new URL(link.attributes('href'), 'https://example.test');
+    expect(target.pathname).toBe('/sales-management/realtime-board');
+    expect(Object.fromEntries(target.searchParams)).toEqual({ date_from: range.date_from, date_to: range.date_to, platform: 'lazada', region: 'MY', store_id: '', store_ids: '', currency: 'THB', metric: 'percent', view: 'declines' });
   });
   it('clears route drill state and reloads the default store scope exactly once', async () => {
     const range = dateRange(1);
