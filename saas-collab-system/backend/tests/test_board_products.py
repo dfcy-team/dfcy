@@ -17,7 +17,7 @@ from tests.test_sales_realtime_board import DAY, URL, _fixture, _order
 def test_product_rankings_use_safe_store_keys_system_ids_category_and_valid_sales():
     user, tenant, platform, store, run, client = _fixture("board-product-dimensions")
     other_store = StoreMaster.objects.create(
-        tenant=tenant, platform=platform, code="other", name="Other", country_code="PH",
+        leader=user, tenant=tenant, platform=platform, code="other", name="Other", country_code="PH",
         currency="PHP", timezone="Asia/Manila",
     )
     root = ProductCategory.objects.create(tenant=tenant, level=1, code="1", name="Home")
@@ -89,7 +89,7 @@ def test_spu_representative_images_select_distinct_contributing_identities():
 def test_product_spu_inventory_countries_are_scoped_to_currency():
     user, tenant, platform, ph_store, run, client = _fixture("board-product-country-currency")
     th_store = StoreMaster.objects.create(
-        tenant=tenant, platform=platform, code="th", name="Thailand", country_code="TH",
+        leader=user, tenant=tenant, platform=platform, code="th", name="Thailand", country_code="TH",
         currency="USD", timezone="Asia/Bangkok",
     )
     spu = ProductSPU.objects.create(tenant=tenant, spu_code="SHARED-SPU", product_name="Shared product")

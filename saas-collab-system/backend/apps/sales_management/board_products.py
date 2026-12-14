@@ -1,6 +1,6 @@
 """Bounded product dimension aggregates for the realtime sales board."""
 
-from django.db.models import Case, CharField, Count, F, Max, Min, Q, Sum, Value, When, Window
+from django.db.models import Case, CharField, Count, DecimalField, ExpressionWrapper, F, Max, Min, Q, Sum, Value, When, Window
 from django.db.models.functions import Cast, Coalesce, Concat, Length, RowNumber
 
 from apps.commerce.models import SalesOrderItem
@@ -11,13 +11,13 @@ DIMENSIONS = ("store_spu", "store_sku", "product_spu", "product_sku", "category"
 
 
 def _base_queryset(valid_orders):
-    return SalesOrderItem.objects.filter(sales_order__in=valid_orders)
+    return SalesOrderItem.objects.filter(sales_order__in=valid_orders).exclude(internal_sku__inventory_type="virtual")
 
 
 def _ranked(queryset, keys):
     fields = ["sales_order__currency", *keys]
     return queryset.order_by().values(*fields).annotate(
-        sales_amount=Sum("line_total_amount"),
+        sales_amount=Sum("_display_line_amount"),
         units_sold=Sum("quantity"),
         name=Max("item_name_snapshot"),
         line_count=Count("pk"),
@@ -68,8 +68,9 @@ def _append(groups, dimension, rows, key_fields, *, system_sku=False):
         }
         item.update({
             "_image_key": (row.get("tenant_id"), row.get("platform_id"), row.get("store_id"), row.get("variant_id"))
-            if row.get("store_count") == 1 and row.get("variant_count") == 1 and row.get("variant_id") else None,
-            "_spu_image_key": None,
+            if dimension != "category" and row.get("store_count") == 1 and row.get("variant_count") == 1 and row.get("variant_id") else None,
+            "_spu_image_key": (row["tenant_id"], row["platform_id"], row["store_id"], row["public_code"])
+            if dimension == "store_spu" and row.get("public_code") else None,
             "platform_image_url": "",
         })
         if dimension == "product_spu" and row.get("mapped_spu_id"):
@@ -113,9 +114,22 @@ def _append(groups, dimension, rows, key_fields, *, system_sku=False):
             ranked_item.pop("_rank", None)
 
 
-def attach_product_rankings(valid_orders, groups, tenant_id):
+def attach_product_rankings(valid_orders, groups, tenant_id, *, collect_category_sales=False, display_currency=None, rates=None, include_images=True):
     """Attach five currency-partitioned top-ten dimensions using SQL aggregation."""
     base = _base_queryset(valid_orders)
+    if display_currency:
+        from decimal import Decimal
+
+        target_rate = Decimal(str((rates.get(display_currency) or {}).get("rate", 0)))
+        cases = []
+        for code, info in rates.items():
+            rate = Decimal(str(info["rate"]))
+            if rate > 0 and target_rate > 0:
+                cases.append(When(sales_order__currency=code, then=F("line_total_amount") * Value(target_rate / rate)))
+        amount = Case(*cases, default=Value(None), output_field=DecimalField(max_digits=30, decimal_places=10))
+        base = base.annotate(_display_line_amount=amount).annotate(**{"sales_order__currency": Value(display_currency, output_field=CharField())})
+    else:
+        base = base.annotate(_display_line_amount=F("line_total_amount"))
 
     # Store identities use platform IDs plus store ID; blank IDs get a line-unique key.
     product_identity = Case(
@@ -134,7 +148,7 @@ def attach_product_rankings(valid_orders, groups, tenant_id):
     ).annotate(
         public_key=Concat(Value("store:"), Cast("sales_order__store_id", CharField()), Value(":"), F("_product")),
         public_code=Max("platform_product_id"), public_name=Concat(Max("sales_order__store__name"), Value(" · "), Max("item_name_snapshot")),
-        sales_amount=Sum("line_total_amount"), units_sold=Sum("quantity"), name=Max("item_name_snapshot"),
+        sales_amount=Sum("_display_line_amount"), units_sold=Sum("quantity"), name=Max("item_name_snapshot"),
         tenant_id=Max("sales_order__tenant_id"), platform_id=Max("sales_order__platform_id"), store_id=Max("sales_order__store_id"),
         variant_id=Max("platform_variant_id"), variant_count=Count("platform_variant_id", distinct=True), store_count=Count("sales_order__store_id", distinct=True),
         line_count=Count("pk"), mapped_count=Count("pk", filter=Q(internal_sku_id__isnull=False)),
@@ -157,7 +171,7 @@ def attach_product_rankings(valid_orders, groups, tenant_id):
         public_key=Concat(Value("store:"), Cast("sales_order__store_id", CharField()), Value(":"), F("_identity")),
         public_code=Max(Case(When(platform_variant_id="", then=F("seller_sku")), default=F("platform_variant_id"), output_field=CharField())),
         public_name=Concat(Max("sales_order__store__name"), Value(" · "), Max("item_name_snapshot")),
-        sales_amount=Sum("line_total_amount"), units_sold=Sum("quantity"), name=Max("item_name_snapshot"),
+        sales_amount=Sum("_display_line_amount"), units_sold=Sum("quantity"), name=Max("item_name_snapshot"),
         line_count=Count("pk"), mapped_count=Count("pk", filter=Q(internal_sku__tenant_id=tenant_id)),
         mapped_sku_id=Max("internal_sku_id", filter=Q(internal_sku__tenant_id=tenant_id)), site_min=Min("sales_order__store__country_code"),
         site_max=Max("sales_order__store__country_code"), inventory_type=Max("internal_sku__inventory_type", filter=Q(internal_sku__tenant_id=tenant_id)),
@@ -222,6 +236,13 @@ def attach_product_rankings(valid_orders, groups, tenant_id):
         _cat_parent=Case(When(_category__isnull=False, internal_spu__isnull=False, then=F("internal_spu__category_node__parent__name")), When(_category__isnull=False, then=F("internal_sku__spu__category_node__parent__name")), default=Value(""), output_field=CharField()),
         _cat_root=Case(When(_category__isnull=False, internal_spu__isnull=False, then=F("internal_spu__category_node__parent__parent__name")), When(_category__isnull=False, then=F("internal_sku__spu__category_node__parent__parent__name")), default=Value(""), output_field=CharField()),
     ).annotate(_cat_path=Concat(Coalesce(F("_cat_root"), Value("")), Value("/"), Coalesce(F("_cat_parent"), Value("")), Value("/"), Coalesce(F("_cat_name"), Value(""))))
+    if collect_category_sales:
+        for currency, category_id in cat_base.filter(_category__isnull=False).order_by().values_list(
+            "sales_order__currency", "_category",
+        ).distinct():
+            group = groups.get(currency)
+            if group is not None:
+                group.setdefault("_category_ids_with_sales", set()).add(category_id)
     category = cat_base.values("sales_order__currency", "_category_key", public_key=F("_category_key"), public_code=F("_cat_code"), public_name=F("_cat_path"))
     category = _ranked_from_group(category, ["_category_key"])
     _append(groups, "category", category, ["_category_key"])
@@ -231,11 +252,10 @@ def attach_product_rankings(valid_orders, groups, tenant_id):
                     if item.get("key", "").startswith("category:")}
     if category_ids:
         category_map = {}
-        for currency, category_id, spu_id, country in base_system.filter(
+        for currency, category_id, country in base_system.filter(
             _category__in=category_ids, _spu__isnull=False,
-        ).order_by().values_list("sales_order__currency", "_category", "_spu", "sales_order__store__country_code").distinct().iterator(chunk_size=1000):
-            item = category_map.setdefault((currency, category_id), {"spus": set(), "countries": set()})
-            item["spus"].add(spu_id)
+        ).order_by().values_list("sales_order__currency", "_category", "sales_order__store__country_code").distinct().iterator(chunk_size=1000):
+            item = category_map.setdefault((currency, category_id), {"countries": set()})
             if country:
                 item["countries"].add(country)
         for group in groups.values():
@@ -244,7 +264,6 @@ def attach_product_rankings(valid_orders, groups, tenant_id):
                     key = item.get("key", "")
                     if key.startswith("category:"):
                         info = category_map.get((group["currency"], int(key.split(":", 1)[1])), {})
-                        item["inventory_spu_ids"] = sorted(info.get("spus", set()))
                         item["inventory_countries"] = sorted(info.get("countries", set()))
     for group in groups.values():
         rankings = group.setdefault("product_rankings", {})
@@ -265,6 +284,8 @@ def attach_product_rankings(valid_orders, groups, tenant_id):
                     country_key = (group["currency"], item.get("mapped_spu_id"))
                     if country_key in country_by_currency_spu:
                         item["inventory_countries"] = sorted(country_by_currency_spu[country_key])
+    if not include_images:
+        return
     image_keys = {item["_image_key"] for group in groups.values() for dimension in DIMENSIONS for metric in ("sales_amount", "units_sold") for item in group.get("product_rankings", {}).get(dimension, {}).get(metric, []) if item.get("_image_key")}
     spu_ids = {item["mapped_spu_id"] for group in groups.values() for metric in ("sales_amount", "units_sold") for item in group.get("product_rankings", {}).get("product_spu", {}).get(metric, []) if item.get("mapped_spu_id")}
     representative = {}
@@ -278,7 +299,31 @@ def attach_product_rankings(valid_orders, groups, tenant_id):
         for metric in ("sales_amount", "units_sold"):
             for item in group.get("product_rankings", {}).get("product_spu", {}).get(metric, []):
                 item["_spu_image_key"] = representative.get((group["currency"], item.get("mapped_spu_id")))
-    spu_image_keys = {item["_spu_image_key"] for group in groups.values() for metric in ("sales_amount", "units_sold") for item in group.get("product_rankings", {}).get("product_spu", {}).get(metric, []) if item.get("_spu_image_key")}
+    from random import choice
+    from apps.products.models import ProductSKU
+
+    def ranked(dimension):
+        for group in groups.values():
+            for metric in ("sales_amount", "units_sold"):
+                for item in group.get("product_rankings", {}).get(dimension, {}).get(metric, []):
+                    yield group["currency"], item
+
+    spu_image_keys = {item["_spu_image_key"] for dim in ("store_spu", "product_spu")
+                      for _, item in ranked(dim) if item.get("_spu_image_key")}
+    sku_ids = {item["internal_sku_id"] for _, item in ranked("product_sku") if item.get("internal_sku_id")}
+    sku_images = {pk: (url or "").strip() for pk, url in ProductSKU.objects.filter(
+        tenant_id=tenant_id, pk__in=sku_ids).values_list("pk", "image_url")}
+    missing = {pk for pk in sku_ids if not sku_images.get(pk)}
+    variants = {}
+    if missing:
+        rows = valid_sku.filter(_sku_id__in=missing, platform_variant_id__gt="").order_by().values_list(
+            "sales_order__currency", "_sku_id", "sales_order__platform_id", "sales_order__store_id",
+            "platform_product_id", "platform_variant_id").distinct()
+        for currency, pk, platform, store, product, variant in rows.iterator(chunk_size=500):
+            variants.setdefault((currency, pk), set()).add((tenant_id, platform, store, product, variant))
+            image_keys.add((tenant_id, platform, store, variant))
+    exact_images = {}
+    choices = {}
     image_by_key = {}
     spu_image_by_key = {}
     detail_filter = Q(pk__in=[])
@@ -289,8 +334,19 @@ def attach_product_rankings(valid_orders, groups, tenant_id):
     if image_keys or spu_image_keys:
         details = PlatformProductDetail.objects.filter(tenant_id=tenant_id).filter(detail_filter).exclude(platform_image_url="").order_by("tenant_id", "platform_id", "store_id", "platform_product_id", "platform_variant_id", "pk").only("tenant_id", "platform_id", "store_id", "platform_product_id", "platform_variant_id", "platform_image_url")
         for detail in details:
-            image_by_key[(detail.tenant_id, detail.platform_id, detail.store_id, detail.platform_variant_id)] = detail.platform_image_url
-            spu_image_by_key.setdefault((detail.tenant_id, detail.platform_id, detail.store_id, detail.platform_product_id), detail.platform_image_url)
+            url = (detail.platform_image_url or "").strip()
+            if not url:
+                continue
+            prefix = (detail.tenant_id, detail.platform_id, detail.store_id)
+            product_key = (*prefix, detail.platform_product_id)
+            image_by_key[(*prefix, detail.platform_variant_id)] = url
+            exact_images[(*product_key, detail.platform_variant_id)] = url
+            spu_image_by_key.setdefault(product_key, url)
+            if product_key in spu_image_keys:
+                choices.setdefault(product_key, set()).add(url)
+    store_images = {k: choice(sorted(urls)) for k, urls in choices.items()}
+    fallback = {k: next((exact_images[v] for v in sorted(keys, key=str) if v in exact_images), "")
+                for k, keys in variants.items()}
     for group in groups.values():
         for dimension in DIMENSIONS:
             for metric in ("sales_amount", "units_sold"):
@@ -298,7 +354,12 @@ def attach_product_rankings(valid_orders, groups, tenant_id):
                     key = item.pop("_image_key", None)
                     item["platform_image_url"] = image_by_key.get(key, "") if key else ""
                     spu_key = item.pop("_spu_image_key", None)
-                    if spu_key:
+                    if dimension == "store_spu" and spu_key:
+                        item["platform_image_url"] = store_images.get(spu_key, "")
+                    elif dimension == "product_sku" and item.get("internal_sku_id"):
+                        pk = item["internal_sku_id"]
+                        item["platform_image_url"] = sku_images.get(pk) or fallback.get((group["currency"], pk), "")
+                    elif spu_key:
                         item["platform_image_url"] = spu_image_by_key.get(spu_key, "")
 
 
@@ -308,7 +369,7 @@ def _ranked_from_group(queryset, keys, tenant_id=None, mapped_id="internal_sku_i
     return queryset.annotate(
         source_store_id=Min("sales_order__store_id"), source_store_name=Max("sales_order__store__name"), source_platform_name=Max("sales_order__platform__name"),
         source_product_id=Max("platform_product_id"), source_variant_id=Max("platform_variant_id"), source_seller_sku=Max("seller_sku"),
-        sales_amount=Sum("line_total_amount"), units_sold=Sum("quantity"), name=Max("item_name_snapshot"),
+        sales_amount=Sum("_display_line_amount"), units_sold=Sum("quantity"), name=Max("item_name_snapshot"),
         tenant_id=Max("sales_order__tenant_id"), platform_id=Max("sales_order__platform_id"), store_id=Max("sales_order__store_id"),
         variant_id=Max("platform_variant_id"), variant_count=Count("platform_variant_id", distinct=True), store_count=Count("sales_order__store_id", distinct=True),
         line_count=Count("pk"), mapped_count=Count("pk", filter=Q(internal_sku__tenant_id=tenant_id) if tenant_id is not None else Q(internal_sku_id__isnull=False)),

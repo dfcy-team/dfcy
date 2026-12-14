@@ -1,3 +1,4 @@
+from decimal import Decimal
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 import pytest
@@ -24,25 +25,35 @@ def test_params_rejects_dates_that_would_overflow_bounded_query_window():
         _params(request)
 
 
+@pytest.fixture(autouse=True)
+def board_rates(monkeypatch):
+    monkeypatch.setattr("apps.masterdata.exchange_rates.tenant_cny_rates", lambda tenant: {
+        "CNY": {"rate": Decimal("1")}, "PHP": {"rate": Decimal("8")},
+        "THB": {"rate": Decimal("4")},
+    })
+
+
 def _set_day(order, day):
     order.created_at_utc = datetime.combine(day, datetime.min.time(), tzinfo=UTC)
     order.save(update_fields=["created_at_utc"])
 
 
 @pytest.mark.django_db
-def test_declines_requires_both_permissions_and_explicit_currency():
+def test_declines_requires_both_permissions_and_defaults_to_cny():
     user, tenant, platform, store, run, client = _fixture("board-declines-permission")
     assert client.get(URL, {"date_from": DAY, "date_to": DAY, "currency": "PHP"}).status_code == 403
     _grant(user, "sales_management.skus.view")
-    assert client.get(URL, {"date_from": DAY, "date_to": DAY}).status_code == 400
+    assert client.get(URL, {"date_from": DAY, "date_to": DAY}).json()["data"]["filters"]["currency"] == "CNY"
     assert client.get(URL, {"date_from": DAY, "date_to": DAY, "currency": "PHP", "metric": "volume"}).status_code == 400
     today = timezone.localdate(timezone=ZoneInfo(settings.SUPPLY_CHAIN_TIME_ZONE))
     _order(tenant, platform, store, run, "today")
     today_order = SalesOrder.objects.get(external_order_id="today")
     _set_day(today_order, today)
-    assert client.get(URL, {
+    response = client.get(URL, {
         "date_from": today.isoformat(), "date_to": today.isoformat(), "currency": "PHP",
-    }).status_code == 400
+    })
+    assert response.status_code == 200
+    assert response.json()["data"]["filters"]["date_to"] == (today - timedelta(days=1)).isoformat()
 
 
 @pytest.mark.django_db
@@ -148,7 +159,7 @@ def test_custom_scope_intersection_is_applied_before_product_aggregation():
     sales_role = Role.objects.get(user_roles__user=user, permissions__code="sales_management.view")
     sales_role.data_scopes.update(scope_type=DataScope.ScopeType.CUSTOM, config={"store_ids": [str(store.id)]})
     other_store = type(store).objects.create(
-        tenant=tenant, platform=platform, code="scope-other", name="Other store", country_code="PH",
+        tenant=tenant, platform=platform, leader=user, code="scope-other", name="Other store", country_code="PH",
         currency="PHP", timezone="Asia/Manila",
     )
     _grant(user, "sales_management.skus.view", {"store_ids": [str(other_store.id)]})
@@ -216,3 +227,29 @@ def test_yesterday_diagnosis_requires_strictly_more_than_thirty_percent(monkeypa
     assert steps[2] == {"label": "下单数", "value": 1, "status": "evidence"}
     assert steps[3] == {"label": "商品访客数", "value": None, "status": "missing"}
     assert "买家数" not in by_product["over"]["diagnosis"]["missing"]
+
+
+@pytest.mark.django_db
+def test_display_currency_orders_after_conversion_and_excludes_unassigned_stores():
+    user, tenant, platform, store, run, client = _fixture("board-decline-fx")
+    _grant(user, "sales_management.skus.view")
+    other = type(store).objects.create(
+        tenant=tenant, platform=platform, code="th", name="Thailand", country_code="TH",
+        currency="THB", timezone="Asia/Bangkok", leader=user,
+    )
+    hidden = type(store).objects.create(
+        tenant=tenant, platform=platform, code="unassigned", name="Unassigned", country_code="PH",
+        currency="PHP", timezone="Asia/Manila",
+    )
+    day = date.fromisoformat(DAY)
+    for shop, amount in [(store, 80), (other, 60), (hidden, 1000)]:
+        for offset in [0, 1]:
+            order = _order(tenant, platform, shop, run, f"{shop.pk}-{offset}",
+                           amount=str(10 + offset * amount), currency=shop.currency)
+            _set_day(order, day - timedelta(days=offset))
+            SalesOrderItem.objects.filter(sales_order=order).update(platform_product_id="same")
+    rows = client.get(URL, {"date_from": DAY, "date_to": DAY}).json()["data"]["rows"]
+    assert [(r["store_id"], r["source_currency"], Decimal(r["decline_amount"])) for r in rows] == [
+        (other.pk, "THB", 15), (store.pk, "PHP", 10)
+    ]
+    assert all(r["currency"] == "CNY" for r in rows)

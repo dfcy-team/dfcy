@@ -2,8 +2,10 @@
   <section class="operations" :aria-busy="loading">
     <header class="operations-head">
       <div><p class="eyebrow">日常经营 · 授权店铺</p><h1>销售工作台</h1><p>先看店铺表现，再定位下降商品及排查依据。</p></div>
+      <a v-if="returnScope && !routeScopeInvalid" :href="returnToBoard()">← 返回大屏下降排行</a>
       <details class="more"><summary>更多分析</summary><nav aria-label="更多销售分析"><button v-for="link in links" :key="link.path" @click="router.push(link.path)">{{ link.label }} ↗</button><button @click="$emit('legacy')">明细查询与周期分析</button></nav></details>
     </header>
+    <p role="note" class="ad-timing">TikTok 广告按广告账户当地日期次日同步（T+1）。含当天的查询只汇总已入库花费，合并 ROI 为暂估。未入库不代表零花费。</p>
     <form class="filters" @submit.prevent="apply">
       <label>平台<select v-model="draft.platform" @change="draft.store_id = ''"><option value="">全部授权平台</option><option v-for="option in platforms" :key="option.value" :value="option.value">{{ option.label }}</option></select></label>
       <label>站点<select v-model="draft.region" @change="draft.store_id = ''"><option value="">全部站点</option><option v-for="site in regions" :key="site" :value="site">{{ site }}</option></select></label>
@@ -28,7 +30,7 @@
       <details class="summary-grid"><summary>各币种汇总 <span>展开查看详情 · {{ visibleGroups.length }} 种</span></summary><article v-for="group in visibleGroups" :key="group.currency" class="summary-card"><div><span>{{ view === 'stores' ? '非取消订单GMV' : '商品行GMV' }}</span><b>{{ group.currency }}</b></div><strong>{{ amount(group.sales_amount) }}</strong><p :class="direction(group.change_percent)">{{ percent(group.change_percent) }} <span>较前一等长区间</span></p><dl><div><dt>广告花费</dt><dd>{{ adSpendValue(group.ad_spend, group.ad_reason) }} <span v-if="group.ad_spend != null">{{ group.currency }}</span></dd></div><div><dt>{{ group.ad_status === 'provisional' ? '暂估整店ROI' : '整店ROI' }}</dt><dd>{{ roiDisplay(group.roi, group.ad_spend, group.ad_reason) }} <small v-if="group.roi_delta != null">变化 {{ roiValue(group.roi_delta) }} 倍</small></dd></div></dl><p v-if="group.ad_sales_amount != null" class="note">ROI 计算销售额：{{ amount(group.ad_sales_amount) }} {{ group.currency }}</p><p v-if="group.ad_status === 'provisional' || group.ad_status === 'estimated'" class="note">暂估：有在途数据，后续同步后将更新。</p><p class="note">{{ group.ad_reason || '已入库数据，后续补采可能调整。' }}</p></article></details>
       <div v-for="(notice,index) in data.notices || []" :key="index" class="notice">{{ typeof notice === 'string' ? notice : notice.message }}</div>
       <section class="results">
-        <div class="results-head"><div><h2>{{ view === 'stores' ? '店铺经营表现' : `${selectedStoreName} · 商品链接` }}</h2><p>{{ view === 'stores' ? '点击店铺进入商品链接；按GMV降序，单页最多20条。' : '按商品行金额汇总，不含订单层运费税费；点击下降原因查看证据。' }}</p></div><button v-if="returnToDeclines" @click="returnToBoard">← 返回大屏下降排行</button><button v-else-if="view === 'products'" @click="backToStores">← 返回店铺</button>    <div class="list-tools" aria-label="列表显示与排序">
+        <div class="results-head"><div><h2>{{ view === 'stores' ? '店铺经营表现' : `${selectedStoreName} · 商品链接` }}</h2><p>{{ view === 'stores' ? '点击店铺进入商品链接；按GMV降序，单页最多20条。' : '按商品行金额汇总，不含订单层运费税费；点击下降原因查看证据。' }}</p></div><button v-if="view === 'products'" @click="backToStores">← 返回店铺</button>    <div class="list-tools" aria-label="列表显示与排序">
       <label>排序<select v-model="sort" :disabled="loading" @change="reloadList"><option value="sales_desc">GMV由高到低</option><option value="change_asc">下降幅度优先</option><option value="loss_desc">下降金额优先</option><option :value="view === 'products' ? 'units_desc' : 'orders_desc'">{{ view === 'products' ? '销量由高到低' : '订单由高到低' }}</option></select></label>
       <label v-if="view === 'products'">记录范围<select v-model="status" :disabled="loading" @change="reloadList"><option value="all">全部商品</option><option value="declines" :disabled="applied.date_from !== applied.date_to">下降超过30%</option><option value="unobserved">本期未观测</option></select></label>
       <details class="column-options"><summary>显示列</summary><div><p>商品身份和本期GMV固定显示；列选择不会发起查询。</p><label v-for="column in availableColumns" :key="column.key"><input v-model="selectedColumns" type="checkbox" :value="column.key" @change="persistColumns">{{ column.label }}</label><button @click="resetColumns">恢复默认</button></div></details>
@@ -190,8 +192,9 @@ function reloadList() { page.value = 1; load(); }
 function returnToBoard() {
   const source = returnScope.value || applied.value;
   const query = { date_from: source.date_from, date_to: source.date_to,
-    platform: source.platform || '', region: source.region || '', store_id: source.store_id || '', currency: source.currency || currency.value || '', metric: source.metric || 'amount', view: 'declines' };
-  router.push({ path: '/sales-management/realtime-board', query });
+    platform: source.platform || '', region: source.region || '', store_id: source.store_id || '', store_ids: ('store_ids' in source && typeof source.store_ids === 'string') ? source.store_ids : '', currency: source.currency || currency.value || '', metric: source.metric || 'amount', view: 'declines' };
+  // Load a fresh board even if the outgoing detail view fails during teardown.
+  return router.resolve({ path: '/sales-management/realtime-board', query }).href;
 }
 function changeCurrency() { page.value = 1; load(); }
 function goPage(step: number) { page.value += step; load(); }
@@ -215,7 +218,7 @@ function restoreRouteScope() {
     error.value = ''; reason.value = null;
     return true;
   }
-  const scalarKeys = ['date_from','date_to','platform','region','store_id','currency','product_id','return_view','return_date_from','return_date_to','return_platform','return_region','return_store_id','return_currency','return_metric'];
+  const scalarKeys = ['date_from','date_to','platform','region','store_id','currency','product_id','return_view','return_date_from','return_date_to','return_platform','return_region','return_store_id','return_store_ids','return_currency','return_metric'];
   if (scalarKeys.some(key => q[key] !== undefined && typeof q[key] !== 'string')) { routeScopeInvalid.value = true; error.value = '下钻参数无效，请从大屏下降排行重新进入。'; return false; }
   if (typeof q.date_from !== 'string' || typeof q.date_to !== 'string') { routeScopeInvalid.value = true; error.value = '下钻日期无效，请从大屏下降排行重新进入。'; return false; }
   const next = { date_from: q.date_from, date_to: q.date_to,
@@ -235,12 +238,13 @@ function restoreRouteScope() {
     platform: typeof q.return_platform === 'string' ? q.return_platform : next.platform,
     region: typeof q.return_region === 'string' ? q.return_region : next.region,
     store_id: typeof q.return_store_id === 'string' ? q.return_store_id : '',
+    ...(q.return_store_ids ? { store_ids: q.return_store_ids } : {}),
     currency: typeof q.return_currency === 'string' ? q.return_currency : (typeof q.currency === 'string' ? q.currency : ''),
     metric: typeof q.return_metric === 'string' ? q.return_metric : 'amount'
   } : null;
   if (returnScope.value) {
     const source = returnScope.value;
-    const badDates = !validIsoDate(source.date_from) || !validIsoDate(source.date_to) || source.date_from > source.date_to || source.date_to >= new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()) || (Date.parse(source.date_to) - Date.parse(source.date_from)) / 86400000 >= 31;
+    const badDates = !validIsoDate(source.date_from) || !validIsoDate(source.date_to) || source.date_from > source.date_to || source.date_to > new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()) || (Date.parse(source.date_to) - Date.parse(source.date_from)) / 86400000 >= 31;
     if (badDates || (source.store_id && (!/^\d{1,19}$/.test(source.store_id) || Number(source.store_id) < 1)) || (source.region && !/^[a-z]{2,3}$/i.test(source.region)) || (source.platform && !/^[a-z0-9_-]{1,32}$/i.test(source.platform)) || (source.currency && !/^[a-z0-9]{1,8}$/i.test(source.currency)) || (typeof q.return_metric === 'string' && !['amount','percent'].includes(q.return_metric))) { routeScopeInvalid.value = true; error.value = '返回大屏的筛选参数无效，请重新从大屏进入。'; return false; }
   }
   autoOpenReason.value = Boolean(productId && returnToDeclines.value);
@@ -250,7 +254,7 @@ function restoreRouteScope() {
   return true;
 }
 onMounted(() => { if (restoreRouteScope() || !routeScopeInvalid.value) load(); loadFilters(); });
-watch(() => [route.query.view, route.query.date_from, route.query.date_to, route.query.platform, route.query.region, route.query.store_id, route.query.currency, route.query.product_id, route.query.return_view, route.query.return_date_from, route.query.return_date_to, route.query.return_platform, route.query.return_region, route.query.return_store_id, route.query.return_currency, route.query.return_metric], () => {
+watch(() => [route.query.view, route.query.date_from, route.query.date_to, route.query.platform, route.query.region, route.query.store_id, route.query.currency, route.query.product_id, route.query.return_view, route.query.return_date_from, route.query.return_date_to, route.query.return_platform, route.query.return_region, route.query.return_store_id, route.query.return_store_ids, route.query.return_currency, route.query.return_metric], () => {
   ++generation; controller?.abort(); loading.value = false; data.value = null; reason.value = null; reasonDialog.value?.close();
   if (!restoreRouteScope()) return;
   load();

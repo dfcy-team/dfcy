@@ -577,6 +577,11 @@ def commerce_filters_payload(request, permission_code):
     if request.query_params.get("catalog") == "sales":
         from .filter_catalog import sales_filter_catalog
         orders = _scoped_order_facts(request, permission_code)
+        if request.query_params.get("dimensions_only") == "1":
+            from .board_responsibility import restrict_orders
+            orders = restrict_orders(request, orders)
+            return sales_filter_catalog(orders, None, None, dimensions_only=True)
+
         refunds = _scoped_refunds(request, permission_code)
         sync_jobs = filter_sync_job_queryset(
             request.user, permission_code,
