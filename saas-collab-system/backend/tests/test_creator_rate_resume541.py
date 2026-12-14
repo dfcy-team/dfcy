@@ -113,7 +113,12 @@ def test_legacy_cursor_survives_stale_delivery_and_rate_wait(context, monkeypatc
         def validate_configuration(self, job): pass
         def fetch_page(self, job, cursor_value=None):
             self.cursors.append(cursor_value)
-            raise OAuthFlowError(OAUTH_RATE_LIMITED)
+            error = OAuthFlowError(OAUTH_RATE_LIMITED)
+            error.creator_route = "search"
+            error.creator_wait_source = "provider" if len(self.cursors) == 1 else "local_pacing"
+            error.creator_limit_code = "36009002"
+            error.creator_limit_scope = "app_group"
+            raise error
         def __init__(self): self.cursors=[]
     old = SyncCursor.objects.create(tenant=job.tenant, sync_job=job, cursor_key='default', cursor_value='saved-provider-page', detail_state={'immutable':'kept'})
     run = SyncRun.objects.create(tenant=job.tenant, sync_job=job, run_id='legacy-creator-run', idempotency_key='legacy-key', status='queued', fetched_count=7, created_count=5, retry_count=0, masked_log={'runtime_budget':{'sequence':2,'pending':True,'resolved_scope':{}}})
@@ -130,6 +135,9 @@ def test_legacy_cursor_survives_stale_delivery_and_rate_wait(context, monkeypatc
     assert job.status=='idle' and not job.lock_token and job.lock_expires_at is None
     resumed,created=run_sync_job(job,adapter=adapter,idempotency_key='legacy-key',resume_sequence=3)
     assert created and adapter.cursors==['saved-provider-page','saved-provider-page']
+    assert resumed.masked_log['creator_wait_summary'] == {
+        "search_provider": 1, "search_scope": "app_group", "search_code": "36009002", "search_local_pacing": 1,
+    }
 
 @pytest.mark.django_db
 def test_fresh_creator_run_ignores_legacy_checkpoint(context,monkeypatch):
