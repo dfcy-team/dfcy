@@ -2,7 +2,7 @@
   <section class="outreach-core" aria-label="建联核心数据">
     <header>
       <h3>建联核心数据</h3>
-      <span v-if="metrics.pending_date" class="snapshot-label">最近快照 {{ metrics.pending_date }}</span>
+      <span v-if="metrics.daily_applications" class="snapshot-label">申请统计截至 {{ metrics.daily_applications.end }}</span>
     </header>
     <div class="metric-grid">
       <div class="metric" data-tone="sent">
@@ -11,9 +11,9 @@
         <small>成功发送记录去重</small>
       </div>
       <div class="metric" data-tone="applications">
-        <span>累计待审核达人</span>
-        <strong>{{ metrics.pending_unique != null && metrics.pending_days < metrics.pending_expected_days ? '至少 ' : '' }}{{ metrics.pending_unique ?? '待采集' }}</strong>
-        <small>本商品待审核快照跨天去重</small>
+        <span>累计申请达人</span>
+        <strong>{{ metrics.daily_applications?.people ?? '待采集' }}</strong>
+        <small>本商品全部状态 · 跨天去重</small>
       </div>
       <div class="metric" data-tone="approved">
         <span>通过人数</span>
@@ -21,10 +21,17 @@
         <small>系统有效送样达人去重</small>
       </div>
     </div>
+    <details v-if="metrics.daily_applications" class="daily-applications" :key="metrics.daily_applications.start">
+      <summary>每日申请人数 · 全期去重 {{ metrics.daily_applications.people }} 人</summary>
+      <p>{{ metrics.daily_applications.start }} 至 {{ metrics.daily_applications.end }}（北京）</p>
+      <p>按申请创建日去重，含待审核、通过、拒绝和取消。跨日可重复，不计入送样总人数。</p>
+      <p v-if="!metrics.daily_applications.complete" class="partial">平台分页未取完，人数为下限；未核实不等于 0。</p>
+      <pre tabindex="0" aria-label="按日期倒序排列的申请人数">{{ metrics.daily_applications.lines }}</pre>
+    </details>
     <details v-if="metrics.pending_date" class="daily-applications" :key="metrics.pending_start">
       <summary>每日待审核人数 · 最近快照 {{ metrics.pending_review }} 人</summary>
       <p>任务开始于 {{ metrics.pending_start }} · 快照覆盖 {{ metrics.pending_days }}/{{ metrics.pending_expected_days }} 天</p>
-      <p>仅统计申请创建于任务期间、在快照中处于待审核状态的达人。同一达人跨天只计一次。</p>
+      <p>仅统计申请创建于任务期间、在快照中处于待审核状态的达人。不与全部申请人数相加。</p>
       <p v-if="metrics.pending_days < metrics.pending_expected_days" class="partial">仅列出已有快照，缺失日期不计为 0。</p>
       <pre tabindex="0" aria-label="每日待审核人数">{{ metrics.pending_lines }}</pre>
     </details>

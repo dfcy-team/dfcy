@@ -3,14 +3,14 @@ import { mount } from '@vue/test-utils';
 import { expect, it } from 'vitest';
 import OutreachCoreMetrics from '../src/views/influencers/OutreachCoreMetrics.vue';
 
-it('uses only the union of pending observations', () => {
+it('uses cycle applicants rather than either pending count', () => {
   const panel = mount(OutreachCoreMetrics, {
     props: { metrics: { pending_unique: 13, pending_days: 3, pending_expected_days: 13,
       daily_applications: { people: '33', complete: true },
       pending_review: 6, pending_date: '2026-12-12', approved: 13, total: 13 } },
   });
-  expect(panel.get('[data-tone="applications"] strong').text()).toBe('至少 13');
-  expect(panel.text()).toContain('至少 13');
+  expect(panel.get('[data-tone="applications"] strong').text()).toBe('33');
+  expect(panel.text()).toContain('全部状态');
   expect(panel.text()).toContain('快照覆盖 3/13 天');
   expect(panel.text()).toContain('最近快照 6 人');
 });
@@ -35,8 +35,8 @@ it('distinguishes zero, incomplete and missing applicant data', async () => {
   });
   const count = () => panel.get('[data-tone="applications"] strong').text();
   expect(count()).toBe('待采集');
-  await panel.setProps({ metrics: { pending_unique: 0, pending_days: 1, pending_expected_days: 1 } });
+  await panel.setProps({ metrics: { daily_applications: { people: '0', complete: true } } });
   expect(count()).toBe('0');
-  await panel.setProps({ metrics: { pending_unique: 9, pending_days: 1, pending_expected_days: 2 } });
+  await panel.setProps({ metrics: { daily_applications: { people: '至少 9', complete: false } } });
   expect(count()).toBe('至少 9');
 });
