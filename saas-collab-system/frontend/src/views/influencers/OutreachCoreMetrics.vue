@@ -29,13 +29,6 @@
       <p v-if="!metrics.daily_applications.complete" class="partial">平台分页未取完，人数为下限；未核实不等于 0。</p>
       <pre tabindex="0" aria-label="按日期倒序排列的申请人数">{{ metrics.daily_applications.lines }}</pre>
     </details>
-    <details v-if="metrics.pending_date" class="daily-applications" :key="metrics.pending_start">
-      <summary>每日待审核人数 · 最近快照 {{ metrics.pending_review }} 人</summary>
-      <p>任务开始于 {{ metrics.pending_start }} · 快照覆盖 {{ metrics.pending_days }}/{{ metrics.pending_expected_days }} 天</p>
-      <p>仅统计申请创建于任务期间、在快照中处于待审核状态的达人。不与全部申请人数相加。</p>
-      <p v-if="metrics.pending_days < metrics.pending_expected_days" class="partial">仅列出已有快照，缺失日期不计为 0。</p>
-      <pre tabindex="0" aria-label="每日待审核人数">{{ metrics.pending_lines }}</pre>
-    </details>
     <footer>
       <div><b>有效送样人数：{{ metrics.total }}</b><p>申请总数按任务期间的申请创建时间统计，同一达人跨天、跨状态只算一次。送样人数单独统计，不与申请人数相加。</p></div>
       <div v-if="metrics.conversion_rate"><b>综合建联转化率：{{ metrics.conversion_rate }}</b><p>通过人数 ÷ 已发送建联人数</p></div>
