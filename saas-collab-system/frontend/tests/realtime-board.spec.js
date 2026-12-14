@@ -106,7 +106,7 @@ describe('实时数据大屏', () => {
     expect(panel.find('.platform-advertising-row').text()).not.toContain('广告点击量');
     expect(fetchRealtimeBoard).toHaveBeenCalledTimes(1);
   });
-  it('shows hourly advertising as observed only and leaves missing hours absent', async () => {
+  it('keeps retired hourly ads hidden even when the API supplies hourly facts', async () => {
     const response = payload();
     Object.assign(response.data.currency_groups[0], { ad_spend: '99', hourly_advertising: {
       date: '2026-10-22', observed_expense: '0', observed_clicks: 0, observed_store_count: 1,
@@ -114,11 +114,10 @@ describe('实时数据大屏', () => {
       hours: [{ hour: 0, label: '00:00', expense: '0', clicks: 0, observed_store_count: 1 }],
     } });
     fetchRealtimeBoard.mockResolvedValue(response); wrapper = mount(RealtimeBoard); await flushPromises();
-    expect(wrapper.text()).toContain('小时广告');
-    expect(wrapper.text()).toContain('不代表全天完整');
-    expect(wrapper.text()).toContain('日报广告消耗独立展示');
-    expect(wrapper.text()).toContain('00:00');
-    expect(wrapper.text()).not.toContain('01:00');
+    expect(wrapper.find('.hourly-ad-panel').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain('小时广告');
+    expect(wrapper.get('.ad-panel').text()).toContain('99.00');
+    expect(wrapper.get('.ad-panel').text()).toContain('T+1');
   });
   it('shows unavailable CNY totals and excluded currencies without rendering zero', async () => {
     wrapper = mount(RealtimeBoard); await flushPromises();
@@ -146,12 +145,12 @@ describe('实时数据大屏', () => {
   it('formats converted advertising money to two decimals in every detail panel', async () => {
     const response = payload();
     Object.assign(response.data.currency_groups[0], {
-      ad_rate_sales_amount: '138644.281684792742',
+      ad_rate_sales_amount: '138644.281684792742', ad_spend: '17554.452055662546',
       hourly_advertising: { date:'2026-11-16', observed_expense:'17554.452055662546', hours:[{hour:0,label:'00:00',expense:'1067.522756379696',clicks:2240,observed_store_count:17}] },
     });
     fetchRealtimeBoard.mockResolvedValue(response); wrapper = mount(RealtimeBoard); await flushPromises();
-    expect(wrapper.find('.hourly-ad-panel').text()).toContain('17,554.45');
-    expect(wrapper.find('.hourly-ad-panel').text()).toContain('1,067.52');
+    expect(wrapper.get('.ad-panel').text()).toContain('17,554.45');
+    expect(wrapper.text()).not.toContain('1,067.52');
     expect(wrapper.find('.ad-panel').text()).toContain('138,644.28');
     expect(wrapper.text()).not.toContain('281684792742');
   });
