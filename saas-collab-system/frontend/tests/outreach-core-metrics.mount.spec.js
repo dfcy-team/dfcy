@@ -24,7 +24,8 @@ it('shows pending separately from the deduplicated final total', () => {
   expect(panel.get('[data-tone="sent"] strong').text()).toBe('240');
   expect(panel.get('[data-tone="applications"] strong').text()).toBe('待采集');
   expect(panel.get('[data-tone="approved"] strong').text()).toBe('18');
-  expect(panel.get('footer').text()).toContain('最终总人数：18');
+  expect(panel.get('footer').text()).toContain('有效送样人数：18');
+  expect(panel.get('[data-tone="applications"]').text()).toContain('申请达人总数');
   expect(panel.text()).toContain('最近快照 36 人');
   expect(panel.text()).not.toContain('100%');
 });
@@ -39,4 +40,5 @@ it('distinguishes zero, incomplete and missing applicant data', async () => {
   expect(count()).toBe('0');
   await panel.setProps({ metrics: { daily_applications: { people: '至少 9', complete: false } } });
   expect(count()).toBe('至少 9');
+  expect(panel.get('[data-tone="applications"]').text()).toContain('未取全');
 });
