@@ -2710,6 +2710,32 @@
       ]
     },
     {
+      "path": "/marketing/advertising/lazada/overview",
+      "module_code": "analytics",
+      "menuPermissions": [
+        "menu.analytics.analytics_advertising_overview.view"
+      ],
+      "permissions": [
+        "analytics.view"
+      ],
+      "userTypes": [
+        "internal"
+      ]
+    },
+    {
+      "path": "/marketing/advertising/lazada/performance",
+      "module_code": "analytics",
+      "menuPermissions": [
+        "menu.analytics.analytics_advertising_overview.view"
+      ],
+      "permissions": [
+        "analytics.view"
+      ],
+      "userTypes": [
+        "internal"
+      ]
+    },
+    {
       "path": "/marketing/advertising/tiktok/overview",
       "menuPermissions": [
         "menu.marketing.tiktok_advertising_overview.view"

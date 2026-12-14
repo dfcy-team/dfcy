@@ -78,7 +78,9 @@ def daily_spend_report(request, values):
 
 
 def analysis_report(request, store_id):
-    from apps.integrations.lazada_api_models import LazadaAdsState
+    from apps.integrations.lazada_api_models import LazadaAdsState, LazadaAdsPeriod
+    from django.utils import timezone
+    from zoneinfo import ZoneInfo
     from apps.masterdata.models import StoreMaster
 
     user = request.user
@@ -94,5 +96,23 @@ def analysis_report(request, store_id):
         raise PermissionDenied("当前店铺不在可见范围。")
     state = LazadaAdsState.objects.filter(tenant=user.tenant, store_id=store_id,
         authorization__tenant=user.tenant, authorization__store_id=store_id).first()
-    return {"report": state.published if state else None, "scheduled": bool(state and state.enabled),
+    report = state.published if state else None
+    if report and report.get("stores") and report.get("days"):
+        shop = report["stores"][0]
+        periods = LazadaAdsPeriod.objects.filter(state=state)
+        if shop.get("campaigns") and shop["id"] == store_id:
+            campaign = shop["campaigns"][0]["campaignId"]
+            end = report["today"] if shop["order"].get("today") else report["days"][-1]
+            saved = periods.filter(kind="items", start__gte=report["days"][0], end__lte=end)
+            for start, finish, item in saved.values_list("start", "end", "data"):
+                if item.get("campaignId") == campaign and isinstance(item.get("rows"), list):
+                    shop["exposed"].setdefault(f"{start}/{finish}", item)
+        stamp = periods.filter(kind="daily", start=report["days"][-1]).values_list("updated_at", flat=True).first()
+        active = state.locked_until and state.locked_until > timezone.now()
+        report["sync"] = {
+            "status": "同步中" if active else "上次同步失败，显示已存数据" if state.last_error else
+                      "定时同步已开启" if state.enabled else "定时同步未开启",
+            "daily": stamp.astimezone(ZoneInfo("Asia/Manila")).strftime("%Y/%m/%d %H:%M") if stamp else None,
+        }
+    return {"report": report, "scheduled": bool(state and state.enabled),
             "warning": state.last_error if state else ""}

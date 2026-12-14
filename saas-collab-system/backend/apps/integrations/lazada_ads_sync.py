@@ -198,6 +198,25 @@ class Batch:
             record["partial"] = True
         return params["startDate"]+"/"+params["endDate"],record
 
+    def advice(self):
+        s = self.state
+        snapshots = LazadaApiSnapshot.objects.filter(
+            tenant_id=s.tenant_id, authorization_id=s.authorization_id, operation="ads_smax_advice")
+        latest = snapshots.order_by("-pk").first()
+        fallback = self.previous.get("advice")
+        try:
+            if not latest or latest.created_at <= timezone.now() - timedelta(days=7 if latest.status == "succeeded" else 1):
+                latest = self.request("ads_smax_advice", {})
+            if latest.status != "succeeded":
+                return fallback
+            raw = latest.response["result"]
+            require(isinstance(raw, dict) and raw.get("sugBiddingType") in ("troi", "bcb", "mcb"))
+            metrics = {k: number(raw[k]) for k in ("smaxSugMaxCpc", "prefilledMaxCpc", "avgClicksPerOrder")}
+            return dict(metrics, sugBiddingType=raw["sugBiddingType"],
+                        time=timezone.localtime(latest.created_at, ZONE).strftime("%Y/%m/%d %H:%M"))
+        except (ValidationError, TimeoutError, PermissionDenied, KeyError, TypeError, ArithmeticError, ValueError):
+            return fallback
+
     def collect(self):
         s = self.state
         full = (s.synced_day != self.day-timedelta(days=1) or not s.checked_day or
@@ -218,14 +237,22 @@ class Batch:
                 self.image(row)
             shop["excluded"] = [pick(x,"itemId itemName campaignId quantity retailPrice") for x in excluded]
             shop["exposed"] = dict(self.items(cid,n,full) for n in (1,7,30,90))
+            yesterday = self.date(1)
+            rows = shop["exposed"][yesterday+"/"+yesterday]["rows"]
+            require(shop["order"]["series"]["spend"][-1] > 0 or not any(r["spend"] for r in rows))
             # Keep previously verified non-rolling ranges while still in the daily window.
             for span, record in s.published.get("stores", [{}])[0].get("exposed", {}).items():
                 start, end = map(datetime.fromisoformat, span.split("/"))
-                if (record["campaignId"] == cid and (end-start).days+1 not in (1,7,30,90)
+                if (record["campaignId"] == cid and (record.get("fixedRange") or (end-start).days+1 not in (1,7,30,90))
                         and start.date().isoformat() >= self.days[0]):
                     shop["exposed"][span] = record
+                    for row in record["rows"]:
+                        item = str(row["itemId"])
+                        if item in s.published["images"]:
+                            self.images.setdefault(item, s.published["images"][item])
         rows = self.pages("campaigns", dict(SD,startDate=self.date(30),endDate=self.date(1)), "campaignId")
         shop["sdCampaigns"] = [pick(x,"campaignId campaignName status campaignSwitchStatus dailyBudget startDate") for x in rows]
+        shop["advice"] = self.advice()
         if full:
             s.checked_day = self.day
         return dict(days=self.days,today=self.date(0),stores=[shop],images=self.images,source="daily")
@@ -233,21 +260,27 @@ class Batch:
     def live(self):
         data = self.state.published
         shop = data["stores"][0]
-        shared = {}
-        for label, attr in (("order",2),("click",1),("sd",None)):
-            series = {}
-            for i,k in enumerate(FIELDS if attr else FIELDS[:8],1):
-                if attr == 1 and i in shared:
-                    series[k] = shared[i]
-                else:
-                    series[k] = self.metric(i,1,0,attr)[1]
-                    if attr == 2 and i in (1,3):
-                        shared[i] = series[k]
-            hours = [str(j) for j in range(len(series["spend"]))]
-            require(all(len(v)==len(hours) for v in series.values()))
-            detail = self.overview(1,0,attr).response["result"]["reportOverviewDetailDTO"]
-            shop[label]["today"] = dict(series=series,hours=hours,time=self.stamp,
-                overview={k:number(detail[k]) for k in series})
+        require(data["today"] == self.date(0))
+        traffic = {FIELDS[i-1]: self.metric(i, 1, 0, 2)[1] for i in (1, 2, 3)}
+        hours = [str(j) for j in range(len(traffic["spend"]))]
+        for label, attr in (("order", 2), ("click", 1), ("sd", None)):
+            if attr:
+                series = dict(traffic)
+                for i in (5, 6, 9, 10):
+                    series[FIELDS[i-1]] = self.metric(i, 1, 0, attr)[1]
+            else:
+                detail = self.overview(1, 0, None).response["result"]["reportOverviewDetailDTO"]
+                series = {}
+                for i in (1, 2, 3, 5, 6):
+                    key = FIELDS[i-1]
+                    # Nonnegative cumulative counts with a zero total are zero at every hour.
+                    series[key] = self.metric(i, 1, 0, None)[1] if number(detail[key]) else [0.0] * len(hours)
+            require(all(len(values) == len(hours) for values in series.values()))
+            series["ctr"] = [ratio(100*c, n) for c, n in zip(series["clicks"], series["impressions"])]
+            series["cpc"] = list(map(ratio, series["spend"], series["clicks"]))
+            series["roi"] = list(map(ratio, series["revenue"], series["spend"]))
+            shop[label]["today"] = dict(series=series, hours=hours, time=self.stamp,
+                overview={key: values[-1] for key, values in series.items()})
         if shop["campaigns"]:
             key, value = self.items(shop["campaigns"][0]["campaignId"],0,False)
             shop["exposed"][key] = value
@@ -264,7 +297,7 @@ def publish(state, data, day, mode):
         for i,dt in enumerate(data["days"]):
             if state.checked_day == day or i>=150:
                 save("daily",dt,dt,{l:{k:v[i] for k,v in shop[l]["series"].items()} for l in ("order","click","sd")})
-        save("settings",day,day,pick(shop,"campaigns excluded sdCampaigns"))
+        save("settings",day,day,pick(shop,"campaigns excluded sdCampaigns advice"))
         state.synced_day = day
     else:
         save("hourly",day,day,{l:shop[l]["today"] for l in ("order","click","sd")})

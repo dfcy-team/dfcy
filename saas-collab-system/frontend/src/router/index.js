@@ -200,6 +200,8 @@ const routes = [
       { path: 'marketing/campaigns', component: PlatformCampaigns },
       { path: 'marketing/advertising/shopee/overview', component: MarketingAdvertising, props: { platform: 'shopee' } },
       { path: 'marketing/advertising/shopee/performance', component: MarketingAdvertising, props: { platform: 'shopee', performance: true } },
+      { path: 'marketing/advertising/lazada/overview', component: () => import('../components/LazadaAdvertisingReport.vue') },
+      { path: 'marketing/advertising/lazada/performance', component: () => import('../components/LazadaAdsAnalysis.vue') },
       { path: 'marketing/advertising/tiktok/overview', component: MarketingAdvertising, props: { platform: 'tiktok' } },
       { path: 'marketing/advertising/tiktok/performance', component: MarketingAdvertising, props: { platform: 'tiktok', performance: true } },
       { path: 'decision/inventory/alerts', component: InventoryAlertList },

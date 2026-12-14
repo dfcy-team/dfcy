@@ -1,4 +1,4 @@
-export function mountReport(document, ADS_DATA) {
+export function mountReport(document, ADS_DATA, selection = {}) {
   const $ = id => document.getElementById(id);
   const colors = ['#2875e7', '#30bfc0', '#6a639e', '#cf5b29'];
   const metrics = [
@@ -292,11 +292,14 @@ export function mountReport(document, ADS_DATA) {
     return {rows,columns,all,id,note};
   }
   function renderReport(){
+    if(!state.archive)Object.assign(selection,{start:dates[state.first],end:dates[state.last],tab:state.tab,attr:state.attr,view:state.view});
     const kind=state.view,hour=view().mode==='hourly',items=kind==='items',campaigns=kind==='campaigns',exposed=kind==='exposed';
     const {rows,columns,all,id,note}=tableData(kind);
     labels.date=hour?'时点（累计）':'日期';
     document.querySelector('[data-view=report]').textContent=hour?'小时效果明细':'每日效果明细';
     document.querySelectorAll('[data-view]').forEach(b=>{b.setAttribute('aria-pressed',b.dataset.view===kind);b.hidden=state.tab==='sd'&&['items','exposed'].includes(b.dataset.view);});
+    $('saved').hidden=!exposed;
+    if(exposed)$('saved-range').value=exposedReport()?dates[state.first]+'/'+dates[state.last]:'';
     const missing=exposed&&!exposedReport();
     $('report-body').closest('table').classList.toggle('products',exposed);
     $('search-bar').hidden=kind==='report'||missing;$('stock').hidden=!items;$('status').hidden=!campaigns;
@@ -351,7 +354,7 @@ export function mountReport(document, ADS_DATA) {
     });
     const tbody=$('report-body');
     if(tbody.children.length!==body.length||body.some((tr,i)=>tr!==tbody.children[i]))tbody.replaceChildren(...body);
-    if(!rows.length){const tr=el('tr'),td=el('td',missing?'该区间未采集商品明细。请选择有记录的完整区间。':'没有符合筛选条件的记录。','no-result');td.colSpan=columns.length;tr.append(td);$('report-body').append(tr);}
+    if(!rows.length){const tr=el('tr'),td=el('td',missing?'该区间未采集商品明细。请从上方“商品明细可查区间”选择已保存的日期。':'没有符合筛选条件的记录。','no-result');td.colSpan=columns.length;tr.append(td);$('report-body').append(tr);}
     $('page-label').textContent=state.page+' / '+pages;$('prev').disabled=state.page===1;$('next').disabled=state.page===pages;
   }
   function exportCsv(kind){
@@ -360,8 +363,8 @@ export function mountReport(document, ADS_DATA) {
     const desc=settings?[state.tab==='sd'?store().sdTime||store().settingsTime:store().settingsTime]:[attrLabel(),dates[state.first],dates[state.last],v.mode==='hourly'?'平台累计时点':'日报',...(state.vs?[$('vs-range').textContent]:[])];
     const q=x=>{let val=String(x??'');if(typeof x==='string'&&/^[=+@-]/.test(val))val="'"+val;return '"'+val.replaceAll('"','""')+'"';};
     if(kind==='exposed'){
-      meta.splice(0,meta.length,'归因方式','开始日期','结束日期','活动 ID','采样时间（GMT+8）','日期状态');
-      desc.splice(0,desc.length,'平台默认归因',dates[state.first],dates[state.last],exposedReport().campaignId,exposedReport().time,state.last===last?'未完结':'已完结');
+      meta.splice(0,meta.length,'归因方式','开始日期','结束日期','活动 ID','采样时间（GMT+8）','日期状态','明细覆盖');
+      desc.splice(0,desc.length,'平台默认归因',dates[state.first],dates[state.last],exposedReport().campaignId,exposedReport().time,state.last===last?'未完结':'已完结',exposedReport().partial?'部分商品明细缺失':'已存快照');
     }
     const partialPeriod=!settings&&kind!=='exposed'&&(state.last===last||state.archive);
     if(partialPeriod){
@@ -418,6 +421,20 @@ export function mountReport(document, ADS_DATA) {
   document.querySelector('[data-days="0"]').hidden=!hasToday;
   document.querySelector('[data-days="0"]').textContent=today.slice(5);
   document.querySelector('[data-days="1"]').textContent=days.at(-1).slice(5);
+  const saved=$('saved-range');
+  const spans=Object.keys(store().exposed).sort((a,b)=>b.slice(11).localeCompare(a.slice(11))||b.localeCompare(a));
+  saved.add(new document.defaultView.Option(spans.length?'请选择已存区间':'暂无已存区间',''));
+  saved.options[0].disabled=true;
+  saved.disabled=!spans.length;
+  for(const key of spans){
+    const [start,end]=key.split('/');
+    const label=start===end?start:start+' → '+end;
+    saved.add(new document.defaultView.Option(label+(store().exposed[key].partial?' · 部分缺失':''),key));
+  }
+  saved.onchange=()=>{
+    const [a,b]=saved.value.split('/').map(day=>dates.indexOf(day));
+    if(a>=0&&b>=a&&b<=maxDay)setRange(a,b);
+  };
   $('coverage').textContent=rangeText(0,maxDay)+' · GMT+8';
   for(const input of [$('start'),$('end')]){input.min=dates[0];input.max=dates[maxDay];}
   $('range').onclick=()=>{
@@ -453,6 +470,12 @@ export function mountReport(document, ADS_DATA) {
   $('prev').onclick=()=>{state.page--;renderReport();};$('next').onclick=()=>{state.page++;renderReport();};
   const resize=new ResizeObserver(()=>drawChart());
   resize.observe($('chart'));
+  if(selection.start){
+    const a=dates.indexOf(selection.start),b=dates.indexOf(selection.end);
+    if(selection.tab)Object.assign(state,{tab:selection.tab,attr:selection.attr,view:selection.view});
+    if(a>=0&&b>=a&&b<=maxDay){state.first=a;state.last=b;}
+    else notify('该店暂无所选日期数据，已切换至最近 7 个完整报表日');
+  }
   render();
   return () => { resize.disconnect(); clearTimeout(toastTimer); };
 }

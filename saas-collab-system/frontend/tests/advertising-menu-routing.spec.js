@@ -19,6 +19,8 @@ describe('advertising analytics and finance menus', () => {
   const routes = [
     ['/marketing/advertising/shopee/overview', '广告总览'],
     ['/marketing/advertising/shopee/performance', '广告投放分析'],
+    ['/marketing/advertising/lazada/overview', '广告总览'],
+    ['/marketing/advertising/lazada/performance', '广告投放分析'],
     ['/marketing/advertising/tiktok/overview', '广告总览'],
     ['/marketing/advertising/tiktok/performance', '广告投放分析'],
     ['/finance/advertising-reconciliation', '广告费用对账']
@@ -29,6 +31,19 @@ describe('advertising analytics and finance menus', () => {
     const item = findItem(menuItems, route);
     expect(item?.label).toBe(label);
     if (route.startsWith('/marketing/')) expect(findItem(menuItems, route)).toBeTruthy();
+  });
+
+  it('preserves the analytics menu and action grants for both Lazada routes', () => {
+    const user = { user_type: 'internal', menu_permission_codes: ['menu.analytics.analytics_advertising_overview.view'], action_permission_codes: ['analytics.view'] };
+    for (const path of ['/marketing/advertising/lazada/overview', '/marketing/advertising/lazada/performance']) {
+      expect(canAccessPath(user, path)).toBe(true);
+      for (const grants of [{ menu_permission_codes: [] }, { action_permission_codes: [] }]) {
+        const viewer = { ...user, ...grants };
+        expect(canAccessPath(viewer, path)).toBe(canAccessPath(viewer, '/analytics/advertising-overview'));
+      }
+      expect(canAccessPath({ ...user, menu_permission_codes: [], action_permission_codes: [] }, path)).toBe(false);
+      expect(canAccessPath({ ...user, module_statuses: { analytics: 'disabled' } }, path)).toBe(false);
+    }
   });
 
   it('reuses existing read permissions and denies unrelated viewers', () => {

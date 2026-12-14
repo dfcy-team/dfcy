@@ -39,6 +39,7 @@ OPERATIONS = (
     Operation("ad_metrics", "广告指标", "广告", "/sponsor/solutions/report/getReportOverviewMetric", ("startDate", "endDate", "bizCode", "useRtTable", "metricType")),
     Operation("smax_ad_overview", "Sponsored Max 广告汇总", "广告", "/sponsor/solution/smax/report/getReportOverview", ("startDate", "endDate", "lastStartDate", "lastEndDate", "useRtTable"), ("attributionType",)),
     Operation("smax_ad_metrics", "Sponsored Max 每日指标", "广告", "/sponsor/solution/smax/report/getReportOverviewMetric", ("startDate", "endDate", "useRtTable", "metricType"), ("attributionType",)),
+    Operation("ads_smax_advice", "官方竞价建议", "广告", "/sponsor/solution/smax/adAlgoSellerBaseInfo"),
     Operation("ads_smax_list", "全站推广活动", "广告", "/sponsor/solution/smax/searchSmaxCampaign"),
     Operation("ads_excluded", "排除商品", "广告", "/sponsor/solution/smax/getBlackItemDetail", ("campaignId",)),
     Operation("ads_groups", "广告商品", "广告", "/sponsor/solutions/adgroup/searchAdgroupList", ("startDate", "endDate", "campaignId", "bizCode", "pageNo", "pageSize")),

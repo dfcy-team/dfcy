@@ -71,3 +71,51 @@ def test_cloud_job_requires_explicit_store(context):
         state.save()
         call_command("sync_lazada_ads", "--due", "--store", str(auth.store_id))
         sync.assert_called_once_with(actor, auth.pk, date(2026, 12, 12))
+
+
+def test_analysis_reuses_only_current_campaign_periods(context):
+    from apps.integrations.lazada_api_models import LazadaAdsPeriod
+
+    actor, auth = context
+    shop = {"id": auth.store_id, "campaigns": [{"campaignId": 1}], "exposed": {}, "order": {}}
+    state = LazadaAdsState.objects.create(
+        tenant=actor.tenant, store=auth.store, actor=actor, authorization=auth, enabled=True,
+        published={"days": ["2026-12-01", "2026-12-02"], "stores": [shop]})
+    for day, campaign in [(date(2026, 11, 30), 1), (date(2026, 12, 1), 1), (date(2026, 12, 2), 2)]:
+        LazadaAdsPeriod.objects.create(state=state, kind="items", start=day, end=day,
+                                       data={"campaignId": campaign, "rows": [], "partial": True})
+    client = APIClient()
+    client.force_authenticate(actor)
+    with patch("apps.integrations.lazada_api_service.execute_operation") as remote:
+        response = client.get("/api/internal/analytics/advertising/", {
+            "platform": "lazada", "lazada_analysis": "true", "store_id": auth.store_id})
+        remote.assert_not_called()
+    report = response.data["data"]["report"]
+    items = report["stores"][0]["exposed"]
+    assert list(items) == ["2026-12-01/2026-12-01"]
+    assert items["2026-12-01/2026-12-01"]["partial"]
+    assert report["sync"]["status"] == "定时同步已开启"
+    state.refresh_from_db()
+    assert not state.published["stores"][0]["exposed"]
+
+
+def test_intraday_reuses_traffic_but_separates_attribution(context):
+    from types import SimpleNamespace
+    from apps.integrations.lazada_ads_sync import Batch
+
+    actor, auth = context
+    day = date(2026, 12, 12)
+    shop = {"campaigns": [], "order": {}, "click": {}, "sd": {}}
+    state = LazadaAdsState(tenant=actor.tenant, store=auth.store, actor=actor, authorization=auth,
+                           published={"stores": [shop], "today": str(day), "images": {}})
+    batch = Batch(state, day, "intraday")
+    zero = dict.fromkeys(("spend", "impressions", "clicks", "unitsSold", "revenue"), 0)
+    overview = SimpleNamespace(response={"result": {"reportOverviewDetailDTO": zero}})
+    with patch.object(batch, "overview", return_value=overview) as sd, patch.object(batch, "metric") as metric:
+        metric.side_effect = lambda i, n, end, attr: (None, [0, attr if i == 6 else 1])
+        batch.live()
+        assert metric.call_count == 11
+        sd.assert_called_once_with(1, 0, None)
+    assert shop["order"]["today"]["series"]["roi"] == [None, 2]
+    assert shop["click"]["today"]["series"]["roi"] == [None, 1]
+    assert shop["sd"]["today"]["series"]["spend"] == [0, 0]
