@@ -82,7 +82,13 @@ describe('角色权限模块树', () => {
     const paths = [];
     const collect = (items) => {
       for (const item of items || []) {
-        if (item.path && item.path !== '/') paths.push(item.path);
+        if (item.path && item.path !== '/') {
+          if (item.menuAlias) {
+            const target = menuPermissionRegistry.filter(entry => entry.metadata.path === item.menuAlias);
+            expect(target.map(entry => entry.code).sort(), item.path).toEqual([...item.menuPermissions].sort());
+          }
+          paths.push(item.menuAlias || item.path);
+        }
         collect(item.children);
       }
     };
