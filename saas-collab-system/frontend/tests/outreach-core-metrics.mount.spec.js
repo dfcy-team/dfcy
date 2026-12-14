@@ -3,16 +3,16 @@ import { mount } from '@vue/test-utils';
 import { expect, it } from 'vitest';
 import OutreachCoreMetrics from '../src/views/influencers/OutreachCoreMetrics.vue';
 
-it('uses cycle applicants rather than either pending count', () => {
+it('uses only the union of pending observations', () => {
   const panel = mount(OutreachCoreMetrics, {
     props: { metrics: { pending_unique: 13, pending_days: 3, pending_expected_days: 13,
       daily_applications: { people: '33', complete: true },
       pending_review: 6, pending_date: '2026-12-12', approved: 13, total: 13 } },
   });
-  expect(panel.get('[data-tone="applications"] strong').text()).toBe('33');
+  expect(panel.get('[data-tone="applications"] strong').text()).toBe('至少 13');
   expect(panel.text()).toContain('至少 13');
   expect(panel.text()).toContain('快照覆盖 3/13 天');
-  expect(panel.text()).toContain('待审核快照 · 2026-12-12 · 6 人');
+  expect(panel.text()).toContain('最近快照 6 人');
 });
 
 it('shows pending separately from the deduplicated final total', () => {
@@ -25,7 +25,7 @@ it('shows pending separately from the deduplicated final total', () => {
   expect(panel.get('[data-tone="applications"] strong').text()).toBe('待采集');
   expect(panel.get('[data-tone="approved"] strong').text()).toBe('18');
   expect(panel.get('footer').text()).toContain('最终总人数：18');
-  expect(panel.text()).toContain('待审核快照 · 2026-12-08 · 36 人');
+  expect(panel.text()).toContain('最近快照 36 人');
   expect(panel.text()).not.toContain('100%');
 });
 
@@ -35,8 +35,8 @@ it('distinguishes zero, incomplete and missing applicant data', async () => {
   });
   const count = () => panel.get('[data-tone="applications"] strong').text();
   expect(count()).toBe('待采集');
-  await panel.setProps({ metrics: { daily_applications: { people: '0', complete: true } } });
+  await panel.setProps({ metrics: { pending_unique: 0, pending_days: 1, pending_expected_days: 1 } });
   expect(count()).toBe('0');
-  await panel.setProps({ metrics: { daily_applications: { people: '至少 9', complete: false } } });
+  await panel.setProps({ metrics: { pending_unique: 9, pending_days: 1, pending_expected_days: 2 } });
   expect(count()).toBe('至少 9');
 });
