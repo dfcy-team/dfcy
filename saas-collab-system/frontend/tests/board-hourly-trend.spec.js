@@ -15,3 +15,50 @@ describe('hourly comparison', () => {
     expect(wrapper.find('svg').attributes('aria-label')).toContain('订单量');
   });
 });
+
+describe('hourly advertising overlay', () => {
+  const props = {
+    current:[{date:'01:00',sales_amount:'9999',order_count:4}], previous:[],
+    metric:'sales_amount', unit:'CNY',
+    advertising:{hours:[
+      {hour:1,expense:'10.125',matched_sales_amount:'50.625'},
+      {hour:2,expense:'0',matched_sales_amount:'20'},
+      {hour:4,expense:'12',matched_sales_amount:null},
+      {hour:5,expense:null,matched_sales_amount:'0'},
+    ]},
+  };
+  it('uses matched sales only, separates zero from missing, and leaves gaps', async () => {
+    const w = mount(Chart,{props});
+    expect(w.find('.expense-curve').exists()).toBe(false);
+    expect(w.find('.roi-curve').exists()).toBe(false);
+    await w.get('.spend').trigger('click');
+    await w.get('.roi').trigger('click');
+    expect(w.get('.expense-curve path').attributes('d').match(/M/g)).toHaveLength(2);
+    expect(w.findAll('.roi-curve circle')).toHaveLength(1);
+    const hits = w.findAll('rect[tabindex]');
+    await hits[1].trigger('focus');
+    const tip = () => w.get('[role=tooltip]').text();
+    expect(tip()).toContain('10.13 CNY');
+    expect(tip()).toContain('5.00 倍');
+    expect(tip()).toContain('20.00%');
+    await hits[2].trigger('focus');
+    expect(tip()).toContain('0.00 CNY');
+    expect(tip()).toContain('ROI 不可计算');
+    await hits[3].trigger('focus');
+    expect(tip()).toContain('暂无小时数据');
+    await hits[4].trigger('focus');
+    expect(tip()).toContain('12.00 CNY');
+    expect(tip()).toContain('ROI 不可计算');
+    await hits[4].trigger('blur');
+    expect(w.find('[role=tooltip]').exists()).toBe(false);
+    await w.setProps({metric:'order_count', unit:'单'});
+    expect(w.findAll('button')).toHaveLength(0);
+    expect(w.find('.expense-curve').exists()).toBe(false);
+    w.unmount();
+  });
+  it('does not infer hourly sales from the board total on legacy responses', () => {
+    const w = mount(Chart,{props:{...props,advertising:{hours:[{hour:1,expense:100}]}}});
+    expect(w.findAll('rect[tabindex]')[1].attributes('aria-label')).toContain('ROI 不可计算');
+    w.unmount();
+  });
+});

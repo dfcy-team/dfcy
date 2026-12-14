@@ -106,7 +106,7 @@ def test_hourly_ads_are_separate_scoped_observations_with_real_gaps_and_zero_val
     ShopeeAdvertisingRecord.objects.create(
         tenant=tenant, store=store, kind="shop_hourly", record_key=f"hourly:{DAY}:0", report_date=DAY,
         currency="PHP", report_timezone="Asia/Manila", source_run=ad_run,
-        dimensions={"store_id": str(store.id), "platform": "shopee"}, data={"hour": 0, "expense": "0", "clicks": 0},
+        dimensions={"store_id": str(store.id), "platform": "shopee"}, data={"hour": 16, "expense": "0", "clicks": 0},
     )
     response = client.get(URL, {"date_from": DAY, "date_to": DAY}).json()["data"]["currency_groups"][0]
 
@@ -115,8 +115,41 @@ def test_hourly_ads_are_separate_scoped_observations_with_real_gaps_and_zero_val
         "date": DAY, "observed_expense": "0", "observed_clicks": 0,
         "observed_store_count": 1, "observed_store_hour_count": 1,
         "timezones": ["Asia/Manila"], "coverage_status": "observed_only_unknown",
-        "hours": [{"hour": 0, "label": "00:00", "expense": "0", "clicks": 0, "observed_store_count": 1}],
+        "hours": [{"hour": 16, "label": "16:00", "expense": "0", "clicks": 0,
+                   "observed_store_count": 1, "matched_sales_amount": "100"}],
     }
+
+
+@pytest.mark.django_db
+def test_hourly_ad_sales_require_same_store_currency_timezone_and_sales_observation():
+    user, tenant, platform, store, run, client = _board_fixture("board-hourly-match-scope")
+    _order(tenant, platform, store, run, "matched")
+    other = StoreMaster.objects.create(
+        tenant=tenant, platform=platform, leader=user, code="no-sales", name="No sales", country_code="PH",
+        currency="PHP", timezone="Asia/Manila",
+    )
+    auth = PlatformIntegrationConfig.objects.get(tenant=tenant, platform="shopee")
+    ad_job = SyncJob.objects.create(tenant=tenant, integration_config=auth, resource_type="advertising_report")
+    ad_run = SyncRun.objects.create(tenant=tenant, sync_job=ad_job, run_id="hourly-match", idempotency_key="hourly-match")
+    for target, report_timezone in ((store, "Asia/Manila"), (other, "Asia/Tokyo")):
+        ShopeeAdvertisingRecord.objects.create(
+            tenant=tenant, store=target, kind="shop_hourly", record_key=f"hourly:{target.id}:16", report_date=DAY,
+            currency="PHP", report_timezone=report_timezone, source_run=ad_run,
+            dimensions={"store_id": str(target.id), "platform": "shopee"}, data={"hour": 16, "expense": "1"},
+        )
+
+    no_analytics = client.get(URL, {"date_from": DAY, "date_to": DAY}).json()["data"]["currency_groups"][0]
+    assert "hourly_advertising" not in no_analytics
+
+    _grant(user, "analytics.view", {"analytics_dimensions": [
+        {"platform": "shopee", "store_id": str(store.id)},
+        {"platform": "shopee", "store_id": str(other.id)},
+    ]})
+    response = client.get(URL, {"date_from": DAY, "date_to": DAY}).json()["data"]["currency_groups"][0]
+    assert response["hourly_advertising"]["hours"] == [{
+        "hour": 16, "label": "16:00", "expense": "2", "clicks": None,
+        "observed_store_count": 2, "matched_sales_amount": None,
+    }]
 
 
 @pytest.mark.django_db

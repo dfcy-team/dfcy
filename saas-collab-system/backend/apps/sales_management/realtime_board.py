@@ -486,7 +486,16 @@ def _attach_advertising(request, orders, groups, start, end, params, *, country_
         )
         hourly_facts = apply_advertising_scopes(request.user, hourly_facts)
         hourly_facts = filter_advertising_dimensions(hourly_facts, filters)
-        _attach_hourly_advertising(hourly_facts, allowed_store_ids, groups, start)
+        hourly_sales_orders = orders.exclude(normalized_status="cancelled")
+        local_hour = _local_day_expression(hourly_sales_orders, "created_at_utc", "store__timezone", hourly=True)
+        hourly_sales = {}
+        for row in hourly_sales_orders.order_by().annotate(local_hour=local_hour).values(
+            "store_id", "currency", "store__timezone", "local_hour"
+        ).annotate(sales_amount=Sum("order_total_amount")):
+            hourly_sales[(row["store_id"], row["currency"], row["local_hour"].hour)] = {
+                "timezone": row["store__timezone"], "sales_amount": row["sales_amount"],
+            }
+        _attach_hourly_advertising(hourly_facts, allowed_store_ids, groups, start, hourly_sales)
     ad_store_currency = list(StoreMaster.objects.filter(
         tenant=request.user.tenant, id__in=allowed_store_ids, platform__platform_type="shopee"
     ).order_by().values_list("id", "currency"))
@@ -682,7 +691,7 @@ def _attach_advertising(request, orders, groups, start, end, params, *, country_
                 group["ad_status"] = "estimated"
 
 
-def _attach_hourly_advertising(authorized_ads, allowed_store_ids, groups, report_day):
+def _attach_hourly_advertising(authorized_ads, allowed_store_ids, groups, report_day, hourly_sales=None):
     """Expose observed hourly facts separately; their coverage is intentionally unknown."""
     rows = authorized_ads.filter(
         kind="shop_hourly", store_id__in=allowed_store_ids, report_date=report_day,
@@ -696,7 +705,10 @@ def _attach_hourly_advertising(authorized_ads, allowed_store_ids, groups, report
         currency = row["currency"]
         bucket = hourly.setdefault(currency, {"hours": {}, "stores": set(), "timezones": set()})
         key = (row["store_id"], hour)
-        aggregate = bucket["hours"].setdefault(key, {"expense": Decimal("0"), "expense_count": 0, "clicks": 0, "clicks_count": 0})
+        aggregate = bucket["hours"].setdefault(key, {
+            "expense": Decimal("0"), "expense_count": 0, "clicks": 0, "clicks_count": 0,
+            "expense_timezones": set(),
+        })
         expense = data.get("expense")
         clicks = data.get("clicks")
         if expense is not None:
@@ -705,6 +717,7 @@ def _attach_hourly_advertising(authorized_ads, allowed_store_ids, groups, report
                 if value.is_finite() and value >= 0:
                     aggregate["expense"] += value
                     aggregate["expense_count"] += 1
+                    aggregate["expense_timezones"].add(row["report_timezone"])
             except Exception:
                 pass
         if clicks is not None:
@@ -722,13 +735,24 @@ def _attach_hourly_advertising(authorized_ads, allowed_store_ids, groups, report
     for currency, group in groups.items():
         bucket = hourly.get(currency, {"hours": {}, "stores": set(), "timezones": set()})
         by_hour = {}
-        for (_, hour), metrics in bucket["hours"].items():
-            summary = by_hour.setdefault(hour, {"expense": Decimal("0"), "expense_count": 0, "clicks": 0, "clicks_count": 0, "store_count": 0})
+        for (store_id, hour), metrics in bucket["hours"].items():
+            summary = by_hour.setdefault(hour, {
+                "expense": Decimal("0"), "expense_count": 0, "clicks": 0, "clicks_count": 0,
+                "store_count": 0, "matched_sales": Decimal("0"), "sales_complete": True,
+            })
             summary["expense"] += metrics["expense"]
             summary["expense_count"] += metrics["expense_count"]
             summary["clicks"] += metrics["clicks"]
             summary["clicks_count"] += metrics["clicks_count"]
             summary["store_count"] += 1
+            if metrics["expense_count"]:
+                observation = (hourly_sales or {}).get((store_id, currency, hour))
+                timezones = metrics["expense_timezones"]
+                if (not observation or observation["sales_amount"] is None or not timezones
+                        or timezones != {observation["timezone"]}):
+                    summary["sales_complete"] = False
+                else:
+                    summary["matched_sales"] += observation["sales_amount"]
         group["hourly_advertising"] = {
             "date": report_day.isoformat(),
             "observed_expense": _decimal_string(sum((v["expense"] for v in by_hour.values()), Decimal("0"))) if any(v["expense_count"] for v in by_hour.values()) else None,
@@ -739,7 +763,8 @@ def _attach_hourly_advertising(authorized_ads, allowed_store_ids, groups, report
             "coverage_status": "observed_only_unknown",
             "hours": [
                 {"hour": hour, "label": f"{hour:02d}:00", "expense": _decimal_string(v["expense"]) if v["expense_count"] else None,
-                 "clicks": v["clicks"] if v["clicks_count"] else None, "observed_store_count": v["store_count"]}
+                 "clicks": v["clicks"] if v["clicks_count"] else None, "observed_store_count": v["store_count"],
+                 "matched_sales_amount": _decimal_string(v["matched_sales"]) if v["expense_count"] and v["sales_complete"] else None}
                 for hour, v in sorted(by_hour.items())
             ],
         }

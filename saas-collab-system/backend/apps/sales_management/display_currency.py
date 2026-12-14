@@ -8,7 +8,7 @@ from apps.masterdata.exchange_rates import tenant_cny_rates
 
 MONEY_FIELDS = frozenset({
     "sales_amount", "ad_spend", "ad_sales_amount", "ad_rate_sales_amount",
-    "tiktok_ad_spend", "observed_expense", "expense", "average_price",
+    "tiktok_ad_spend", "observed_expense", "expense", "matched_sales_amount", "average_price",
     "order_total_amount", "line_total_amount", "sale_unit_price",
 })
 

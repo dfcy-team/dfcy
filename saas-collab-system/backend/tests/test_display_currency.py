@@ -53,3 +53,14 @@ def test_store_roi_is_recomputed_from_converted_money_and_kept_in_all_rankings()
     groups[0]["store_ranking"][0]["roi_comparable"] = False
     assert aggregate_display_group(groups, "CNY", rates)["store_ranking"][0]["store_roi"] is None
     assert aggregate_display_group(groups, "CNY", {"CNY":{"rate":1}})["store_ranking"][0]["store_roi"] is None
+
+
+def test_hourly_matched_sales_converts_and_merges_without_filling_missing_currency():
+    rates = {"PHP": {"rate": Decimal(8)}, "THB": {"rate": Decimal(4)}, "CNY": {"rate": Decimal(1)}}
+    groups = [
+        {"currency": "PHP", "hourly_advertising": {"hours": [{"hour": 8, "expense": "8", "matched_sales_amount": "80"}]}},
+        {"currency": "THB", "hourly_advertising": {"hours": [{"hour": 8, "expense": "8", "matched_sales_amount": None}]}},
+    ]
+    result = aggregate_display_group(groups, "CNY", rates)
+    assert result["hourly_advertising"]["hours"][0]["expense"] == "3.000"
+    assert result["hourly_advertising"]["hours"][0]["matched_sales_amount"] is None
