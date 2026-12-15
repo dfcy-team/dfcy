@@ -377,6 +377,7 @@
 <script setup>
 import { useDuplicateSampleWarning } from '../../composables/useDuplicateSampleWarning';
 import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue';
+import { bindSampleScroll } from './sampleScroll';
 import { formatTaskDateTime } from './taskDateTime';
 import { recordSourceLabel, publishedEvidenceNotice, matchedVideoCount } from './recordEvidence';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -439,6 +440,9 @@ const inheritedTask = ref(null);
 const draftKey = ref('');
 const filters = reactive({ search: '', status: [], store: [], owner: [], createdDateFrom: '', createdDateTo: '', includeDeleted: false, ordering: '-created_at' });
 const sampleTable = ref(null);
+watch(sampleTable, (table, _, onCleanup) => {
+  onCleanup(bindSampleScroll(table?.$el));
+}, { flush: 'post' });
 const selectedSamples = ref([]);
 const batchCompleting = ref(false);
 const expandedSkuRows = reactive({});
