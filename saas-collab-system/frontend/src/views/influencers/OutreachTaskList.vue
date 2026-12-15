@@ -126,7 +126,7 @@
             <small>{{ displayValue(row.task_name) }}</small>
           </template>
         </el-table-column>
-        <el-table-column prop="created_at" sortable="custom" label="创建时间" min-width="165">
+        <el-table-column prop="created_at" sortable="custom" :sort-orders="['descending', 'ascending']" label="创建时间" min-width="165">
           <template #default="{ row }">{{ formatTaskTime(row.created_at) }}</template>
         </el-table-column>
         <el-table-column prop="store_name" sortable="custom" label="店铺 / 商品 ID" min-width="210">
@@ -169,13 +169,13 @@
         <el-table-column prop="notes" sortable="custom" label="任务履约反馈" min-width="180">
           <template #default="{ row }">{{ displayValue(row.notes) }}</template>
         </el-table-column>
-        <el-table-column prop="started_at" sortable="custom" label="开始时间" min-width="165">
+        <el-table-column prop="started_at" sortable="custom" :sort-orders="['descending', 'ascending']" label="开始时间" min-width="165">
           <template #default="{ row }">{{ formatTaskTime(row.started_at) }}</template>
         </el-table-column>
-        <el-table-column prop="dispatch_time" sortable="custom" label="下发时间" min-width="165">
+        <el-table-column prop="dispatch_time" sortable="custom" :sort-orders="['descending', 'ascending']" label="下发时间" min-width="165">
           <template #default="{ row }">{{ formatTaskTime(row.dispatch_time) }}</template>
         </el-table-column>
-        <el-table-column prop="finalized_at" sortable="custom" label="任务完成时间" min-width="165">
+        <el-table-column prop="finalized_at" sortable="custom" :sort-orders="['descending', 'ascending']" label="任务完成时间" min-width="165">
           <template #default="{ row }">{{ formatTaskTime(row.finalized_at) }}</template>
         </el-table-column>
         <el-table-column label="操作" min-width="240" fixed="right">
