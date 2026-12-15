@@ -270,7 +270,7 @@ describe('实时数据大屏', () => {
     wrapper = mount(RealtimeBoard);
     await flushPromises();
     expect(wrapper.text()).toContain('1,000.00');
-    expect(wrapper.text()).toContain('库存加载中');
+    expect(wrapper.text()).not.toContain('库存加载中');
     expect(fetchRealtimeBoard.mock.calls[0][0].defer_inventory).toBe(1);
     expect(fetchRealtimeBoard.mock.calls[1][0].defer_inventory).toBeUndefined();
     expect(fetchRealtimeBoard.mock.calls[1][0].inventory_only).toBe(1);
@@ -280,6 +280,22 @@ describe('实时数据大屏', () => {
     await flushPromises();
     expect(wrapper.text()).not.toContain('库存加载中');
     expect(wrapper.find('.inventory-quantity').text()).toContain('73');
+  });
+  it('loads history separately without a loading notice', async () => {
+    const summary = payload();
+    summary.data.history_deferred = true;
+    let finishHistory;
+    fetchRealtimeBoard.mockResolvedValueOnce(summary)
+      .mockImplementationOnce(() => new Promise(resolve => { finishHistory = resolve; }));
+    wrapper = mount(RealtimeBoard); await flushPromises();
+    expect(wrapper.text()).toContain('1,000.00');
+    expect(wrapper.text()).not.toContain('正在读取销售数据');
+    expect(fetchRealtimeBoard.mock.calls[0][0].trend_mode).toBe('defer');
+    expect(fetchRealtimeBoard.mock.calls[1][0].trend_mode).toBe('only');
+    finishHistory({ success: true, data: { currency_groups: [{ currency: 'PHP', recent_trend: [{ date: '2026-12-14', sales_amount: '25' }] }] } });
+    await flushPromises();
+    expect(wrapper.vm.data.currency_groups[0].recent_trend[0].sales_amount).toBe('25');
+    expect(wrapper.vm.data.currency_groups[0].sales_amount).toBe(summary.data.currency_groups[0].sales_amount);
   });
   it('preserves the current snapshot while warming, then refreshes at two seconds', async () => {
     const warming = { success: false, http_status: 202, code: 'BOARD_WARMING', data: { availability: { state: 'warming', generated_at: null, age_seconds: 0, retry_after: 2 } } };

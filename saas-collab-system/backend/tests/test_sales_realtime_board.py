@@ -617,6 +617,16 @@ def test_today_trend_uses_local_hours_and_previous_day_comparison():
     assert group["trend"] == [{"date":"16:00","sales_amount":"100","order_count":1}]
     assert group["previous_hourly_trend"] == [{"date":"16:00","sales_amount":"40","order_count":1}]
     assert group["recent_trend"][0]["date"] == "2026-08-16"
+    params = {"date_from": DAY, "date_to": DAY, "defer_inventory": "1"}
+    with patch("apps.sales_management.realtime_board.timezone.localdate", return_value=date(2026,8,17)):
+        fast = client.get(URL, dict(params, trend_mode="defer")).json()["data"]
+        history = client.get(URL, dict(params, trend_mode="only")).json()["data"]["currency_groups"][0]
+    assert fast["history_deferred"] and fast["currency_groups"][0]["sales_amount"] == "100"
+    assert not fast["currency_groups"][0].get("recent_trend")
+    assert history["recent_trend"] == group["recent_trend"]
+    assert history["previous_hourly_trend"] == group["previous_hourly_trend"]
+    assert "store_ranking" not in history
+    assert client.get(URL, dict(params, trend_mode="only", inventory_only="1")).status_code == 400
     assert group["sales_amount"] == "100"
 
 

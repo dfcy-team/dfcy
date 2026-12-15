@@ -51,7 +51,7 @@ def validate_board_store_ids(params):
 
 
 def _board_filters(request):
-    allowed = {"date_from", "date_to", "platform", "store_id", "store_ids", "currency", "region", "defer_inventory", "inventory_only", "display_currency"}
+    allowed = {"date_from", "date_to", "platform", "store_id", "store_ids", "currency", "region", "defer_inventory", "inventory_only", "display_currency", "trend_mode"}
     if set(request.query_params) - allowed:
         raise ValidationError({"filters": "大屏只支持国家、平台、店铺、币种和起止日期筛选。"})
     if any(len(request.query_params.getlist(key)) != 1 for key in request.query_params):
@@ -73,6 +73,11 @@ def _board_filters(request):
         raise ValidationError({"date_to": f"Date range may not exceed {MAX_DATE_SPAN_DAYS} days."})
     params["date_from"], params["date_to"] = start.isoformat(), end.isoformat()
 
+    if "trend_mode" in params and (
+        params["trend_mode"] not in ("defer", "only") or params.get("inventory_only") == "1"
+        or params.get("defer_inventory") != "1" or start != end
+    ):
+        raise ValidationError({"trend_mode": "趋势分区仅适用于单日销售查询。"})
     selected = validate_board_store_ids(params)
     if selected:
         params["store_ids"] = ",".join(map(str, selected))
@@ -87,6 +92,54 @@ def _board_filters(request):
         if not params["region"].isascii() or not params["region"].isalpha() or len(params["region"]) not in (2, 3):
             raise ValidationError({"region": "国家/地区代码必须是 2 或 3 位英文字母。"})
     return params, start, end
+
+
+def _attach_history(request, scoped_orders, params, start, groups):
+    from datetime import UTC, datetime
+    from .board_shipping import attach_shipped_trend
+
+    first, last = start - timedelta(days=7), start - timedelta(days=1)
+    filters = params.copy()
+    filters["date_from"], filters["date_to"] = first.isoformat(), last.isoformat()
+    scope = SimpleNamespace(query_params=filters, user=request.user)
+    history = _apply_dimensions(scoped_orders, scope, date_field="created_at_utc")
+    # Reuse one local-hour aggregation for both charts. Cover UTC offsets on
+    # either side of the date line without scanning orders to discover zones.
+    zones = defaultdict(list)
+    stores = StoreMaster.objects.filter(tenant=request.user.tenant)
+    selected = params.get("store_ids") or params.get("store_id")
+    if selected:
+        stores = stores.filter(pk__in=selected.split(","))
+    for zone, store_id in stores.order_by().values_list("timezone", "pk"):
+        zones[zone].append(store_id)
+    bucket = _local_day_expression(
+        history, "created_at_utc", "store__timezone", hourly=True, timezone_store_ids=zones,
+        start=datetime.combine(first - timedelta(days=1), datetime.min.time(), tzinfo=UTC),
+        end=datetime.combine(start + timedelta(days=1), datetime.min.time(), tzinfo=UTC),
+    )
+    daily = {}
+    for row in history.order_by().annotate(bucket=bucket).values("currency", "bucket").annotate(
+        order_count=Count("pk"), sales_amount=Sum("order_total_amount", filter=~Q(normalized_status="cancelled")),
+    ):
+        currency, hour = row["currency"], row["bucket"]
+        group = groups.setdefault(currency, _empty_group(currency))
+        group["trend_granularity"] = "hour"
+        amount = row["sales_amount"] or ZERO
+        total = daily.setdefault((currency, hour.date()), [ZERO, 0])
+        total[0] += amount
+        total[1] += row["order_count"]
+        if hour.date() == last:
+            group.setdefault("previous_hourly_trend", []).append({
+                "date": hour.strftime("%H:00"), "sales_amount": _decimal_string(amount), "order_count": row["order_count"],
+            })
+    for (currency, day), (amount, count) in sorted(daily.items()):
+        groups[currency].setdefault("recent_trend", []).append({
+            "date": day.isoformat(), "sales_amount": _decimal_string(amount), "order_count": count,
+        })
+    for group in groups.values():
+        group.setdefault("previous_hourly_trend", []).sort(key=lambda row: row["date"])
+    # Shipping dates are independent of order creation dates.
+    attach_shipped_trend(_apply_dimensions(scoped_orders, scope, date_field=None), groups, first, last, _empty_group)
 
 
 def realtime_board_payload(request):
@@ -104,6 +157,21 @@ def realtime_board_payload(request):
     from .board_responsibility import restrict_orders, responsible_store_ids
     orders = restrict_orders(request, orders)
     scoped_orders = orders
+    if params.get("trend_mode") == "only":
+        history = {}
+        _attach_history(request, scoped_orders, params, start, history)
+        rows = list(history.values())
+        target = params.get("display_currency")
+        if target:
+            from apps.masterdata.exchange_rates import tenant_cny_rates
+            from .display_currency import aggregate_display_group
+            rates = tenant_cny_rates(request.user.tenant)
+            if target not in rates:
+                raise ValidationError({"display_currency": "所选币种缺少可用汇率。"})
+            merged = aggregate_display_group(rows, target, rates)
+            rows = [merged] if merged else []
+        fields = ("currency", "recent_trend", "previous_hourly_trend", "shipping_note")
+        return {"currency_groups": [{k: row[k] for k in fields if k in row} for row in rows]}
     conflict_params = params.copy()
     conflict_params.pop("region", None)
     conflict_request = SimpleNamespace(
@@ -156,36 +224,8 @@ def realtime_board_payload(request):
                 "order_count": int(row["order_count"] or 0),
             })
 
-        if hourly:
-            history_params = params.copy()
-            history_params["date_from"] = (start - timedelta(days=7)).isoformat()
-            history_params["date_to"] = (start - timedelta(days=1)).isoformat()
-            history = _apply_dimensions(scoped_orders, SimpleNamespace(query_params=history_params, user=request.user), date_field="created_at_utc")
-            history_day = _local_day_expression(history, "created_at_utc", "store__timezone")
-            for row in history.order_by().annotate(bucket=history_day).values("currency", "bucket").annotate(
-                order_count=Count("pk"),
-                sales_amount=Sum("order_total_amount", filter=~Q(normalized_status="cancelled")),
-            ):
-                group = groups.setdefault(row["currency"], _empty_group(row["currency"]))
-                group.setdefault("recent_trend", []).append({"date": row["bucket"].isoformat(), "sales_amount": _decimal_string(row["sales_amount"] or ZERO), "order_count": row["order_count"]})
-            history_params["date_from"] = history_params["date_to"]
-            yesterday = _apply_dimensions(scoped_orders, SimpleNamespace(query_params=history_params, user=request.user), date_field="created_at_utc")
-            yesterday_hour = _local_day_expression(yesterday, "created_at_utc", "store__timezone", hourly=True)
-            for row in yesterday.order_by().annotate(bucket=yesterday_hour).values("currency", "bucket").annotate(
-                order_count=Count("pk"), sales_amount=Sum("order_total_amount", filter=~Q(normalized_status="cancelled")),
-            ):
-                group = groups.setdefault(row["currency"], _empty_group(row["currency"]))
-                group.setdefault("previous_hourly_trend", []).append({"date": row["bucket"].strftime("%H:00"), "sales_amount": _decimal_string(row["sales_amount"] or ZERO), "order_count": row["order_count"]})
-            for group in groups.values():
-                group["trend_granularity"] = "hour"
-                group["trend_note"] = "按店铺当地时间展示已拉取数据；有在途数据，后续同步后将更新。空缺小时不代表零成交。"
-                for key in ("recent_trend", "previous_hourly_trend"):
-                    group.setdefault(key, []).sort(key=lambda row: row["date"])
-
-        if hourly:
-            from .board_shipping import attach_shipped_trend
-            shipping_orders = _apply_dimensions(scoped_orders, scoped_request, date_field=None)
-            attach_shipped_trend(shipping_orders, groups, start - timedelta(days=7), start - timedelta(days=1), _empty_group)
+        if hourly and params.get("trend_mode") != "defer":
+            _attach_history(request, scoped_orders, params, start, groups)
 
         store_rankings = orders.order_by().values(
             "currency", "store_id", "store__name", "store__country_code"
@@ -393,6 +433,7 @@ def realtime_board_payload(request):
             "region": params.get("region") or None,
         },
         "currency_groups": currency_groups,
+        **({"history_deferred": True} if hourly and params.get("trend_mode") == "defer" else {}),
         **({"display_currency": display_currency, "available_display_currencies": sorted(rates)} if display_currency else {}),
         "all_store_rankings": cny_store_rankings(request, source_currency_groups),
         **({"inventory_deferred": True} if defer_inventory else {}),

@@ -2,7 +2,7 @@
   <section ref="screen" class="realtime-board" :aria-busy="loading">
     <header class="board-header">
       <div><span class="eyebrow">SALES COMMAND CENTER</span><h1>实时数据大屏</h1></div>
-      <div class="header-actions"><span class="period-label">{{ applied.date_from }} — {{ applied.date_to }}</span><button :disabled="loading" @click="load">{{ loading ? '更新中…' : '刷新' }}</button><button @click="toggleFullscreen">{{ fullscreen ? '退出全屏' : '全屏展示' }}</button></div>
+      <div class="header-actions"><span class="period-label">{{ applied.date_from }} — {{ applied.date_to }}</span><button :disabled="loading" @click="load">刷新</button><button @click="toggleFullscreen">{{ fullscreen ? '退出全屏' : '全屏展示' }}</button></div>
     </header>
     <form class="board-filters" @submit.prevent="apply">
       <label>平台<select v-model="draft.platform" @change="selectedShopIds = []; draft.region = ''"><option value="">全部平台</option><option v-for="item in platforms" :key="item.value" :value="item.value">{{ item.label }}</option></select></label>
@@ -18,15 +18,13 @@
       <label>币种<select v-model="currency" @change="changeDisplayCurrency"><option v-if="!groups.length" value="">—</option><option v-for="code in displayCurrencyOptions" :key="code" :value="code">{{ code }}</option></select></label>
     </form>
     <div v-if="error" role="alert" class="board-notice">{{ error }}</div>
-    <div v-if="availabilityNotice" role="status" class="board-notice">{{ availabilityNotice }}</div>
     <div v-if="filterError" class="board-notice"><span role="alert">{{ filterError }}</span> <button type="button" :disabled="filterLoading" @click="loadFilters">{{ filterLoading ? '重试中…' : '重试店铺筛选' }}</button></div>
     <div v-for="(notice, index) in notices" :key="index" class="board-notice">{{ typeof notice === 'string' ? notice : notice.message }}</div>
-    <div v-if="inventoryLoading || inventoryError" class="board-notice" role="status">
-      {{ inventoryLoading ? '库存加载中…' : '库存暂未加载。' }}
+    <div v-if="inventoryError" class="board-notice" role="status">
+      库存暂未加载。
       <button v-if="inventoryError" type="button" @click="retryInventory">重试库存</button>
     </div>
-    <div v-if="!data && loading" class="board-empty">正在读取销售数据…</div>
-    <template v-else-if="current">
+    <template v-if="current">
       <div class="board-grid"><article v-if="data?.cny_summary" class="board-panel cny-summary cny-grid"><div class="panel-heading"><h2>人民币汇总</h2><span>原币明细不变 · CNY</span></div><dl><div><dt>销售额</dt><dd>{{ data.cny_summary.sales_amount == null ? '—' : `${money(data.cny_summary.sales_amount)} CNY` }}</dd></div><div><dt>广告消耗</dt><dd>{{ data.cny_summary.ad_spend == null ? '—' : `${money(data.cny_summary.ad_spend)} CNY` }}</dd></div><div><dt>汇总 ROI</dt><dd>{{ data.cny_summary.roi == null ? '—' : `${money(data.cny_summary.roi)} 倍` }}</dd></div></dl><p class="dimension-note">ROI 分子：{{ data.cny_summary.roi_sales_scope }}。参考汇率日期：{{ data.cny_summary.rate_dates.join('、') || '暂无' }}。<span v-if="data.cny_summary.ad_partial">广告数据有在途，后续同步可能更新。</span><span v-if="data.cny_summary.excluded_currencies.length">未换算币种：{{ data.cny_summary.excluded_currencies.join('、') }}</span></p></article>
       <div class="kpi-grid center-kpis">
         <article v-for="metric in metrics" :key="metric.label" class="kpi" :class="{ accent: metric.accent }"><span>{{ metric.label }}</span><strong>{{ metric.value }}<small v-if="metric.unit">{{ metric.unit }}</small></strong><p>{{ metric.description }}</p></article>
@@ -37,14 +35,14 @@
           <div v-else class="trend-chart"><div class="chart-ceiling">{{ trendMetric === 'sales_amount' ? money(trendMax) : number(trendMax) }}</div><svg viewBox="0 0 800 220" role="img" :aria-label="(hourlyTrend ? '按小时' : '按日') + (trendMetric === 'sales_amount' ? '销售额趋势' : '订单量趋势')"><defs><linearGradient id="board-area" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#55d6be" stop-opacity=".24"/><stop offset="100%" stop-color="#55d6be" stop-opacity="0"/></linearGradient></defs><path d="M 20 20 H 780 M 20 100 H 780 M 20 200 H 780" stroke="#26354b" fill="none" stroke-dasharray="4 6"/><path :d="areaPath" fill="url(#board-area)"/><polyline :points="points" fill="none" stroke="#55d6be" stroke-width="3"/><circle v-for="(point, index) in chartPoints" :key="index" :cx="point.x" :cy="point.y" r="4" fill="#55d6be"><title>{{ trend[index].date }} · {{ trend[index][trendMetric] }} {{ trendMetric === 'sales_amount' ? currency : '单' }}</title></circle></svg><div class="chart-labels"><span>{{ hourlyTrend ? '00:00' : trend[0]?.date }}</span><span>{{ hourlyTrend ? '23:00' : trend.at(-1)?.date }}</span></div></div>
           <p v-if="current.trend_note" class="dimension-note">{{ current.trend_note }}</p><div class="trend-footer"><span>{{ trendMetric === 'sales_amount' ? '非取消销售额' : '订单总量（含取消订单）' }}</span><button v-if="canOrders" @click="drillOrders()">查看销售订单 ↗</button></div>
         </article>
-        <article v-if="hourlyTrend" class="board-panel recent-panel center-panel"><div class="panel-heading"><h2><el-icon aria-hidden="true"><DataLine /></el-icon> 近 7 日趋势（截至昨日）</h2><span>{{ trendMetric === 'sales_amount' ? '销售额' : '订单量' }}</span></div><BoardRecentTrend :rows="current.recent_trend || []" :currency="currency" /><p class="dimension-note">{{ current.shipping_note || '按已拉取数据展示，有在途数据，后续同步后将更新。' }}</p></article>
+        <article v-if="hourlyTrend && (!data?.history_deferred || current.recent_trend)" class="board-panel recent-panel center-panel"><div class="panel-heading"><h2><el-icon aria-hidden="true"><DataLine /></el-icon> 近 7 日趋势（截至昨日）</h2><span>{{ trendMetric === 'sales_amount' ? '销售额' : '订单量' }}</span></div><BoardRecentTrend :rows="current.recent_trend || []" :currency="currency" /><p class="dimension-note">{{ current.shipping_note || '按已拉取数据展示，有在途数据，后续同步后将更新。' }}</p></article>
         <article class="board-panel ad-panel right-panel"><div class="panel-heading"><h2><el-icon aria-hidden="true"><Promotion /></el-icon> 广告表现</h2><span>ROI 优先 · 同范围费率</span></div><p class="ad-collection-note" role="note">广告合计按查询业务日期汇总已入库费用。TikTok 当前 T+1 采集；未入库部分不计入当日合计，花费及 ROI 为暂估，补采后更新，不使用昨日费用补今日。</p><BoardAdvertisingPlatforms :rows="current.advertising_platforms || []" :currency="currency" /><div class="ad-focus"><div class="ad-ring roi-ring"><strong>{{ finite(current.store_roi) ? roiDisplay(current.store_roi, current.ad_spend, current.ad_reason) : '—' }}</strong><small>整店 ROI</small></div><p>{{ current.ad_rate_platform_scope || '已授权广告店铺' }}销售额 ÷ 广告消耗 <strong v-if="current.ad_status === 'estimated' || current.ad_status === 'provisional'" class="ad-estimate-badge">暂估</strong></p><span>{{ current.ad_reason || '广告与销售按同一查询范围计算' }}</span><p v-if="!finite(current.store_roi)" class="roi-explanation">{{ roiDisplay(current.store_roi, current.ad_spend, current.ad_reason) }}</p></div><p class="ad-detail">费率销售额：{{ money(current.ad_rate_sales_amount) }} {{ currency }} · {{ current.ad_rate_platform_scope || 'Shopee 授权店铺' }}</p><p v-if="current.ad_status === 'estimated' || current.ad_status === 'provisional'" class="ad-focus">暂估：有在途数据，后续同步后将更新。</p><div class="ad-detail"><span>广告消耗</span><strong>{{ adSpendValue(current.ad_spend, current.ad_reason) }} <span v-if="current.ad_spend != null">{{ currency }}</span></strong></div><div class="ad-detail"><span>广告点击量<small>已授权 Shopee 店铺 · {{ current.ad_clicks_partial ? '当前已入库，部分数据' : '当前已入库' }}</small></span><strong>{{ current.ad_clicks == null ? '暂无已入库点击数据' : number(current.ad_clicks) }}</strong></div><div class="ad-detail"><span>整店ROI <small>对应广告店铺销售额 ÷ 广告花费</small></span><strong>{{ roiDisplay(current.store_roi, current.ad_spend, current.ad_reason) }}</strong></div><button v-if="canAds && current.ad_store_ids?.length" class="text-action" @click="drillAds">查看广告明细 ↗</button></article>
         <article class="board-panel store-panel left-panel"><div class="panel-heading"><h2><el-icon aria-hidden="true"><Shop /></el-icon> 店铺占比与全量排行（{{ storeRanking.length }} 家）</h2><select v-model="storeMetric" aria-label="店铺排行指标"><option value="sales_amount">销售额</option><option value="order_count">订单量（含取消）</option><option value="units_sold">商品销量</option></select></div><div v-if="!storeRanking.length" class="board-empty">暂无店铺销售数据</div><div v-else class="store-share-layout"><div class="store-donut-area"><svg class="store-donut" viewBox="0 0 120 120" role="img" :aria-label="storeDonutLabel"><circle class="donut-track" cx="60" cy="60" r="45"/><circle v-for="slice in storeSlices" :key="slice.key" class="donut-slice" :class="{ selected: selectedStoreKey === slice.key }" cx="60" cy="60" r="45" :stroke="slice.color" :stroke-dasharray="`${slice.length} ${donutCircumference - slice.length}`" :stroke-dashoffset="-slice.offset" @mouseenter="selectedStoreKey = slice.key" @focus="selectedStoreKey = slice.key"/></svg><div class="donut-center"><strong>{{ selectedStore?.name || (storeDenominator > 0 ? (selectedStoreKey === 'other' ? '其他店铺' : '全部店铺') : '暂无占比') }}</strong><b>{{ selectedStore ? storeValue(selectedStore.row) : storeDenominator > 0 ? storeValue({ [storeMetric]: selectedStoreKey === 'other' ? storeOtherValue : storeDenominator }) : '—' }}</b><small>{{ storeMetric === 'sales_amount' ? currency : storeMetric === 'units_sold' ? '件' : '单' }}</small></div><p class="dimension-note">TOP 9 店铺占当前范围：{{ storeChartValid ? `${(storeTopSum / storeDenominator * 100).toFixed(1)}%` : '无法计算（范围包含净额调整）' }}。负值保留在排行中，不计入环图面积。</p></div><ol class="store-ranking"><li v-for="(row, index) in storeRanking" :key="row.store_id" :class="{ active: selectedStoreKey === storeSelectionKey(row, index) }" @mouseenter="selectedStoreKey = storeSelectionKey(row, index)"><div class="rank-number">{{ String(index + 1).padStart(2, '0') }}</div><button class="store-swatch" :style="{ '--slice-color': index < 9 ? storeColor(index) : '#52647c' }" :aria-label="`选择${row.store_name || '未命名店铺'}`" @focus="selectedStoreKey = storeSelectionKey(row, index)" @click="selectedStoreKey = storeSelectionKey(row, index)"></button><div class="store-detail"><div><button :disabled="!canOrders" @click="drillOrders({ store_id: row.store_id })">{{ row.store_name || '未命名店铺' }}<small class="country-label">{{ countryLabel(row.country_code) }}</small></button><strong>{{ storeValue(row) }} <span class="store-roi" :title="row.roi_reason || '暂无已拉取广告数据或无查看权限'">ROI {{ finite(row.store_roi) ? Number(row.store_roi).toFixed(2) + ' 倍' : '—' }}</span> <span class="store-share">{{ storeShare(row) }}</span></strong></div></div></li></ol></div></article>
         <BoardDeclines v-if="showDeclines &amp;&amp; canDeclines" :filters="{ ...applied, currency, metric: declinesMetric }" />
         <article v-else class="board-panel product-panel center-panel"><div class="panel-heading"><h2><el-icon aria-hidden="true"><Goods /></el-icon> 商品排行 TOP 10</h2><select v-model="skuMetric" aria-label="商品排行指标"><option value="sales_amount">销售额</option><option value="units_sold">销量</option></select><span>{{ productDimensionLabel }}</span></div><div class="product-dimensions" role="group" aria-label="商品排行维度"><button v-for="dimension in productDimensions" :key="dimension.value" :aria-pressed="productDimension === dimension.value" @click="productDimension = dimension.value">{{ dimension.label }}</button></div><p v-if="productDimension !== 'category'" class="dimension-note">{{ productDimensionNote }}</p><p v-if="productDimension !== 'category' && current.product_mapping_note" class="dimension-note">{{ current.product_mapping_note }}</p><div v-if="!skuRanking.length" class="board-empty">暂无商品销售数据</div><div v-else class="product-table" :class="{ 'spu-table': productDimension === 'product_spu' }"><table><thead><tr><th title="榜单名次、商品图片、名称、店铺和商品编码">排名／商品／店铺／编码</th><th title="当前查询范围内的销售件数">销量</th><th :title="`当前币种 ${currency} 的销售金额`">销售额 {{ currency }}</th><th v-if="productDimension.startsWith('store_')" title="销售额除以销量得出的平均成交单价">平均价 {{ currency }}</th><th v-if="productDimension !== 'store_spu' && productDimension !== 'store_sku'" title="匹配系统SKU的当前共享可售库存；未知库存保持空值">可用库存</th><th v-if="productDimension !== 'store_spu' && productDimension !== 'store_sku'" title="匹配商品的共享仓在途数量；未取得时显示未知">在途库存</th><template v-if="productDimension === 'product_spu'"><th v-for="col in spuColumns" :key="col.key" :title="col.tip">{{ col.name }}</th></template></tr></thead><tbody><tr v-for="(row, index) in skuRanking" :key="row.key || row.sku"><td><span class="product-rank">{{ index + 1 }}</span><template v-if="productDimension !== 'category'"><el-image v-if="row.platform_image_url" :src="row.platform_image_url" :preview-src-list="[row.platform_image_url]" preview-teleported fit="contain" class="board-product-image"><template #error><span class="board-image-empty">暂无图片</span></template></el-image><span v-else class="board-image-empty">暂无图片</span></template><button :disabled="!canDrillProduct(row)" @click="drillProduct(row)"><strong :title="row.name || row.code || row.sku || '未关联商品'">{{ row.name || row.code || row.sku || '未关联商品' }}</strong><small title="商品编码">编码：{{ row.code || row.sku || '未提供' }}</small><small title="所属销售店铺">店铺：{{ row.store_name || '汇总店铺' }}</small></button><div v-if="row.mapping_status === 'unmapped' && row.store_id" class="mapping-source"><small>{{ row.platform_name }} · {{ row.store_name }} · 平台商品ID {{ row.platform_product_id || '未提供' }}<template v-if="productDimension !== 'product_spu'"> · SKU {{ row.platform_variant_id || row.platform_sku || '未提供' }}</template></small><button v-if="canMapping" @click="openMapping(row)">待映射 · 补全映射 ↗</button><small v-else>待映射</small></div></td><td>{{ number(row.units_sold) }}</td><td>{{ money(row.sales_amount) }}</td><td v-if="productDimension.startsWith('store_')" :title="row.units_sold ? '销售额 ÷ 销量' : '销量不可用，平均价未知'">{{ Number(row.units_sold) > 0 && Number.isFinite(Number(row.sales_amount)) ? money(Number(row.sales_amount) / Number(row.units_sold)) : '—' }}</td><td v-if="productDimension !== 'store_spu' && productDimension !== 'store_sku'" class="inventory-quantity" :title="inventoryTitle(row)">{{ row.inventory?.available_qty == null ? '—' : number(row.inventory.available_qty) }}<small v-if="row.inventory?.available_qty == null">{{ row.mapping_reason || row.inventory?.label }}</small><small v-if="finite(row.inventory?.available_qty)">共享库存</small><small v-if="row.inventory?.partial">部分 SKU 库存未取得，当前为已取得合计</small><small v-for="part in row.inventory?.country_breakdown || []" :key="part.country">{{ countryLabel(part.country) }}：{{ number(part.available_qty) }}</small></td><td v-if="productDimension !== 'store_spu' && productDimension !== 'store_sku'" class="inventory-transit" :title="row.inventory?.in_transit_qty == null ? '在途库存未取得' : row.inventory?.transit_partial ? '部分 SKU 在途库存未取得，当前为已取得合计' : '已取得在途库存合计'">{{ row.inventory?.in_transit_qty == null ? '—' : number(row.inventory.in_transit_qty) }}<small v-if="row.inventory?.in_transit_qty == null">未取得</small><small v-else-if="row.inventory?.transit_partial">部分取得</small></td><template v-if="productDimension === 'product_spu'"><td v-for="col in spuColumns" :key="col.key" :title="col.tip">{{ spuValue(row.inventory?.spu_metrics, col) }}<small v-if="['shortage_pct', 'sellable_days'].includes(col.key) && row.inventory?.spu_metrics && row.inventory.spu_metrics.stock_known !== row.inventory.spu_metrics.stock_count">{{ col.key === 'sellable_days' && row.inventory.spu_metrics.matched_days != null ? '部分估算' : '已知' }} {{ row.inventory.spu_metrics.stock_known }}/{{ row.inventory.spu_metrics.stock_count }}</small><small v-if="col.key === 'production_qty' && row.inventory?.spu_metrics?.production_known > 0 && row.inventory.spu_metrics.production_known < row.inventory.spu_metrics.stock_count">部分合计 {{ row.inventory.spu_metrics.production_known }}/{{ row.inventory.spu_metrics.stock_count }}</small></td></template></tr></tbody></table></div></article>
       </div>
     </template>
-    <div v-else-if="!loading && !inventoryLoading && !error" class="board-empty">所选范围暂无销售数据，请调整日期或店铺。</div>
+    <div v-else-if="!loading && !salesPending && !inventoryLoading && !error" class="board-empty">所选范围暂无销售数据，请调整日期或店铺。</div>
     <p class="dimension-note">仓发统计：近 7 日已发货订单按已汇入的仓库实际发货记录展示。</p><footer class="board-footnote">销售金额采用非取消订单口径。不同币种分开展示；广告费率不代表利润回报。库存为当前已匹配仓共享快照，不表示店铺独占。{{ productDimension === 'category' ? '' : (current?.product_classification_note || data?.product_classification_note || '') }}</footer>
   </section>
 </template>
@@ -268,7 +266,7 @@ function schedule(delay = 60000) { stopTimer(); if (alive && !document.hidden) t
 function stopInventoryRetry() { if (inventoryRetryTimer) clearTimeout(inventoryRetryTimer); inventoryRetryTimer = null; }
 function stopInventoryExpiry() { if (inventoryExpiryTimer) clearTimeout(inventoryExpiryTimer); inventoryExpiryTimer = null; }
 function clearInventory() { stopInventoryExpiry(); inventoryExpiresAt = null; inventoryByCurrency.value = {}; stockOnlyCategories.value = {}; }
-function clearScopeSnapshot() { data.value = null; clearInventory(); availabilityNotice.value = ''; }
+function clearScopeSnapshot() { stopHistoryRetry(); data.value = null; clearInventory(); salesPending.value = false; }
 function scopeVersionChanged(response: Row) {
   const incoming = response?.data?.availability?.scope_version;
   if (incoming && data.value && incoming !== data.value.availability?.scope_version) {
@@ -279,7 +277,37 @@ function scopeVersionChanged(response: Row) {
 }
 const inventoryLoading = ref(false);
 const inventoryError = ref(false);
-const availabilityNotice = ref('');
+const salesPending = ref(false);
+let historyRetryTimer: ReturnType<typeof setTimeout> | null = null;
+function stopHistoryRetry() { if (historyRetryTimer) clearTimeout(historyRetryTimer); historyRetryTimer = null; }
+async function loadHistory(sequence: number, scope: Row, signal: AbortSignal) {
+  try {
+    const response = await fetchRealtimeBoard({ ...scope, defer_inventory: 1, trend_mode: 'only' }, signal);
+    if (!alive || sequence !== generation || !data.value) return;
+    if (scopeVersionChanged(response) || [401, 403].includes(response?.http_status)) {
+      clearScopeSnapshot(); if (!document.hidden) void load(); return;
+    }
+    if (response.data?.availability?.state === 'warming') {
+      stopHistoryRetry();
+      historyRetryTimer = setTimeout(() => {
+        historyRetryTimer = null;
+        if (alive && sequence === generation && !document.hidden) void loadHistory(sequence, scope, signal);
+      }, 2000);
+      return;
+    }
+    if (!response.success) return;
+    const history = new Map((response.data?.currency_groups || []).map((g: Row) => [g.currency, g]));
+    data.value = { ...data.value, currency_groups: (data.value.currency_groups || []).map((g: Row) => {
+      const h = history.get(g.currency) as Row | undefined;
+      if (!h) return { ...g, previous_hourly_trend: [], recent_trend: [], shipping_note: undefined };
+      const fields = ['previous_hourly_trend', 'recent_trend', 'shipping_note'];
+      return { ...g, ...Object.fromEntries(fields.filter(k => k in h).map(k => [k, h[k]])) };
+    }) };
+  } catch (failure: any) {
+    if (alive && sequence === generation && [401, 403].includes(failure.response?.status ?? failure.status)) clearScopeSnapshot();
+    // The next normal refresh retries this section without a loading notice.
+  }
+}
 let inventoryScope: Row = {};
 let inventoryExpiresAt: number | null = null;
 
@@ -341,7 +369,7 @@ function retryInventory() {
 
 async function load() {
   if (!alive || invalidBoardRoute.value || document.hidden || loading.value) return;
-  stopTimer(); stopInventoryRetry(); const sequence = ++generation;
+  stopTimer(); stopInventoryRetry(); stopHistoryRetry(); const sequence = ++generation;
   controller?.abort();
   controller = new AbortController();
   const scope = { ...applied.value, display_currency: currency.value || 'CNY' };
@@ -350,12 +378,12 @@ async function load() {
   loading.value = true;
   let nextDelay = 60000;
   try {
-    const response = await fetchRealtimeBoard({ ...scope, defer_inventory: 1 }, controller.signal);
+    const response = await fetchRealtimeBoard({ ...scope, defer_inventory: 1, ...(scope.date_from === scope.date_to ? { trend_mode: 'defer' } : {}) }, controller.signal);
     if (!alive || sequence !== generation) return;
     scopeVersionChanged(response);
     const availability = response.data?.availability;
     if (availability?.state === 'warming' && ![401,403].includes(response?.http_status)) {
-      availabilityNotice.value = '';
+      salesPending.value = true;
       error.value = '';
       nextDelay = 2000;
       return;
@@ -366,10 +394,19 @@ async function load() {
         code: response?.code,
       });
     }
-    availabilityNotice.value = Number(availability?.age_seconds || 0) > 180
-      ? '数据暂未更新，系统将自动重试。' : '';
-    clearInventory();
-    data.value = response.data; error.value = '';
+    salesPending.value = false;
+    const previous = data.value;
+    const oldGroups = new Map((previous?.currency_groups || []).map((g: Row) => [g.currency, g]));
+    data.value = response.data.history_deferred ? {
+      ...response.data,
+      currency_groups: (response.data.currency_groups || []).map((g: Row) => {
+        const old = oldGroups.get(g.currency) as Row | undefined;
+        const fields = ['previous_hourly_trend', 'recent_trend', 'shipping_note'];
+        return { ...Object.fromEntries(fields.filter(k => old && k in old).map(k => [k, old![k]])), ...g };
+      })
+    } : response.data;
+    error.value = '';
+    if (response.data.history_deferred) void loadHistory(sequence, scope, controller.signal);
     if (response.data?.inventory_deferred) void loadInventory(sequence, scope, controller.signal);
     if (!groups.value.some(group => group.currency === currency.value)) currency.value = groups.value[0]?.currency || '';
   } catch (failure: any) {
@@ -377,7 +414,7 @@ async function load() {
       const status = failure.response?.status ?? failure.status;
       const timeout = failure.code === 'ECONNABORTED' || failure.code === 'ETIMEDOUT' || /timeout/i.test(failure.message || '');
       const transient = timeout || ['ERR_NETWORK', 'HTTP_NETWORK_ERROR'].includes(failure.code) || status >= 500;
-      if (!transient || status === 401 || status === 403) { data.value = null; availabilityNotice.value = ''; }
+      if (!transient || status === 401 || status === 403) clearScopeSnapshot();
       error.value = data.value ? '更新暂未完成，当前保留上次结果。请稍后重试。' : (timeout ? '销售数据查询超时，请稍后重试或缩小店铺范围；这不代表登录失效。' : failure.message);
     }
   } finally { if (alive && sequence === generation) { loading.value = false; schedule(nextDelay); } }
@@ -385,13 +422,13 @@ async function load() {
 function apply() {
   if (!draft.date_from || !draft.date_to || draft.date_from > draft.date_to) { error.value = '请选择有效的起止日期。'; return; }
   if ((Date.parse(draft.date_to) - Date.parse(draft.date_from)) / 86400000 > 30) { error.value = '单次最多查询31天，请缩小日期范围。'; return; }
-  invalidBoardRoute.value = false; ++generation; stopInventoryRetry(); clearInventory(); controller?.abort(); loading.value = false; inventoryLoading.value = false; inventoryError.value = false; data.value = null; error.value = ''; availabilityNotice.value = ''; applied.value = { ...draft }; load();
+  invalidBoardRoute.value = false; ++generation; stopHistoryRetry(); stopInventoryRetry(); clearInventory(); controller?.abort(); loading.value = false; inventoryLoading.value = false; inventoryError.value = false; data.value = null; error.value = ''; salesPending.value = false; applied.value = { ...draft }; load();
 }
 function drillOrders(extra: Row = {}) { if (canOrders.value) openBoardDetail(router, { path: '/sales-management/orders', query: { ...applied.value, ...(data.value?.display_currency ? {} : { currency: currency.value }), ...(extra.sku || (extra.store_id && storeMetric.value !== 'order_count') ? { exclude_cancelled: 'true' } : {}), ...(extra.sku ? { sku_exact: 'true' } : {}), ...extra, ...((extra.store_id || !applied.value.store_ids) ? { store_ids: undefined } : {}) } }); }
 function drillAds() { if (canAds.value && current.value?.ad_store_ids?.length) openBoardDetail(router, { path: '/analytics/advertising-overview', query: { ...applied.value, currency: currency.value, platform: 'shopee', store_ids: current.value.ad_store_ids.join(',') } }); }
 async function toggleFullscreen() { try { if (document.fullscreenElement) await document.exitFullscreen(); else await screen.value?.requestFullscreen(); } catch { error.value = '当前浏览器暂不支持全屏，请使用浏览器全屏功能。'; } }
 function syncFullscreen() { fullscreen.value = document.fullscreenElement === screen.value; }
-function visibility() { if (document.hidden) { stopTimer(); stopInventoryRetry(); ++generation; controller?.abort(); loading.value = false; inventoryLoading.value = false; inventoryError.value = false; } else { if (inventoryExpiresAt !== null && inventoryExpiresAt <= Date.now()) clearInventory(); load(); } }
+function visibility() { if (document.hidden) { stopTimer(); stopHistoryRetry(); stopInventoryRetry(); ++generation; controller?.abort(); loading.value = false; inventoryLoading.value = false; inventoryError.value = false; } else { if (inventoryExpiresAt !== null && inventoryExpiresAt <= Date.now()) clearInventory(); load(); } }
 async function loadFilters() {
   if (!alive || filterLoading.value) return;
   const request = new AbortController();
@@ -418,10 +455,10 @@ onMounted(() => {
   loadFilters();
 });
 watch(() => [route.query.view, route.query.date_from, route.query.date_to, route.query.region, route.query.platform, route.query.store_id, route.query.store_ids, route.query.currency, route.query.metric], () => {
-  ++generation; stopInventoryRetry(); clearInventory(); controller?.abort(); loading.value = false; inventoryLoading.value = false; inventoryError.value = false; data.value = null;
+  ++generation; stopHistoryRetry(); stopInventoryRetry(); clearInventory(); controller?.abort(); loading.value = false; inventoryLoading.value = false; inventoryError.value = false; data.value = null;
   if (restoreBoardRoute()) load();
 });
-onBeforeUnmount(() => { alive = false; filterController?.abort(); ++generation; stopTimer(); stopInventoryRetry(); stopInventoryExpiry(); controller?.abort(); document.removeEventListener('visibilitychange', visibility); document.removeEventListener('fullscreenchange', syncFullscreen); });
+onBeforeUnmount(() => { alive = false; filterController?.abort(); ++generation; stopTimer(); stopHistoryRetry(); stopInventoryRetry(); stopInventoryExpiry(); controller?.abort(); document.removeEventListener('visibilitychange', visibility); document.removeEventListener('fullscreenchange', syncFullscreen); });
 </script>
 
 <style scoped>
