@@ -18,22 +18,55 @@ PAIRED_CREATOR_SOURCE = "/analytics/202605/shop_videos/performance"
 REFRESH_MIN_AGE = timedelta(days=7)
 
 
+def refresh_cursor_key(store_id, market, shard_count, shard_index):
+    return f"creator-refresh-v1:{store_id}:{market}:{shard_count}:{shard_index}"
+
+
+def _refresh_window(job, market, count, index, now):
+    from django.utils.dateparse import parse_datetime
+    from apps.integrations.models import SyncCursor
+
+    key = refresh_cursor_key(job.store_authorization.store_id, market, count, index)
+    state = SyncCursor.objects.filter(tenant_id=job.tenant_id, sync_job_id=job.pk,
+                                      cursor_key=key).values_list("detail_state", flat=True).first()
+    if not isinstance(state, dict):
+        return None
+    ids = state.get("ids")
+    try:
+        since = parse_datetime(str(state.get("since", "")))
+    except ValueError:
+        return None
+    if (not since or timezone.is_naive(since) or not now - timedelta(days=90) < since <= now
+            or not isinstance(ids, list) or not 0 < len(ids) <= 10000
+            or any(type(pk) is not int or pk <= 0 for pk in ids)):
+        return None
+    return since, ids
+
+
 def plan_market_rotation(*, tenant_id, market, after=0, limit=10, shard_count=1, shard_index=0,
                          verified_store_id=None, priority_job=None, exclude_ids=(), missing_id_first=False,
-                         legacy_metrics=False):
+                         legacy_metrics=False, refresh_only=False):
     """Return a bounded batch; the caller advances the checkpoint after processing."""
     if type(tenant_id) is not int or tenant_id < 1 or market not in MARKETS:
         raise ValueError("invalid_creator_rotation_scope")
-    if legacy_metrics and (missing_id_first or verified_store_id is not None or priority_job is None):
+    if (legacy_metrics or refresh_only) and (missing_id_first or verified_store_id is not None or priority_job is None):
         raise ValueError("invalid_creator_metric_rotation")
     if type(after) is not int or after < 0 or type(limit) is not int or not 1 <= limit <= 20:
         raise ValueError("invalid_creator_rotation_bounds")
     if (type(shard_count) is not int or type(shard_index) is not int
             or not 1 <= shard_count <= 10 or not 0 <= shard_index < shard_count):
         raise ValueError("invalid_creator_rotation_shard")
+    now = timezone.now()
+    window = None
+    if refresh_only:
+        if priority_job.tenant_id != tenant_id or not priority_job.store_authorization_id:
+            raise ValueError("invalid_creator_priority_job")
+        window = _refresh_window(priority_job, market, shard_count, shard_index, now)
+        if not window:
+            return []
     matched = TikTokCreatorProfileSnapshot.objects.filter(
         tenant_id=tenant_id, influencer_id=OuterRef("influencer_id"), identity_status="matched",
-        fetched_at__gte=timezone.now() - REFRESH_MIN_AGE,
+        fetched_at__gte=window[0] if window else now - REFRESH_MIN_AGE,
     )
     if verified_store_id is not None:
         matched = matched.filter(store_id=verified_store_id)
@@ -42,6 +75,9 @@ def plan_market_rotation(*, tenant_id, market, after=0, limit=10, shard_count=1,
     ).order_by().values("external_influencer_id").annotate(owners=Count("pk")).filter(
         owners__gt=1,
     ).values("external_influencer_id")
+    if window:
+        # Avoid a dependent GROUP BY per roster member on MySQL.
+        duplicate_ids = list(duplicate_ids.values_list("external_influencer_id", flat=True))
     candidates = InfluencerProfile.objects.filter(
         tenant_id=tenant_id, is_active=True, influencer_id__gt=after, influencer__tenant_id=tenant_id,
         influencer__is_deleted=False, influencer__platform__iexact="tiktok",
@@ -86,7 +122,7 @@ def plan_market_rotation(*, tenant_id, market, after=0, limit=10, shard_count=1,
             | Q(result__candidate_store_id__isnull=True,
                 sync_run__masked_log__runtime_budget__resolved_scope__collection_plan__rotation__store_id=store_id)
         )
-        if legacy_metrics:
+        if legacy_metrics or refresh_only:
             from .creator_api_snapshot import NAMESPACE
 
             # An old match selects a lookup, never authorizes an identity write.
@@ -95,6 +131,26 @@ def plan_market_rotation(*, tenant_id, market, after=0, limit=10, shard_count=1,
                 selection_region=market, external_influencer_id=OuterRef("external_influencer_id"),
                 username=OuterRef("rotation_handle"),
             )
+            if window:
+                # Search hits must come back through the detail step. Other
+                # outcomes finish this pass; normal weekly rotation stays intact.
+                attempts = CollectionUnitReceipt.objects.filter(
+                    sync_run__sync_job_id=priority_job.pk, sync_run__tenant_id=tenant_id,
+                    created_at__gte=window[0],
+                ).order_by("pk").values_list("unit_key", "result__reason")
+                seen, finished = set(), set()
+                for key, reason in attempts:
+                    if key in seen or reason != "handle_only_unverified":
+                        finished.add(key)
+                    seen.add(key)
+                selected = [pk for pk in window[1] if f"creator_profile:{pk}" not in finished]
+                if after and limit == 1:
+                    selected = [after + 1] if after + 1 in selected else []
+                if not selected:
+                    return []
+                return list(candidates.filter(Exists(old_match), influencer_id__in=selected)
+                            .exclude(influencer_id__in=exclude_ids).order_by("influencer_id")
+                            .values_list("influencer_id", flat=True)[:limit])
             # Read this job's bounded receipt window once, not per profile.
             receipts = CollectionUnitReceipt.objects.filter(
                 sync_run__sync_job_id=priority_job.pk, sync_run__tenant_id=tenant_id,

@@ -219,6 +219,21 @@ def test_video_priority_reserves_only_half_the_batch_and_preserves_regular_curso
         fetched_at=timezone.now() - timedelta(days=8),
     )
     assert plan_market_rotation(**candidates, legacy_metrics=True) == []
+    from apps.influencers.tiktok_creator_rotation import refresh_cursor_key
+    window = SyncCursor.objects.create(
+        tenant=tenant, sync_job=saved_job, cursor_key=refresh_cursor_key(store.pk, "PH", 1, 0),
+        detail_state={"since": (timezone.now()-timedelta(days=1)).isoformat(), "ids": [creator.pk]},
+    )
+    old = TikTokCreatorProfileSnapshot.objects.get(influencer=creator)
+    old.fetched_at = timezone.now() - timedelta(days=2)
+    old.save(update_fields=["fetched_at"])
+    assert plan_market_rotation(**candidates, refresh_only=True) == [creator.pk]
+    old.fetched_at = timezone.now()
+    old.save(update_fields=["fetched_at"])
+    assert not plan_market_rotation(**candidates, refresh_only=True)
+    window.detail_state["since"] = (timezone.now()-timedelta(days=91)).isoformat()
+    window.save(update_fields=["detail_state"])
+    assert not plan_market_rotation(**candidates, refresh_only=True)
     receipt.result = {**result, "candidate_store_id": store.pk + 1}
     receipt.save(update_fields=["result"])
     assert plan_market_rotation(**candidates) == [ids[2]]

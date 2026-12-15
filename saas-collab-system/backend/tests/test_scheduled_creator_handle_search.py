@@ -116,6 +116,8 @@ def test_priority_preserves_new_searches_and_regular_cursor():
     def ids(job, rotation, after, limit, **kwargs):
         if kwargs.get("missing_id_first"):
             return [101, 102]
+        if kwargs.get("refresh_only"):
+            return []
         if kwargs.get("legacy_metrics"):
             assert limit == 4
             return [301, 302, 303, 304]

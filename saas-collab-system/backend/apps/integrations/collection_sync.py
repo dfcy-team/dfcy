@@ -47,12 +47,12 @@ def _rotation_position(queryset):
 
 
 def _rotation_ids(job, rotation, after, limit, *, priority_job=None, exclude_ids=(), missing_id_first=False,
-                  legacy_metrics=False):
+                  legacy_metrics=False, refresh_only=False):
     return plan_market_rotation(tenant_id=job.tenant_id, market=rotation["market"], after=after, limit=limit,
                                 shard_count=rotation["shard_count"], shard_index=rotation["shard_index"],
                                 verified_store_id=rotation["store_id"] if rotation.get("verified_version") else None,
                                 priority_job=priority_job, exclude_ids=exclude_ids, missing_id_first=missing_id_first,
-                                legacy_metrics=legacy_metrics)
+                                legacy_metrics=legacy_metrics, refresh_only=refresh_only)
 
 
 def _rotation_batch(job, rotation, origin):
@@ -66,8 +66,12 @@ def _rotation_batch(job, rotation, origin):
             # Drain pre-metrics snapshots without advancing the regular cursor.
             legacy = []
             if limit >= 5:
-                legacy = _rotation_ids(job, rotation, 0, min(detail_slots, limit * 2 // 5),
-                                       priority_job=job, exclude_ids=priority, legacy_metrics=True)
+                slots = min(detail_slots, limit * 2 // 5)
+                legacy = _rotation_ids(job, rotation, 0, slots, priority_job=job,
+                                       exclude_ids=priority, refresh_only=True)
+                if not legacy:
+                    legacy = _rotation_ids(job, rotation, 0, slots, priority_job=job,
+                                           exclude_ids=priority, legacy_metrics=True)
             if len(legacy) < detail_slots:
                 priority += _rotation_ids(job, rotation, 0, detail_slots - len(legacy),
                                           priority_job=job, exclude_ids=priority + legacy)
@@ -253,6 +257,9 @@ class TikTokCollectionAdapter(ProductionReadonlyAdapter):
                 if (not eligible and not version and job.store_authorization_id):
                     eligible = _rotation_ids(job, rotation, int(unit) - 1, 1, priority_job=job,
                                              missing_id_first=True) == [int(unit)]
+                    if not eligible and index < priority_count:
+                        eligible = _rotation_ids(job, rotation, int(unit) - 1, 1, priority_job=job,
+                                                 refresh_only=True) == [int(unit)]
                 if not eligible:
                     result = {"status": "candidate", "reason": "rotation_candidate_no_longer_eligible"}
                 else:
