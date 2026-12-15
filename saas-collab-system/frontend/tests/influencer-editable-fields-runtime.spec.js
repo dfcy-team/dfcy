@@ -167,6 +167,47 @@ describe('editable task number and sample type', () => {
     wrapper.unmount();
   });
 
+  it('passes exact order text only and rejects responses without the exact filter', async () => {
+    const wrapper = render(SampleFulfillmentList);
+    await flushPromises();
+    wrapper.vm.filters.search = 'previous';
+    wrapper.vm.orderDraft = '00587094321098765432\nTK-12，TK-12 00587094321098765432';
+    wrapper.vm.applyOrderSearch();
+    await flushPromises();
+    const last = () => request.mock.calls.map(([c]) => c).findLast(c => c.url.endsWith('/sample-fulfillments/')).params;
+    expect(last()).toMatchObject({ search: '', sample_order_nos: '00587094321098765432,TK-12' });
+    expect(wrapper.vm.listFailed).toBe(true);
+    expect(wrapper.vm.rows).toEqual([]);
+    wrapper.vm.resetFilters();
+    await flushPromises();
+    expect(last().sample_order_nos).toBeUndefined();
+    wrapper.vm.orderDraft = '5.123E+17';
+    wrapper.vm.applyOrderSearch();
+    expect(messages.warning).toHaveBeenCalled();
+    expect(wrapper.vm.orderNumbers).toEqual([]);
+    wrapper.unmount();
+  });
+
+  it('blacklists once per selected creator and never retries an unconfirmed write', async () => {
+    const wrapper = render(SampleFulfillmentList);
+    await flushPromises();
+    const blocked = { ...sample, id: 25, influencer: 8, fulfillment_no: 'failed', version: 6 };
+    wrapper.vm.rows = [sample, { ...sample, id: 24 }, blocked,
+      { ...sample, id: 26, influencer: 9, status: 'completed' }, { ...sample, id: 27, influencer: 10, is_deleted: true }];
+    wrapper.vm.selectedSamples = [...wrapper.vm.rows];
+    ElMessageBox.confirm.mockRejectedValueOnce('cancel');
+    await wrapper.vm.blacklistSelectedSamples();
+    expect(writes()).toHaveLength(0);
+    const fallback = request.getMockImplementation();
+    request.mockImplementation(c => c.method === 'patch' && c.url.endsWith('/25/') ? Promise.reject(new Error()) : fallback(c));
+    await wrapper.vm.blacklistSelectedSamples();
+    expect(writes()).toHaveLength(2);
+    expect(writes()[1].headers['If-Match']).toBe('"6"');
+    expect(writes().every(c => c.data.status === 'blacklisted' && c.data.confirm_terminal)).toBe(true);
+    expect(messages.warning).toHaveBeenCalledWith(expect.stringContaining('failed'));
+    wrapper.unmount();
+  });
+
   it('does not offer archive blacklisting without both manage permissions', async () => {
     permissions.check = (code) => code !== 'influencers.manage';
     const wrapper = render(SampleFulfillmentList);

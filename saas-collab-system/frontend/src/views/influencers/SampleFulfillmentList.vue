@@ -18,7 +18,8 @@
     <el-card class="workspace-card" shadow="never">
       <div class="toolbar">
         <div class="toolbar-row toolbar-filters">
-        <el-input v-model="filters.search" clearable placeholder="搜索达人/送样编号/建联编号/产品/订单" @keyup.enter="applyFilters" />
+        <el-input v-model="filters.search" :disabled="orderNumbers.length > 0" clearable placeholder="搜索达人/送样编号/建联编号/产品/订单" @keyup.enter="applyFilters" />
+        <el-button :type="orderNumbers.length ? 'primary' : 'default'" plain @click="openOrderSearch">批量订单号{{ orderNumbers.length ? '（' + orderNumbers.length + '）' : '' }}</el-button>
         <el-select v-model="filters.store" multiple collapse-tags collapse-tags-tooltip clearable filterable placeholder="全部店铺" :loading="filterOptionsLoading" @visible-change="retryFilterOptions" @change="applyFilters">
           <el-option v-for="store in filterStoreOptions" :key="store.id" :label="store.name" :value="store.id" />
         </el-select>
@@ -79,10 +80,26 @@
         <el-button @click="resetFilters">重置</el-button>
         <el-button type="primary" :disabled="!canManage" @click="openCreate">新增送样</el-button>
         <el-button v-if="canManage" @click="openImport">导入送样</el-button>
-        <el-button v-if="canManage" :disabled="loading || batchCompleting || !selectedSamples.length" :loading="batchCompleting" @click="completeSelectedSamples">批量标记已完成{{ selectedSamples.length ? `（${selectedSamples.length}）` : '' }}</el-button>
+        <el-button v-if="canManage" :disabled="loading || listFailed || batchCompleting || batchBlocking || !selectedSamples.length" :loading="batchCompleting" @click="completeSelectedSamples">批量标记已完成{{ selectedSamples.length ? `（${selectedSamples.length}）` : '' }}</el-button>
+        <el-button v-if="canBlacklist" plain type="danger" :disabled="loading || listFailed || batchCompleting || batchBlocking || !selectedSamples.length" :loading="batchBlocking" @click="blacklistSelectedSamples">批量拉黑{{ selectedSamples.length ? '（' + selectedSamples.length + '）' : '' }}</el-button>
         </div>
       </div>
 
+      <el-dialog v-model="orderSearchVisible" title="批量查询样品订单号" width="min(520px, 94vw)" append-to-body>
+        <p>仅精确匹配样品订单号。可从 Excel 粘贴，用换行、空格或逗号分隔。保留其他筛选条件。</p>
+        <el-input v-model="orderDraft" type="textarea" :rows="7" placeholder="每行一个订单号，最多 100 个" />
+        <p class="field-hint">去重后 {{ parsedOrders.length }} 个，请使用原始文本，不要使用科学计数法。</p>
+        <template #footer>
+          <el-button @click="orderSearchVisible = false">取消</el-button>
+          <el-button type="primary" :disabled="!parsedOrders.length" @click="applyOrderSearch">查询订单</el-button>
+        </template>
+      </el-dialog>
+      <div v-if="orderNumbers.length" class="order-summary">
+        <strong>仅按样品订单号匹配</strong>
+        <span v-if="!loading && !listFailed">命中 {{ orderNumbers.length - unmatchedOrders.length }} / {{ orderNumbers.length }} 个订单号，共 {{ total }} 条送样</span>
+        <el-button link type="primary" @click="clearOrderSearch">清除订单号</el-button>
+        <details v-if="!loading && !listFailed && unmatchedOrders.length"><summary>当前条件下未命中 {{ unmatchedOrders.length }} 个</summary>{{ unmatchedOrders.join('、') }}</details>
+      </div>
       <p class="field-hint">时间均为北京时间（UTC+8）。</p>
       <el-table ref="sampleTable" class="sample-grid" table-layout="auto" scrollbar-always-on :default-sort="{ prop: 'created_at', order: 'descending' }" @sort-change="onSampleSort" v-loading="loading" :data="rows" row-key="id" @row-click="openDetail" @selection-change="selectedSamples = $event">
         <template #empty>
@@ -441,6 +458,33 @@ const filters = reactive({ search: '', status: [], store: [], owner: [], created
 const sampleTable = ref(null);
 const selectedSamples = ref([]);
 const batchCompleting = ref(false);
+const batchBlocking = ref(false);
+const orderSearchVisible = ref(false);
+const orderDraft = ref('');
+const orderNumbers = ref([]);
+const unmatchedOrders = ref([]);
+const parsedOrders = computed(() => [...new Set(orderDraft.value.split(/[\s,，;；、]+/).filter(Boolean))]);
+function openOrderSearch() {
+  orderDraft.value = orderNumbers.value.join('\n');
+  orderSearchVisible.value = true;
+}
+function applyOrderSearch() {
+  const numbers = parsedOrders.value;
+  if (!numbers.length || numbers.length > 100 || numbers.join(',').length > 3500) {
+    return ElMessage.warning('请分批输入，每次 1 至 100 个订单号，总长度不超过 3500 字符');
+  }
+  if (numbers.some(n => !/^[A-Za-z0-9_./-]{1,120}$/.test(n) || /^\d+(?:\.\d+)?e[+-]?\d+$/i.test(n))) {
+    return ElMessage.warning('订单号格式有误，请使用完整订单号文本');
+  }
+  filters.search = '';
+  orderNumbers.value = numbers;
+  orderSearchVisible.value = false;
+  applyFilters();
+}
+function clearOrderSearch() {
+  orderNumbers.value = [];
+  applyFilters();
+}
 const expandedSkuRows = reactive({});
 const form = reactive({ fulfillment_no: '', type_no: '', outreach_task: null, influencer: null, store: null, product_name_snapshot: '', external_product_id: '', sample_order_no: '', sample_sent_at: '', notes: '', link_type: 'YYJL', quick_tags: [] });
 const QUICK_TAG_PRESETS = Object.freeze(['BD建联', '运营建联', '已完成']);
@@ -521,6 +565,7 @@ const autoSkuValues = new WeakMap();
 const newItem = () => ({ site_code: productContext.value?.country_code || '', external_product_id: '', requested_sku: null, warehouse: null, quantity: 1 });
 const items = ref([newItem()]);
 const canManage = computed(() => auth.hasPermission('influencers.fulfillment.manage'));
+const canBlacklist = computed(() => canManage.value && auth.hasPermission('influencers.manage'));
 const batchCompletableStatuses = new Set(['pending', 'processing', 'shipped', 'delivered', 'published', 'live_creator', 'overdue']);
 const canCompleteSample = (row) => canManage.value && !row.is_deleted && Number.isInteger(row.version) && batchCompletableStatuses.has(row.status);
 const fulfilledStatuses = ['shipped', 'delivered', 'received', 'creating', 'published', 'completed', 'live_creator'];
@@ -703,6 +748,7 @@ async function load() {
   sampleTable.value?.clearSelection?.();
   selectedSamples.value = [];
   const params = { page: page.value, page_size: pageSize.value, search: filters.search, ordering: filters.ordering };
+  if (orderNumbers.value.length) params.sample_order_nos = orderNumbers.value.join(',');
   if (filters.owner.length) params.owner = filters.owner.join(',');
   if (filters.status.length) params.status = filters.status.join(',');
   if (filters.store.length) params.store = filters.store.join(',');
@@ -713,6 +759,13 @@ async function load() {
   if (request !== listRequest) return;
   loading.value = false;
   listFailed.value = !r.success;
+  if (orderNumbers.value.length && (!r.success || !Array.isArray(r.data?.unmatched_order_nos))) {
+    rows.value = [];
+    total.value = 0;
+    listFailed.value = true;
+    return ElMessage.error('批量订单号查询未成功，请刷新后重试');
+  }
+  unmatchedOrders.value = r.data?.unmatched_order_nos || [];
   if (r.success) {
     rows.value = collectionRows(r.data);
     sampleTable.value?.setScrollTop?.(0);
@@ -722,8 +775,43 @@ async function load() {
   }
 }
 
+async function blacklistSelectedSamples() {
+  if (!canBlacklist.value || loading.value || listFailed.value || batchCompleting.value || batchBlocking.value) return;
+  const targets = rows.value.filter(row => canCompleteSample(row) && selectedSamples.value.some(s => s.id === row.id));
+  if (!targets.length || targets.some(row => !row.influencer)) return ElMessage.warning('请刷新后重新选择有效送样');
+  const creators = new Map(targets.map(row => [String(row.influencer), row]));
+  const request = listRequest;
+  batchBlocking.value = true;
+  try {
+    try {
+      await ElMessageBox.confirm(
+        `本页选中 ${targets.length} 条送样，涉及 ${creators.size} 份达人档案。将同步拉黑这些达人及其全部未完成送样，包括未勾选和其他店铺的记录。确认继续？`,
+        '确认批量拉黑', { type: 'warning', confirmButtonText: '确认拉黑', cancelButtonText: '取消' }
+      );
+    } catch { return; }
+    if (request !== listRequest || !canBlacklist.value) return;
+    const failed = [];
+    for (const row of creators.values()) {
+      try {
+        const response = await updateSampleFulfillment(row.id, { status: 'blacklisted', confirm_terminal: true }, row.version);
+        if (response.success && response.data?.status === 'blacklisted') continue;
+      } catch { /* Never retry an uncertain write automatically. */ }
+      failed.push(row.fulfillment_no || row.id);
+    }
+    if (request === listRequest) page.value = 1;
+    await load();
+    if (failed.length) {
+      ElMessage.warning(`有 ${failed.length} 份达人档案未确认拉黑，请核对送样：${failed.join('、')}`);
+    } else {
+      ElMessage.success(`已拉黑 ${creators.size} 份达人档案并同步未完成送样`);
+    }
+  } finally {
+    batchBlocking.value = false;
+  }
+}
+
 async function completeSelectedSamples() {
-  if (!canManage.value || loading.value || batchCompleting.value) return;
+  if (!canManage.value || loading.value || listFailed.value || batchBlocking.value || batchCompleting.value) return;
   const targets = rows.value.filter((row) => selectedSamples.value.some((selected) => String(selected.id) === String(row.id)) && canCompleteSample(row));
   if (!targets.length) return;
   const requestAtConfirm = listRequest;
@@ -791,6 +879,7 @@ function openImport() {
 }
 
 function resetFilters() {
+  orderNumbers.value = [];
   Object.assign(filters, { search: '', status: [], store: [], owner: [], createdDateFrom: '', createdDateTo: '', includeDeleted: false, ordering: '-created_at' });
   applyFilters();
 }
@@ -1305,6 +1394,9 @@ onMounted(async () => {
 .metrics strong { margin-top: 5px; font-size: 24px; color: #1f2937; }
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 16px; }
 .toolbar-row { display: contents; }
+.order-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 14px; background: #edf7f5; color: #15594f; font-size: 13px; border-radius: 6px; }
+.order-summary details { width: 100%; overflow-wrap: anywhere; color: #924815; }
+.order-summary summary { cursor: pointer; }
 .toolbar .el-input { flex: 0 1 320px; width: 320px; min-width: 0; }
 .toolbar .el-select { flex: 0 1 160px; width: 160px; min-width: 0; }
 .toolbar .sort-select { flex: 0 1 210px; width: 210px; }

@@ -1,5 +1,6 @@
 import csv
 import hashlib
+import re
 from io import StringIO
 from datetime import date, datetime, timedelta, timezone as datetime_timezone
 
@@ -1570,6 +1571,18 @@ class SampleFulfillmentCollectionView(ScopedInfluencerView):
 
     def get(self, request):
         require_scope(request.user, self.read_permission_code)
+        order_numbers = []
+        if "sample_order_nos" in request.query_params:
+            raw = request.query_params.getlist("sample_order_nos")
+            if len(raw) != 1 or len(raw[0]) > 3500:
+                raise ValidationError({"sample_order_nos": "订单号列表过长或参数重复。"})
+            order_numbers = list(dict.fromkeys(raw[0].split(",")))
+            if len(order_numbers) > 100 or any(
+                not re.fullmatch(r"[A-Za-z0-9_./-]{1,120}", number)
+                or re.fullmatch(r"\d+(?:\.\d+)?[eE][+-]?\d+", number)
+                for number in order_numbers
+            ):
+                raise ValidationError({"sample_order_nos": "请提供最多 100 个完整样品订单号。"})
         queryset = SampleFulfillment.objects.filter(tenant=request.user.tenant).select_related(
             "outreach_task", "influencer", "influencer__profile", "store", "owner", "deleted_by"
         ).prefetch_related(
@@ -1739,7 +1752,13 @@ class SampleFulfillmentCollectionView(ScopedInfluencerView):
             )
         queryset = filter_queryset(request.user, queryset, self.read_permission_code)
         page, page_size = _pagination(request, max_page_size=200)
-        return success_response(paginated_data(request, queryset, SampleFulfillmentSerializer, page=page, page_size=page_size))
+        if order_numbers:
+            queryset = queryset.filter(sample_order_no__in=order_numbers)
+        data = paginated_data(request, queryset, SampleFulfillmentSerializer, page=page, page_size=page_size)
+        if order_numbers:
+            matched = set(queryset.order_by().values_list("sample_order_no", flat=True).distinct())
+            data["unmatched_order_nos"] = [number for number in order_numbers if number not in matched]
+        return success_response(data)
 
     def post(self, request):
         require_scope(request.user, self.write_permission_code)
