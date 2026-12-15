@@ -27,18 +27,42 @@ const Button = defineComponent({
 describe('sample fulfillment created date filters', () => {
   beforeEach(() => fetchSampleFulfillments.mockReset().mockResolvedValue({ success: true, data: { results: [], count: 0 } }));
 
-  it('sends optional inclusive-calendar-date filters, keeps other filters, and clears them on reset', async () => {
-    const wrapper = mount(SampleFulfillmentList, {
+  function mountList() {
+    return mount(SampleFulfillmentList, {
       global: {
         stubs: {
           'el-date-picker': DatePicker, 'el-button': Button,
           'el-input': true, 'el-select': true, 'el-option': true, 'el-checkbox': true,
-          'el-card': { template: '<div><slot /></div>' }, 'el-table': true, 'el-table-column': true, 'el-pagination': true,
+          'el-card': { template: '<div><slot /></div>' },
+          'el-table': { template: '<div class="table"><slot name="empty" /></div>' },
+          'el-table-column': true, 'el-pagination': true,
           'el-dialog': true, 'el-form': true, 'el-form-item': true, 'el-input-number': true,
           'el-alert': true, 'el-tag': true, 'el-drawer': true
         }
       }
     });
+  }
+
+  it('distinguishes delivered from completed and preserves the other filters', async () => {
+    const wrapper = mountList();
+    await Promise.resolve();
+    Object.assign(wrapper.vm.filters, { status: ['delivered'], store: [2], owner: [3], createdDateFrom: '2026-11-01' });
+    await wrapper.vm.load();
+    expect(fetchSampleFulfillments.mock.calls.at(-1)[0].status).toBe('delivered');
+    expect(wrapper.get('.table').text()).toContain('「已送达」');
+    wrapper.vm.page = 3;
+    await wrapper.get('.table button').trigger('click');
+    await wrapper.vm.$nextTick();
+    expect(fetchSampleFulfillments).toHaveBeenLastCalledWith(expect.objectContaining({
+      status: 'completed', page: 1, store: '2', owner: '3', created_date_from: '2026-11-01'
+    }));
+    expect(wrapper.get('.table').text()).toContain('「已完成」');
+    expect(wrapper.find('.table button').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('sends optional inclusive-calendar-date filters, keeps other filters, and clears them on reset', async () => {
+    const wrapper = mountList();
     await Promise.resolve();
     expect(wrapper.find('[aria-label="创建日期起"]').exists()).toBe(true);
     expect(wrapper.find('[aria-label="创建日期止"]').exists()).toBe(true);
