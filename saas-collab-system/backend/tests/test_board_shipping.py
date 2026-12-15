@@ -43,9 +43,10 @@ def test_bounded_shipments_skips_empty_window_and_keeps_partial_tail(monkeypatch
             return 20000
 
         def filter(self, pk__gt, pk__lte):
-            return range(pk__gt + 1, pk__lte + 1)
+            return SimpleNamespace(first=lambda: pk__gt + 1 if pk__gt < pk__lte else None)
 
     class Rows:
+        db = "default"
         def order_by(self, *args):
             return self
 
@@ -71,6 +72,7 @@ def test_small_shipment_scope_uses_only_unique_authorized_ids():
     from apps.sales_management.board_shipping import _bounded_shipments
 
     class Lookups:
+        db = "default"
         def filter(self, **kwargs):
             self.ids = kwargs["order_id__in"]
             assert len(self.ids) <= 1000
@@ -80,13 +82,77 @@ def test_small_shipment_scope_uses_only_unique_authorized_ids():
             return self
 
         def values(self, *args):
-            return self.ids
+            return [{"order_id": k} for k in self.ids]
 
     ids = list(range(32768))
     orders = SimpleNamespace(order_by=lambda: SimpleNamespace(values_list=lambda *a, **kw: ids))
     model = SimpleNamespace(objects=Lookups())
-    assert list(_bounded_shipments(model, orders)) == list(range(32768))
+    assert [r["order_id"] for r in _bounded_shipments(model, orders)] == list(range(32768))
     ids[:] = [1, 3, 1]
-    assert list(_bounded_shipments(model, orders)) == [1, 3]
+    assert [r["order_id"] for r in _bounded_shipments(model, orders)] == [1, 3]
     ids.clear()
-    assert not list(_bounded_shipments(model, orders))
+    assert not [r["order_id"] for r in _bounded_shipments(model, orders)]
+
+
+def test_history_reuses_only_unchanged_authorized_pages(monkeypatch):
+    from types import SimpleNamespace
+    from apps.sales_management import board_shipping as ship
+    from collections import OrderedDict
+
+    monkeypatch.setattr(ship, "_HISTORY", OrderedDict())
+    changes = []
+    original = ship.shipment_counts
+
+    def count(*args, **kwargs):
+        changes.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(ship, "shipment_counts", count)
+    order = SimpleNamespace(db="default", query=SimpleNamespace(sql_with_params=lambda: ("allowed", (1,))))
+    row = dict(item(), pk=100, dispatch='{"status":7,"shipped_at_utc":"2026-11-15T17:00:00Z"}')
+    other = dict(item(2), pk=101, dispatch='{"status":9,"shipped_at_utc":"2026-11-15T17:00:00Z"}')
+    monkeypatch.setattr(ship, "_pages", lambda *args: iter([[row], [other]]))
+
+    def totals(day=16):
+        return ship._shipment_totals(None, order, date(2026, 11, day), date(2026, 11, day))
+
+    assert sum(totals().values()) == 1
+    assert not totals(15) and len(changes) == 2
+    other["dispatch"] = row["dispatch"]
+    assert sum(totals().values()) == 2 and len(changes) == 3
+    row["dispatch"] = '[{"status":9,"shipped_at_utc":"2026-11-15T17:00:00Z"},{"status":7,"shipped_at_utc":"2026-11-16T18:00:00Z"}]'
+    assert sum(totals().values()) == 1 and sum(totals(17).values()) == 1
+    other["order__store__timezone"] = "UTC"
+    assert not totals() and sum(totals(15).values()) == 1
+    other["order__currency"] = "USD"
+    assert totals(15) == {("USD", "2026-11-15"): 1}
+    before = len(changes)
+    order.query.sql_with_params = lambda: ("allowed", (2,))
+    assert totals(15) and len(changes) == before + 2
+    monkeypatch.setattr(ship, "_pages", lambda *args: iter([]))
+    assert not totals(15)
+
+
+def test_page_history_expiry_and_memory_bound(monkeypatch):
+    from collections import OrderedDict
+    from apps.sales_management import board_shipping as ship
+    cache = OrderedDict()
+    monkeypatch.setattr(ship, "_HISTORY", cache)
+    monkeypatch.setattr(ship, "_LIMIT", 2)
+    monkeypatch.setattr(ship, "monotonic", lambda: 0)
+    row = dict(item(), pk=1, dispatch='{"status":7,"shipped_at_utc":"2026-11-15T17:00:00Z"}')
+    for scope in (b"a", b"b", b"c"):
+        assert ship._page_counts([row], scope)
+    assert len(cache) == 2
+    monkeypatch.setattr(ship, "monotonic", lambda: ship._TTL + 1)
+    ship._page_counts([row], b"c")
+    assert max(entry[0] for entry in cache.values()) == 2 * ship._TTL + 1
+
+
+def test_empty_and_invalid_dispatch_evidence_is_not_a_zero_day():
+    from apps.sales_management.board_shipping import _decode
+    rows = [dict(item(i), pk=i, dispatch=value) for i, value in enumerate([
+        '[]', 'null', '{"status":9,"shipped_at_utc":"2026-11-15T17:00:00Z"}',
+        '[null,{"status":7,"shipped_at_utc":"bad"}]',
+    ])]
+    assert not shipment_counts(_decode(rows), date.min, date.max)
