@@ -1064,24 +1064,52 @@ class OutreachTaskCollectionView(ScopedInfluencerView):
             )
             queryset = queryset.distinct()
         ordering = request.query_params.get("ordering", "-created_at").strip() or "-created_at"
-        allowed_ordering = {
-            "created_at", "-created_at", "task_no", "-task_no",
-            "task_name", "-task_name", "priority", "-priority",
-        }
-        if ordering not in allowed_ordering:
+        field = ordering.removeprefix("-")
+        if field not in {
+            "created_at", "task_no", "task_name", "priority", "store_name",
+            "external_product_id", "progress", "dispatch_requirements", "status",
+            "dispatcher_name", "notes", "started_at", "dispatch_time", "finalized_at",
+        }:
             raise ValidationError({"ordering": "Unsupported ordering field."})
-        if ordering.lstrip("-") == "priority":
-            queryset = queryset.annotate(_priority_rank=Case(
+        queryset = filter_queryset(request.user, queryset, self.read_permission_code)
+        key = models.F(field)
+        if field == "priority":
+            key = Case(
                 When(priority="low", then=1),
                 When(priority="normal", then=2),
                 When(priority="high", then=3),
                 When(priority="urgent", then=4),
                 default=0,
                 output_field=models.IntegerField(),
-            ))
-            ordering = "-_priority_rank" if ordering.startswith("-") else "_priority_rank"
-        queryset = queryset.order_by(ordering, "-id")
-        queryset = filter_queryset(request.user, queryset, self.read_permission_code)
+            )
+        elif field == "progress":
+            from .models import influencer_identity_key
+
+            # Match the serializer's identity deduplication and sample visibility.
+            identities = {}
+            samples = active_samples.queryset.filter(outreach_task_id__in=queryset.order_by().values("pk"))
+            for task_id, pk, platform, handle in samples.order_by().values_list(
+                "outreach_task_id", "influencer_id", "influencer__platform", "influencer__handle",
+            ).iterator(chunk_size=1000):
+                identities.setdefault(task_id, set()).add(
+                    influencer_identity_key(influencer_id=pk, platform=platform, handle=handle)
+                )
+            counts = Case(
+                *(When(pk=pk, then=models.Value(float(len(group)))) for pk, group in identities.items()),
+                default=models.Value(0.0), output_field=models.FloatField(),
+            )
+            key = Case(When(target_count__gt=0, then=counts / models.F("target_count")),
+                       output_field=models.FloatField())
+        elif field in {"store_name", "dispatcher_name", "dispatch_requirements", "notes", "external_product_id", "task_name"}:
+            from django.db.models.functions import Coalesce, NullIf
+
+            if field == "store_name":
+                key = models.F("store__name")
+            elif field == "dispatcher_name":
+                key = Coalesce(NullIf("dispatcher__full_name", models.Value("")), "dispatcher__username")
+            key = NullIf(key, models.Value(""))
+        sort = key.desc if ordering.startswith("-") else key.asc
+        queryset = queryset.order_by(sort(nulls_last=True), "-id")
         page, page_size = _pagination(request, max_page_size=200)
         return success_response(paginated_data(request, queryset, OutreachTaskSerializer, page=page, page_size=page_size, serializer_context={"request": request}))
 

@@ -1270,7 +1270,7 @@ def test_sample_list_rejects_legacy_status_filters(legacy_status):
 
 
 def test_outreach_list_orders_before_pagination_and_rejects_unknown_fields():
-    tenant, user, store, _ = _records("outreach-list-ordering")
+    tenant, user, store, influencer = _records("outreach-list-ordering")
     role = Role.objects.get(tenant=tenant, code="bd")
     _grant_all_scope(role, "influencers.outreach.view")
     first = OutreachTask.objects.create(
@@ -1295,6 +1295,27 @@ def test_outreach_list_orders_before_pagination_and_rejects_unknown_fields():
         assert response.status_code == 200
         assert response.json()["data"]["results"][0]["id"] == expected
     assert client.get(url, {"ordering": "owner__password"}).status_code == 400
+    assert client.get(url, {"ordering": "--created_at"}).status_code == 400
+    third = OutreachTask.objects.create(
+        tenant=tenant, task_no="DRJL0003", task_name="Open", store=store, dispatcher=user, owner=user,
+    )
+    now = timezone.now()
+    for task, days in ((first, 0), (second, 1)):
+        QuerySet.update(OutreachTask.objects.filter(pk=task.pk), finalized_at=now - timedelta(days=days),
+                        status="completed", target_count=days + 1)
+        SampleFulfillment.objects.create(
+            tenant=tenant, fulfillment_no=task.task_no, request_key=task.task_no, request_hash=task.task_no,
+            outreach_task=task, influencer=influencer, store=store, owner=user,
+        )
+    for ordering, expected in (("finalized_at", second), ("-finalized_at", first), ("-progress", first)):
+        result = client.get(url, {"ordering": ordering, "page_size": 1}).json()["data"]["results"]
+        assert result[0]["id"] == expected.pk
+    for prefix in ("", "-"):
+        result = client.get(url, {"ordering": prefix + "finalized_at", "page_size": 1, "page": 3})
+        assert result.json()["data"]["results"][0]["id"] == third.pk
+        for field in ("store_name", "external_product_id", "dispatcher_name", "dispatch_requirements",
+                      "notes", "started_at", "dispatch_time", "status", "progress"):
+            assert client.get(url, {"ordering": prefix + field, "search": "DRJL"}).status_code == 200
 
 
 def test_sample_list_orders_by_number_creation_and_linked_task_priority():
