@@ -718,6 +718,7 @@ class SampleFulfillmentSerializer(serializers.ModelSerializer):
     outreach_task_no = serializers.CharField(source="outreach_task.task_no", read_only=True)
     outreach_task_name = serializers.CharField(source="outreach_task.task_name", read_only=True)
     outreach_task_priority = serializers.CharField(source="outreach_task.priority", read_only=True)
+    outreach_at = serializers.DateTimeField(source="_sample_outreach_at", read_only=True)
     store_name = serializers.CharField(source="store.name", read_only=True)
     influencer_name = serializers.SerializerMethodField()
     influencer_display_name = serializers.SerializerMethodField()
@@ -831,7 +832,7 @@ class SampleFulfillmentSerializer(serializers.ModelSerializer):
         list_serializer_class = SampleCompletionListSerializer
         model = SampleFulfillment
         fields = (
-            "id", "tenant_id", "fulfillment_no", "type_no", "outreach_task", "outreach_task_no", "outreach_task_name", "outreach_task_priority",
+            "id", "tenant_id", "fulfillment_no", "type_no", "outreach_task", "outreach_task_no", "outreach_task_name", "outreach_task_priority", "outreach_at",
             "outreach_target", "influencer", "influencer_name", "influencer_display_name", "influencer_code",
             "influencer_handle", "influencer_platform", "store", "store_name", "owner", "owner_name",
             "source_owner_name_snapshot",

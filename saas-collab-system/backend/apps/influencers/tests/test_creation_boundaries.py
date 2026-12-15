@@ -1390,6 +1390,22 @@ def test_sample_list_orders_by_number_creation_and_linked_task_priority():
     assert response.json()["data"]["results"][0]["outreach_task_priority"] == "urgent"
     assert response.json()["data"]["results"][-1]["id"] == samples[2].pk
     assert client.get(url, {"ordering": "owner__password"}).status_code == 400
+    assert client.get(url, {"ordering": "--status"}).status_code == 400
+    for i, sample in enumerate(samples[:2]):
+        QuerySet.update(SampleFulfillment.objects.filter(pk=sample.pk),
+                        finalized_at=timezone.now() - timedelta(days=i), calculated_cost=10 if i else 2)
+    for prefix in ("", "-"):
+        for field in ("store_name", "owner_name", "sku", "sku_quantity", "sample_order_no",
+                      "outreach_task_no", "type_no", "influencer_name", "notes", "external_product_id",
+                      "video_deadline_at", "video_match_count", "outreach_at", "status"):
+            response = client.get(url, {"ordering": prefix + field})
+            assert response.status_code == 200
+            assert len(response.json()["data"]["results"]) == 3
+        for field, expected in (("finalized_at", samples[0] if prefix else samples[1]),
+                                ("calculated_cost", samples[1] if prefix else samples[0])):
+            params = {"ordering": prefix + field, "page_size": 1}
+            assert client.get(url, params).json()["data"]["results"][0]["id"] == expected.pk
+            assert client.get(url, {**params, "page": 3}).json()["data"]["results"][0]["id"] == samples[2].pk
 
 
 def test_exact_sample_cost_lookup_uses_one_database_query(django_assert_num_queries):

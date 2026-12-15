@@ -1673,12 +1673,40 @@ class SampleFulfillmentCollectionView(ScopedInfluencerView):
                 search_filter |= Q(influencer__handle__icontains=normalized_handle)
             queryset = queryset.filter(search_filter)
         ordering = request.query_params.get("ordering", "-created_at").strip() or "-created_at"
-        allowed_ordering = {
-            "created_at", "-created_at", "fulfillment_no", "-fulfillment_no",
-            "outreach_task__task_name", "-outreach_task__task_name",
-            "priority", "-priority",
+        from django.db.models.functions import Coalesce, NullIf
+
+        field = ordering.removeprefix("-")
+        text_fields = {
+            "fulfillment_no": "fulfillment_no", "type_no": "type_no", "store_name": "store__name",
+            "outreach_task_no": "outreach_task__task_no", "sample_order_no": "sample_order_no",
+            "external_product_id": "external_product_id", "status": "status", "notes": "notes",
         }
-        if ordering not in allowed_ordering:
+        queryset = queryset.annotate(_sample_outreach_at=Coalesce(
+            "outreach_task__outreach_at", "outreach_target__first_linked_at",
+        ))
+        if field in text_fields:
+            key = NullIf(text_fields[field], models.Value(""), output_field=models.CharField())
+        elif field in {"created_at", "finalized_at", "sku_quantity", "video_deadline_at", "calculated_cost"}:
+            key = models.F(field)
+        elif field == "outreach_at":
+            key = models.F("_sample_outreach_at")
+        elif field in {"owner_name", "influencer_name"}:
+            primary, fallback = ("owner__full_name", "owner__username") if field == "owner_name" else (
+                "influencer__handle", "influencer__name",
+            )
+            key = Coalesce(NullIf(primary, models.Value("")), NullIf(fallback, models.Value("")))
+        elif field == "sku":
+            first_item = SampleItem.objects.filter(
+                tenant=request.user.tenant, fulfillment_id=models.OuterRef("pk"),
+            ).order_by("pk").annotate(_code=Coalesce(
+                NullIf("requested_sku", models.Value("")), NullIf("matched_sku_code", models.Value("")),
+            ))
+            key = models.Subquery(first_item.values("_code")[:1])
+        elif field == "video_match_count":
+            key = models.Count("video_results", distinct=True, filter=Q(
+                video_results__tenant=request.user.tenant, video_results__published_at__isnull=False,
+            ))
+        elif field not in {"priority", "outreach_task__task_name"}:
             raise ValidationError({"ordering": "Unsupported ordering field."})
         if ordering.lstrip("-") in {"priority", "outreach_task__task_name"}:
             queryset = queryset.annotate(
@@ -1701,11 +1729,14 @@ class SampleFulfillmentCollectionView(ScopedInfluencerView):
             )
             rank_order = "-_priority_rank" if ordering.startswith("-") else "_priority_rank"
             queryset = queryset.order_by("_without_task", rank_order, "-id")
+        elif field == "outreach_task__task_name":
+            queryset = queryset.order_by("_without_task", ordering, "-id")
         else:
-            fields = (ordering, "-id")
-            if ordering.lstrip("-") == "outreach_task__task_name":
-                fields = ("_without_task", *fields)
-            queryset = queryset.order_by(*fields)
+            queryset = queryset.annotate(_sample_sort_key=key)
+            sort = models.F("_sample_sort_key")
+            queryset = queryset.order_by(
+                sort.desc(nulls_last=True) if ordering.startswith("-") else sort.asc(nulls_last=True), "-id",
+            )
         queryset = filter_queryset(request.user, queryset, self.read_permission_code)
         page, page_size = _pagination(request, max_page_size=200)
         return success_response(paginated_data(request, queryset, SampleFulfillmentSerializer, page=page, page_size=page_size))
