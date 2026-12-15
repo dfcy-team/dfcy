@@ -60,6 +60,21 @@ def attach_shipped_trend(authorized_orders, groups, start, end, empty_group):
 def _bounded_shipments(model, authorized_orders):
     from django.db.models import Case, Exists, OuterRef, Value, When
 
+    # Small authorized scopes use the unique order index. Probe one extra
+    # key so the cap can never silently truncate the result.
+    ids = list(authorized_orders.order_by().values_list("pk", flat=True)[:32769])
+    if len(ids) <= 32768:
+        ids = list(dict.fromkeys(ids))
+        for offset in range(0, len(ids), 1000):
+            batch = list(model.objects.filter(
+                order_id__in=ids[offset:offset + 1000], snapshot__packages__0__isnull=False,
+            ).order_by().values(
+                "pk", "order_id", "order__currency", "order__store__timezone", "snapshot"
+            )[:1000])
+            yield from batch
+            del batch
+        return
+    del ids
     keys = model.objects.order_by("pk").values_list("pk", flat=True)
     upper = keys.reverse().first() or 0
     # CASE keeps MySQL from rewriting a correlated check as an order-first

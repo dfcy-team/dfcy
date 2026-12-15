@@ -61,7 +61,32 @@ def test_bounded_shipments_skips_empty_window_and_keeps_partial_tail(monkeypatch
             pages.append((lo, hi))
             return [{"pk": n} for n in range(lo + 1, hi + 1) if 9000 <= n <= 10000 or n == 20000]
 
-    orders = SimpleNamespace(filter=lambda **kwargs: None)
+    orders = SimpleNamespace(filter=lambda **kwargs: None, order_by=lambda: SimpleNamespace(values_list=lambda *a, **kw: range(32769)))
     rows = _bounded_shipments(SimpleNamespace(objects=Rows()), orders)
     assert [row["pk"] for row in rows] == [*range(9000, 10001), 20000]
     assert pages == [(0, 8192), (8192, 16384), (9999, 16384), (16384, 20000)]
+
+def test_small_shipment_scope_uses_only_unique_authorized_ids():
+    from types import SimpleNamespace
+    from apps.sales_management.board_shipping import _bounded_shipments
+
+    class Lookups:
+        def filter(self, **kwargs):
+            self.ids = kwargs["order_id__in"]
+            assert len(self.ids) <= 1000
+            return self
+
+        def order_by(self):
+            return self
+
+        def values(self, *args):
+            return self.ids
+
+    ids = list(range(32768))
+    orders = SimpleNamespace(order_by=lambda: SimpleNamespace(values_list=lambda *a, **kw: ids))
+    model = SimpleNamespace(objects=Lookups())
+    assert list(_bounded_shipments(model, orders)) == list(range(32768))
+    ids[:] = [1, 3, 1]
+    assert list(_bounded_shipments(model, orders)) == [1, 3]
+    ids.clear()
+    assert not list(_bounded_shipments(model, orders))
