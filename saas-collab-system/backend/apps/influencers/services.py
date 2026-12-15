@@ -692,7 +692,6 @@ def _apply_source_chronology(
         if supplied_shipped_at is not None and (
             source_shipped_at is None or supplied_shipped_at > source_shipped_at
         ):
-            # A newer explicit source shipping fact becomes the deadline anchor.
             # Older/out-of-order snapshots must not move a known shipment back.
             source_shipped_at = supplied_shipped_at
     elif (
@@ -714,8 +713,7 @@ def _apply_source_chronology(
             raise ValidationError({"video_deadline_at": "An explicit historical deadline, including null, is required."})
         source_deadline = _source_datetime(video_deadline_at, field="video_deadline_at")
     else:
-        deadline_base = source_shipped_at or source_sample_sent_at
-        source_deadline = deadline_base + timedelta(days=sample_video_overdue_days(user.tenant_id))
+        source_deadline = source_sample_sent_at + timedelta(days=sample_video_overdue_days(user.tenant_id))
     desired = {
         "sample_sent_at": source_sample_sent_at,
         "shipped_at": source_shipped_at,
@@ -2591,7 +2589,6 @@ def create_sample_fulfillment(
     else:
         sample_sent_at = timezone.now()
         initial_shipped_at = timezone.now() if str(data.get("sample_order_no") or "").strip() else None
-    deadline_base = initial_shipped_at or sample_sent_at
     fulfillment_data.update(
         {
             "outreach_task": task,
@@ -2609,7 +2606,7 @@ def create_sample_fulfillment(
             "status": initial_status,
             "sample_sent_at": sample_sent_at,
             "shipped_at": None,
-            "video_deadline_at": deadline_base + timedelta(days=sample_video_overdue_days(user.tenant_id)),
+            "video_deadline_at": sample_sent_at + timedelta(days=sample_video_overdue_days(user.tenant_id)),
             "quick_tags": _normalize_quick_tags(data.get("quick_tags", [])),
             "is_deleted": False,
             "deleted_at": None,
@@ -5202,9 +5199,10 @@ def transition_sample_fulfillment(
     }
     if status == SampleFulfillment.Status.SHIPPED and fulfillment.shipped_at is None:
         changes["shipped_at"] = now
-        changes["video_deadline_at"] = now + timedelta(
-            days=sample_video_overdue_days(user.tenant_id)
-        )
+        if fulfillment.sample_sent_at:
+            changes["video_deadline_at"] = fulfillment.sample_sent_at + timedelta(
+                days=sample_video_overdue_days(user.tenant_id)
+            )
     if status in SAMPLE_TERMINAL_STATUSES:
         changes["finalized_at"] = now
     _cas_state_update(
@@ -5356,12 +5354,14 @@ def update_sample_fulfillment(
     )
     before_status = fulfillment.status
     if auto_ship:
-        shipped_at = now
         changes.update(
             status=SampleFulfillment.Status.SHIPPED,
-            shipped_at=shipped_at,
-            video_deadline_at=shipped_at
-            + timedelta(days=sample_video_overdue_days(user.tenant_id)),
+            shipped_at=now,
+        )
+    sent_at = changes.get("sample_sent_at", fulfillment.sample_sent_at)
+    if sent_at and (auto_ship or sent_at != fulfillment.sample_sent_at):
+        changes["video_deadline_at"] = sent_at + timedelta(
+            days=sample_video_overdue_days(user.tenant_id)
         )
     changes.update(version=fulfillment.version + 1, updated_at=now)
     try:

@@ -1295,7 +1295,7 @@ def test_source_row_import_does_not_use_source_amounts_and_replay(sample_records
     assert item.cost_source == "product_cost_version_unmatched"
     assert item.sales_amount is None
     assert fulfillment.calculated_cost is None
-    assert fulfillment.video_deadline_at == datetime(2026, 9, 22, tzinfo=dt_timezone.utc)
+    assert fulfillment.video_deadline_at == datetime(2026, 9, 21, tzinfo=dt_timezone.utc)
     item_id = item.pk
     fulfillment.refresh_from_db()
     replay_version = fulfillment.version
@@ -1766,7 +1766,7 @@ def test_pending_source_row_preserves_existing_terminal_shipping_chronology(samp
     assert result["outcome"] == "updated"
     assert legacy.status == SampleFulfillment.Status.BLACKLISTED
     assert legacy.shipped_at == shipped_at
-    assert legacy.video_deadline_at == shipped_at + timedelta(days=20)
+    assert legacy.video_deadline_at == legacy.sample_sent_at + timedelta(days=20)
 
 
 def test_historical_status_event_replay_after_terminal_progress_is_noop(sample_records):
