@@ -162,7 +162,7 @@ describe('editable task number and sample type', () => {
     wrapper.vm.items = [{ requested_sku: 'UNKNOWN', warehouse: null, quantity: 1 }];
     await wrapper.vm.submitEdit();
     expect(writes()).toHaveLength(1);
-    expect(writes()[0].data).toEqual({ status: 'blacklisted', confirm_terminal: true });
+    expect(writes()[0].data).toEqual({ status: 'blacklist_selected', confirm_terminal: true });
     expect(messages.success).toHaveBeenCalledWith('送样及达人档案已同步拉黑');
     wrapper.unmount();
   });
@@ -188,22 +188,27 @@ describe('editable task number and sample type', () => {
     wrapper.unmount();
   });
 
-  it('blacklists once per selected creator and never retries an unconfirmed write', async () => {
+  it('targets each selected sample, including two for one creator, without retrying uncertain writes', async () => {
     const wrapper = render(SampleFulfillmentList);
     await flushPromises();
     const blocked = { ...sample, id: 25, influencer: 8, fulfillment_no: 'failed', version: 6 };
     wrapper.vm.rows = [sample, { ...sample, id: 24 }, blocked,
       { ...sample, id: 26, influencer: 9, status: 'completed' }, { ...sample, id: 27, influencer: 10, is_deleted: true }];
     wrapper.vm.selectedSamples = [...wrapper.vm.rows];
+    wrapper.vm.rows.push({ ...sample, id: 28 });
     ElMessageBox.confirm.mockRejectedValueOnce('cancel');
     await wrapper.vm.blacklistSelectedSamples();
     expect(writes()).toHaveLength(0);
     const fallback = request.getMockImplementation();
-    request.mockImplementation(c => c.method === 'patch' && c.url.endsWith('/25/') ? Promise.reject(new Error()) : fallback(c));
+    request.mockImplementation(c => {
+      if (c.method !== 'patch') return fallback(c);
+      if (c.url.endsWith('/25/')) return Promise.reject(new Error());
+      return Promise.resolve({ success: true, data: { status: 'blacklisted' } });
+    });
     await wrapper.vm.blacklistSelectedSamples();
-    expect(writes()).toHaveLength(2);
-    expect(writes()[1].headers['If-Match']).toBe('"6"');
-    expect(writes().every(c => c.data.status === 'blacklisted' && c.data.confirm_terminal)).toBe(true);
+    expect(writes().map(c => c.url.split('/').at(-2))).toEqual(['23', '24', '25']);
+    expect(writes()[2].headers['If-Match']).toBe('"6"');
+    expect(writes().every(c => c.data.status === 'blacklist_selected' && c.data.confirm_terminal)).toBe(true);
     expect(messages.warning).toHaveBeenCalledWith(expect.stringContaining('failed'));
     wrapper.unmount();
   });

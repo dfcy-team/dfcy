@@ -5148,6 +5148,7 @@ def transition_sample_fulfillment(
             raise ValidationError({"status": "已完成、已取消或已拉黑的送样不能再次拉黑。"})
         set_influencer_blacklist(
             user=user, influencer=fulfillment.influencer_id, blacklisted=True,
+            selected_sample_id=fulfillment.pk,
             reason=reason or f"sample_blacklist:{fulfillment.fulfillment_no}",
         )
         fulfillment.refresh_from_db()
@@ -5806,7 +5807,7 @@ def soft_delete_import_source(
 
 
 @transaction.atomic
-def set_influencer_blacklist(*, user, influencer, blacklisted, reason=""):
+def set_influencer_blacklist(*, user, influencer, blacklisted, reason="", selected_sample_id=None):
     # Identity edits use this same tenant lock, so the canonical handle group
     # cannot change between reading the selected profile and locking its peers.
     Tenant.objects.select_for_update().get(pk=user.tenant_id)
@@ -5827,6 +5828,15 @@ def set_influencer_blacklist(*, user, influencer, blacklisted, reason=""):
     restriction = None
     event = None
     for profile in identity_profiles:
+        # A second selected sample may belong to an already blocked creator.
+        if selected_sample_id is not None and blacklisted:
+            existing = InfluencerRestriction.objects.filter(
+                tenant=user.tenant, influencer=profile, is_blacklisted=True,
+            ).first()
+            if existing:
+                if profile.pk == influencer.pk:
+                    restriction = existing
+                continue
         current_restriction, _ = InfluencerRestriction.objects.update_or_create(
             tenant=user.tenant,
             influencer=profile,
@@ -5847,15 +5857,20 @@ def set_influencer_blacklist(*, user, influencer, blacklisted, reason=""):
             restriction = current_restriction
             event = current_event
 
-    if restriction is None or event is None:
+    if restriction is None or (event is None and selected_sample_id is None):
         raise ValidationError({"influencer": "Influencer identity group is empty."})
     if blacklisted:
         affected_task_ids = set()
+        # Only a direct archive action may cascade to every open sample.
+        sample_scope = {} if selected_sample_id is None else {
+            "pk": selected_sample_id, "influencer_id": influencer.pk,
+        }
         rows = list(
             SampleFulfillment.objects.select_for_update().filter(
                 tenant=user.tenant,
                 influencer_id__in=identity_ids,
                 is_deleted=False,
+                **sample_scope,
             ).exclude(
                 status__in={
                     SampleFulfillment.Status.COMPLETED,
@@ -5864,6 +5879,8 @@ def set_influencer_blacklist(*, user, influencer, blacklisted, reason=""):
                 }
             ).order_by("id")
         )
+        if selected_sample_id is not None and not rows:
+            raise ValidationError({"fulfillment": "Selected sample is unavailable."})
         now = timezone.now()
         for fulfillment in rows:
             before_status = fulfillment.status

@@ -779,21 +779,21 @@ async function blacklistSelectedSamples() {
   if (!canBlacklist.value || loading.value || listFailed.value || batchCompleting.value || batchBlocking.value) return;
   const targets = rows.value.filter(row => canCompleteSample(row) && selectedSamples.value.some(s => s.id === row.id));
   if (!targets.length || targets.some(row => !row.influencer)) return ElMessage.warning('请刷新后重新选择有效送样');
-  const creators = new Map(targets.map(row => [String(row.influencer), row]));
+  const creators = new Set(targets.map(row => String(row.influencer)));
   const request = listRequest;
   batchBlocking.value = true;
   try {
     try {
       await ElMessageBox.confirm(
-        `本页选中 ${targets.length} 条送样，涉及 ${creators.size} 份达人档案。将同步拉黑这些达人及其全部未完成送样，包括未勾选和其他店铺的记录。确认继续？`,
+        `将拉黑本页勾选的 ${targets.length} 条送样及对应的 ${creators.size} 份达人档案。未勾选的送样保持原状。确认继续？`,
         '确认批量拉黑', { type: 'warning', confirmButtonText: '确认拉黑', cancelButtonText: '取消' }
       );
     } catch { return; }
     if (request !== listRequest || !canBlacklist.value) return;
     const failed = [];
-    for (const row of creators.values()) {
+    for (const row of targets) {
       try {
-        const response = await updateSampleFulfillment(row.id, { status: 'blacklisted', confirm_terminal: true }, row.version);
+        const response = await updateSampleFulfillment(row.id, { status: 'blacklist_selected', confirm_terminal: true }, row.version);
         if (response.success && response.data?.status === 'blacklisted') continue;
       } catch { /* Never retry an uncertain write automatically. */ }
       failed.push(row.fulfillment_no || row.id);
@@ -801,9 +801,9 @@ async function blacklistSelectedSamples() {
     if (request === listRequest) page.value = 1;
     await load();
     if (failed.length) {
-      ElMessage.warning(`有 ${failed.length} 份达人档案未确认拉黑，请核对送样：${failed.join('、')}`);
+      ElMessage.warning(`有 ${failed.length} 条送样未确认拉黑，请核对：${failed.join('、')}`);
     } else {
-      ElMessage.success(`已拉黑 ${creators.size} 份达人档案并同步未完成送样`);
+      ElMessage.success(`已拉黑 ${targets.length} 条送样及对应的 ${creators.size} 份达人档案`);
     }
   } finally {
     batchBlocking.value = false;
@@ -1269,13 +1269,13 @@ async function submit() {
 async function submitEdit() {
   if (form.status === 'blacklisted') {
     try {
-      await ElMessageBox.confirm('将同步拉黑对应达人档案，该达人的其他未完成送样也会变为已拉黑。本次仅保存拉黑操作，不提交表单其他修改。', '确认拉黑达人', { type: 'warning' });
+      await ElMessageBox.confirm('仅拉黑本条送样及对应达人档案，其他送样保持原状。本次不提交表单其他修改。', '确认拉黑达人', { type: 'warning' });
     } catch {
       return;
     }
     saving.value = true;
     try {
-      const response = await updateSampleFulfillment(editingSample.value.id, { status: 'blacklisted', confirm_terminal: true }, editingSample.value.version);
+      const response = await updateSampleFulfillment(editingSample.value.id, { status: 'blacklist_selected', confirm_terminal: true }, editingSample.value.version);
       if (!response.success) return ElMessage.error(formatInfluencerError(response, '拉黑失败'));
       visible.value = false;
       detailVisible.value = false;

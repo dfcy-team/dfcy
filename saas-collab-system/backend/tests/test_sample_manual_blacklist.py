@@ -34,23 +34,40 @@ def send(data, *, mode="patch", confirm=True, version=1, pk=None, **extra):
 
 
 @pytest.mark.parametrize("mode", ["patch","post"])
-def test_manual_blacklist_updates_archive_and_open_samples_atomically(mode):
+def test_manual_blacklist_updates_archive_and_selected_sample_only(mode):
     data=setup_data()
     response=send(data,mode=mode)
     assert response.status_code==200,response.data
     assert response.data['data']['status']=='blacklisted'
     assert InfluencerRestriction.objects.get(tenant=data.tenant,influencer=data.creator).is_blacklisted
-    for sample in data.samples[:2]:
-        sample.refresh_from_db()
-        assert sample.status=='blacklisted' and sample.version==2
-        assert sample.calculated_cost==Decimal('12.34')
-        assert sample.status_events.filter(to_status='blacklisted').count()==1
+    sample, sibling, _ = data.samples
+    sample.refresh_from_db()
+    assert sample.status=='blacklisted' and sample.version==2
+    assert sample.calculated_cost==Decimal('12.34')
+    assert sample.status_events.filter(to_status='blacklisted').count()==1
+    sibling.refresh_from_db()
+    assert sibling.status == 'shipped' and sibling.version == 1 and sibling.finalized_at is None
+    assert not sibling.status_events.exists()
     data.samples[2].refresh_from_db()
     assert data.samples[2].status=='completed'
     assert not data.samples[2].status_events.exists()
     again=send(data,mode=mode,version=1)
     assert again.status_code==409
     assert data.creator.restrict_events.count()==1
+
+
+def test_explicit_selected_command_can_block_two_samples_for_one_creator():
+    data = setup_data()
+    third = SampleFulfillment.objects.create(tenant=data.tenant, influencer=data.creator,
+        store=data.store, owner=data.user, fulfillment_no='third', request_key='third', request_hash='hash')
+    for sample in data.samples[:2]:
+        response = send(data, pk=sample.pk, status='blacklist_selected')
+        assert response.status_code == 200, response.data
+        assert response.data['data']['status'] == 'blacklisted'
+        assert sample.status_events.filter(to_status='blacklisted').count() == 1
+    assert data.creator.restrict_events.count() == 1
+    third.refresh_from_db()
+    assert third.status == 'pending' and third.version == 1 and not third.status_events.exists()
 
 
 @pytest.mark.parametrize('codes,scope',[
