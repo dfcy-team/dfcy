@@ -378,6 +378,7 @@ function retryInventory() {
   void loadInventory(generation, inventoryScope, controller.signal);
 }
 
+let coldPoll = 0;
 async function load() {
   if (!alive || invalidBoardRoute.value || document.hidden || loading.value) return;
   stopTimer(); stopInventoryRetry(); stopHistoryRetry(); const sequence = ++generation;
@@ -396,7 +397,8 @@ async function load() {
     if (availability?.state === 'warming' && ![401,403].includes(response?.http_status)) {
       salesPending.value = true;
       error.value = '';
-      nextDelay = 2000;
+      // One extra early read for a cold scope. Back off on a busy worker.
+      nextDelay = data.value ? 2000 : ([600, 1400, 2000][coldPoll++] ?? 3000);
       return;
     }
     if (!response?.success) {
@@ -406,6 +408,7 @@ async function load() {
       });
     }
     salesPending.value = false;
+    coldPoll = 0;
     const previous = data.value;
     const oldGroups = new Map((previous?.currency_groups || []).map((g: Row) => [g.currency, g]));
     data.value = response.data.history_deferred ? {
@@ -434,7 +437,7 @@ function apply() {
   if (!draft.date_from || !draft.date_to || draft.date_from > draft.date_to) { error.value = '请选择有效的起止日期。'; return; }
   if ((Date.parse(draft.date_to) - Date.parse(draft.date_from)) / 86400000 > 30) { error.value = '单次最多查询31天，请缩小日期范围。'; return; }
   if (sameFilters.value && !invalidBoardRoute.value && data.value) { void load(); return; }
-  invalidBoardRoute.value = false; ++generation; stopHistoryRetry(); stopInventoryRetry(); clearInventory(); controller?.abort(); loading.value = false; inventoryLoading.value = false; inventoryError.value = false; data.value = null; error.value = ''; salesPending.value = false; applied.value = { ...draft }; load();
+  invalidBoardRoute.value = false; ++generation; coldPoll = 0; stopHistoryRetry(); stopInventoryRetry(); clearInventory(); controller?.abort(); loading.value = false; inventoryLoading.value = false; inventoryError.value = false; data.value = null; error.value = ''; salesPending.value = false; applied.value = { ...draft }; load();
 }
 function drillOrders(extra: Row = {}) { if (canOrders.value) openBoardDetail(router, { path: '/sales-management/orders', query: { ...applied.value, ...(data.value?.display_currency ? {} : { currency: currency.value }), ...(extra.sku || (extra.store_id && storeMetric.value !== 'order_count') ? { exclude_cancelled: 'true' } : {}), ...(extra.sku ? { sku_exact: 'true' } : {}), ...extra, ...((extra.store_id || !applied.value.store_ids) ? { store_ids: undefined } : {}) } }); }
 function drillAds() { if (canAds.value && current.value?.ad_store_ids?.length) openBoardDetail(router, { path: '/analytics/advertising-overview', query: { ...applied.value, currency: currency.value, platform: 'shopee', store_ids: current.value.ad_store_ids.join(',') } }); }
@@ -467,7 +470,7 @@ onMounted(() => {
   loadFilters();
 });
 watch(() => [route.query.view, route.query.date_from, route.query.date_to, route.query.region, route.query.platform, route.query.store_id, route.query.store_ids, route.query.currency, route.query.metric], () => {
-  ++generation; stopHistoryRetry(); stopInventoryRetry(); clearInventory(); controller?.abort(); loading.value = false; inventoryLoading.value = false; inventoryError.value = false; data.value = null;
+  ++generation; coldPoll = 0; stopHistoryRetry(); stopInventoryRetry(); clearInventory(); controller?.abort(); loading.value = false; inventoryLoading.value = false; inventoryError.value = false; data.value = null;
   if (restoreBoardRoute()) load();
 });
 onBeforeUnmount(() => { alive = false; filterController?.abort(); ++generation; stopTimer(); stopHistoryRetry(); stopInventoryRetry(); stopInventoryExpiry(); controller?.abort(); document.removeEventListener('visibilitychange', visibility); document.removeEventListener('fullscreenchange', syncFullscreen); });

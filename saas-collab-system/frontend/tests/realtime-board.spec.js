@@ -315,6 +315,20 @@ describe('实时数据大屏', () => {
     expect(wrapper.vm.data.currency_groups[0].recent_trend[0].sales_amount).toBe('25');
     expect(wrapper.vm.data.currency_groups[0].sales_amount).toBe(summary.data.currency_groups[0].sales_amount);
   });
+  it('checks a cold scope early then backs off without polling other panels', async () => {
+    const warming = { success: false, http_status: 202, data: { availability: { state: 'warming' } } };
+    for (let i = 0; i < 4; i++) fetchRealtimeBoard.mockResolvedValueOnce(warming);
+    fetchRealtimeBoard.mockResolvedValueOnce(payload());
+    wrapper = mount(RealtimeBoard); await flushPromises();
+    let calls = 1;
+    for (const delay of [600, 1400, 2000, 3000]) {
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(fetchRealtimeBoard).toHaveBeenCalledTimes(calls);
+      await vi.advanceTimersByTimeAsync(1); await flushPromises();
+      expect(fetchRealtimeBoard).toHaveBeenCalledTimes(++calls);
+    }
+    expect(wrapper.text()).toContain('1,000.00');
+  });
   it('preserves the current snapshot while warming, then refreshes at two seconds', async () => {
     const warming = { success: false, http_status: 202, code: 'BOARD_WARMING', data: { availability: { state: 'warming', generated_at: null, age_seconds: 0, retry_after: 2 } } };
     fetchRealtimeBoard.mockResolvedValueOnce(payload()).mockResolvedValueOnce(warming).mockResolvedValueOnce(payload());

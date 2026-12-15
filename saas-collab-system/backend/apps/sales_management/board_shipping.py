@@ -40,25 +40,7 @@ def attach_shipped_trend(authorized_orders, groups, start, end, empty_group):
         model = apps.get_model("sales_management", "OrderWarehouseLookup")
     except LookupError:
         return  # older installations have no warehouse collector yet
-    source = model.objects.filter(
-        order_id__in=authorized_orders.order_by().values("pk"),
-        snapshot__packages__0__isnull=False,
-    )
-    upper_pk = model.objects.order_by("-pk").values_list("pk", flat=True).first() or 0
-    source = source.filter(pk__lte=upper_pk)
-    def bounded_rows():
-        last_pk = 0
-        while True:
-            batch = list(source.filter(pk__gt=last_pk).order_by("pk").values(
-                "pk", "order_id", "order__currency", "order__store__timezone", "snapshot"
-            )[:1000])
-            if not batch:
-                return
-            last_pk = batch[-1]["pk"]
-            yield from batch
-            del batch
-    # OrderWarehouseLookup has a unique order relation; no unbounded seen set.
-    counts = shipment_counts(bounded_rows(), start, end, unique_orders=True)
+    counts = shipment_counts(_bounded_shipments(model, authorized_orders), start, end, unique_orders=True)
     for (currency, day), count in counts.items():
         group = groups.setdefault(currency, empty_group(currency))
         group["trend_granularity"] = "hour"
@@ -74,3 +56,35 @@ def attach_shipped_trend(authorized_orders, groups, start, end, empty_group):
             row.setdefault("shipped_order_count", None)
         rows.sort(key=lambda row: row["date"])
         group["shipping_note"] = "已发货按仓库实际发货时间及店铺当地日期归集，同一订单按首次发货去重；仅统计已汇入记录，缺失不代表零发货。"
+
+def _bounded_shipments(model, authorized_orders):
+    from django.db.models import Case, Exists, OuterRef, Value, When
+
+    keys = model.objects.order_by("pk").values_list("pk", flat=True)
+    upper = keys.reverse().first() or 0
+    # CASE keeps MySQL from rewriting a correlated check as an order-first
+    # semijoin and sorting the full authorized history on every page.
+    allowed = Exists(authorized_orders.filter(pk=OuterRef("order_id")))
+    source = model.objects.filter(
+        Case(When(allowed, then=Value(True)), default=Value(False)),
+        snapshot__packages__0__isnull=False,
+    )
+    last = 0
+    while last < upper:
+        # Select a boundary using only the primary index. Gaps and empty
+        # authorized windows must never terminate the scan prematurely.
+        edge = list(keys.filter(pk__gt=last, pk__lte=upper)[8191:8192])
+        stop = edge[0] if edge else upper
+        while last < stop:
+            batch = list(source.filter(pk__gt=last, pk__lte=stop).order_by("pk").values(
+                "pk", "order_id", "order__currency", "order__store__timezone", "snapshot"
+            )[:1000])
+            if not batch:
+                break
+            last = batch[-1]["pk"]
+            full = len(batch) == 1000
+            yield from batch
+            del batch
+            if not full:
+                break
+        last = stop

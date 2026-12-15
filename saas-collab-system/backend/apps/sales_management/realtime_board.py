@@ -180,13 +180,21 @@ def realtime_board_payload(request):
         _permission_resolution_cache=scoped_request._permission_resolution_cache,
     )
     country_check_orders = _apply_dimensions(orders, conflict_request, date_field="created_at_utc")
-    orders = _apply_dimensions(country_check_orders, scoped_request, date_field=None)
-    # Bound repeated scans for store selections without removing any ACL,
-    # country or local-date predicates. Never truncate a larger selection.
+    # Limit the key scan to authorized store/time ranges before joining
+    # platform and country. The final queries retain all original predicates.
     if start == end and params.get("display_currency") and (params.get("store_ids") or params.get("store_id")):
-        scope_ids = list(orders.order_by().values_list("pk", flat=True)[:12001])
+        time_params = conflict_params.copy()
+        time_params.pop("platform", None)
+        time_params.pop("currency", None)
+        time_request = SimpleNamespace(
+            user=request.user, query_params=time_params,
+            _permission_resolution_cache=scoped_request._permission_resolution_cache,
+        )
+        keys = _apply_dimensions(scoped_orders, time_request, date_field="created_at_utc")
+        scope_ids = list(keys.order_by().values_list("pk", flat=True)[:12001])
         if len(scope_ids) <= 12000:
-            orders = orders.filter(pk__in=scope_ids)
+            country_check_orders = country_check_orders.filter(pk__in=scope_ids)
+    orders = _apply_dimensions(country_check_orders, scoped_request, date_field=None)
     valid_orders = orders.exclude(normalized_status="cancelled")
     ranking_orders = valid_orders
     if start == end and params.get("display_currency"):
