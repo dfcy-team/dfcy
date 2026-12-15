@@ -728,3 +728,39 @@ def test_store_roi_uses_tiktok_audited_spend_for_that_store(monkeypatch):
     assert row["ad_spend"] == "25"
     assert row["store_roi"] == "10"
     assert "在途" in row["roi_reason"]
+
+
+@pytest.mark.django_db
+def test_tiktok_previous_day_panel_does_not_change_today_totals(monkeypatch):
+    import sys
+    from datetime import date
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from apps.commerce.models import SalesOrder
+
+    user, tenant, platform, store, run, client = _board_fixture("tk-panel-day")
+    _grant(user, "analytics.view")
+    platform.platform_type = "tiktok"
+    platform.save(update_fields=["platform_type"])
+    config = run.sync_job.integration_config
+    config.platform = "tiktok"
+    config.save(update_fields=["platform"])
+    _order(tenant, platform, store, run, "today", amount="250")
+    previous = _order(tenant, platform, store, run, "yesterday", amount="120")
+    SalesOrder.objects.filter(pk=previous.pk).update(created_at_utc=datetime(2026, 8, 16, 8, tzinfo=UTC))
+
+    def spend(user, stores, start, end, **kwargs):
+        assert start == end
+        return {(store.id, start.isoformat(), "PHP"): Decimal("25" if start.isoformat() == DAY else "20")}, set(), True
+
+    monkeypatch.setitem(sys.modules, "apps.sales_management.tiktok_gmvmax", SimpleNamespace(gmvmax_spend=spend))
+    with patch("apps.sales_management.realtime_board.timezone.localdate", return_value=date.fromisoformat(DAY)):
+        group = client.get(URL, {"date_from": DAY, "date_to": DAY}).json()["data"]["currency_groups"][0]
+    assert [r["platform"] for r in group["advertising_platforms"]] == ["tiktok"]
+    panel = group["advertising_platforms"][0]
+    assert panel["report_day"] == "2026-08-16"
+    assert Decimal(panel["sales_amount"]) == 120
+    assert Decimal(panel["ad_spend"]) == 20
+    assert Decimal(panel["store_roi"]) == 6
+    assert Decimal(group["ad_spend"]) == 25
+    assert Decimal(group["store_roi"]) == 10

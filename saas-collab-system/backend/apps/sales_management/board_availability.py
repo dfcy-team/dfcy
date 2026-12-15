@@ -90,7 +90,7 @@ def specification(request):
 
 
 def snapshot_key(spec):
-    generation = "inventory-spu-v2:" if str(spec["params"].get("inventory_only")) == "1" else ""
+    generation = "inventory-spu-v2:" if str(spec["params"].get("inventory_only")) == "1" else "ad-panel-v2:"
     return PREFIX + "snapshot:" + generation + digest(spec)
 
 

@@ -29,7 +29,7 @@ vi.mock('vue-router', () => ({
   }),
   useRoute: () => ({ query: routeQuery }),
 }));
-const payload = (rate = null) => ({ success: true, data: { cny_summary: { sales_amount: null, ad_spend: null, roi: null, roi_sales_scope: '可比店铺 GMV', rate_dates: [], excluded_currencies: ['PHP'], ad_partial: true }, currency_groups: [{ currency: 'PHP', sales_amount: '1000.00', order_count: 12, valid_order_count: 10, units_sold: 20, ad_spend: rate === null ? null : '100', ad_clicks: null, ad_clicks_partial: false, ad_rate: rate, ad_reason: rate === null ? '广告数据待齐' : '', trend: [{ date: '2026-10-22', sales_amount: '1000' }], store_ranking: [{ store_id: 2, store_name: '测试店铺', sales_amount: '1000' }], sku_ranking: [] }], notices: [] } });
+const payload = (rate = null) => ({ success: true, data: { cny_summary: { sales_amount: null, ad_spend: null, roi: null, roi_sales_scope: '可比店铺 GMV', rate_dates: [], excluded_currencies: ['PHP'], ad_partial: true }, currency_groups: [{ currency: 'PHP', sales_amount: '1000.00', order_count: 12, valid_order_count: 10, units_sold: 20, ad_spend: rate === null ? null : '100', ad_store_ids: [1], ad_clicks: null, ad_clicks_partial: false, ad_rate: rate, ad_reason: rate === null ? '广告数据待齐' : '', trend: [{ date: '2026-10-22', sales_amount: '1000' }], store_ranking: [{ store_id: 2, store_name: '测试店铺', sales_amount: '1000' }], sku_ranking: [] }], notices: [] } });
 let wrapper;
 beforeEach(() => { Object.keys(routeQuery).forEach(key => delete routeQuery[key]); vi.useFakeTimers(); setActivePinia(createPinia()); useAuthStore().currentUser = { user_type: 'internal', permissions: ['sales_management.view', 'sales_management.orders.view'] }; fetchRealtimeBoard.mockReset().mockResolvedValue(payload()); });
 afterEach(() => { wrapper?.unmount(); wrapper = null; vi.useRealTimers(); vi.clearAllMocks(); });
@@ -89,7 +89,7 @@ describe('实时数据大屏', () => {
     const response = payload();
     response.data.currency_groups[0].advertising_platforms = [
       { platform: 'shopee', label: 'Shopee', ad_spend: '10', sales_amount: '123', store_roi: '12.3', clicks: 5, partial: false },
-      { platform: 'tiktok', label: 'TikTok', ad_spend: '20', sales_amount: '100', store_roi: '5', clicks: null, partial: true },
+      { platform: 'tiktok', label: 'TikTok', report_day: '2026-12-14', ad_spend: '20', sales_amount: '100', store_roi: '5', clicks: null, partial: true },
     ];
     fetchRealtimeBoard.mockResolvedValue(response);
     wrapper = mount(RealtimeBoard);
@@ -101,10 +101,22 @@ describe('实时数据大屏', () => {
     const tabs = wrapper.findAll('.platform-tabs button');
     await tabs.find(button => button.text() === 'TikTok').trigger('click');
     const panel = wrapper.find('.platform-advertising');
+    expect(panel.text()).toContain('2026-12-14 · 昨日表现');
     expect(panel.text()).toContain('5.00 倍');
     expect(panel.text()).toContain('有在途数据');
     expect(panel.find('.platform-advertising-row').text()).not.toContain('广告点击量');
     expect(fetchRealtimeBoard).toHaveBeenCalledTimes(1);
+  });
+  it('does not render Shopee click details for a TikTok-only scope', async () => {
+    const response = payload();
+    Object.assign(response.data.currency_groups[0], { ad_store_ids: [], advertising_platforms: [
+      { platform: 'tiktok', label: 'TikTok', ad_spend: '10', sales_amount: '120', store_roi: '12', report_day: '2026-12-14' },
+    ] });
+    fetchRealtimeBoard.mockResolvedValue(response);
+    wrapper = mount(RealtimeBoard); await flushPromises();
+    expect(wrapper.get('.ad-panel').text()).not.toContain('Shopee');
+    expect(wrapper.get('.ad-panel').text()).not.toContain('广告点击量');
+    expect(wrapper.get('.ad-panel').text()).toContain('2026-12-14');
   });
   it('keeps retired hourly ads hidden even when the API supplies hourly facts', async () => {
     const response = payload();
@@ -117,7 +129,7 @@ describe('实时数据大屏', () => {
     expect(wrapper.find('.hourly-ad-panel').exists()).toBe(false);
     expect(wrapper.text()).not.toContain('小时广告');
     expect(wrapper.get('.ad-panel').text()).toContain('99.00');
-    expect(wrapper.get('.ad-panel').text()).toContain('T+1');
+    expect(wrapper.get('.ad-panel').text()).not.toContain('TikTok');
   });
   it('shows unavailable CNY totals and excluded currencies without rendering zero', async () => {
     wrapper = mount(RealtimeBoard); await flushPromises();

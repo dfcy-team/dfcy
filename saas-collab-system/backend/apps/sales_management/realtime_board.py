@@ -182,7 +182,7 @@ def realtime_board_payload(request):
     country_check_orders = _apply_dimensions(orders, conflict_request, date_field="created_at_utc")
     # Limit the key scan to authorized store/time ranges before joining
     # platform and country. The final queries retain all original predicates.
-    if start == end and params.get("display_currency") and (params.get("store_ids") or params.get("store_id")):
+    if start == end and params.get("display_currency") and (params.get("store_ids") or params.get("store_id") or params.get("platform")):
         time_params = conflict_params.copy()
         time_params.pop("platform", None)
         time_params.pop("currency", None)
@@ -191,6 +191,14 @@ def realtime_board_payload(request):
             _permission_resolution_cache=scoped_request._permission_resolution_cache,
         )
         keys = _apply_dimensions(scoped_orders, time_request, date_field="created_at_utc")
+        if params.get("platform") and not (params.get("store_id") or params.get("store_ids")):
+            # Use the order platform identity, including historical orders
+            # whose store master has since changed.
+            from apps.masterdata.models import PlatformMaster
+            platforms = list(PlatformMaster.objects.filter(
+                platform_type=params["platform"],
+            ).values_list("pk", flat=True))
+            keys = keys.filter(platform_id__in=platforms)
         scope_ids = list(keys.order_by().values_list("pk", flat=True)[:12001])
         if len(scope_ids) <= 12000:
             country_check_orders = country_check_orders.filter(pk__in=scope_ids)
@@ -330,7 +338,7 @@ def realtime_board_payload(request):
             request.user, "analytics.view", cache=getattr(request, "_permission_resolution_cache", None)
         )
         if ads_allowed:
-            _attach_advertising(request, orders, groups, start, end, params, country_check_orders=country_check_orders)
+            _attach_advertising(request, orders, groups, start, end, params, country_check_orders=country_check_orders, scoped_orders=scoped_orders)
         else:
             reason = "暂无广告数据查看权限。"
             status = "permission_missing"
@@ -489,7 +497,7 @@ def _empty_group(currency):
     }
 
 
-def _attach_advertising(request, orders, groups, start, end, params, *, country_check_orders=None):
+def _attach_advertising(request, orders, groups, start, end, params, *, country_check_orders=None, scoped_orders=None):
     # Intersect the two permissions at the store layer. This includes permitted stores
     # with advertising spend even when they had no sales in the selected period.
     candidate_stores = StoreMaster.objects.filter(tenant=request.user.tenant)
@@ -540,7 +548,10 @@ def _attach_advertising(request, orders, groups, start, end, params, *, country_
     facts = authorized_ads.filter(
         kind="shop_daily", store_id__in=allowed_store_ids
     )
-    if start == end:
+    ad_store_currency = list(StoreMaster.objects.filter(
+        tenant=request.user.tenant, id__in=allowed_store_ids, platform__platform_type="shopee"
+    ).order_by().values_list("id", "currency"))
+    if start == end and ad_store_currency:
         from apps.reports.advertising_dataset import apply_advertising_scopes, filter_advertising_dimensions
         hourly_facts = ShopeeAdvertisingRecord.objects.filter(
             tenant=request.user.tenant, store__tenant=request.user.tenant,
@@ -558,9 +569,6 @@ def _attach_advertising(request, orders, groups, start, end, params, *, country_
                 "timezone": row["store__timezone"], "sales_amount": row["sales_amount"],
             }
         _attach_hourly_advertising(hourly_facts, allowed_store_ids, groups, start, hourly_sales)
-    ad_store_currency = list(StoreMaster.objects.filter(
-        tenant=request.user.tenant, id__in=allowed_store_ids, platform__platform_type="shopee"
-    ).order_by().values_list("id", "currency"))
     # Keep TikTok GMVMax separate from Shopee DailySpend in the board payload.
     # The common helper applies analytics and integration scopes and reads only
     # the latest audited stored snapshots.
@@ -595,6 +603,31 @@ def _attach_advertising(request, orders, groups, start, end, params, *, country_
             request.user, tk_rows, start, end,
             target_currencies=tk_targets,
         )
+    # The panel can show a prior business day. Never feed it into the
+    # selected day's group totals, order ranking, hourly series or coverage.
+    from zoneinfo import ZoneInfo
+    business_today = timezone.localdate(timezone=ZoneInfo(settings.SUPPLY_CHAIN_TIME_ZONE))
+    previous_day = None
+    panel_spend, panel_missing = tk_spend, tk_incomplete
+    previous_sales = {}
+    if tk_rows and start == end == business_today and scoped_orders is not None:
+        previous_day = start - timedelta(days=1)
+        panel_spend, panel_missing, _ = gmvmax_spend(
+            request.user, tk_rows, previous_day, previous_day, target_currencies=tk_targets,
+        )
+        previous_params = params.copy()
+        previous_params["date_from"] = previous_params["date_to"] = previous_day.isoformat()
+        previous_scope = SimpleNamespace(user=request.user, query_params=previous_params)
+        covered = {sid for sid, day, _ in panel_spend if day == previous_day.isoformat()}
+        if covered:
+            previous_orders = _apply_dimensions(
+                scoped_orders.filter(store_id__in=covered, platform_id__in=platform_ids["tiktok"]),
+                previous_scope, date_field="created_at_utc",
+            ).exclude(normalized_status="cancelled")
+            for sale in previous_orders.order_by().values("store_id", "currency").annotate(total=Sum("order_total_amount")):
+                code = sale["currency"]
+                if (sale["store_id"], previous_day.isoformat(), code) in panel_spend:
+                    previous_sales[code] = previous_sales.get(code, ZERO) + Decimal(sale["total"] or 0)
     rows = list(facts.order_by().values("store_id", "currency", "report_date").annotate(
         ad_spend=Sum(_metric("expense")),
         valid_expense_count=Count(_metric("expense")),
@@ -685,22 +718,30 @@ def _attach_advertising(request, orders, groups, start, end, params, *, country_
         }
         observed = by_currency.get(currency, {"amount": Decimal("0"), "covered": set(), "valid_count": 0, "count": 0, "clicks": 0, "clicks_count": 0})
         comparable_platform = currency not in country_conflict_currencies
+        panel_ids = sorted({sid for sid, day, code in panel_spend
+                            if code == currency and (not previous_day or day == previous_day.isoformat())})
+        panel_cost = sum((cost for (sid, day, code), cost in panel_spend.items()
+                          if code == currency and sid in panel_ids and (not previous_day or day == previous_day.isoformat())), ZERO)
+        panel_sales = previous_sales if previous_day else tiktok_sales_by_currency
         platform_rows = []
         for platform, title, amount, known, sales, store_ids, clicks in (
             ("shopee", "Shopee", observed["amount"], bool(observed["valid_count"]),
              shopee_sales_by_currency.get(currency, ZERO), group["ad_store_ids"],
              observed["clicks"] if observed["clicks_count"] else None),
-            ("tiktok", "TikTok", tk_amount, bool(tk_ids),
-             tiktok_sales_by_currency.get(currency, ZERO), tk_ids, None),
+            ("tiktok", "TikTok", panel_cost, bool(panel_ids),
+             panel_sales.get(currency, ZERO), panel_ids, None),
         ):
+            if not store_ids:
+                continue
             platform_rows.append({
+                **({"report_day": previous_day.isoformat()} if platform == "tiktok" and previous_day else {}),
                 "platform": platform, "label": title,
                 "ad_spend": _decimal_string(amount) if known else None,
                 "sales_amount": _decimal_string(sales),
                 "store_roi": _decimal_string(sales / amount) if known and amount and comparable_platform else None,
                 "clicks": clicks, "store_ids": store_ids,
                 "scope": "Shopee 店铺日报" if platform == "shopee" else "TikTok 已审计广告快照",
-                "partial": (not expected_pairs <= observed["covered"]) if platform == "shopee" else bool(tk_incomplete),
+                "partial": (not expected_pairs <= observed["covered"]) if platform == "shopee" else bool(panel_missing),
             })
         group["advertising_platforms"] = platform_rows
         # GMVMax is a distinct TikTok metric, but contributes to the shared
@@ -721,12 +762,10 @@ def _attach_advertising(request, orders, groups, start, end, params, *, country_
         group["ad_clicks_partial"] = bool(observed["clicks_count"] and observed["clicks_count"] < observed["count"])
         group["ad_rate_sales_amount"] = _decimal_string(scoped_sales_by_currency.get(currency, ZERO))
         group["ad_rate_platform_scope"] = "、".join((["已授权 Shopee 店铺"] if group["ad_store_ids"] else []) + (["已授权 TikTok GMVMax 店铺"] if tk_ids else []))
-        if tk_incomplete and tk_available:
+        if tk_incomplete and tk_available and (tk_ids or panel_ids):
             group["ad_reason"] = "TikTok GMVMax 汇率缺失或集成范围受限，当前仅显示可确认的已知费用。"
-        elif tk_incomplete:
+        elif tk_incomplete and (tk_ids or panel_ids):
             group["ad_reason"] = "TikTok GMVMax 汇率缺失或集成范围受限，当前仅显示可确认的已知费用。"
-        from zoneinfo import ZoneInfo
-        business_today = timezone.localdate(timezone=ZoneInfo(settings.SUPPLY_CHAIN_TIME_ZONE))
         comparable = currency not in country_conflict_currencies
         if comparable and observed["valid_count"]:
             denominator = Decimal(group["ad_rate_sales_amount"])
@@ -747,7 +786,7 @@ def _attach_advertising(request, orders, groups, start, end, params, *, country_
             else:
                 group["ad_reason"] = "广告数据待齐，暂不计算费率。"
 
-        if tk_incomplete:
+        if tk_incomplete and (tk_ids or panel_ids):
             group["ad_reason"] += " TikTok 广告（优先已验证 GMV Max，否则普通竞价）部分数据缺日、缺汇率、映射或身份不一致，或多币种无法分摊；仅显示已确认金额，存在在途数据。"
             if group["ad_spend"] is not None:
                 group["ad_status"] = "estimated"

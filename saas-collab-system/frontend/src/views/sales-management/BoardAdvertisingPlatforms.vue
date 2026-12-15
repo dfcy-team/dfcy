@@ -6,7 +6,7 @@
     </div>
     <article v-for="row in visibleRows" :key="row.platform" class="platform-advertising-row">
       <h3>{{ row.label }}</h3>
-      <p v-if="row.platform === 'tiktok'" class="collection-delay" role="note">T+1 采集：次日采集前一日数据；“未入库”不代表零花费。</p>
+      <p v-if="row.platform === 'tiktok'" class="collection-delay" role="note">{{ row.report_day ? row.report_day + " · 昨日表现，不计入今日合计。" : "" }}T+1 采集：次日采集前一日数据；“未入库”不代表零花费。</p>
       <dl>
         <div><dt>广告花费</dt><dd>{{ amount(row.ad_spend) }} {{ row.ad_spend == null ? '' : currency }}</dd></div>
         <div><dt>整店 ROI</dt><dd>{{ row.store_roi == null ? (Number(row.ad_spend) === 0 && row.ad_spend != null ? '花费为零，无法计算' : '暂无可计算数据') : amount(row.store_roi) + ' 倍' }}</dd></div>
@@ -19,11 +19,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 
 type PlatformAdvertising = {
   platform: string;
   label: string;
+  report_day?: string;
   ad_spend: string | number | null;
   sales_amount: string | number;
   store_roi: string | number | null;
@@ -32,6 +33,9 @@ type PlatformAdvertising = {
 };
 const props = defineProps<{ rows: PlatformAdvertising[]; currency: string }>();
 const selected = ref('all');
+watch(() => props.rows, rows => {
+  if (!rows.some(row => row.platform === selected.value)) selected.value = 'all';
+});
 const options = computed(() => [
   { value: 'all', label: '全部' },
   ...props.rows.map(row => ({ value: row.platform, label: row.label })),
