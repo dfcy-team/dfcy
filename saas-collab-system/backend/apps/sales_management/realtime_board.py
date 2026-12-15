@@ -782,7 +782,10 @@ class RealtimeBoardView(APIView):
             try:
                 payload = snapshot_payload(request)
                 if payload.get("availability", {}).get("state") == "warming":
-                    return error_response("BOARD_WARMING", "数据正在准备，请稍候自动更新。", payload, status=503)
+                    response = error_response("BOARD_WARMING", "数据正在准备，请稍候自动更新。", payload, status=202)
+                    response["Retry-After"] = str(payload["availability"]["retry_after"])
+                    response["Cache-Control"] = "no-store"
+                    return response
                 return success_response(payload)
             except BoardTemporarilyUnavailable as exc:
                 return error_response("BOARD_UPDATE_UNAVAILABLE", str(exc.detail), {"availability": {"scope_version": getattr(request, "_board_scope_version", None)}}, status=503)

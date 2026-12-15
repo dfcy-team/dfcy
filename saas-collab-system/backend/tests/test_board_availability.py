@@ -109,6 +109,8 @@ def test_warming_is_transient_for_legacy_clients_and_deduplicates(monkeypatch):
  c=MemoryStore();monkeypatch.setattr(b,'store',lambda:c);sender=Mock();monkeypatch.setattr(b.current_app,'send_task',sender)
  for attempt in range(2):
   response=client.get(URL,{'date_from':DAY,'date_to':DAY,'display_currency':'CNY','defer_inventory':'1'})
-  assert response.status_code==503 and response.data['code']=='BOARD_WARMING'
+  assert response.status_code==202 and response.data['code']=='BOARD_WARMING'
+  assert response['Retry-After']=='2' and response['Cache-Control']=='no-store'
+  assert response.data['success'] is False
   assert response.data['data']['availability']['state']=='warming'
  assert sender.call_count==1

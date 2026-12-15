@@ -299,7 +299,7 @@ def test_controller_helper_imports_from_repo_root_and_fingerprints_business_tree
     assert historical_digest.hexdigest() == HISTORICAL_MIGRATION_SHA
     assert current_digest != HISTORICAL_MIGRATION_SHA
     # The board candidate has nine additional migrations. Keep production approval separate.
-    assert current_digest == "61e97df8a31774b366163a70f664775102e661a6d65bdf077fabe96b2fd753c3"
+    assert current_digest == "09509a544a3d8740dee7f57a9dd74cf5c5138060fb6eb5dd52cb0e82a1d90870"
     assert current_digest != MIGRATION_SHA
     release_sha, tree_sha = next(iter(HISTORICAL_TARGETS.items()))
     with pytest.raises(ValueError, match="Unapproved historical source"):

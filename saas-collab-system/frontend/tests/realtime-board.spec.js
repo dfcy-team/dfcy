@@ -282,7 +282,7 @@ describe('实时数据大屏', () => {
     expect(wrapper.find('.inventory-quantity').text()).toContain('73');
   });
   it('preserves the current snapshot while warming, then refreshes at two seconds', async () => {
-    const warming = { success: false, http_status: 503, code: 'BOARD_WARMING', data: { availability: { state: 'warming', generated_at: null, age_seconds: 0, retry_after: 2 } } };
+    const warming = { success: false, http_status: 202, code: 'BOARD_WARMING', data: { availability: { state: 'warming', generated_at: null, age_seconds: 0, retry_after: 2 } } };
     fetchRealtimeBoard.mockResolvedValueOnce(payload()).mockResolvedValueOnce(warming).mockResolvedValueOnce(payload());
     wrapper = mount(RealtimeBoard); await flushPromises();
     expect(wrapper.text()).toContain('1,000.00');
