@@ -84,7 +84,7 @@
       </div>
 
       <p class="field-hint">时间均为北京时间（UTC+8）。</p>
-      <el-table ref="sampleTable" :default-sort="{ prop: 'created_at', order: 'descending' }" @sort-change="onSampleSort" v-loading="loading" :data="rows" row-key="id" @row-click="openDetail" @selection-change="selectedSamples = $event">
+      <el-table ref="sampleTable" class="sample-grid" table-layout="auto" scrollbar-always-on :default-sort="{ prop: 'created_at', order: 'descending' }" @sort-change="onSampleSort" v-loading="loading" :data="rows" row-key="id" @row-click="openDetail" @selection-change="selectedSamples = $event">
         <template #empty>
           <span v-if="loading">查询中…</span>
           <span v-else-if="listFailed">送样列表加载失败，请重新查询</span>
@@ -96,32 +96,32 @@
           <span v-else>暂无送样履约</span>
         </template>
         <el-table-column v-if="canManage" type="selection" width="44" :selectable="canCompleteSample" />
-        <el-table-column prop="fulfillment_no" sortable="custom" label="送样 / 建联编号" min-width="175">
+        <el-table-column prop="fulfillment_no" sortable="custom" label="送样 / 建联编号" width="175">
           <template #default="{ row }">
             <b>{{ displayValue(row.fulfillment_no) }}</b>
             <small v-if="hasValue(row.outreach_task_no)">建联 {{ row.outreach_task_no }}</small>
             <small v-if="hasValue(row.outreach_task_name)">{{ row.outreach_task_name }}</small>
           </template>
         </el-table-column>
-        <el-table-column prop="created_at" sortable="custom" label="创建时间" min-width="165">
+        <el-table-column prop="created_at" sortable="custom" label="创建时间" width="165">
           <template #default="{ row }">{{ formatTaskDateTime(row.created_at) }}</template>
         </el-table-column>
-        <el-table-column prop="priority" sortable="custom" label="建联优先级" min-width="140">
+        <el-table-column prop="priority" sortable="custom" label="建联优先级" width="140">
           <template #default="{ row }">{{ statusLabel(OUTREACH_PRIORITY_LABELS, row.outreach_task_priority) }}</template>
         </el-table-column>
-        <el-table-column prop="type_no" sortable="custom" label="类型流水号" min-width="125">
+        <el-table-column prop="type_no" sortable="custom" label="类型流水号" width="125">
           <template #default="{ row }">{{ displayValue(row.type_no) }}</template>
         </el-table-column>
-        <el-table-column prop="influencer_name" sortable="custom" label="达人" min-width="150">
+        <el-table-column prop="influencer_name" sortable="custom" label="达人" width="150">
           <template #default="{ row }">
             <b>{{ displayValue(sampleInfluencerName(row)) }}</b>
             <small v-if="hasValue(row.influencer)">ID {{ row.influencer }}</small>
           </template>
         </el-table-column>
-        <el-table-column prop="store_name" sortable="custom" label="店铺" min-width="150">
+        <el-table-column prop="store_name" sortable="custom" label="店铺" width="150">
           <template #default="{ row }">{{ displayValue(row.store_name || row.store) }}</template>
         </el-table-column>
-        <el-table-column prop="sku" sortable="custom" label="产品 / SKU / 数量" min-width="220">
+        <el-table-column prop="sku" sortable="custom" label="产品 / SKU / 数量" width="220">
           <template #default="{ row }">
             <template v-if="row.items?.length">
               <div v-for="(item, index) in (expandedSkuRows[row.id] ? row.items : row.items.slice(0, 1))" :key="item.id || index" class="sku-match">
@@ -140,13 +140,13 @@
             <small v-else>数量 {{ displayValue(row.sku_quantity) }}</small>
           </template>
         </el-table-column>
-        <el-table-column prop="external_product_id" sortable="custom" label="商品 ID" min-width="155">
+        <el-table-column prop="external_product_id" sortable="custom" label="商品 ID" width="155">
           <template #default="{ row }">{{ displayValue(sampleProductIds(row).join('、')) }}</template>
         </el-table-column>
-        <el-table-column prop="sample_order_no" sortable="custom" label="样品订单" min-width="135">
+        <el-table-column prop="sample_order_no" sortable="custom" label="样品订单" width="135">
           <template #default="{ row }">{{ displayValue(row.sample_order_no) }}</template>
         </el-table-column>
-        <el-table-column prop="calculated_cost" sortable="custom" label="商品成本" min-width="125">
+        <el-table-column prop="calculated_cost" sortable="custom" label="商品成本" width="125">
           <template #default="{ row }">
             <b>{{ displayValue(row.calculated_cost) }}</b>
             <small>{{ costMatchLabel(row) }}</small>
@@ -159,22 +159,22 @@
             <small v-if="publishedEvidenceNotice(row)">视频证据待关联</small>
           </template>
         </el-table-column>
-        <el-table-column prop="owner_name" sortable="custom" label="送样负责人" min-width="150">
+        <el-table-column prop="owner_name" sortable="custom" label="送样负责人" width="150">
           <template #default="{ row }">{{ displayValue(row.owner_name || row.owner) }}</template>
         </el-table-column>
-        <el-table-column prop="video_deadline_at" sortable="custom" label="截止 / 视频匹配" min-width="170">
+        <el-table-column prop="video_deadline_at" sortable="custom" label="截止 / 视频匹配" width="170">
           <template #default="{ row }">
             <small>截止 {{ formatTaskDateTime(row.video_deadline_at) }}</small>
             <small v-if="row.video_match_count">匹配 {{ row.video_match_count }} 条</small>
           </template>
         </el-table-column>
-        <el-table-column prop="notes" sortable="custom" label="备注" min-width="160">
+        <el-table-column prop="notes" sortable="custom" label="备注" width="160">
           <template #default="{ row }">{{ displayValue(row.notes) }}</template>
         </el-table-column>
-        <el-table-column prop="outreach_at" sortable="custom" label="建联日期" min-width="155">
+        <el-table-column prop="outreach_at" sortable="custom" label="建联日期" width="155">
           <template #default="{ row }">{{ formatTaskDateTime(outreachDate(row)) }}</template>
         </el-table-column>
-        <el-table-column label="操作" min-width="250" fixed="right">
+        <el-table-column label="操作" width="250" fixed="right">
           <template #default="{ row }">
             <el-button link @click.stop="openDetail(row)">详情</el-button>
             <el-button v-if="canManage && !row.is_deleted" link @click.stop="openEdit(row)">编辑</el-button>
@@ -377,7 +377,6 @@
 <script setup>
 import { useDuplicateSampleWarning } from '../../composables/useDuplicateSampleWarning';
 import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue';
-import { bindSampleScroll } from './sampleScroll';
 import { formatTaskDateTime } from './taskDateTime';
 import { recordSourceLabel, publishedEvidenceNotice, matchedVideoCount } from './recordEvidence';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -440,9 +439,6 @@ const inheritedTask = ref(null);
 const draftKey = ref('');
 const filters = reactive({ search: '', status: [], store: [], owner: [], createdDateFrom: '', createdDateTo: '', includeDeleted: false, ordering: '-created_at' });
 const sampleTable = ref(null);
-watch(sampleTable, (table, _, onCleanup) => {
-  onCleanup(bindSampleScroll(table?.$el));
-}, { flush: 'post' });
 const selectedSamples = ref([]);
 const batchCompleting = ref(false);
 const expandedSkuRows = reactive({});
@@ -719,6 +715,7 @@ async function load() {
   listFailed.value = !r.success;
   if (r.success) {
     rows.value = collectionRows(r.data);
+    sampleTable.value?.setScrollTop?.(0);
     total.value = collectionTotal(r.data);
   } else {
     ElMessage.error(formatInfluencerError(r, '送样列表加载失败'));
@@ -1292,6 +1289,10 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+/* Render the header inside the same scroll viewport as the rows. */
+.sample-grid :deep(.el-table__body-wrapper .el-scrollbar__wrap) { max-height: clamp(300px, 58vh, 900px); }
+.sample-grid :deep(.el-table__body) { table-layout: fixed !important; }
+.sample-grid :deep(.el-table__body thead) { position: sticky; top: 0; z-index: 5; }
 .sample-page { display: grid; gap: 18px; }
 .sample-page .page-hero { display: flex; justify-content: space-between; align-items: end; padding: 24px; border-radius: 16px; background: linear-gradient(120deg, #0b5345, #167d68); color: #fff; }
 .page-hero h1 { margin: 6px 0; }
