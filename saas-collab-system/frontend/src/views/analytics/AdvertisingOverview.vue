@@ -16,7 +16,7 @@ import { useRoute } from 'vue-router';
 import { useAuthStore } from '../../stores/auth';
 import { canAccessPath } from '../../router/menu';
 import ShopeeAdvertisingReport from '../../components/ShopeeAdvertisingReport.vue';
-import LazadaAdvertisingReport from '../../components/LazadaAdvertisingReport.vue';
+import LazadaAdvertisingReport from '../../components/LazadaAdsAnalysis.vue';
 import PeriodAnalysis from '../../components/PeriodAnalysis.vue';
 import AnnualComparison from '../../components/AnnualComparison.vue';
 

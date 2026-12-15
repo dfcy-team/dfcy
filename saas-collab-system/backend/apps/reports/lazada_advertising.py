@@ -75,3 +75,51 @@ def daily_spend_report(request, values):
                             DailySpendSerializer, page=values["page"], page_size=values["page_size"])
     return {**result, "platform": "lazada", "solution": "Sponsored Max", "stores": list(stores.values()),
             "summaries": summaries, "notice": "报表花费不等于账单扣费；不同币种不合并，缺失日期不视为零。期间收入为 API revenue 字段，未认定等于后台 Guided GMV。"}
+
+
+def analysis_report(request, store_id):
+    from apps.integrations.lazada_api_models import LazadaAdsState, LazadaAdsPeriod
+    from django.utils import timezone
+    from zoneinfo import ZoneInfo
+    from apps.masterdata.models import StoreMaster
+
+    user = request.user
+    shops = StoreMaster.objects.filter(tenant=user.tenant, platform__platform_type="lazada",
+                                       country_code="PH", currency="PHP").order_by("pk")
+    stores = [{"id": s.pk, "name": s.name} for s in shops if analytics_dimensions_allowed(
+        user, "analytics.view", {"platform": "lazada", "store_id": s.pk, "country": "PH"})]
+    if store_id is None:
+        ready = set(LazadaAdsState.objects.filter(tenant=user.tenant, store_id__in=[s["id"] for s in stores])
+                    .exclude(published={}).values_list("store_id", flat=True))
+        return {"stores": sorted(stores, key=lambda s: s["id"] not in ready)}
+    if store_id not in {s["id"] for s in stores}:
+        raise PermissionDenied("当前店铺不在可见范围。")
+    state = LazadaAdsState.objects.filter(tenant=user.tenant, store_id=store_id,
+        authorization__tenant=user.tenant, authorization__store_id=store_id).first()
+    report = state.published if state else None
+    if report and report.get("stores") and report.get("days"):
+        shop = report["stores"][0]
+        periods = LazadaAdsPeriod.objects.filter(state=state)
+        if shop.get("campaigns") and shop["id"] == store_id:
+            campaign = shop["campaigns"][0]["campaignId"]
+            end = report["today"] if shop["order"].get("today") else report["days"][-1]
+            saved = periods.filter(kind="items", start__gte=report["days"][0], end__lte=end)
+            for start, finish, item in saved.values_list("start", "end", "data"):
+                if item.get("campaignId") == campaign and isinstance(item.get("rows"), list):
+                    shop["exposed"].setdefault(f"{start}/{finish}", item)
+        history = periods.filter(kind="smax_history", start__gte=report["days"][0], end__lte=report["days"][-1])
+        for day, data in history.values_list("start", "data"):
+            key = day.isoformat()
+            if key in report["days"]:
+                idx = report["days"].index(key)
+                if all(shop["order"]["series"][k][idx] == data["totals"][k] for k in ("spend", "revenue")):
+                    shop.setdefault("history", {})[key] = data
+        stamp = periods.filter(kind="daily", start=report["days"][-1]).values_list("updated_at", flat=True).first()
+        active = state.locked_until and state.locked_until > timezone.now()
+        report["sync"] = {
+            "status": "同步中" if active else "上次同步失败，显示已存数据" if state.last_error else
+                      "定时同步已开启" if state.enabled else "定时同步未开启",
+            "daily": stamp.astimezone(ZoneInfo("Asia/Manila")).strftime("%Y/%m/%d %H:%M") if stamp else None,
+        }
+    return {"report": report, "scheduled": bool(state and state.enabled),
+            "warning": state.last_error if state else ""}

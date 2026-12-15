@@ -82,6 +82,10 @@ export const menuItems = [
           { menuPermissions: ['menu.marketing.shopee_advertising_overview.view'], path: '/marketing/advertising/shopee/overview', label: '广告总览', permissions: ['analytics.view'] },
           { menuPermissions: ['menu.marketing.shopee_advertising_performance.view'], path: '/marketing/advertising/shopee/performance', label: '广告投放分析', permissions: ['analytics.view'] }
         ] },
+        { label: 'Lazada广告', permissions: ['analytics.view'], children: [
+          { menuAlias: '/analytics/advertising-overview', module_code: 'analytics', menuPermissions: ['menu.analytics.analytics_advertising_overview.view'], path: '/marketing/advertising/lazada/overview', label: '广告总览', permissions: ['analytics.view'] },
+          { menuAlias: '/analytics/advertising-overview', module_code: 'analytics', menuPermissions: ['menu.analytics.analytics_advertising_overview.view'], path: '/marketing/advertising/lazada/performance', label: '广告投放分析', permissions: ['analytics.view'] }
+        ] },
         { label: 'TikTok广告', permissions: ['analytics.view'], children: [
           { menuPermissions: ['menu.marketing.tiktok_advertising_overview.view'], path: '/marketing/advertising/tiktok/overview', label: '广告总览', permissions: ['analytics.view'] },
           { menuPermissions: ['menu.marketing.tiktok_advertising_performance.view'], path: '/marketing/advertising/tiktok/performance', label: '广告投放分析', permissions: ['analytics.view'] }
@@ -360,6 +364,8 @@ export const routeCapabilities = [
   { path: '/marketing/campaigns', permissions: ['analytics.view', 'marketing.flash_sales.view'], userTypes: ['internal'] },
   { path: '/marketing/advertising/shopee/overview', menuPermissions: ['menu.marketing.shopee_advertising_overview.view'], permissions: ['analytics.view'], userTypes: ['internal'] },
   { path: '/marketing/advertising/shopee/performance', menuPermissions: ['menu.marketing.shopee_advertising_performance.view'], permissions: ['analytics.view'], userTypes: ['internal'] },
+  { path: '/marketing/advertising/lazada/overview', module_code: 'analytics', menuPermissions: ['menu.analytics.analytics_advertising_overview.view'], permissions: ['analytics.view'], userTypes: ['internal'] },
+  { path: '/marketing/advertising/lazada/performance', module_code: 'analytics', menuPermissions: ['menu.analytics.analytics_advertising_overview.view'], permissions: ['analytics.view'], userTypes: ['internal'] },
   { path: '/marketing/advertising/tiktok/overview', menuPermissions: ['menu.marketing.tiktok_advertising_overview.view'], permissions: ['analytics.view'], userTypes: ['internal'] },
   { path: '/marketing/advertising/tiktok/performance', menuPermissions: ['menu.marketing.tiktok_advertising_performance.view'], permissions: ['analytics.view'], userTypes: ['internal'] },
   { path: '/development/requirements', permissions: ['development.requirement.view'], userTypes: ['internal'] },

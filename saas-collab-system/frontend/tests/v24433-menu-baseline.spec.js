@@ -14,6 +14,12 @@ describe('current deployment menu baseline', () => {
     const exchange = flattenMenuItems(cloned).find(item => item.path === '/sales/pre-shipment-adjustments');
     delete exchange.menuPermissionStatus;
     inventory.children = inventory.children.filter(item => item.path !== '/inventory/cost-ledger');
+    const ads = cloned.find(item => item.label === '营销管理').children.find(item => item.label === '广告管理');
+    const lazada = ads.children.find(item => item.label === 'Lazada广告');
+    expect(lazada.children.map(item => item.path)).toEqual([
+      '/marketing/advertising/lazada/overview', '/marketing/advertising/lazada/performance'
+    ]);
+    ads.children = ads.children.filter(item => item !== lazada);
     const system = cloned.find(item => item.label === '系统管理');
     system.children = system.children.filter(item => item.path !== '/system/automation-tasks');
     expect(system.children.filter(item => item.path === '/system/issue-tracking')).toEqual([
@@ -109,7 +115,7 @@ describe('current deployment menu baseline', () => {
     // archive entry into the two foundation pages.
     // Four aggregate governance/pilot centers replace eight legacy menu
     // entries; supply-chain navigation now exposes only the V2 workspaces.
-    expect(flattenMenuItems(menuItems).filter((item) => !['/inventory/cost-ledger', '/system/automation-tasks'].includes(item.path))).toHaveLength(134);
+    expect(flattenMenuItems(menuItems).filter((item) => !['/inventory/cost-ledger', '/system/automation-tasks', '/marketing/advertising/lazada/overview', '/marketing/advertising/lazada/performance'].includes(item.path))).toHaveLength(134);
     expect(menuItems.find(item => item.label === '达人管理').children.filter(item => item.path === '/influencers/requirements')).toHaveLength(1);
   });
 
@@ -174,7 +180,7 @@ describe('current deployment menu baseline', () => {
       expect(flatItems.filter((item) => item.path === route), route).toHaveLength(1);
     }
     expect(menuItems.some((item) => item.label === '系统治理')).toBe(false);
-    expect(flatItems.filter((item) => !['/inventory/cost-ledger', '/system/automation-tasks'].includes(item.path))).toHaveLength(134);
+    expect(flatItems.filter((item) => !['/inventory/cost-ledger', '/system/automation-tasks', '/marketing/advertising/lazada/overview', '/marketing/advertising/lazada/performance'].includes(item.path))).toHaveLength(134);
   });
 
   it('keeps the current dark desktop and mobile navigation palette', () => {
