@@ -9,8 +9,8 @@ export function mountReport(document, ADS_DATA, selection = {}) {
   ].map(([key,label,type,metric]) => ({key,label,type,metric}));
   const byKey = Object.fromEntries(metrics.map(m => [m.key,m]));
   const sdKeys = ['impressions','clicks','ctr','unitsSold','revenue','spend','cpc','roi'];
-  const state = {shop:ADS_DATA.stores[0].id, tab:'smax', first:ADS_DATA.days.length-7,last:ADS_DATA.days.length-1,archive:false,vs:false,view:'report', attr:'order', more:false, selected:['spend','revenue'], page:1, size:10, sort:'date', descending:false};
-  let chartPoints=[], chartKeys=[], toastTimer, beforeArchive;
+  const state = {shop:ADS_DATA.stores[0].id, tab:'smax', first:ADS_DATA.days.length-7,last:ADS_DATA.days.length-1,dailyOnly:false,vs:false,view:'report', attr:'order', more:false, selected:['spend','revenue'], page:1, size:10, sort:'date', descending:false};
+  let chartPoints=[], chartKeys=[], toastTimer;
   const store = () => ADS_DATA.stores.find(s => s.id===state.shop);
   const integers=new Intl.NumberFormat('en-US',{maximumFractionDigits:0});
   const decimals=new Intl.NumberFormat('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -54,18 +54,24 @@ export function mountReport(document, ADS_DATA, selection = {}) {
   }
   let lastView, lastViewKey;
   function view(){
-    const key=[state.shop,state.tab,state.attr,state.first,state.last,state.archive,state.vs].join('/');
+    const key=[state.shop,state.tab,state.attr,state.first,state.last,state.dailyOnly,state.vs].join('/');
     if(lastViewKey!==key){lastView=computeView();lastViewKey=key;}
     return lastView;
   }
+  const history=()=>state.attr==='order'&&state.first===state.last&&store().history?.[dates[state.first]];
   function computeView(){
     const s=store();
 
-    if(state.first===last||state.archive){
-      const h=state.archive?s.archive:source(s).today;
+    if(state.first===last){
+      const h=source(s).today;
       return {overview:{...calc(h.overview),...h.overview},series:h.series,dates:h.hours.map(n=>n.padStart(2,'0')+':00'),time:h.time,mode:'hourly',keys:state.tab==='sd'?sdKeys:keys};
     }
     const v=daily(s,state.first,state.last);
+    const verified=history();
+    if(verified&&!state.dailyOnly){
+      return {...v,mode:'hourly',verified:true,time:verified.time,series:verified.series,
+        dates:verified.series.spend.map((_,i)=>String(i).padStart(2,'0')+':00')};
+    }
     if(state.vs)v.prev=daily(s,state.first-(state.last-state.first+1),state.first-1);
     return v;
   }
@@ -107,16 +113,16 @@ export function mountReport(document, ADS_DATA, selection = {}) {
 
     $('dates').querySelector('summary').textContent=selectedRange();
 
-    $('attribution').querySelector('[value=sd]').hidden=!sd;$('attribution').value=state.attr;$('attribution').disabled=sd||state.archive;
-    $('archive').hidden=!store().archive||state.first!==last-1||span!==1||sd;
-    $('archive').textContent=state.archive?'返回完整日报':'查看历史小时快照';
+    $('attribution').querySelector('[value=sd]').hidden=!sd;$('attribution').value=state.attr;$('attribution').disabled=sd;
+    $('archive').hidden=!history();
+    $('archive').textContent=v.verified?'查看全天日报':'查看小时趋势';
     $('vs').disabled=hour||state.first<span||state.last===last;
     $('vs').checked=state.vs;
-    $('vs-range').textContent=v.prev?rangeText(state.first-span,state.first-1):$('vs').disabled?(hour||state.last===last?'未完结快照不比较':'无完整上期'):'';
+    $('vs-range').textContent=v.prev?rangeText(state.first-span,state.first-1):$('vs').disabled?(v.verified?'切换至全天日报可比较':hour||state.last===last?'未完结快照不比较':'无完整上期'):'';
 
     document.querySelectorAll('[data-tab]').forEach(b=>{const on=b.dataset.tab===state.tab;b.classList.toggle('active',on);b.setAttribute('aria-pressed',on);});
-    document.querySelectorAll('[data-days]').forEach(b=>b.setAttribute('aria-pressed',!state.archive&&(+b.dataset.days===0?state.first===last:state.last===last-1&&span===+b.dataset.days)));
-    $('period-label').textContent=(hour?'累计快照 · '+v.time:state.last===last?'含未完结快照 · '+source(store()).today.time:v.zero?'按日报汇总（全零）':v.native?'平台期间汇总':span===1?'平台单日日报':'按所选日报汇总')+' · '+attrLabel()+'归因 · GMT+8';
+    document.querySelectorAll('[data-days]').forEach(b=>b.setAttribute('aria-pressed',(+b.dataset.days===0?state.first===last:state.last===last-1&&span===+b.dataset.days)));
+    $('period-label').textContent=(v.verified?'24 小时已核对 · '+v.time:hour?'累计快照 · '+v.time:state.last===last?'含未完结快照 · '+source(store()).today.time:v.zero?'按日报汇总（全零）':v.native?'平台期间汇总':span===1?'平台单日日报':'按所选日报汇总')+' · '+attrLabel()+'归因 · GMT+8';
     $('export').textContent=hour?'导出时点 ↓':'导出日报 ↓';
     $('overview').hidden=sd;
     $('overview').replaceChildren();
@@ -177,7 +183,7 @@ export function mountReport(document, ADS_DATA, selection = {}) {
         const m=byKey[k],end=format(v.series[k].at(-1),m.type),total=format(v.overview[k],m.type);
         if(end!==total)diffs.push(m.label+' '+end+' / '+total);
       }
-      note='末小时未完结。'+(diffs.length?'曲线末值与稍后采样的汇总有差异（末值 / 汇总）：'+diffs.join('，'):'各时点为累计值，请勿相加。');
+      note=v.verified?'花费和 Guided GMV 的 23 点累计值已与日报核对。小时累计值请勿相加。':'末小时未完结。'+(diffs.length?'曲线末值与稍后采样的汇总有差异（末值 / 汇总）：'+diffs.join('，'):'各时点为累计值，请勿相加。');
     }
     $('chart-note').textContent=[axis,note].filter(Boolean).join(' · ');
     const width=$('chart').clientWidth,height=$('chart').clientHeight,left=shared?53:38,right=12,top=13,bottom=31;
@@ -292,7 +298,7 @@ export function mountReport(document, ADS_DATA, selection = {}) {
     return {rows,columns,all,id,note};
   }
   function renderReport(){
-    if(!state.archive)Object.assign(selection,{start:dates[state.first],end:dates[state.last],tab:state.tab,attr:state.attr,view:state.view});
+    Object.assign(selection,{start:dates[state.first],end:dates[state.last],tab:state.tab,attr:state.attr,view:state.view});
     const kind=state.view,hour=view().mode==='hourly',items=kind==='items',campaigns=kind==='campaigns',exposed=kind==='exposed';
     const {rows,columns,all,id,note}=tableData(kind);
     labels.date=hour?'时点（累计）':'日期';
@@ -360,13 +366,13 @@ export function mountReport(document, ADS_DATA, selection = {}) {
   function exportCsv(kind){
     const {rows,columns}=tableData(kind),settings=['items','campaigns'].includes(kind),v=view();
     const meta=settings?['采样时间']:['归因方式','开始日期','结束日期','数据口径',...(state.vs?['对比期间']:[])];
-    const desc=settings?[state.tab==='sd'?store().sdTime||store().settingsTime:store().settingsTime]:[attrLabel(),dates[state.first],dates[state.last],v.mode==='hourly'?'平台累计时点':'日报',...(state.vs?[$('vs-range').textContent]:[])];
+    const desc=settings?[state.tab==='sd'?store().sdTime||store().settingsTime:store().settingsTime]:[attrLabel(),dates[state.first],dates[state.last],v.verified?'历史小时累计（已核对）':v.mode==='hourly'?'平台累计时点':'日报',...(state.vs?[$('vs-range').textContent]:[])];
     const q=x=>{let val=String(x??'');if(typeof x==='string'&&/^[=+@-]/.test(val))val="'"+val;return '"'+val.replaceAll('"','""')+'"';};
     if(kind==='exposed'){
       meta.splice(0,meta.length,'归因方式','开始日期','结束日期','活动 ID','采样时间（GMT+8）','日期状态','明细覆盖');
       desc.splice(0,desc.length,'平台默认归因',dates[state.first],dates[state.last],exposedReport().campaignId,exposedReport().time,state.last===last?'未完结':'已完结',exposedReport().partial?'部分商品明细缺失':'已存快照');
     }
-    const partialPeriod=!settings&&kind!=='exposed'&&(state.last===last||state.archive);
+    const partialPeriod=!settings&&kind!=='exposed'&&state.last===last;
     if(partialPeriod){
       meta.push('汇总采样时间（GMT+8）','完成状态');
       desc.push((v.time||source(store()).today.time));
@@ -392,8 +398,8 @@ export function mountReport(document, ADS_DATA, selection = {}) {
   function setView(k){state.view=k;resetTable();renderReport();document.querySelector('.table-wrap').scrollLeft=0;}
   function setRange(a,b){
     state.first=a;state.last=b;
-    if(state.archive)Object.assign(state,beforeArchive);
-    state.archive=false;
+    state.dailyOnly=false;
+    if(history())state.vs=false;
     if(b===last||a<b-a+1)state.vs=false;
     $('dates').open=false;
     state.selected=state.selected.filter(k=>k in view().series);
@@ -411,7 +417,7 @@ export function mountReport(document, ADS_DATA, selection = {}) {
   for(const b of document.querySelectorAll('[data-tab]'))b.onclick=()=>{
     if(state.tab===b.dataset.tab)return;
     const sd=b.dataset.tab==='sd';
-    Object.assign(state,{tab:b.dataset.tab,attr:sd?'sd':'order',vs:false,archive:false,more:false,view:'report',selected:['spend','revenue']});
+    Object.assign(state,{tab:b.dataset.tab,attr:sd?'sd':'order',vs:false,dailyOnly:false,more:false,view:'report',selected:['spend','revenue']});
     setRange(last-7,last-1);
   };
   for(const b of document.querySelectorAll('[data-view]'))b.onclick=()=>setView(b.dataset.view);
@@ -453,15 +459,12 @@ export function mountReport(document, ADS_DATA, selection = {}) {
   });
   $('vs').onchange=e=>{state.vs=e.target.checked;state.page=1;state.sort=null;render();};
   $('archive').onclick=()=>{
-    if(state.archive){
-      Object.assign(state,beforeArchive,{archive:false});
-    }else{
-      beforeArchive={attr:state.attr,vs:state.vs,selected:state.selected};
-      Object.assign(state,{archive:true,vs:false,attr:'click',selected:['spend','impressions']});
-    }
+    state.dailyOnly=!state.dailyOnly;
+    state.vs=false;
+    state.selected=['spend','revenue'];
     resetTable();render();
   };
-  $('attribution').onchange=e=>{state.attr=e.target.value;state.page=1;render();};
+  $('attribution').onchange=e=>{state.attr=e.target.value;setRange(state.first,state.last);};
   $('more').onclick=()=>{state.more=!state.more;renderMetrics();};
   $('search').oninput=$('stock').onchange=$('status').onchange=()=>{state.page=1;renderReport();};
   $('clear').onclick=()=>{resetTable();renderReport();};

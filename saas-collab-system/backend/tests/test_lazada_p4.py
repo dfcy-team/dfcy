@@ -119,3 +119,80 @@ def test_intraday_reuses_traffic_but_separates_attribution(context):
     assert shop["order"]["today"]["series"]["roi"] == [None, 2]
     assert shop["click"]["today"]["series"]["roi"] == [None, 1]
     assert shop["sd"]["today"]["series"]["spend"] == [0, 0]
+
+
+@pytest.mark.parametrize("hours,final,valid", [(23, 23, False), (24, 24, False), (24, 23, True)])
+def test_purchase_history_checks_daily_totals_and_reuses_snapshots(context, hours, final, valid):
+    from apps.integrations.lazada_api_models import LazadaAdsPeriod, LazadaApiSnapshot
+    from apps.integrations.management.commands.sync_lazada_ads import collect_history
+
+    actor, auth = context
+    day = date(2026, 12, 12)
+    shop = {"id": auth.store_id, "order": {"series": {"spend": [23], "revenue": [46]}}}
+    state = LazadaAdsState.objects.create(
+        tenant=actor.tenant, store=auth.store, actor=actor, authorization=auth, enabled=True,
+        published={"days": [str(day)], "stores": [shop]})
+    for metric, amount in [(1, final), (6, 46)]:
+        LazadaApiSnapshot.objects.create(
+            tenant=actor.tenant, authorization=auth, actor=actor, operation="smax_ad_metrics",
+            parameters=dict(startDate=str(day), endDate=str(day), metricType=metric, attributionType=2, useRtTable=True),
+            response={"result": {"hourList": list(map(str, range(hours))),
+                                 "metricList": list(range(hours-1)) + [amount]}},
+            status="succeeded", response_hash=str(metric) * 64)
+    with patch("apps.integrations.management.commands.sync_lazada_ads.execute_operation") as remote:
+        assert collect_history(state, day, cache_only=True) == 0
+        periods = LazadaAdsPeriod.objects.filter(state=state, kind="smax_history")
+        assert periods.exists() == valid
+        if valid:
+            assert collect_history(state, day) == 0
+            series = periods.get().data["series"]
+            assert series["roi"][0] is None and series["roi"][-1] == 2
+            client = APIClient()
+            client.force_authenticate(actor)
+            params = {"platform": "lazada", "lazada_analysis": "true", "store_id": auth.store_id}
+            def read():
+                return client.get("/api/internal/analytics/advertising/", params).data["data"]["report"]["stores"][0]
+            assert read()["history"][str(day)]["series"] == series
+            shop["order"]["series"]["revenue"] = [45]
+            state.save()
+            assert not read().get("history")
+        remote.assert_not_called()
+
+
+
+def test_history_command_waits_for_late_window_and_skips_completed_day(context):
+    from datetime import datetime
+    from django.core.management import call_command
+    from django.core.management.base import CommandError
+    from apps.integrations.lazada_ads_sync import ZONE
+    from apps.integrations.lazada_api_models import LazadaApiSnapshot
+
+    actor, auth = context
+    shop = {"id": auth.store_id, "order": {"series": {"spend": [23], "revenue": [46]}}}
+    LazadaAdsState.objects.create(
+        tenant=actor.tenant, store=auth.store, actor=actor, authorization=auth, enabled=True,
+        published={"days": ["2026-12-12"], "stores": [shop]})
+
+    def fetch(*, name, payload, **kwargs):
+        assert name == "smax_ad_metrics"
+        assert payload["attributionType"] == 2 and payload["useRtTable"]
+        assert payload["startDate"] == payload["endDate"] == "2026-12-12"
+        metric = payload["metricType"]
+        values = [i * {1: 1, 6: 2}[metric] for i in range(24)]
+        snap = LazadaApiSnapshot.objects.create(
+            tenant=actor.tenant, authorization=auth, actor=actor, operation=name, parameters=payload,
+            response={"result": {"hourList": list(map(str, range(24))), "metricList": values}},
+            status="succeeded", response_hash=str(metric) * 64)
+        return {"status": "succeeded", "id": snap.pk}
+
+    args = ("sync_lazada_ads", "--due", "--store", str(auth.store_id), "--history")
+    with patch("django.utils.timezone.now") as now, patch(
+            "apps.integrations.management.commands.sync_lazada_ads.execute_operation", side_effect=fetch) as remote:
+        now.return_value = datetime(2026, 12, 13, 11, 30, tzinfo=ZONE)
+        with pytest.raises(CommandError):
+            call_command(*args)
+        remote.assert_not_called()
+        now.return_value = datetime(2026, 12, 13, 23, 30, tzinfo=ZONE)
+        call_command(*args)
+        call_command(*args)
+        assert remote.call_count == 2

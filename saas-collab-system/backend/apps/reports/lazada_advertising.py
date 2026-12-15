@@ -107,6 +107,13 @@ def analysis_report(request, store_id):
             for start, finish, item in saved.values_list("start", "end", "data"):
                 if item.get("campaignId") == campaign and isinstance(item.get("rows"), list):
                     shop["exposed"].setdefault(f"{start}/{finish}", item)
+        history = periods.filter(kind="smax_history", start__gte=report["days"][0], end__lte=report["days"][-1])
+        for day, data in history.values_list("start", "data"):
+            key = day.isoformat()
+            if key in report["days"]:
+                idx = report["days"].index(key)
+                if all(shop["order"]["series"][k][idx] == data["totals"][k] for k in ("spend", "revenue")):
+                    shop.setdefault("history", {})[key] = data
         stamp = periods.filter(kind="daily", start=report["days"][-1]).values_list("updated_at", flat=True).first()
         active = state.locked_until and state.locked_until > timezone.now()
         report["sync"] = {
