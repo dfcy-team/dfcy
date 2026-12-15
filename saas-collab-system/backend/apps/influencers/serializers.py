@@ -854,9 +854,14 @@ class SampleFulfillmentUpdateSerializer(serializers.ModelSerializer):
     )
     confirm_terminal = serializers.BooleanField(required=False, write_only=True)
     status = serializers.ChoiceField(
-        choices=(SampleFulfillment.Status.COMPLETED, SampleFulfillment.Status.CANCELLED),
+        choices=(SampleFulfillment.Status.COMPLETED, SampleFulfillment.Status.CANCELLED,
+                 SampleFulfillment.Status.BLACKLISTED, "blacklist_selected"),
         required=False,
     )
+
+    def validate_status(self, value):
+        # Older servers reject this command rather than cascading to other samples.
+        return SampleFulfillment.Status.BLACKLISTED if value == "blacklist_selected" else value
 
     class Meta:
         model = SampleFulfillment
