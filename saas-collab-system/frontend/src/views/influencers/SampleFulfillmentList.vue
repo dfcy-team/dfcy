@@ -103,7 +103,7 @@
             <small v-if="hasValue(row.outreach_task_name)">{{ row.outreach_task_name }}</small>
           </template>
         </el-table-column>
-        <el-table-column prop="created_at" sortable="custom" label="创建时间" width="165">
+        <el-table-column prop="created_at" sortable="custom" :sort-orders="['descending', 'ascending']" label="创建时间" width="165">
           <template #default="{ row }">{{ formatTaskDateTime(row.created_at) }}</template>
         </el-table-column>
         <el-table-column prop="priority" sortable="custom" label="建联优先级" width="140">
@@ -162,7 +162,7 @@
         <el-table-column prop="owner_name" sortable="custom" label="送样负责人" width="150">
           <template #default="{ row }">{{ displayValue(row.owner_name || row.owner) }}</template>
         </el-table-column>
-        <el-table-column prop="video_deadline_at" sortable="custom" label="截止 / 视频匹配" width="170">
+        <el-table-column prop="video_deadline_at" sortable="custom" :sort-orders="['descending', 'ascending']" label="截止 / 视频匹配" width="170">
           <template #default="{ row }">
             <small>截止 {{ formatTaskDateTime(row.video_deadline_at) }}</small>
             <small v-if="row.video_match_count">匹配 {{ row.video_match_count }} 条</small>
@@ -171,7 +171,7 @@
         <el-table-column prop="notes" sortable="custom" label="备注" width="160">
           <template #default="{ row }">{{ displayValue(row.notes) }}</template>
         </el-table-column>
-        <el-table-column prop="outreach_at" sortable="custom" label="建联日期" width="155">
+        <el-table-column prop="outreach_at" sortable="custom" :sort-orders="['descending', 'ascending']" label="建联日期" width="155">
           <template #default="{ row }">{{ formatTaskDateTime(outreachDate(row)) }}</template>
         </el-table-column>
         <el-table-column label="操作" width="250" fixed="right">
