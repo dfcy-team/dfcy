@@ -1396,6 +1396,14 @@ _CREATOR_PACING_MS = 2000
 _CREATOR_INTERVAL_KEY = "tiktok:creator-search:adaptive-ms"
 
 
+def _creator_route_keys(route):
+    if route not in ("search", "detail"):
+        raise ValueError("Unknown creator route")
+    # Keep existing search history, but do not apply it to verified detail lookups.
+    interval = _CREATOR_INTERVAL_KEY if route == "search" else "tiktok:creator-detail:adaptive-ms"
+    return interval, f"tiktok:creator-{route}:route-slot"
+
+
 def _claim_creator_request(broker, route="search"):
     from .oauth_errors import OAUTH_RATE_LIMITED
 
@@ -1404,13 +1412,16 @@ def _claim_creator_request(broker, route="search"):
     local cooldown = redis.call('pttl', KEYS[1])
     if cooldown == -1 then return {1, 300000} end
     if cooldown >= 0 then return {1, cooldown} end
+    local busy = math.max(redis.call('pttl', KEYS[2]), redis.call('pttl', KEYS[4]))
+    if busy >= 0 then return {2, busy} end
     local interval = tonumber(redis.call('get', KEYS[3])) or tonumber(ARGV[1])
-    if redis.call('set', KEYS[2], 1, 'PX', interval, 'NX') then return {0, 0} end
-    return {2, redis.call('pttl', KEYS[2])}
+    redis.call('set', KEYS[2], 1, 'PX', ARGV[1])
+    redis.call('set', KEYS[4], 1, 'PX', interval)
+    return {0, 0}
     """
     for attempt in range(2):
         state, wait_ms = broker.eval(
-            script, 3, _CREATOR_COOLDOWN_KEY, _CREATOR_PACING_KEY, _CREATOR_INTERVAL_KEY, _CREATOR_PACING_MS,
+            script, 4, _CREATOR_COOLDOWN_KEY, _CREATOR_PACING_KEY, *_creator_route_keys(route), _CREATOR_PACING_MS,
         )
         if state == 0:
             return
@@ -1436,9 +1447,14 @@ def _creator_throttle(broker, exc, route):
     if ttl ~= -1 and ttl < tonumber(ARGV[1]) * 1000 then
         redis.call('set', KEYS[1], 1, 'EX', ARGV[1])
     end
+    -- After the shared cooldown, give other routes a chance before retrying this one.
+    local retry_ms = redis.call('pttl', KEYS[1]) + 90000
+    if redis.call('pttl', KEYS[3]) < retry_ms then
+        redis.call('set', KEYS[3], 1, 'PX', retry_ms)
+    end
     return 1
     """
-    broker.eval(script, 2, _CREATOR_COOLDOWN_KEY, _CREATOR_INTERVAL_KEY, delay)
+    broker.eval(script, 3, _CREATOR_COOLDOWN_KEY, *_creator_route_keys(route), delay)
     wait = OAuthFlowError(OAUTH_RATE_LIMITED, "Creator shared cooldown.")
     wait.creator_route = route
     wait.creator_wait_source = "provider"
