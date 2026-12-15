@@ -281,6 +281,24 @@ describe('实时数据大屏', () => {
     expect(wrapper.text()).not.toContain('库存加载中');
     expect(wrapper.find('.inventory-quantity').text()).toContain('73');
   });
+  it('shows module frames immediately and discards late results after switching platform', async () => {
+    let finish;
+    fetchRealtimeBoard.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockResolvedValueOnce(payload());
+    wrapper = mount(RealtimeBoard);
+    await flushPromises();
+    expect(wrapper.find('.board-frame .store-panel').exists()).toBe(true);
+    expect(wrapper.find('.board-frame .trend-panel').exists()).toBe(true);
+    expect(wrapper.text()).not.toContain('暂无销售数据');
+    wrapper.vm.draft.platform = 'shopee';
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('.board-filters .primary').attributes('disabled')).toBeUndefined();
+    await wrapper.find('.board-filters').trigger('submit');
+    await flushPromises();
+    const late = payload(); late.data.currency_groups[0].sales_amount = '88888';
+    finish(late); await flushPromises();
+    expect(wrapper.find('.board-frame').exists()).toBe(false);
+    expect(wrapper.vm.data.currency_groups[0].sales_amount).toBe('1000.00');
+  });
   it('loads history separately without a loading notice', async () => {
     const summary = payload();
     summary.data.history_deferred = true;

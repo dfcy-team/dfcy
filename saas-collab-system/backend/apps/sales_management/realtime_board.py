@@ -181,7 +181,18 @@ def realtime_board_payload(request):
     )
     country_check_orders = _apply_dimensions(orders, conflict_request, date_field="created_at_utc")
     orders = _apply_dimensions(country_check_orders, scoped_request, date_field=None)
+    # Bound repeated scans for store selections without removing any ACL,
+    # country or local-date predicates. Never truncate a larger selection.
+    if start == end and params.get("display_currency") and (params.get("store_ids") or params.get("store_id")):
+        scope_ids = list(orders.order_by().values_list("pk", flat=True)[:12001])
+        if len(scope_ids) <= 12000:
+            orders = orders.filter(pk__in=scope_ids)
     valid_orders = orders.exclude(normalized_status="cancelled")
+    ranking_orders = valid_orders
+    if start == end and params.get("display_currency"):
+        ids = list(valid_orders.order_by().values_list("pk", flat=True)[:12001])
+        if len(ids) <= 12000:
+            ranking_orders = ids
 
     groups = {}
     inventory_only = request.query_params.get("inventory_only") == "1"
@@ -200,7 +211,7 @@ def realtime_board_payload(request):
             groups[row["currency"]] = group
 
         store_units = {}
-        for row in SalesOrderItem.objects.filter(sales_order__in=valid_orders).order_by().values(
+        for row in SalesOrderItem.objects.filter(sales_order__in=ranking_orders).order_by().values(
             "sales_order__currency", "sales_order__store_id"
         ).annotate(units=Sum("quantity")):
             target = groups.setdefault(row["sales_order__currency"], _empty_group(row["sales_order__currency"]))
@@ -254,7 +265,7 @@ def realtime_board_payload(request):
             ranked.sort(key=lambda item: (-item["order_count"], item["store_id"]))
             group.get("store_rankings", {}).get("units_sold", []).sort(key=lambda item: (-item["units_sold"], item["store_id"]))
 
-    sku_rows = SalesOrderItem.objects.filter(sales_order__in=valid_orders).order_by().annotate(
+    sku_rows = SalesOrderItem.objects.filter(sales_order__in=ranking_orders).order_by().annotate(
         board_sku=Coalesce("internal_sku__sku_code", "seller_sku"),
     ).values(
         "sales_order__currency", "board_sku"
@@ -298,8 +309,10 @@ def realtime_board_payload(request):
         for item in ranked:
             del item["_rank"]
 
-    if not (inventory_only and params.get("display_currency")):
-        attach_product_rankings(valid_orders, groups, request.user.tenant_id,
+    # Converted rankings are computed from all lines below, never from a
+    # per-currency top ten that would be discarded immediately afterwards.
+    if not params.get("display_currency"):
+        attach_product_rankings(ranking_orders, groups, request.user.tenant_id,
                                 collect_category_sales=inventory_only, include_images=not inventory_only)
 
     if not inventory_only:
@@ -338,7 +351,7 @@ def realtime_board_payload(request):
         if displayed:
             displayed["product_rankings"] = {}
             attach_product_rankings(
-                valid_orders, groups, request.user.tenant_id,
+                ranking_orders, groups, request.user.tenant_id,
                 collect_category_sales=inventory_only,
                 display_currency=display_currency, rates=rates, include_images=not inventory_only,
             )

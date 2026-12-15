@@ -114,3 +114,16 @@ def test_warming_is_transient_for_legacy_clients_and_deduplicates(monkeypatch):
   assert response.data['success'] is False
   assert response.data['data']['availability']['state']=='warming'
  assert sender.call_count==1
+
+
+@pytest.mark.parametrize("params,background,expected", [
+ ({"trend_mode": "defer"}, False, 0), ({"trend_mode": "only"}, False, 3),
+ ({"inventory_only": "1"}, False, 3), ({"trend_mode": "defer"}, True, 9),
+])
+def test_interactive_sales_precede_background_refresh(env, params, background, expected):
+ c,s,send=env
+ s["params"].update(params)
+ key=b.snapshot_key(s)
+ assert b.enqueue(c,s,key,background=background)
+ assert not b.enqueue(c,s,key)
+ assert send.call_count==1 and send.call_args.kwargs["priority"]==expected

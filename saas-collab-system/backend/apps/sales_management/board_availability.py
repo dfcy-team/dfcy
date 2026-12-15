@@ -94,14 +94,18 @@ def snapshot_key(spec):
     return PREFIX + "snapshot:" + generation + digest(spec)
 
 
-def enqueue(client, spec, key):
+def enqueue(client, spec, key, *, background=False):
+    # Redis consumes priority 0 first. Keep interactive cache misses ahead of
+    # background refreshes, without duplicating work for the same authority.
+    params = spec["params"]
+    priority = 9 if background else 3 if params.get("inventory_only") == "1" or params.get("trend_mode") == "only" else 0
     lease = key + ":refresh"
     token = uuid.uuid4().hex
     if not client.set(lease, token, nx=True, ex=LEASE_SECONDS):
         return False
     try:
         current_app.send_task(
-            "sales.realtime_board.refresh", args=[spec, key, token], queue=QUEUE,
+            "sales.realtime_board.refresh", args=[spec, key, token], queue=QUEUE, priority=priority,
             expires=LEASE_SECONDS, retry=False, ignore_result=True,
         )
         return True
@@ -137,7 +141,7 @@ def snapshot_payload(request):
         client.set(registry_key, json.dumps({"spec": spec, "seen_at": now, "rolling_today": rolling}), ex=8 * 86400)
         if not entry or age >= FRESH_SECONDS:
             try:
-                enqueue(client, spec, key)
+                enqueue(client, spec, key, background=bool(entry))
             except BoardTemporarilyUnavailable:
                 if not entry:
                     raise
@@ -226,7 +230,7 @@ def prewarm_recent(max_idle_seconds=300):
             raw_entry = client.get(snapshot)
             entry = json.loads(raw_entry) if raw_entry else None
             if not entry or now - entry["generated_at"] >= FRESH_SECONDS:
-                scheduled += int(bool(enqueue(client, spec, snapshot)))
+                scheduled += int(bool(enqueue(client, spec, snapshot, background=True)))
         except (CustomUser.DoesNotExist, PermissionDenied, ValidationError):
             client.delete(key)
             continue
