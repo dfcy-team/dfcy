@@ -46,7 +46,11 @@ def apply_verified_counts(instance, data):
     if not profile or not region or not handle or not str(profile.get("external_influencer_id") or "").isdigit():
         return
     followers = None
-    latest = None
+    latest = {}
+    nickname = data.get("account_nickname")
+    use_api_name = "account_nickname" in data and (
+        not (nickname or "").strip() or normalize_tiktok_username(nickname) == handle
+    )
     for snapshot in getattr(instance, "_display_snapshots", ()):
         if (snapshot.tenant_id != instance.tenant_id or snapshot.influencer_id != instance.pk
                 or snapshot.external_influencer_id != profile["external_influencer_id"]
@@ -55,17 +59,21 @@ def apply_verified_counts(instance, data):
         if followers is None and snapshot.follower_count is not None:
             followers = snapshot.follower_count
             data["follower_count"] = followers
+        if use_api_name and snapshot.nickname.strip():
+            data["account_nickname"] = snapshot.nickname.strip()
+            use_api_name = False
         metrics = snapshot_metrics(snapshot, instance.profile.historical_performance)
-        field = "avg_ec_video_view_count"
-        if field not in metrics:
-            continue
-        try:
-            observed = parse_datetime(str(metrics["metric_observed_at"].get(field, "")))
-        except ValueError:
-            continue
-        if observed and observed.tzinfo and (latest is None or observed > latest):
-            latest = observed
-            profile["average_video_views"] = metrics[field]
+        for field, target in (("avg_ec_video_view_count", "average_video_views"),
+                              ("avg_ec_live_uv", "average_live_views")):
+            if field not in metrics:
+                continue
+            try:
+                observed = parse_datetime(str(metrics["metric_observed_at"].get(field, "")))
+            except ValueError:
+                continue
+            if observed and observed.tzinfo and (field not in latest or observed > latest[field]):
+                latest[field] = observed
+                profile[target] = metrics[field]
 
 
 def filter_display_market(queryset, value, tenant_id):
