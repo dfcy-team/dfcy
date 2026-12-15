@@ -470,6 +470,25 @@ def test_creator_lookup_saves_projection_but_does_not_rewrite_identity(marketpla
     rows = with_verified_market(Influencer.objects.filter(pk=creator.pk).select_related("profile"))
     market = InfluencerPublicSerializer(rows.get()).data["profile"]
     assert market["market_source"] == "tiktok_verified"
+    from apps.influencers import verified_market
+    monkeypatch.setattr(verified_market, "has_all_scope", lambda *args: True)
+    snapshot = TikTokCreatorProfileSnapshot.objects.get(influencer=creator, store=store)
+    snapshot.follower_count = 507
+    snapshot.save(update_fields=["follower_count"])
+    update_snapshot_metrics(profile, snapshot, [({"avg_ec_video_view_count": 96}, snapshot.fetched_at)])
+    display = with_verified_market(Influencer.objects.filter(pk=creator.pk).select_related("profile"), viewer=actor)
+    for row in (display.get(), list(display)[0]):
+        payload = InfluencerPublicSerializer(row).data
+        assert payload["follower_count"] == 507
+        assert payload["profile"]["average_video_views"] == 96
+    assert InfluencerPublicSerializer(rows.get()).data["follower_count"] == 7
+    snapshot.follower_count = 0
+    snapshot.save(update_fields=["follower_count"])
+    update_snapshot_metrics(profile, snapshot, [({"avg_ec_video_view_count": 0}, snapshot.fetched_at)])
+    payload = InfluencerPublicSerializer(display.get()).data
+    assert payload["follower_count"] == payload["profile"]["average_video_views"] == 0
+    creator.refresh_from_db()
+    assert creator.follower_count == 7
     assert filter_display_market(rows, record.region, record.tenant_id).exists()
     assert filter_display_market(rows, market["market"], record.tenant_id).exists()
     assert not filter_display_market(rows, legacy_market, record.tenant_id).exists()
