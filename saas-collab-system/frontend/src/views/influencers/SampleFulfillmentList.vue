@@ -52,7 +52,17 @@
       </div>
 
       <p class="field-hint">时间均为北京时间（UTC+8）。</p>
-      <el-table ref="sampleTable" v-loading="loading" :data="rows" row-key="id" empty-text="暂无送样履约" @row-click="openDetail" @selection-change="selectedSamples = $event">
+      <el-table ref="sampleTable" v-loading="loading" :data="rows" row-key="id" @row-click="openDetail" @selection-change="selectedSamples = $event">
+        <template #empty>
+          <span v-if="loading">查询中…</span>
+          <span v-else-if="listFailed">送样列表加载失败，请重新查询</span>
+          <template v-else-if="filters.status.length">
+            当前条件下没有「{{ filters.status.map(key => FULFILLMENT_FILTER_STATUS_LABELS[key]).join('、') }}」的送样记录
+            <el-button v-if="filters.status.length === 1 && filters.status[0] === 'delivered'"
+              type="primary" link @click="showCompleted">切换到已完成</el-button>
+          </template>
+          <span v-else>暂无送样履约</span>
+        </template>
         <el-table-column v-if="canManage" type="selection" width="44" :selectable="canCompleteSample" />
         <el-table-column label="送样 / 建联编号" min-width="175">
           <template #default="{ row }">
@@ -648,6 +658,7 @@ function sampleTimeInput(value) {
   return formatTaskDateTime(value).replace(' ', 'T');
 }
 
+const listFailed = ref(false);
 let listRequest = 0;
 function onPageSizeChange() {
   page.value = 1;
@@ -669,6 +680,7 @@ async function load() {
   const r = await fetchSampleFulfillments(params);
   if (request !== listRequest) return;
   loading.value = false;
+  listFailed.value = !r.success;
   if (r.success) {
     rows.value = collectionRows(r.data);
     total.value = collectionTotal(r.data);
@@ -711,6 +723,11 @@ async function completeSelectedSamples() {
   } finally {
     batchCompleting.value = false;
   }
+}
+
+function showCompleted() {
+  filters.status = ['completed'];
+  applyFilters();
 }
 
 function applyFilters() {
