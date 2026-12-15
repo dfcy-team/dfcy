@@ -31,6 +31,7 @@ def test_resource_policy_store_choices_include_authorized_shops_without_ads():
     ShopeeAdvertisingRecord.objects.create(tenant=tenant, store=store, kind="shop_daily", record_key="present",
         report_date=DAY, currency="PHP", report_timezone="Asia/Manila", source_run=run,
         dimensions={"store_id": str(store.pk), "platform": "shopee", "country": "PH"}, data={"expense": "10"})
+    StoreMaster.objects.filter(pk__in=[store.pk, expected.pk]).update(operator=user)
     data = client.get(BOARD_URL, {"date_from": DAY, "date_to": DAY}).json()["data"]
     coverage = data["currency_groups"][0]["ad_coverage"]
     assert coverage["expected_store_count"] == 2
@@ -87,6 +88,7 @@ def test_mixed_legacy_role_scope_is_overridden_only_by_ad_policy():
     assert set(facts.values_list("store_id", flat=True)) == {store.pk}
     assert facts.get().data["expense"] == "10"
     _order(tenant, platform, store, run, "mixed-authorized-sale", amount="100")
+    StoreMaster.objects.filter(pk=store.pk).update(operator=user)
     response = client.get(BOARD_URL, {"date_from": DAY, "date_to": DAY})
     assert response.status_code == 200
     assert response.json()["data"]["currency_groups"][0]["ad_spend"] == "10"

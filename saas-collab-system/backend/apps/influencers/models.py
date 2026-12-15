@@ -4,6 +4,7 @@ import re
 import unicodedata
 
 from django.conf import settings
+
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models, transaction
@@ -113,13 +114,22 @@ class Influencer(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     objects = ProtectedInfluencerQuerySet.as_manager()
+    is_deleted = models.BooleanField(default=False)
+    deleted_at = models.DateTimeField(null=True, blank=True)
+    deletion_previous_status = models.CharField(max_length=20, blank=True)
 
     class Meta:
         ordering = ["tenant_id", "code"]
-        constraints = [models.UniqueConstraint(fields=["tenant", "code"], name="uniq_influencer_code_per_tenant")]
+        constraints = [
+            models.UniqueConstraint(fields=["tenant", "code"], name="uniq_influencer_code_per_tenant"),
+            models.CheckConstraint(condition=Q(is_deleted=False) | Q(status='inactive'), name='chk_inf_deleted_inactive'),
+            models.CheckConstraint(condition=Q(is_deleted=True, deleted_at__isnull=False) | Q(is_deleted=False, deleted_at__isnull=True), name='chk_inf_deleted_timestamp'),
+        ]
         indexes = [models.Index(fields=["tenant", "canonical_handle_digest"], name="idx_inf_primary_handle")]
 
     def save(self, *args, **kwargs):
+        if self.is_deleted and self.status != self.Status.INACTIVE:
+            raise ValidationError({"status": "请先恢复已删除档案，再修改启用状态。"})
         update_fields = kwargs.get("update_fields")
         update_fields = set(update_fields) if update_fields is not None else None
         writes_identity = update_fields is None or bool({"handle", "platform"} & update_fields)
@@ -450,6 +460,7 @@ class OutreachTask(StateMachineTenantModel):
     class Status(models.TextChoices):
         PENDING = "pending", "Pending"
         IN_PROGRESS = "in_progress", "In progress"
+        PAUSED = "paused", "Paused"
         COMPLETED = "completed", "Completed"
         CANCELLED = "cancelled", "Cancelled"
 
@@ -492,6 +503,8 @@ class OutreachTask(StateMachineTenantModel):
     deleted_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+    dispatch_requirements = models.CharField(max_length=1000, blank=True, default="", db_default="")
+
     tenant_relation_fields = ("influencer", "store", "spu", "dispatcher", "owner")
 
     class Meta:
@@ -1389,6 +1402,20 @@ class InfluencerProfile(TenantValidatedModel):
             return super().save(*args, **kwargs)
 
 
+class InfluencerUsernameAlias(TenantValidatedModel):
+    """Historical TikTok usernames for archive search, not identity resolution."""
+
+    influencer = models.ForeignKey(Influencer, on_delete=models.PROTECT, related_name="username_aliases")
+    username = models.CharField(max_length=255)
+    created_at = models.DateTimeField(auto_now_add=True)
+    tenant_relation_fields = ("influencer",)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(
+            fields=["tenant", "influencer", "username"], name="uniq_inf_username_alias",
+        )]
+
+
 class TikTokCreatorProfileSnapshot(TenantValidatedModel):
     """Small official seller-API lookup projection, never a replacement for identity."""
 
@@ -1545,6 +1572,7 @@ class InfluencerPlatformAccount(TenantValidatedModel):
         FACEBOOK = "facebook", "Facebook"
         INSTAGRAM = "instagram", "Instagram"
         YOUTUBE = "youtube", "YouTube"
+        SHOPEE = "shopee", "Shopee"
 
     influencer = models.ForeignKey(Influencer, on_delete=models.PROTECT, related_name="platform_accounts")
     platform = models.CharField(max_length=20, choices=Platform.choices)
@@ -2422,3 +2450,45 @@ class TikTokVideoSyncEvidence(TenantValidatedModel):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["batch", "attempt", "page"], name="uniq_tk_video_receipt")]
+
+
+class InfluencerRequirement(models.Model):
+    tenant = models.ForeignKey("tenants.Tenant", on_delete=models.CASCADE)
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    title = models.CharField(max_length=120)
+    description = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-id"]
+        indexes = [models.Index(fields=["tenant", "author", "-id"], name="inf_req_tenant_author_idx")]
+
+
+class InfluencerRequirementImage(models.Model):
+    requirement = models.ForeignKey(InfluencerRequirement, on_delete=models.CASCADE, related_name="images")
+    content = models.BinaryField()
+
+    class Meta:
+        ordering = ["id"]
+
+
+class TikTokProductPerformanceSnapshot(TenantValidatedModel):
+    """Whitelisted aggregate metrics for one exact shop-local date window."""
+    store = models.ForeignKey(StoreMaster, on_delete=models.PROTECT, related_name="tiktok_product_performance")
+    product_id = models.CharField(max_length=160)
+    window_start = models.DateField()
+    window_end = models.DateField()
+    metrics = models.JSONField(default=dict)
+    source_updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    tenant_relation_fields = ("store",)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("tenant", "store", "product_id", "window_start", "window_end"), name="uniq_tk_prod_perf_window")]
+        indexes = [models.Index(fields=("tenant", "store", "product_id", "window_start"), name="idx_tk_prod_perf_lookup")]
+
+    def clean(self):
+        super().clean()
+        if self.window_end <= self.window_start:
+            raise ValidationError({"window_end": "End date must be exclusive and later than start date."})

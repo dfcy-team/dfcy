@@ -633,3 +633,12 @@ if SALES_NINE_SNAPSHOT_ENABLED:
     CELERY_BEAT_SCHEDULE["capture-due-sales-nine"] = {
         "task": "apps.sales_management.tasks.capture_due_sales_nine", "schedule": 60.0,
     }
+
+
+BOARD_PREWARM_ENABLED = env_bool("BOARD_PREWARM_ENABLED", False)
+if BOARD_PREWARM_ENABLED:
+    CELERY_BEAT_SCHEDULE["prewarm-realtime-board"] = {
+        "task": "sales.realtime_board.prewarm",
+        "schedule": 60.0,
+        "options": {"queue": "realtime_board", "expires": 55},
+    }
