@@ -117,6 +117,20 @@ def test_rotation_is_tenant_scoped_and_skips_matches_and_conflicting_ids():
     snapshot.fetched_at = timezone.now() - timedelta(days=8)
     snapshot.save(update_fields=["fetched_at"])
     assert done.pk in plan_market_rotation(tenant_id=tenant.pk, market="PH")
+    from apps.influencers.creator_api_snapshot import NAMESPACE
+    scope = dict(tenant_id=tenant.pk, market="PH", priority_job=job, legacy_metrics=True)
+    snapshot.username = done.handle
+    snapshot.selection_region = "TH"
+    snapshot.save(update_fields=["username", "selection_region"])
+    assert plan_market_rotation(**scope) == []
+    snapshot.selection_region = "PH"
+    snapshot.save(update_fields=["selection_region"])
+    assert plan_market_rotation(**scope) == [done.pk]
+    profile = InfluencerProfile.objects.get(influencer=done)
+    profile.historical_performance = {NAMESPACE: {"1": {}}}
+    profile.save(update_fields=["historical_performance"])
+    assert plan_market_rotation(**scope) == []
+    assert done.pk in plan_market_rotation(tenant_id=tenant.pk, market="PH")
 
 
 @pytest.mark.django_db
@@ -199,6 +213,12 @@ def test_video_priority_reserves_only_half_the_batch_and_preserves_regular_curso
     )
     candidates = {"tenant_id": tenant.pk, "market": "PH", "priority_job": job}
     assert plan_market_rotation(**candidates) == [ids[2], creator.pk]
+    TikTokCreatorProfileSnapshot.objects.create(
+        tenant=tenant, influencer=creator, store=store, fetched_by=actor, external_influencer_id="9999",
+        username=creator.handle, selection_region="PH", identity_status="matched",
+        fetched_at=timezone.now() - timedelta(days=8),
+    )
+    assert plan_market_rotation(**candidates, legacy_metrics=True) == []
     receipt.result = {**result, "candidate_store_id": store.pk + 1}
     receipt.save(update_fields=["result"])
     assert plan_market_rotation(**candidates) == [ids[2]]

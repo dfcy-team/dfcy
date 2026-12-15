@@ -46,11 +46,13 @@ def _rotation_position(queryset):
     return int(value)
 
 
-def _rotation_ids(job, rotation, after, limit, *, priority_job=None, exclude_ids=(), missing_id_first=False):
+def _rotation_ids(job, rotation, after, limit, *, priority_job=None, exclude_ids=(), missing_id_first=False,
+                  legacy_metrics=False):
     return plan_market_rotation(tenant_id=job.tenant_id, market=rotation["market"], after=after, limit=limit,
                                 shard_count=rotation["shard_count"], shard_index=rotation["shard_index"],
                                 verified_store_id=rotation["store_id"] if rotation.get("verified_version") else None,
-                                priority_job=priority_job, exclude_ids=exclude_ids, missing_id_first=missing_id_first)
+                                priority_job=priority_job, exclude_ids=exclude_ids, missing_id_first=missing_id_first,
+                                legacy_metrics=legacy_metrics)
 
 
 def _rotation_batch(job, rotation, origin):
@@ -61,8 +63,15 @@ def _rotation_batch(job, rotation, origin):
         # Prefer cached Open IDs while reserving space for new handle searches.
         detail_slots = limit - (limit + 4) // 5 - len(priority)
         if detail_slots > 0:
-            priority += _rotation_ids(job, rotation, 0, detail_slots,
-                                      priority_job=job, exclude_ids=priority)
+            # Drain pre-metrics snapshots without advancing the regular cursor.
+            legacy = []
+            if limit >= 5:
+                legacy = _rotation_ids(job, rotation, 0, min(detail_slots, limit * 2 // 5),
+                                       priority_job=job, exclude_ids=priority, legacy_metrics=True)
+            if len(legacy) < detail_slots:
+                priority += _rotation_ids(job, rotation, 0, detail_slots - len(legacy),
+                                          priority_job=job, exclude_ids=priority + legacy)
+            priority += legacy
     rest = limit - len(priority)
     if not rest:
         return priority, []

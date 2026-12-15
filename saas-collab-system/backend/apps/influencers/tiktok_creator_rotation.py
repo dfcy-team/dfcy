@@ -19,10 +19,13 @@ REFRESH_MIN_AGE = timedelta(days=7)
 
 
 def plan_market_rotation(*, tenant_id, market, after=0, limit=10, shard_count=1, shard_index=0,
-                         verified_store_id=None, priority_job=None, exclude_ids=(), missing_id_first=False):
+                         verified_store_id=None, priority_job=None, exclude_ids=(), missing_id_first=False,
+                         legacy_metrics=False):
     """Return a bounded batch; the caller advances the checkpoint after processing."""
     if type(tenant_id) is not int or tenant_id < 1 or market not in MARKETS:
         raise ValueError("invalid_creator_rotation_scope")
+    if legacy_metrics and (missing_id_first or verified_store_id is not None or priority_job is None):
+        raise ValueError("invalid_creator_metric_rotation")
     if type(after) is not int or after < 0 or type(limit) is not int or not 1 <= limit <= 20:
         raise ValueError("invalid_creator_rotation_bounds")
     if (type(shard_count) is not int or type(shard_index) is not int
@@ -83,7 +86,30 @@ def plan_market_rotation(*, tenant_id, market, after=0, limit=10, shard_count=1,
             | Q(result__candidate_store_id__isnull=True,
                 sync_run__masked_log__runtime_budget__resolved_scope__collection_plan__rotation__store_id=store_id)
         )
-        if missing_id_first:
+        if legacy_metrics:
+            from .creator_api_snapshot import NAMESPACE
+
+            # An old match selects a lookup, never authorizes an identity write.
+            old_match = TikTokCreatorProfileSnapshot.objects.filter(
+                tenant_id=tenant_id, influencer_id=OuterRef("influencer_id"), identity_status="matched",
+                selection_region=market, external_influencer_id=OuterRef("external_influencer_id"),
+                username=OuterRef("rotation_handle"),
+            )
+            # Read this job's bounded receipt window once, not per profile.
+            receipts = CollectionUnitReceipt.objects.filter(
+                sync_run__sync_job_id=priority_job.pk, sync_run__tenant_id=tenant_id,
+                created_at__gte=timezone.now() - REFRESH_MIN_AGE,
+            ).order_by().values_list("unit_key", flat=True)
+            attempted = set()
+            for key in receipts:
+                kind, _, unit = key.partition(":")
+                if kind == "creator_profile" and unit.isascii() and unit.isdigit() and len(unit) <= 20:
+                    attempted.add(int(unit))
+            # Pending Open IDs continue through the regular evidence lane.
+            candidates = candidates.exclude(historical_performance__has_key=NAMESPACE).filter(
+                Exists(old_match),
+            ).exclude(influencer_id__in=attempted)
+        elif missing_id_first:
             candidates = candidates.filter(
                 (~Exists(recent) | Exists(pending_search)),
                 ~Exists(recent.exclude(result__reason="handle_only_unverified")),

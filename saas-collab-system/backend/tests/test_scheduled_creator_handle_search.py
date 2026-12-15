@@ -116,14 +116,17 @@ def test_priority_preserves_new_searches_and_regular_cursor():
     def ids(job, rotation, after, limit, **kwargs):
         if kwargs.get("missing_id_first"):
             return [101, 102]
+        if kwargs.get("legacy_metrics"):
+            assert limit == 4
+            return [301, 302, 303, 304]
         if kwargs.get("priority_job"):
-            assert kwargs["exclude_ids"] == [101, 102]
+            assert kwargs["exclude_ids"] == [101, 102, 301, 302, 303, 304]
             return list(range(200, 200 + limit))
         assert after == 500
         return list(range(501, 501 + limit))
     with patch("apps.integrations.collection_sync._rotation_ids", side_effect=ids):
         priority, regular = _rotation_batch(job, {"batch_size": 10}, 500)
-    assert priority == [101, 102, *range(200, 206)]
+    assert priority == [101, 102, 200, 201, 301, 302, 303, 304]
     assert regular == [501, 502]
 
 
