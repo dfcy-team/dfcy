@@ -1,6 +1,7 @@
 """Complete samples only from exact stored API identity, product and time evidence."""
 import hashlib
 import logging
+from datetime import timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.db import transaction
@@ -140,6 +141,21 @@ def complete_sample_from_video(*, actor, video_id, apply=True, details=None, exp
         required = item_products | ({sample.external_product_id} if sample.external_product_id else set())
         if required and required.issubset(products):
             eligible.append(sample)
+    # Prefer an in-window match. Never break ties or guess a missing shipment date.
+    if len(eligible) > 1 and all(s.shipped_at for s in eligible):
+        in_window = []
+        for candidate in eligible:
+            end = candidate.shipped_at + timedelta(days=20)
+            if candidate.video_deadline_at:
+                end = min(end, candidate.video_deadline_at)
+            if report_day:
+                within = report_day <= timezone.localdate(end, report_timezone)
+            else:
+                within = published <= end
+            if within:
+                in_window.append(candidate)
+        # Keep the original ambiguity guard when all candidates are late.
+        eligible = in_window or eligible
     if details is not None:
         details["candidate_samples"] = [s.fulfillment_no for s in eligible]
     if len(eligible) != 1:
