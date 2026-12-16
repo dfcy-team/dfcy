@@ -1,8 +1,8 @@
 <template>
-  <el-drawer title="新增 GCash 登记" :model-value="true" size="min(540px, 100vw)" append-to-body
+  <el-drawer class="gc-entry" title="新增登记" :model-value="true" size="min(540px, 100vw)" append-to-body
     :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy" :before-close="close">
     <fieldset class="ge" :disabled="busy || !!draft">
-      <b>费用项目</b>
+      <b style="margin-bottom:-7px">费用项目</b>
       <div class="ge-grid"><button v-for="(name, key) in {refund:'客户退款', commission:'达人佣金'}" :key="key"
         :aria-pressed="payload.type === key" @click="changeType(key)">{{ name }}</button></div>
       <template v-if="payload.type === 'refund'">
@@ -34,7 +34,8 @@
       </div>
       <input type="file" ref="picker" hidden multiple accept="image/png,image/jpeg" @change="add($event.target.files); $event.target.value=''">
       <button class="ge-drop" @click="picker.click()" @dragover.prevent @drop.prevent="add($event.dataTransfer.files)">
-        {{ reading ? '正在校验截图…' : '点击选择、拖入或 Ctrl+V 粘贴截图' }}<br>PNG / JPG，每张 ≤ 5 MB，请遮盖密码和验证码
+        <svg width="24" height="24" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none"><path d="M4 15v5h16v-5 M12 16V3 M6 9l6-6 6 6"/></svg><br>
+        {{ reading ? '正在校验截图…' : '点击上传、拖入或 Ctrl+V 粘贴截图' }}<br>PNG / JPG，每张 ≤ 5 MB，请遮盖密码和验证码
       </button>
       <label>备注<input v-model="payload.note" maxlength="500" placeholder="选填"></label>
       <details><summary>补充信息 · 7 项均选填</summary>
@@ -48,7 +49,7 @@
       <div style="text-align:left;margin-bottom:12px" role="status">
         <div v-if="error" style="color:#b43b27">{{ error }}</div>
         <div v-if="draft">草稿 #{{ draft.id }} · {{ uploaded }}/{{ images.length }} 张已上传，未确认前不入账</div>
-        <span v-else>{{ message || '仅登记已完成的付款，系统不会转账。' }}</span>
+        <span v-else>{{ message || '仅登记已完成的付款，确认后计入汇总。' }}</span>
       </div>
       <el-button :disabled="busy" @click="close">取消</el-button>
       <el-button :disabled="busy || reading" @click="submit(true)">确认登记并继续</el-button>
@@ -170,7 +171,7 @@ async function submit(again){
 .ge input:not([hidden]),.ge select,.ge button{width:100%;min-width:0;border:1px solid #d4deeb;font:inherit;border-radius:7px;background:white;padding:9px;color:inherit}
 .ge label input,.ge label select{margin-top:6px}.ge summary,.ge button{cursor:pointer}.ge summary{padding:10px 0;border-top:1px solid #e5eaf2}
 .ge button[aria-pressed=true],.ge button.ge-drop,.ge-info{background:#f1f6ff;border-color:#6398ef;color:#235dc1}
-.ge button.ge-drop{border-style:dashed;line-height:1.8}.ge-info{padding:12px;line-height:1.8;border-radius:8px}.ge-warning{color:#995200}
+.ge button.ge-drop{border-style:dashed;line-height:1.8;min-height:100px}.ge-info{padding:12px;line-height:1.8;border-radius:8px}.ge-warning{color:#995200}
 .ge-images{display:grid;grid-template-columns:repeat(auto-fill,minmax(75px,1fr));gap:8px}.ge-images:empty{display:none}.ge-images div{position:relative}
 .ge-images img{width:100%;height:68px;object-fit:contain}.ge-images button.ge-del{position:absolute;right:2px;top:2px;border-radius:50%;background:#334567;color:white;width:22px;padding:0}
 </style>

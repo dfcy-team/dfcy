@@ -84,6 +84,31 @@ describe('local order registration pages', () => {
       expect(wrapper.find('input[type="file"]').exists()).toBe(false);
     }
   });
+  it('shows GCash category tabs and the prototype columns while keeping import and export', async () => {
+    state.route.meta.registrationKind = 'gcash';
+    for (const action of ['create','edit','import','export']) state.permissions.add('finance.gcash.'+action);
+    state.requestApi.mockImplementation(async () => ({success:true,data:{stores:[],count:2,results:[],
+      gcash_counts:{all:2,refund:1,commission:1},gcash_totals:{refund:{PHP:'1210.00'}},gcash_paid:{refund:1}}}));
+    const wrapper = mount(OrderRegistrations, { global: { stubs } });
+    await flushPromises();
+    expect(wrapper.findAll('.gc-tabs button')).toHaveLength(4);
+    expect(wrapper.findAll('.gc-table th').map(el=>el.text())).toEqual(['付款日期','店铺','费用项目','付款金额','平台订单号','付款凭证','登记人','状态','操作']);
+    expect(wrapper.find('.metrics').text()).toContain('₱1,210.00');
+    expect(wrapper.text()).toContain('批量登记');
+    expect(wrapper.text()).toContain('导出筛选结果');
+    await wrapper.findAll('.gc-tabs button')[2].trigger('click');
+    await flushPromises();
+    expect(state.requestApi.mock.calls.at(-1)[0].params.type).toBe('commission');
+    wrapper.vm.dateRange = ['2026-12-01','2026-12-16'];
+    await wrapper.vm.exportRecords();
+    const query = new URL(state.downloadApiFile.mock.calls.at(-1)[0], 'https://example.invalid').searchParams;
+    expect(query.get('type')).toBe('commission');
+    expect(query.get('date_field')).toBe('paid_at');
+    expect(query.get('created_from')).toBe('2026-12-01');
+    expect(query.get('created_to')).toBe('2026-12-16');
+    wrapper.unmount();
+  });
+
   it('offers quick registration with multiple images and optional fields to authorized users', async () => {
     state.route.meta.registrationKind = 'gcash';
     state.permissions.add('finance.gcash.create');
@@ -141,7 +166,7 @@ describe('local order registration pages', () => {
     await flushPromises();
     expect(wrapper.findComponent(AppPage).exists()).toBe(true);
     expect(wrapper.findAll('h1')).toHaveLength(1);
-    expect(wrapper.find('.app-page__actions').text()).toContain('新建登记');
+    expect(wrapper.find('.app-page__actions').text()).toContain(kind === 'gcash' ? '新增登记' : '新建登记');
     expect(wrapper.find('form[aria-label="登记筛选"]').exists()).toBe(true);
     expect(wrapper.find('section[aria-label="登记列表"]').exists()).toBe(true);
     wrapper.vm.filters.status = 'draft';

@@ -374,3 +374,20 @@ def test_gcash_partial_upload_and_history(context):
     upload_evidence(creator, "gcash", row.pk, screenshot("blue"))
     registration_action(creator, "gcash", row.pk, "register")
     assert api.get(url, {"date_field": "paid_at", "created_from": "2026-12-15", "created_to": "2026-12-15"}).json()["data"]["gcash_totals"]["refund"]["PHP"] == "50.00"
+
+
+def test_gcash_category_tabs_keep_filtered_totals(context):
+    creator, _, store, order, _ = context
+    gcash(context)
+    row = create_registration(creator, "gcash", store.pk, None, {
+        "type": "commission", "amount": "15", "currency": "PHP", "paid_at": "2026-10-13"}, "tab")[0]
+    upload_evidence(creator, "gcash", row.pk, screenshot())
+    registration_action(creator, "gcash", row.pk, "register")
+    url = "/api/internal/commerce/registrations/gcash/"
+    result = client_for(creator).get(url, {"type": "refund", "overview": "1"}).json()["data"]
+    assert result["count"] == 1 and result["results"][0]["order_id"] == order.pk
+    assert result["gcash_counts"] == {"all": 2, "commission": 1, "refund": 1}
+    assert result["gcash_paid"] == {"commission": 1}
+    assert result["gcash_totals"]["commission"] == {"PHP": "15.00"}
+    result = client_for(creator).get(url, {"search": "no-record", "overview": "1"}).json()["data"]
+    assert result["gcash_counts"] == {"all": 0} and result["gcash_totals"] == {}
