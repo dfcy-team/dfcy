@@ -118,6 +118,35 @@ def test_shared_product_separate_windows(monkeypatch):
     assert saved[m.key(finished)]["report"]["people"] == "1"
 
 
+def test_recovery_precedes_routine_without_repeating_finished_reports():
+    routine, sibling, missing, done = [task(i) for i in range(4)]
+    routine.external_product_id = "other"
+    done.status, done.finalized_at = m.OutreachTask.Status.COMPLETED, NOW
+    saved = {m.key(t): m.aggregate(t, [], NOW - timedelta(hours=1)) for t in (routine, sibling)}
+    saved[m.key(done)] = m.aggregate(done, [], NOW)
+    groups = m.due_groups([routine, sibling, missing, done], saved, NOW)
+    assert list(groups) == [(2, "p"), (2, "other")]
+    assert groups[2, "p"] == [sibling, missing]
+
+
+def test_prior_verified_report_does_not_block_sibling(monkeypatch):
+    current, completed = task(), task(2)
+    completed.status, completed.finalized_at = m.OutreachTask.Status.COMPLETED, NOW
+    previous = m.aggregate(current, [(current.started_at, "a")], NOW - timedelta(hours=1))
+    saved = {m.key(current): previous}
+    active = Mock()
+    active.filter.return_value = [current, completed]
+    monkeypatch.setattr(m, "active", lambda *_: active)
+    monkeypatch.setattr(m, "collect", Mock(return_value=([(NOW, "b")], False, "MISSING_PRODUCT_ID")))
+    monkeypatch.setattr(m, "fetcher", Mock(return_value=SimpleNamespace(binding="auth")))
+    monkeypatch.setattr(m, "publish", Mock())
+    updated, _, complete, reason = m.refresh_product(current, Mock(), NOW, saved, 2, "p", [current, completed])
+    assert not complete and reason == "MISSING_PRODUCT_ID" and updated == [2]
+    assert saved[m.key(current)] is previous
+    assert saved[m.key(completed)]["report"]["people"] == "至少 1"
+    assert m.due(completed, saved, NOW)
+
+
 def test_verify_pages():
     item = dict(id="1", creator=dict(creator_open_id="a"), product=dict(id="p"),
                 create_time=int(NOW.timestamp()), status="REJECT_CANCELLED")

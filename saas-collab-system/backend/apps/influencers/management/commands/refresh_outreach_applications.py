@@ -294,11 +294,23 @@ def active(actor, now):
         F("finalized_at").desc(nulls_first=True), "-pk")
 
 
-def refresh(actor, client, now, saved):
+def due_groups(tasks, saved, now):
     groups = defaultdict(list)
-    for task in active(actor, now):
+    recovery = set()
+    for task in tasks:
         if task.external_product_id and due(task, saved, now):
-            groups[task.store_id, task.external_product_id].append(task)
+            group = task.store_id, task.external_product_id
+            groups[group].append(task)
+            entry = saved.get(key(task), {})
+            if (task.finalized_at or not (entry.get("report") or {}).get("complete")
+                    or any(entry.get(k) != v for k, v in identity(task).items())):
+                recovery.add(group)
+    # Keep siblings in one daily request, even when only one needs recovery.
+    return {group: groups[group] for group in sorted(groups, key=lambda g: g not in recovery)}
+
+
+def refresh(actor, client, now, saved):
+    groups = due_groups(active(actor, now), saved, now)
     if not client:
         return f"due_products={len(groups)}"
     for (store, product), tasks in groups.items():
@@ -330,7 +342,9 @@ def refresh(actor, client, now, saved):
         updated = []
         try:
             updated, count, complete, reason = refresh_product(actor, client, now, saved, store, product, tasks)
-            run.masked_log = {**run.masked_log, "coverage_issue": reason}
+            run.masked_log = {**run.masked_log, "coverage_issue": reason,
+                              "updated_tasks": [t.task_no for t in tasks if t.pk in updated],
+                              "retained_tasks": [t.task_no for t in tasks if t.pk not in updated]}
             run.fetched_count = count
             run.updated_count = len(updated)
             run.skipped_count = len(tasks) - len(updated)
@@ -405,28 +419,30 @@ def refresh_product(actor, client, now, saved, store, product, tasks):
             MarketplaceStoreAuthorization.DoesNotExist,
             MarketplaceStoreAuthorization.MultipleObjectsReturned) as exc:
         raise CommandError(f"task={tasks[0].pk} retained prior report: {type(exc).__name__}") from None
-    updated = []
+    updated, retained = [], False
     for t in active(actor, now).filter(pk__in=expected):
         if t.store_id == store and identity(t) == expected[t.pk] and t.finalized_at == deadlines[t.pk]:
             result = aggregate(t, rows, now, complete)
             prior = saved.get(key(t), {})
             # Do not compare different windows after reopening or correcting a completion date.
             previous = prior.get("report") or {}
-            if (all(prior.get(k) == v for k, v in expected[t.pk].items())
+            if (previous and all(prior.get(k) == v for k, v in expected[t.pk].items())
                     and previous.get("end", "") <= result["report"]["end"]
                     and previous.get("finalized") in (None, result["report"]["finalized"])):
-                old = prior["report"]
-                if old["complete"] and not complete:
-                    raise CommandError(f"Retained prior verified report: {reason}")
-                if verified_count(result["report"]) < verified_count(old):
-                    raise CommandError("Declining lifetime count; retained prior report")
+                old = previous
                 counts = daily_counts(result["report"]["lines"])
-                if any(counts.get(day, 0) < count for day, count in daily_counts(old["lines"]).items()):
-                    raise CommandError("Declining daily count; retained prior report")
+                if ((old.get("complete") and not complete)
+                        or verified_count(result["report"]) < verified_count(old)
+                        or any(counts.get(day, 0) < count for day, count in daily_counts(old["lines"]).items())):
+                    # A protected report must not block a different task for this product.
+                    retained = True
+                    continue
             saved[key(t)] = result
             updated.append(t.pk)
     if updated:
         publish(saved)
+    if retained:
+        return updated, len(rows), False, reason or "PRIOR_REPORT_RETAINED"
     return updated, len(rows), complete, reason
 
 
