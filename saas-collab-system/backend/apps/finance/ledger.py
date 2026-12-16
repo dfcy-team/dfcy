@@ -130,6 +130,8 @@ def collect_records(user, query):
                 source='GCash登记' if kind == 'gcash' else '订单推广登记',
                 description=('GCash退款' if data.get('type') == 'refund' else 'GCash其他用途') if kind == 'gcash'
                     else '刷单总费用＝整单金额＋服务费×登记汇率（不重复累加服务费）'))
+            if kind == 'gcash' and not row.order_id and row.snapshot.get('pending_order_number'):
+                facts[-1]['pending_order'] = True
     try:
         qs = warehouse_fees(user).filter(Q(warehouse__tenant=user.tenant) | Q(warehouse__isnull=True)).exclude(status='void').select_related('store__platform', 'warehouse')
     except PermissionDenied:
@@ -194,6 +196,9 @@ def allocate(facts, orders, view, *, complete=True):
     for source in facts:
         if source['scope'] == 'order' or view == 'store' and source['scope'] == 'store':
             entries.append(source)
+            continue
+        if source.get('pending_order'):
+            missing.append({**source, 'reason': '历史退款待关联订单，仅计店铺支出'})
             continue
         targets = [o for o in orders if o['country'] == source['country'] and o['currency'] == source['currency']
             and (not source['store_id'] or o['store_id'] == source['store_id'])]

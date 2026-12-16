@@ -5,6 +5,7 @@
     <el-checkbox v-if="kind !== 'exchange'" v-model="backfill" :disabled="busy || Boolean(preview?.confirmed)">历史补录（金额按币种精度四舍五入，GCash空备注自动补齐；保留原值供核对）</el-checkbox>
     <el-alert v-if="historical" title="按原订单核对商品与数量，不要求订单当前待发货或换入商品具有当前店铺映射；记录直接保存为“历史已登记”，不可用于执行换货。请在备注填写原始发生日期和来源。" type="info" :closable="false" />
     <div class="import-heading"><div><h3>{{ title }}模板</h3><p>{{ guidance }}</p></div><el-button :disabled="busy" @click="downloadTemplate">下载xlsx模板</el-button></div>
+    <p v-if="kind === 'gcash' && backfill" class="limits">历史退款找不到订单时保留原号，待同店订单同步后关联。备注含“店铺待核实”的行不导入。无订单的品牌佣金在店铺栏填“品牌公共费用/品牌名”。</p>
     <p class="limits">XLSX ≤ 5MB，最多500行。<template v-if="kind === 'gcash'">ZIP ≤ 25MB、最多100个根目录文件。截图名称与表格一致，多张用英文分号分隔。</template><template v-else>无需截图或附件，仅上传登记表。</template></p>
     <div class="import-files">
       <label>登记表（xlsx，必选）<input :key="`sheet-${inputVersion}`" type="file" accept=".xlsx" :disabled="busy" @change="setFile($event, 'file')" /><small>{{ file ? `${file.name} · ${fileSize(file.size)}` : '请选择本页面对应的模板，不要混用其他登记类型。' }}</small></label>
@@ -17,11 +18,11 @@
       <el-table :data="preview.results" max-height="360" empty-text="没有可导入的登记">
         <el-table-column label="Excel行号" width="105"><template #default="{ row }">{{ row.rows.join(', ') }}</template></el-table-column>
         <el-table-column prop="group" label="分组号" min-width="110" />
-        <el-table-column label="关联业务" min-width="170"><template #default="{ row }"><b>{{ row.store_code || '—' }}</b><small>{{ row.order_number || '未关联订单' }}</small></template></el-table-column>
+        <el-table-column label="关联业务" min-width="170"><template #default="{ row }"><b>{{ row.store_code || '—' }}</b><small>{{ row.order_number || '未关联订单' }}{{ row.snapshot?.pending_order_number && row.status !== 'existing' ? '（待关联）' : '' }}</small></template></el-table-column>
         <el-table-column label="金额／商品变化" min-width="155"><template #default="{ row }">{{ row.payload?.cost || row.payload?.amount || (row.payload?.changes ? `${row.payload.changes.length}项变化` : '—') }} {{ row.payload?.currency || '' }}</template></el-table-column>
         <el-table-column v-if="kind === 'gcash'" label="附件" width="70"><template #default="{ row }">{{ row.attachment_count ?? '—' }}</template></el-table-column>
         <el-table-column label="结果" min-width="155"><template #default="{ row }"><el-tag :type="row.valid ? 'success' : 'danger'" effect="plain">{{ historical && row.status === 'created' ? '历史已登记' : resultLabels[row.status] || row.status }}</el-tag></template></el-table-column>
-        <el-table-column v-if="kind !== 'exchange'" label="补录调整（请核对）" min-width="230"><template #default="{ row }"><small v-for="(change, field) in row.snapshot?.import_adjustments" :key="field">{{ { amount: '付款金额', order_amount: '订单金额', fee_amount: '费用', note: '备注' }[field] || field }}：{{ change.original || '空白' }} → {{ change.adjusted }} {{ change.currency || '' }}</small><small v-if="kind === 'gcash' && row.valid && !row.attachment_count">未附截图，可登记</small></template></el-table-column>
+        <el-table-column v-if="kind !== 'exchange'" label="补录调整（请核对）" min-width="230"><template #default="{ row }"><small v-for="(change, field) in row.snapshot?.import_adjustments" :key="field">{{ { amount: '付款金额', order_amount: '订单金额', fee_amount: '费用', note: '备注' }[field] || field }}：{{ change.original || '空白' }} → {{ change.adjusted }} {{ change.currency || '' }}</small><small v-if="kind === 'gcash' && row.valid && !row.attachment_count">未附截图，退款和佣金确认登记前需补齐</small></template></el-table-column>
         <el-table-column prop="error" label="错误原因" min-width="230" />
         <el-table-column label="登记" width="100"><template #default="{ row }"><el-button v-if="row.id && canView" link type="primary" @click="emit('open-record', row.id)">#{{ row.id }}</el-button><span v-else>{{ row.id || '—' }}</span></template></el-table-column>
       </el-table>

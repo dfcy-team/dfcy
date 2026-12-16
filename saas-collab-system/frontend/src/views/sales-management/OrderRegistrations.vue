@@ -35,6 +35,7 @@
         <span class="gc-sr">已登记（已付款）</span>
       </div>
       <section class="gc-panel" aria-label="登记列表">
+        <p v-if="counts.brand" class="order-note">品牌公共费用已登记 {{ totalText('brand') }}，共 {{ paid.brand || 0 }} 笔，未分摊至店铺</p>
         <div class="gc-tabs">
           <button v-for="(name,key) in tabs" :key="key" :aria-pressed="filters.type === key" @click="selectTab(key)">{{ name }} {{ count == null ? '—' : key === 'missing' ? missing : counts[key || 'all'] || 0 }}</button>
         </div>
@@ -134,6 +135,12 @@
           <strong>{{ money(selected.payload.amount, selected.payload.currency) }}</strong>
           <div><span>付款日期</span>{{ selected.payload.paid_at }}</div>
           <div><span>店铺</span>{{ selected.store_code || selected.store }}</div>
+          <div v-if="selected.snapshot?.brand && !selected.store_id && !selected.deleted_at && can('edit') && ['draft','registered'].includes(selected.status)">
+            <el-select :key="selected.id" placeholder="整笔分配至店铺" filterable remote :remote-method="searchStores" @visible-change="v => v && searchStores()" @change="allocateBrand">
+              <el-option v-for="s in stores" :key="s.id" :value="s.id" :label="s.code" :disabled="s.currency !== selected.payload.currency" />
+            </el-select>
+          </div>
+          <small v-if="isPending(selected)">保留原订单号，同店订单同步后自动关联。</small>
           <div v-if="selected.payload.type==='refund' || selected.order_number"><span>平台订单号</span>{{ selected.order_number || '待补订单' }}</div>
           <div><span>登记人</span>{{ selected.requested_by_name || '—' }}</div>
           <div><span>备注</span>{{ selected.payload.note || '—' }}</div>
@@ -225,7 +232,11 @@ const route = useRoute(), auth = useAuthStore();
 const kind = computed(() => route.meta.registrationKind);
 const gcash = computed(() => kind.value === 'gcash');
 const rangeMode = ref(false), counts = ref({}), paid = ref({}), bulk = ref(false), moreMenu = ref(null), proofRow = ref(null);
-const tabs = { '':'全部登记', refund:'客户退款', commission:'达人佣金', missing:'待补订单' };
+const tabs = computed(() => ({
+  '':'全部登记', refund:'客户退款', commission:'达人佣金', missing:'待补订单',
+  ...(counts.value.pending || filters.type === 'pending' ? {pending:'待关联'} : {}),
+  ...(counts.value.brand || filters.type === 'brand' ? {brand:'品牌公共费用'} : {})
+}));
 const icons = {
   refund:'M9 4 3 10l6 6M3 10h12a6 6 0 0 1 0 12h-4',
   commission:'M15 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M3 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2 M19 4v6 M16 7h6',
@@ -234,9 +245,10 @@ const icons = {
   reset:'M3 10a9 9 0 1 1 1 7 M3 4v6h6',
   image:'M3 4h18v16H3z M3 17l5-5 4 4 4-5 5 6 M10 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0'
 };
-const isMissing = r => r.status==='registered' && r.payload.type==='refund' && !r.order_id;
+const isPending = r => !r.order_id && r.snapshot?.pending_order_number && ['registered','draft'].includes(r.status);
+const isMissing = r => !isPending(r) && r.status==='registered' && r.payload.type==='refund' && !r.order_id;
 const stateClass = r => isMissing(r) ? 'missing' : r.status;
-const stateLabel = r => isMissing(r) ? '待补订单' : r.status==='registered' ? '已登记' : statuses[r.status];
+const stateLabel = r => isPending(r) ? (r.status==='draft' ? '草稿 · 待关联' : '已登记 · 待关联') : isMissing(r) ? '待补订单' : r.status==='registered' ? '已登记' : statuses[r.status];
 const brand = r => (r.store_code || r.store || '店')[0].toUpperCase();
 const currencyLabel = computed(() => {
   const units = new Set(Object.values(gcashTotals.value).flatMap(group=>Object.keys(group)));
@@ -355,6 +367,15 @@ async function searchFilterStores(text = '') { const sequence = ++filterStoreSeq
 function clearOrder() { order.value = null; form.order_id = null; skus.value = []; if (kind.value === 'exchange') form.payload.changes = [{ action: 'add', add_quantity: 1 }]; }
 async function findOrder() { await guarded(async () => { clearOrder(); const data = await call({ url: `${base()}options/`, params: { store_id: form.store_id, order_number: orderNumber.value.trim() } }); order.value = data.order; skus.value = data.skus; form.order_id = data.order.id; orderNumber.value = data.order.number; fieldErrors.value.order_id = ''; if (kind.value === 'promotion' && form.payload.fee_currency === storeCurrency.value) form.payload.exchange_rate = '1'; }); }
 async function searchSkus(text) { const sequence = ++skuSequence; try { const data = await call({ url: `${base()}options/`, params: { store_id: form.store_id, order_number: orderNumber.value, sku_search: text } }); if (sequence === skuSequence) skus.value = data.skus; } catch (e) { showError(e); } }
+async function allocateBrand(id) {
+  const row = selected.value, store = stores.value.find(s => s.id === id);
+  if (!store || busy.value) return;
+  await guarded(async () => {
+    await ElMessageBox.confirm('将此笔品牌费用整笔分配给 ' + store.code + '？分配后不再计入未分摊费用。', '确认费用归属');
+    fillRecord(await call({method:'patch', url:base()+row.id+'/', data:{version:row.version, allocate_store:id}}));
+    await loadRows();
+  });
+}
 async function bindOrder() {
   await guarded(async () => {
     const row = selected.value;
