@@ -56,6 +56,45 @@ def test_manual_blacklist_updates_archive_and_selected_sample_only(mode):
     assert data.creator.restrict_events.count()==1
 
 
+def test_batch_order_selected_blacklist_preserves_other_sent_deadline(monkeypatch):
+    from datetime import timedelta
+
+    from django.utils import timezone
+    from apps.influencers import services
+
+    data = setup_data()
+    monkeypatch.setattr(services, "sample_video_overdue_days", lambda tenant_id: 30)
+    selected, sibling = data.samples[:2]
+    sent = timezone.now().replace(microsecond=0) - timedelta(days=10)
+    numbers = ["585854952149845022", "585854952149845023"]
+    for sample, number in zip((selected, sibling), numbers):
+        QuerySet.update(SampleFulfillment.objects.filter(pk=sample.pk), status="pending")
+        sample.refresh_from_db()
+        services.update_sample_fulfillment(
+            user=data.user, fulfillment=sample, expected_version=sample.version,
+            validated_data={"sample_order_no": number, "sample_sent_at": sent},
+        )
+        sample.refresh_from_db()
+        assert sample.status == "shipped"
+        assert sample.video_deadline_at == sent + timedelta(days=30)
+
+    url = "/api/internal/influencers/sample-fulfillments/"
+    result = data.client.get(url, {"sample_order_nos": ",".join(numbers)})
+    assert result.status_code == 200, result.data
+    assert result.data["data"]["count"] == 2
+    assert result.data["data"]["unmatched_order_nos"] == []
+    previous = sibling.version
+    response = send(data, pk=selected.pk, version=selected.version, status="blacklist_selected")
+    assert response.status_code == 200, response.data
+    assert response.data["data"]["status"] == "blacklisted"
+    assert InfluencerRestriction.objects.get(tenant=data.tenant, influencer=data.creator).is_blacklisted
+    sibling.refresh_from_db()
+    assert sibling.version == previous
+    assert sibling.status == "shipped"
+    assert sibling.video_deadline_at == sent + timedelta(days=30)
+    assert not sibling.status_events.filter(to_status="blacklisted").exists()
+
+
 def test_explicit_selected_command_can_block_two_samples_for_one_creator():
     data = setup_data()
     third = SampleFulfillment.objects.create(tenant=data.tenant, influencer=data.creator,

@@ -57,7 +57,7 @@
                 :step="1"
                 class="full-width"
               />
-              <small>新建、发货或同步重算截止时间时，从送样或发货日起计算；已存在的截止时间不变。</small>
+              <small>从送样时间起算，发货不重新起算。修改送样时间会重算截止时间，调整天数不会自动改写历史记录。</small>
             </el-form-item>
 
             <el-form-item label="送样逾期提醒">
