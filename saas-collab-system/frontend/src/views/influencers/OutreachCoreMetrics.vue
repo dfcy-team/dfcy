@@ -14,7 +14,8 @@
         <span>申请达人总数</span>
         <strong>{{ metrics.daily_applications?.people ?? '待采集' }}</strong>
         <small>本商品全部状态 · 跨天去重</small>
-        <small v-if="metrics.daily_applications?.complete === false">未取全，仅显示已核实下限</small>
+        <small v-if="metrics.daily_applications?.awaiting_final">待补齐至任务完成时间，当前仅显示已核实人数</small>
+        <small v-else-if="metrics.daily_applications?.complete === false">未取全，仅显示已核实下限</small>
       </div>
       <div class="metric" data-tone="approved">
         <span>通过人数</span>

@@ -40,9 +40,16 @@ def key(task):
 
 def due(task, saved, now):
     entry = saved.get(key(task), {})
-    return (any(entry.get(k) != v for k, v in identity(task).items())
-            or entry["report"]["end"][:10] != now.date().isoformat()
-            or (now.strftime("%H:%M") >= "21:05" and entry["report"]["end"][11:16] < "21:05"))
+    if any(entry.get(k) != v for k, v in identity(task).items()):
+        return True
+    report = entry.get("report") or {}
+    if task.finalized_at:
+        return not (report.get("complete") is True
+                    and report.get("finalized") == task.finalized_at.isoformat()
+                    and report.get("end") == str(task.finalized_at.astimezone(BJ))[:19])
+    end = report.get("end", "")
+    return (bool(report.get("finalized")) or end[:10] != now.date().isoformat()
+            or (now.strftime("%H:%M") >= "21:05" and end[11:16] < "21:05"))
 
 
 def collect(fetch, product, now):
@@ -85,6 +92,10 @@ def collect(fetch, product, now):
 
 def aggregate(task, rows, now, complete=True):
     start = task.started_at.astimezone(BJ)
+    if task.finalized_at:
+        if not start <= task.finalized_at <= now:
+            raise ValueError("Invalid completion window")
+        now = task.finalized_at.astimezone(BJ)
     days, people = defaultdict(set), set()
     for created, who in rows:
         if start <= created <= now:
@@ -98,6 +109,7 @@ def aggregate(task, rows, now, complete=True):
 
     lines = "\n".join(f"{day}  {label(len(days[day])):>6} 人" for day in dates)
     return dict(**identity(task), report=dict(start=str(start)[:19], end=str(now)[:19],
+                                             finalized=task.finalized_at.isoformat() if task.finalized_at else None,
                                              people=str(len(people)) if complete else f"至少 {len(people)}",
                                              lines=lines, complete=complete))
 
@@ -146,11 +158,16 @@ def publish(saved):
 
 
 def active(actor, now):
+    from django.db.models import F, Q
+
     tasks = OutreachTask.objects.filter(
-        tenant_id=actor.tenant_id, status=OutreachTask.Status.IN_PROGRESS, is_deleted=False,
-        finalized_at__isnull=True, started_at__lt=now, store__platform__platform_type="tiktok",
+        Q(status=OutreachTask.Status.IN_PROGRESS, finalized_at__isnull=True)
+        | Q(status=OutreachTask.Status.COMPLETED, finalized_at__gte=F("started_at"), finalized_at__lte=now),
+        tenant_id=actor.tenant_id, is_deleted=False, started_at__gte=datetime(2026, 11, 1, tzinfo=BJ),
+        started_at__lt=now, store__platform__platform_type="tiktok",
     ).exclude(external_product_id="").select_related("store")
-    return filter_queryset(actor, tasks, "influencers.outreach.manage").order_by("-pk")
+    return filter_queryset(actor, tasks, "influencers.outreach.manage").order_by(
+        F("finalized_at").desc(nulls_first=True), "-pk")
 
 
 def refresh(actor, client, now, saved):
@@ -237,6 +254,7 @@ def register_jobs(actor, now):
 
 def refresh_product(actor, client, now, saved, store, product, tasks):
     expected = {t.pk: identity(t) for t in tasks}
+    deadlines = {t.pk: t.finalized_at for t in tasks}
     try:
         rows, complete = collect(fetcher(actor, tasks[0], client), product, now)
     except (APIException, ValueError, KeyError, TypeError, AttributeError,
@@ -245,14 +263,18 @@ def refresh_product(actor, client, now, saved, store, product, tasks):
         raise CommandError(f"task={tasks[0].pk} retained prior report: {type(exc).__name__}") from None
     updated = []
     for t in active(actor, now).filter(pk__in=expected):
-        if t.store_id == store and identity(t) == expected[t.pk]:
+        if t.store_id == store and identity(t) == expected[t.pk] and t.finalized_at == deadlines[t.pk]:
             result = aggregate(t, rows, now, complete)
             prior = saved.get(key(t), {})
-            if all(prior.get(k) == v for k, v in expected[t.pk].items()):
+            # Do not compare different windows after reopening or correcting a completion date.
+            previous = prior.get("report") or {}
+            if (all(prior.get(k) == v for k, v in expected[t.pk].items())
+                    and previous.get("end", "") <= result["report"]["end"]
+                    and previous.get("finalized") in (None, result["report"]["finalized"])):
                 old = prior["report"]
                 if old["complete"] and not complete:
                     raise CommandError("Retained prior verified report")
-                if int(result["report"]["people"]) < int(old["people"].split()[-1]):
+                if int(result["report"]["people"].split()[-1]) < int(old["people"].split()[-1]):
                     raise CommandError("Declining lifetime count; retained prior report")
                 if old["complete"]:
                     counts = {line.split()[0]: int(line.split()[1])
@@ -269,7 +291,7 @@ def refresh_product(actor, client, now, saved, store, product, tasks):
 
 
 class Command(BaseCommand):
-    help = "Refresh one due active TikTok product; preview only unless --commit."
+    help = "Refresh one due TikTok product, including missing final reports since November 2026."
 
     def add_arguments(self, parser):
         parser.add_argument("--tenant-id", type=int, required=True)
