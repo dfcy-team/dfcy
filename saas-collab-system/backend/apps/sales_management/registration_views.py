@@ -1,23 +1,24 @@
 import io
+from decimal import Decimal
 import csv
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from django.db.models import Count
+from django.db.models import Count, Q, Sum
 from django.http import FileResponse, HttpResponse
 from django.shortcuts import get_object_or_404
 from rest_framework.views import APIView
 from rest_framework.exceptions import ValidationError
 
 from apps.common.responses import success_response
-from apps.commerce.models import SalesOrder, ShipmentRecord
+from apps.commerce.models import SalesOrder, ShipmentRecord, RefundReturn
 from apps.masterdata.models import StoreMaster
 from apps.integrations.models import MarketplaceProductMapping
 from apps.products.models import ProductSKU
 from apps.permissions.api_permissions import DeclaredApplicationPermission
 
 from .registration_models import OrderRegistration, RegistrationEvidence, RegistrationImportBatch
-from .registration_services import (create_registration, edit_registration, registration_action,
+from .registration_services import (bind_gcash_order, create_registration, edit_registration, registration_action,
                                     representation, scoped, store_for, upload_evidence, set_registration_deleted)
 from .views import _pagination
 from .scopes import filter_sales_queryset
@@ -36,6 +37,13 @@ def filtered_registrations(qs, request, kind):
             qs = qs.filter(**{field: request.query_params[param]})
     if kind == "gcash" and request.query_params.get("type"):
         qs = qs.filter(payload__type=request.query_params["type"])
+    if kind == "gcash":
+        if request.query_params.get("search"):
+            text = request.query_params["search"].strip()
+            qs = qs.filter(Q(order__external_order_id__icontains=text) | Q(store__code__icontains=text)
+                           | Q(requested_by__username__icontains=text))
+        if request.query_params.get("missing_order") == "1":
+            qs = qs.filter(order__isnull=True, payload__type="refund")
     dates = {}
     for param in ("created_from", "created_to"):
         value = request.query_params.get(param)
@@ -50,6 +58,10 @@ def filtered_registrations(qs, request, kind):
     if len(dates) == 2 and dates["created_from"] > dates["created_to"]:
         raise ValidationError("开始日期不能晚于结束日期。")
     for param, day in dates.items():
+        if kind == "gcash" and request.query_params.get("date_field") == "paid_at":
+            lookup = "payload__paid_at__lt" if param == "created_to" else "payload__paid_at__gte"
+            qs = qs.filter(**{lookup: (day + timedelta(days=int(param == "created_to"))).isoformat()})
+            continue
         boundary = datetime.combine(day + (timedelta(days=1) if param == "created_to" else timedelta()), time(), ZoneInfo("Asia/Shanghai"))
         qs = qs.filter(**{"created_at__lt" if param == "created_to" else "created_at__gte": boundary})
     if request.query_params.get("batch_id"):
@@ -147,6 +159,23 @@ class RegistrationView(APIView):
             stores = filter_sales_queryset(request.user, self.read_permission_code, StoreMaster.objects.filter(tenant=request.user.tenant),
                                            {"store_ids": "id", "platforms": "platform__platform_type", "regions": "country_code"},
                                            resource_code="finance.gcash" if self.kind == "gcash" else "sales_management.sales")
+            if self.kind == "gcash" and request.query_params.get("match_order"):
+                matches = []
+                orders = SalesOrder.objects.filter(tenant=request.user.tenant, store__in=stores,
+                    external_order_id=request.query_params["match_order"].strip()).select_related("store")
+                for order in orders:
+                    refunds = {}
+                    for item in scoped(request.user, "gcash").filter(order=order, status="registered",
+                            payload__type="refund").values_list("payload", flat=True):
+                        code = item["currency"]
+                        refunds[code] = refunds.get(code, Decimal(0)) + Decimal(item["amount"])
+                    platform = RefundReturn.objects.filter(tenant=request.user.tenant, sales_order=order, store=order.store,
+                        normalized_status="completed").values("currency").annotate(total=Sum("refund_amount"))
+                    matches.append({"id": order.pk, "store_id": order.store_id, "code": order.store.code,
+                        "currency": order.currency or order.store.currency, "amount": str(order.order_total_amount),
+                        "refunds": {k: str(v) for k, v in refunds.items()},
+                        "platform": {r["currency"]: str(r["total"]) for r in platform}})
+                return success_response({"matches": matches})
             if request.query_params.get("store_search"):
                 stores = stores.filter(code__icontains=request.query_params["store_search"])
             data = {"stores": list(stores.order_by("code").values("id", "code", "name", "currency")[:100]), "order": None, "skus": []}
@@ -203,7 +232,16 @@ class RegistrationView(APIView):
         qs = filtered_registrations(qs, request, self.kind)
         summary = {row["status"]: row["total"] for row in qs.values("status").annotate(total=Count("id"))}
         page, size = _pagination(request)
-        return success_response({"count": sum(summary.values()), "summary": summary, "results": [representation(row, request.user) for row in qs.order_by("-id")[(page - 1) * size:page * size]]})
+        extra = {}
+        if self.kind == "gcash":
+            totals = {}
+            for item in qs.filter(status="registered", deleted_at__isnull=True).values_list("payload", flat=True).iterator():
+                group = totals.setdefault(item["type"], {})
+                code = item["currency"]
+                group[code] = group.get(code, Decimal(0)) + Decimal(item["amount"])
+            extra["gcash_totals"] = {k: {c: str(v) for c, v in group.items()} for k, group in totals.items()}
+            extra["missing_count"] = qs.filter(status="registered", order__isnull=True, payload__type="refund").count()
+        return success_response({**extra, "count": sum(summary.values()), "summary": summary, "results": [representation(row, request.user) for row in qs.order_by("-id")[(page - 1) * size:page * size]]})
 
     def post(self, request, pk=None):
         if self.operation in {"import-preview", "import-confirm"}:
@@ -247,9 +285,12 @@ class RegistrationView(APIView):
             return success_response(representation(row, request.user))
         row, created = create_registration(request.user, self.kind, request.data.get("store_id"), request.data.get("order_id"),
                                            request.data.get("payload"), request.data.get("idempotency_key"),
-                                           historical=request.data.get("historical", False))
+                                           historical=request.data.get("historical", False), evidence_hashes=request.data.get("evidence_hashes"))
         return success_response(representation(row, request.user), status=201 if created else 200)
 
     def patch(self, request, pk):
+        if self.kind == "gcash" and "bind_order" in request.data:
+            row = bind_gcash_order(request.user, pk, request.data["bind_order"], request.data.get("version"))
+            return success_response(representation(row, request.user))
         row = edit_registration(request.user, self.kind, pk, request.data.get("payload", {}), request.data.get("version"), request.data.get("reason", ""))
         return success_response(representation(row, request.user))

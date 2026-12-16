@@ -37,7 +37,7 @@ def registration_template(kind):
         if row[0].value == "使用步骤":
             row[1].value = "填写登记页，校验预览后确认导入。截图可选；填写附件名时必须提供对应ZIP文件。只生成草稿，不自动审批、不付款。" if kind == "gcash" else "填写登记页，仅上传xlsx，校验预览后确认导入。无需截图或附件。只生成草稿，不自动审批、不付款。"
         elif row[0].value == "附件":
-            row[1].value = "截图可选，附件名留空即可无截图登记。" if kind == "gcash" else "本类型无需截图或附件。"
+            row[1].value = "退款或达人佣金在确认已付款前需提供 1 至 10 张截图。" if kind == "gcash" else "本类型无需截图或附件。"
     workbook["说明"].append(["历史补录", "GCash／推广勾选历史补录后按币种精度四舍五入并保留原值；GCash空备注自动补齐。请在预览核对后确认。店铺支持编码或唯一全称。"])
     content = io.BytesIO()
     workbook.save(content)
@@ -182,7 +182,7 @@ def group_payload(user, kind, identity, group):
         if kind == "promotion" and first["store_currency"] != store.currency:
             raise ValidationError("表格店铺币种与当前店铺站点币种不一致。")
         if kind == "gcash":
-            payload["type"] = {"退款": "refund", "其他": "other"}.get(first["type"], "")
+            payload["type"] = {"退款": "refund", "客户退款": "refund", "达人佣金": "commission", "其他": "other"}.get(first["type"], "")
     return store, order, payload, filenames
 
 
@@ -213,7 +213,7 @@ def process_group(user, kind, identity, group, attachments, file_hash, preview, 
             validate_evidence(attachments[name])
         canonical_identity = (store.code, identity[1], identity[2])
         row, created = create_registration(user, kind, store.pk, order.pk if order else None, payload,
-                                           "import:" + digest([kind, canonical_identity]), batch_key=file_hash, permission_action="import", historical=historical, preview=preview, source_data=original_payload)
+                                           "import:" + digest([kind, canonical_identity]), batch_key=file_hash, permission_action="import", historical=historical, preview=preview, source_data=original_payload, backfill=backfill)
         if created and backfill:
             row.snapshot.update({"historical_backfill": True, "import_adjustments": adjustments})
             if not preview:

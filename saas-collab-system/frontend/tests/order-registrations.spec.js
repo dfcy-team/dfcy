@@ -84,6 +84,22 @@ describe('local order registration pages', () => {
       expect(wrapper.find('input[type="file"]').exists()).toBe(false);
     }
   });
+  it('offers quick registration with multiple images and optional fields to authorized users', async () => {
+    state.route.meta.registrationKind = 'gcash';
+    state.permissions.add('finance.gcash.create');
+    state.permissions.add('finance.gcash.edit');
+    const wrapper = mount(OrderRegistrations, { global: { stubs } });
+    await flushPromises();
+    wrapper.vm.newRecord();
+    await flushPromises();
+    expect(wrapper.find('input[type=file]').element.multiple).toBe(true);
+    expect(wrapper.findAll('details label')).toHaveLength(7);
+    expect(wrapper.find('input[placeholder="输入或粘贴完整订单号"]').exists()).toBe(true);
+    await wrapper.findAll('button').find(b => b.text() === '达人佣金').trigger('click');
+    expect(wrapper.find('input[placeholder="输入或粘贴完整订单号"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it('uses a date-only input for GCash payments', async () => {
     state.route.meta.registrationKind = 'gcash';
     state.permissions.add('finance.gcash.create');
