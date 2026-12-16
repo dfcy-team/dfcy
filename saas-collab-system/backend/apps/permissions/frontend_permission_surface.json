@@ -1171,6 +1171,10 @@
       "permission_code": "influencers.fulfillment.manage"
     },
     {
+      "file": "src/views/influencers/SampleFulfillmentList.vue",
+      "permission_code": "influencers.manage"
+    },
+    {
       "file": "src/views/integrations/AuthorizationCenter.vue",
       "permission_code": "integrations.store.authorize"
     },
@@ -1807,5 +1811,5 @@
       "permission_code": "workflow.exceptions.view"
     }
   ],
-  "surface_hash": "f0b9425eb15f76a219acc6930885f4bcb773ecca1764c2592fd5de17effdac05"
+  "surface_hash": "757cbe41b8964ba2b961c58adc7f63b18363420988e6830e0d75af70565a08d1"
 }
