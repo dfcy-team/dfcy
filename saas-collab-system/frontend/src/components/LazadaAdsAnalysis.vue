@@ -1,5 +1,5 @@
 <template>
-  <section v-if="!legacy" class="analysis">
+  <section class="analysis">
     <div class="store-filter" role="group" aria-label="店铺">
       <span class="store-label">店铺</span>
       <div class="store-options">
@@ -11,29 +11,23 @@
       <strong>菲律宾站 · PHP</strong>
       <el-button :loading="busy" @click="load">刷新已存数据</el-button>
       <span v-if="report">{{ syncLabel(report) }}</span>
-      <el-button link type="primary" @click="legacy=true">原花费日报与手动采集</el-button>
     </div>
     <el-alert v-if="warning" type="warning" :title="warning" :closable="false" />
     <el-skeleton v-if="busy" animated :rows="6" />
     <iframe v-else-if="report" title="Lazada 广告分析" :srcdoc="layout" @load="show" />
     <el-empty v-else description="当前店铺暂无已保存的广告分析数据" />
   </section>
-  <template v-else>
-    <el-button link type="primary" @click="legacy=false">返回广告分析</el-button>
-    <LazadaAdvertisingReport />
-  </template>
 </template>
 
 <script setup>
-import { onMounted, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
+import { onMounted, onBeforeUnmount, ref, shallowRef } from 'vue';
 import { fetchLazadaAdvertising } from '../api/advertising';
-import LazadaAdvertisingReport from './LazadaAdvertisingReport.vue';
 import html from './lazadaAds/report.html?raw';
 import css from './lazadaAds/report.css?raw';
 import { mountReport } from './lazadaAds/report';
 
 const layout = '<!doctype html><html lang="zh-CN"><head><style>'+css+'</style></head><body>'+html+'</body></html>';
-const selected = ref(), shops = ref([]), report = shallowRef(null), busy = ref(false), warning = ref(''), legacy = ref(false);
+const selected = ref(), shops = ref([]), report = shallowRef(null), busy = ref(false), warning = ref('');
 let epoch = 0, dispose;
 const selection = {};
 function switchShop(id) {
@@ -64,15 +58,15 @@ async function load() {
   warning.value = '';
   report.value = null;
   try {
-    if (!shops.value.length) {
+    {
       const list = await fetchLazadaAdvertising({ lazada_analysis: true });
       if (epoch !== current) return;
       if (!list.success) throw new Error();
       shops.value = list.data.stores;
-      const requested = Number(new URLSearchParams(window.location.search).get('store_id'));
+      const requested = selected.value ?? Number(new URLSearchParams(window.location.search).get('store_id'));
       selected.value = shops.value.find(s => s.id === requested)?.id ?? shops.value[0]?.id;
     }
-    if (!selected.value) return;
+    if (!selected.value) { warning.value = '当前账号没有已分配且授权有效的菲律宾店铺'; return; }
     const result = await fetchLazadaAdvertising({ lazada_analysis: true, store_id: selected.value });
     if (epoch !== current) return;
     if (!result.success) throw new Error();
@@ -84,7 +78,6 @@ async function load() {
     if (epoch === current) busy.value = false;
   }
 }
-watch(legacy, () => dispose?.());
 onMounted(load);
 onBeforeUnmount(() => { epoch++; dispose?.(); });
 </script>

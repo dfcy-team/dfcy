@@ -84,10 +84,17 @@ def analysis_report(request, store_id):
     from apps.masterdata.models import StoreMaster
 
     user = request.user
-    shops = StoreMaster.objects.filter(tenant=user.tenant, platform__platform_type="lazada",
-                                       country_code="PH", currency="PHP").order_by("pk")
-    stores = [{"id": s.pk, "name": s.name} for s in shops if analytics_dimensions_allowed(
-        user, "analytics.view", {"platform": "lazada", "store_id": s.pk, "country": "PH"})]
+    from apps.integrations.lazada_api_service import MarketplaceStoreAuthorization
+    from apps.reports.advertising_dataset import filter_advertising_stores
+    from django.db.models import Q
+
+    active = MarketplaceStoreAuthorization.objects.filter(
+        tenant=user.tenant, platform="lazada", region="PH", status="active"
+    ).filter(Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now()))
+    shops = filter_advertising_stores(user, StoreMaster.objects.filter(
+        platform__platform_type="lazada", country_code="PH", currency="PHP",
+        pk__in=active.values("store_id")))
+    stores = list(shops.order_by("pk").values("id", "name"))
     if store_id is None:
         ready = set(LazadaAdsState.objects.filter(tenant=user.tenant, store_id__in=[s["id"] for s in stores])
                     .exclude(published={}).values_list("store_id", flat=True))
@@ -95,7 +102,7 @@ def analysis_report(request, store_id):
     if store_id not in {s["id"] for s in stores}:
         raise PermissionDenied("当前店铺不在可见范围。")
     state = LazadaAdsState.objects.filter(tenant=user.tenant, store_id=store_id,
-        authorization__tenant=user.tenant, authorization__store_id=store_id).first()
+        authorization__in=active.filter(store_id=store_id)).first()
     report = state.published if state else None
     if report and report.get("stores") and report.get("days"):
         shop = report["stores"][0]
@@ -114,6 +121,7 @@ def analysis_report(request, store_id):
                 idx = report["days"].index(key)
                 if all(shop["order"]["series"][k][idx] == data["totals"][k] for k in ("spend", "revenue")):
                     shop.setdefault("history", {})[key] = data
+        _add_hourly_snapshots(state, report["days"], shop)
         stamp = periods.filter(kind="daily", start=report["days"][-1]).values_list("updated_at", flat=True).first()
         active = state.locked_until and state.locked_until > timezone.now()
         report["sync"] = {
@@ -123,3 +131,57 @@ def analysis_report(request, store_id):
         }
     return {"report": report, "scheduled": bool(state and state.enabled),
             "warning": state.last_error if state else ""}
+
+
+def _add_hourly_snapshots(state, days, shop):
+    """Show raw hour points separately. Never replace verified periods or daily totals."""
+    from decimal import Decimal, InvalidOperation
+    from apps.integrations.lazada_ads_sync import number, ratio, ZONE
+
+    if not shop.get("order", {}).get("series"):
+        return
+    pending = {key: i for i, key in enumerate(days) if key not in shop.get("history", {})}
+    rows = LazadaApiSnapshot.objects.filter(
+        tenant_id=state.tenant_id, authorization_id=state.authorization_id,
+        operation="smax_ad_metrics", status="succeeded", parameters__useRtTable=True,
+        parameters__attributionType=2, parameters__metricType__in=[1, 6],
+        parameters__startDate__gte=days[0], parameters__startDate__lte=days[-1],
+    ).order_by("-pk").values_list("parameters", "response", "created_at")
+    pairs = {}
+    for params, response, stamp in rows:
+        key = params["startDate"]
+        if key not in pending or params["endDate"] != key:
+            continue
+        field = "spend" if params["metricType"] == 1 else "revenue"
+        result = response.get("result") or {}
+        values = result.get("metricList") or []
+        hours = result.get("hourList") or []
+        if not hours or len(hours) != len(values) or hours != list(map(str, range(len(hours)))) or len(hours) > 24:
+            continue
+        try:
+            points = [number(v) if v is not None else None for v in values]
+        except (InvalidOperation, ValidationError):
+            continue
+        total = shop["order"]["series"][field][pending[key]]
+        if not any(v is not None for v in points) or (total and not any(points) and len(points) == 24):
+            continue
+        pair = pairs.setdefault(key, {})
+        if field not in pair or len(points) > len(pair[field][0]):
+            pair[field] = (points, stamp)
+    for key, pair in pairs.items():
+        series = {k: v[0] + [None] * (24 - len(v[0])) for k, v in pair.items()}
+        for field in ("spend", "revenue"):
+            series.setdefault(field, [None] * 24)
+        series["roi"] = [ratio(a, b) if a is not None and b else None
+                         for a, b in zip(series["revenue"], series["spend"])]
+        item = {"series": series, "time": max(v[1] for v in pair.values()).astimezone(ZONE).strftime("%Y/%m/%d %H:%M")}
+        totals = {k: shop["order"]["series"][k][pending[key]] for k in ("spend", "revenue")}
+        if any(None in series[k] or totals[k] is None for k in totals):
+            shop.setdefault("partialHours", {})[key] = item
+            continue
+        delta = {k: float(Decimal(str(series[k][-1])) - Decimal(str(totals[k]))) for k in totals}
+        if any(delta.values()):
+            item["delta"] = delta
+            shop.setdefault("hourlyDifferences", {})[key] = item
+        else:
+            shop.setdefault("history", {})[key] = item
