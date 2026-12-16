@@ -876,10 +876,17 @@ class InfluencerResolveView(ScopedInfluencerView):
                 .order_by("-is_blacklisted", "id")[:2]
             )
             blacklisted_match = next((item for item in exact_matches if item.is_blacklisted), None)
+            if len(exact_matches) > 1 and blacklisted_match is None:
+                raise ValidationError({"nickname": "匹配到多个同名达人，请从下拉列表选择已有档案，不要重复创建。"})
             if blacklisted_match is not None or len(exact_matches) == 1:
                 influencer = blacklisted_match or exact_matches[0]
 
             if influencer is None:
+                if Influencer.objects.filter(
+                    identity_filter, tenant=request.user.tenant, platform__iexact="TikTok",
+                    status=Influencer.Status.INACTIVE, is_deleted=False,
+                ).exists():
+                    raise ValidationError({"nickname": "已有同名停用档案，请先核对原档案，不能重复创建。"})
                 influencer, created = allocate_sample_nickname_draft(
                     user=request.user, nickname=nickname, request_key=request_key,
                 )
