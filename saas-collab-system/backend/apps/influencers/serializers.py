@@ -847,6 +847,10 @@ class SampleFulfillmentUpdateSerializer(serializers.ModelSerializer):
 
     items = SampleItemSerializer(many=True, required=False)
     fulfillment_no = serializers.CharField(max_length=80, required=False)
+    sample_sent_at = serializers.DateTimeField(
+        required=False, input_formats=["%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S.%f%z"],
+        error_messages={"invalid": "请填写带时区的送样时间，精确到秒。"},
+    )
     type_no = serializers.CharField(max_length=80, required=False)
     append_items = SampleItemSerializer(many=True, required=False, write_only=True)
     items_mode = serializers.ChoiceField(
@@ -854,9 +858,14 @@ class SampleFulfillmentUpdateSerializer(serializers.ModelSerializer):
     )
     confirm_terminal = serializers.BooleanField(required=False, write_only=True)
     status = serializers.ChoiceField(
-        choices=(SampleFulfillment.Status.COMPLETED, SampleFulfillment.Status.CANCELLED),
+        choices=(SampleFulfillment.Status.COMPLETED, SampleFulfillment.Status.CANCELLED,
+                 SampleFulfillment.Status.BLACKLISTED, "blacklist_selected"),
         required=False,
     )
+
+    def validate_status(self, value):
+        # Older servers reject this command rather than cascading to other samples.
+        return SampleFulfillment.Status.BLACKLISTED if value == "blacklist_selected" else value
 
     class Meta:
         model = SampleFulfillment
@@ -864,6 +873,7 @@ class SampleFulfillmentUpdateSerializer(serializers.ModelSerializer):
             "sample_order_no",
             "fulfillment_no",
             "type_no",
+            "sample_sent_at",
             "notes",
             "link_type",
             "quick_tags",
