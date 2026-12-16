@@ -66,7 +66,9 @@ describe('editable task number and sample type', () => {
   it('renders outreach metrics inside the task drawer before sample progress', async () => {
     const fallback = request.getMockImplementation();
     request.mockImplementation(config => config.url.endsWith('/outreach-tasks/17/')
-      ? Promise.resolve({ success: true, data: { ...task, outreach_core: { pending_review: 6, approved: 4, total: 4 } } })
+      ? Promise.resolve({ success: true, data: { ...task, outreach_core: {
+        daily_applications: { people: '14', complete: true }, approved: 4, total: 4,
+      } } })
       : fallback(config));
     const wrapper = mount(OutreachTaskList, { global: { stubs: {
       ...stubs,
@@ -76,7 +78,9 @@ describe('editable task number and sample type', () => {
     await flushPromises();
     const drawer = wrapper.get('[data-task-drawer]');
     const metrics = drawer.get('section[aria-label="建联核心数据"]');
-    expect(metrics.get('[data-tone="pending"] strong').text()).toBe('6');
+    expect(metrics.get('[data-tone="applications"] strong').text()).toBe('14');
+    expect(metrics.get('[data-tone="approved"] strong').text()).toBe('4');
+    expect(metrics.find('[data-tone="pending"]').exists()).toBe(false);
     expect(metrics.element.nextElementSibling).toBe(drawer.get('.detail-validation').element);
     expect(wrapper.findAll('section[aria-label="建联核心数据"]')).toHaveLength(1);
     wrapper.unmount();

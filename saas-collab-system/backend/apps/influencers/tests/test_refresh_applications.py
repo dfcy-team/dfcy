@@ -107,9 +107,9 @@ def test_shared_product_separate_windows(monkeypatch):
     active.filter.return_value = [ongoing, finished]
     monkeypatch.setattr(m, "active", lambda *_: active)
     rows = [(finished.finalized_at, "a"), (NOW, "b")]
-    collect = Mock(return_value=(rows, True))
+    collect = Mock(return_value=(rows, True, None))
     monkeypatch.setattr(m, "collect", collect)
-    monkeypatch.setattr(m, "fetcher", Mock())
+    monkeypatch.setattr(m, "fetcher", Mock(return_value=SimpleNamespace(binding="auth")))
     monkeypatch.setattr(m, "publish", Mock())
     saved = {}
     m.refresh_product(ongoing, Mock(), NOW, saved, 2, "p", [ongoing, finished])
@@ -122,13 +122,29 @@ def test_verify_pages():
     item = dict(id="1", creator=dict(creator_open_id="a"), product=dict(id="p"),
                 create_time=int(NOW.timestamp()), status="REJECT_CANCELLED")
     page = dict(sample_applications=[item, item], total_count=1)
-    assert m.collect(lambda _: page, "p", NOW) == ([(NOW, "a")], True)
+    assert m.collect(lambda _: page, "p", NOW) == ([(NOW, "a")], True, None)
     partial = m.aggregate(task(), [(NOW, "a")], NOW, False)["report"]
     assert "未核实" in partial["lines"] and "≥1" in partial["lines"]
     assert partial["people"] == "至少 1"
     for count in [2, None, -1]:
         with pytest.raises(ValueError):
             m.collect(lambda _: dict(page, total_count=count), "p", NOW)
+
+
+@pytest.mark.parametrize("field,reason", [
+    ("id", "MISSING_APPLICATION_ID"), ("create_time", "INVALID_CREATE_TIME"),
+    ("product", "MISSING_PRODUCT_ID"), ("creator", "MISSING_CREATOR_ID"),
+])
+def test_missing_field_keeps_verified_rows(field, reason):
+    item = dict(id="1", creator=dict(creator_open_id="a"), product=dict(id="p"),
+                create_time=int(NOW.timestamp()))
+    bad = dict(item, id="2")
+    del bad[field]
+    page = dict(sample_applications=[item, bad], total_count=2)
+    assert m.collect(lambda _: page, "p", NOW) == ([(NOW, "a")], False, reason)
+    assert m.aggregate(task(), [], NOW, False)["report"]["people"] == "未核实"
+    with pytest.raises(ValueError):
+        m.collect(lambda _: page, "wrong", NOW)
 
 
 def test_one_product_and_recheck(monkeypatch):
@@ -138,6 +154,7 @@ def test_one_product_and_recheck(monkeypatch):
     eligible.filter.return_value = [second]
     monkeypatch.setattr(m, "active", Mock(side_effect=[[first, second], eligible]))
     fetcher = Mock(return_value=lambda _: dict(sample_applications=[], total_count=0))
+    fetcher.return_value.binding = "auth"
     monkeypatch.setattr(m, "fetcher", fetcher)
     monkeypatch.setattr(m, "publish", Mock())
     client = Mock()
@@ -154,7 +171,7 @@ def test_one_product_and_recheck(monkeypatch):
 
 
 def mock_logs(monkeypatch):
-    run = Mock()
+    run = Mock(masked_log={})
     monkeypatch.setattr(m, "job_for", lambda *_: SimpleNamespace(pk=4, is_enabled=True, schedule_type="cron"))
     monkeypatch.setattr(m.SyncRun.objects, "get_or_create", Mock(return_value=(run, True)))
     monkeypatch.setattr(m.SyncJob.objects, "filter", Mock())
