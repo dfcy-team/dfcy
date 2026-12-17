@@ -57,7 +57,8 @@ class SlicePending(Exception):
     pass
 
 
-def collect(fetch, product, now, checkpoint=None, binding=None, secret=None, *, observations=None):
+def collect(fetch, product, now, checkpoint=None, binding=None, secret=None, *, observations=None,
+            budget_seconds=180):
     # Persist only keyed digests for application and creator identities.
     # Tokens are credentials. Checkpoints must be private and never logged.
     rows, cursors = {}, set()
@@ -89,7 +90,7 @@ def collect(fetch, product, now, checkpoint=None, binding=None, secret=None, *, 
         if gaps:
             reason = ",".join(sorted(gaps | ({reason} if reason else set())))
         return known, reason is None, reason
-    deadline = time.monotonic() + 180
+    deadline = time.monotonic() + budget_seconds
     while page < 200:
         if time.monotonic() >= deadline:
             if checkpoint is None or not page:
@@ -262,15 +263,21 @@ def fetcher(actor, task, client):
     api = TikTokReadonlyClient(auth.integration_config, auth,
                                http_client=PlatformHttpClient(max_retries=0, transport=transport))
 
-    def fetch(cursor):
+    def fetch(cursor, *, pending_only=False):
+        if client.exists(KEY + "cooldown"):
+            raise CommandError("Shared collection cooldown")
         query = {"shop_cipher": auth.shop_cipher, "page_size": 50}
         if cursor:
             query["page_token"] = cursor
+        body = {"product_id": task.external_product_id}
+        if pending_only:
+            body["status"] = "PENDING"
         response = api._request("/affiliate_seller/202508/sample_applications/search", query=query,
-                            body={"product_id": task.external_product_id}, method="POST")
+                                body=body, method="POST")
         if not isinstance(response, dict) or not isinstance(response.get("data"), dict):
             raise CommandError("MISSING_RESPONSE_DATA")
         return response["data"]
+    fetch.pending = lambda cursor: fetch(cursor, pending_only=True)
     fetch.binding = (auth.pk, auth.integration_config_id, auth.shop_cipher)
     return fetch
 
@@ -288,8 +295,9 @@ def active(actor, now):
 
     tasks = OutreachTask.objects.filter(
         Q(status=OutreachTask.Status.IN_PROGRESS, finalized_at__isnull=True)
-        | Q(status=OutreachTask.Status.COMPLETED, finalized_at__gte=F("started_at"), finalized_at__lte=now),
-        tenant_id=actor.tenant_id, is_deleted=False, started_at__gte=datetime(2026, 11, 1, tzinfo=BJ),
+        | Q(status=OutreachTask.Status.COMPLETED, started_at__gte=datetime(2026, 11, 1, tzinfo=BJ),
+            finalized_at__gte=F("started_at"), finalized_at__lte=now),
+        tenant_id=actor.tenant_id, is_deleted=False,
         started_at__lt=now, store__platform__platform_type="tiktok",
     ).exclude(external_product_id="").select_related("store")
     return filter_queryset(actor, tasks, "influencers.outreach.manage").order_by(
@@ -435,6 +443,24 @@ def pending_snapshot(task, observations, now, complete):
             "end": str(now)[:19], "complete": complete}
 
 
+def current_pending(task, fetch, observations, now, complete):
+    snapshot = pending_snapshot(task, observations, now, complete)
+    if snapshot["complete"] or not hasattr(fetch, "pending"):
+        return snapshot
+    # Incomplete history (including a resumed slice) cannot establish the current queue.
+    pending = []
+    try:
+        _, verified, _ = collect(fetch.pending, task.external_product_id, now,
+                                 observations=pending, budget_seconds=45)
+    except (APIException, CommandError, ValueError, KeyError, TypeError, AttributeError):
+        return snapshot
+    if not verified or any(status != "PENDING" for _, _, _, status in pending):
+        return snapshot
+    # The pending response determines membership; use known orders only for identity.
+    links = [(who, username, order, "LINK") for who, username, order, _ in observations if who and order]
+    return pending_snapshot(task, pending + links, now, True)
+
+
 def refresh_product(actor, client, now, saved, store, product, tasks):
     expected = {t.pk: identity(t) for t in tasks}
     deadlines = {t.pk: t.finalized_at for t in tasks}
@@ -453,7 +479,9 @@ def refresh_product(actor, client, now, saved, store, product, tasks):
             MarketplaceStoreAuthorization.MultipleObjectsReturned) as exc:
         raise CommandError(f"task={tasks[0].pk} retained prior report: {type(exc).__name__}") from None
     updated, retained = [], False
-    pending = pending_snapshot(tasks[0], observations, now, complete)
+    pending = None
+    if any(not t.finalized_at for t in tasks):
+        pending = current_pending(tasks[0], fetch, observations, now, complete)
     for t in active(actor, now).filter(pk__in=expected):
         if t.store_id == store and identity(t) == expected[t.pk] and t.finalized_at == deadlines[t.pk]:
             result = aggregate(t, rows, now, complete)
@@ -472,6 +500,9 @@ def refresh_product(actor, client, now, saved, store, product, tasks):
                         or any(counts.get(day, 0) < count for day, count in daily_counts(old["lines"]).items())):
                     # A protected report must not block a different task for this product.
                     retained = True
+                    if not t.finalized_at and pending["complete"] and not previous.get("finalized"):
+                        saved[key(t)] = {**prior, "pending": pending}
+                        updated.append(t.pk)
                     continue
             saved[key(t)] = result
             updated.append(t.pk)

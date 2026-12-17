@@ -2,7 +2,7 @@
   <section class="outreach-core" aria-label="建联核心数据">
     <header>
       <h3>建联核心数据</h3>
-      <span v-if="metrics.daily_applications" class="snapshot-label">申请统计截至 {{ metrics.daily_applications.end }}</span>
+      <span v-if="metrics.daily_applications" class="snapshot-label">申请统计截至 {{ combined?.end ?? metrics.daily_applications.end }}</span>
     </header>
     <div class="metric-grid">
       <div class="metric" data-tone="sent">
@@ -17,7 +17,7 @@
         <small v-else-if="combinedMode">待审核与有效送样合并去重，数据尚未核实</small>
         <small v-else>任务期全部状态 · 跨天去重</small>
         <small v-if="metrics.daily_applications?.awaiting_final">待补齐至任务完成时间，当前仅显示已核实人数</small>
-        <small v-else-if="metrics.daily_applications?.complete === false">未取全，仅显示已核实下限</small>
+        <small v-else-if="!combinedMode && metrics.daily_applications?.complete === false">未取全，仅显示已核实下限</small>
       </div>
       <div class="metric" data-tone="approved">
         <span>通过人数</span>
