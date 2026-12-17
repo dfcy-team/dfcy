@@ -75,6 +75,26 @@
         <el-select v-model="filters.ordering" class="sort-select" aria-label="建联任务排序" placeholder="排序" @change="applyFilters">
           <el-option label="创建时间：最新优先" value="-created_at" />
           <el-option label="创建时间：最早优先" value="created_at" />
+          <el-option label="任务完成时间：最新优先" value="-finalized_at" />
+          <el-option label="任务完成时间：最早优先" value="finalized_at" />
+          <el-option label="开始时间：最新优先" value="-started_at" />
+          <el-option label="开始时间：最早优先" value="started_at" />
+          <el-option label="下发时间：最新优先" value="-dispatch_time" />
+          <el-option label="下发时间：最早优先" value="dispatch_time" />
+          <el-option label="店铺：升序" value="store_name" />
+          <el-option label="店铺：降序" value="-store_name" />
+          <el-option label="商品 ID：升序" value="external_product_id" />
+          <el-option label="商品 ID：降序" value="-external_product_id" />
+          <el-option label="目标进度：低到高" value="progress" />
+          <el-option label="目标进度：高到低" value="-progress" />
+          <el-option label="运营下发要求：升序" value="dispatch_requirements" />
+          <el-option label="运营下发要求：降序" value="-dispatch_requirements" />
+          <el-option label="状态：升序" value="status" />
+          <el-option label="状态：降序" value="-status" />
+          <el-option label="任务下发人：升序" value="dispatcher_name" />
+          <el-option label="任务下发人：降序" value="-dispatcher_name" />
+          <el-option label="任务履约反馈：升序" value="notes" />
+          <el-option label="任务履约反馈：降序" value="-notes" />
           <el-option label="任务编号：升序" value="task_no" />
           <el-option label="任务编号：降序" value="-task_no" />
           <el-option label="任务名称：升序" value="task_name" />
@@ -90,6 +110,9 @@
       </div>
 
       <el-table
+        ref="taskTable"
+        :default-sort="{ prop: 'created_at', order: 'descending' }"
+        @sort-change="onTaskSort"
         v-loading="loading"
         :data="rows"
         row-key="id"
@@ -97,22 +120,22 @@
         empty-text="暂无建联任务"
         @row-click="openDetail"
       >
-        <el-table-column label="任务" min-width="190">
+        <el-table-column prop="task_no" sortable="custom" label="任务" min-width="190">
           <template #default="{ row }">
             <b>{{ displayValue(row.task_no) }}</b>
             <small>{{ displayValue(row.task_name) }}</small>
           </template>
         </el-table-column>
-        <el-table-column label="创建时间" min-width="165">
+        <el-table-column prop="created_at" sortable="custom" :sort-orders="['descending', 'ascending']" label="创建时间" min-width="165">
           <template #default="{ row }">{{ formatTaskTime(row.created_at) }}</template>
         </el-table-column>
-        <el-table-column label="店铺 / 商品 ID" min-width="210">
+        <el-table-column prop="store_name" sortable="custom" label="店铺 / 商品 ID" min-width="210">
           <template #default="{ row }">
             <b>{{ displayValue(row.store_name || row.store) }}</b>
             <small>商品 ID {{ displayValue(row.external_product_id) }}</small>
           </template>
         </el-table-column>
-        <el-table-column label="优先级" width="100">
+        <el-table-column prop="priority" sortable="custom" label="优先级" width="100">
           <template #default="{ row }">
             <el-tag v-if="hasValue(row.priority)" :type="priorityTagType(row.priority)">
               {{ statusLabel(OUTREACH_PRIORITY_LABELS, row.priority) }}
@@ -120,7 +143,7 @@
             <span v-else>—</span>
           </template>
         </el-table-column>
-        <el-table-column label="目标进度" min-width="160">
+        <el-table-column prop="progress" sortable="custom" label="目标进度" min-width="160">
           <template #default="{ row }">
             <template v-if="hasValue(row.target_count)">
               <el-progress :percentage="progress(row)" :format="() => progressLabel(row)" />
@@ -129,30 +152,30 @@
             <span v-else>—</span>
           </template>
         </el-table-column>
-        <el-table-column label="运营下发要求" min-width="240" show-overflow-tooltip>
+        <el-table-column prop="dispatch_requirements" sortable="custom" label="运营下发要求" min-width="240" show-overflow-tooltip>
           <template #default="{ row }">
             {{ displayValue(row.dispatch_requirements) }}
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="100">
+        <el-table-column prop="status" sortable="custom" label="状态" width="100">
           <template #default="{ row }">
             <el-tag v-if="hasValue(row.status)">{{ statusLabel(OUTREACH_STATUS_LABELS, row.status) }}</el-tag>
             <span v-else>—</span>
           </template>
         </el-table-column>
-        <el-table-column label="任务下发人" min-width="130">
+        <el-table-column prop="dispatcher_name" sortable="custom" label="任务下发人" min-width="130">
           <template #default="{ row }">{{ displayValue(row.dispatcher_name || row.dispatcher_id) }}</template>
         </el-table-column>
-        <el-table-column label="任务履约反馈" min-width="180">
+        <el-table-column prop="notes" sortable="custom" label="任务履约反馈" min-width="180">
           <template #default="{ row }">{{ displayValue(row.notes) }}</template>
         </el-table-column>
-        <el-table-column prop="started_at" label="开始时间" min-width="165">
+        <el-table-column prop="started_at" sortable="custom" :sort-orders="['descending', 'ascending']" label="开始时间" min-width="165">
           <template #default="{ row }">{{ formatTaskTime(row.started_at) }}</template>
         </el-table-column>
-        <el-table-column prop="dispatch_time" label="下发时间" min-width="165">
+        <el-table-column prop="dispatch_time" sortable="custom" :sort-orders="['descending', 'ascending']" label="下发时间" min-width="165">
           <template #default="{ row }">{{ formatTaskTime(row.dispatch_time) }}</template>
         </el-table-column>
-        <el-table-column prop="finalized_at" label="任务完成时间" min-width="165">
+        <el-table-column prop="finalized_at" sortable="custom" :sort-orders="['descending', 'ascending']" label="任务完成时间" min-width="165">
           <template #default="{ row }">{{ formatTaskTime(row.finalized_at) }}</template>
         </el-table-column>
         <el-table-column label="操作" min-width="240" fixed="right">
@@ -453,7 +476,7 @@
 
 <script setup>
 import { useDuplicateSampleWarning } from '../../composables/useDuplicateSampleWarning';
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import PriorityTaskCarousel from './PriorityTaskCarousel.vue';
 import { taskProgressNotice, recordSourceLabel, publishedEvidenceNotice } from './recordEvidence';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -725,6 +748,23 @@ async function load() {
     ElMessage.error(formatInfluencerError(r, '任务加载失败'));
   }
 }
+
+const taskTable = ref(null);
+function onTaskSort({ prop, order }) {
+  const ordering = order ? (order === 'descending' ? '-' : '') + prop : '-created_at';
+  if (ordering === filters.ordering) return;
+  filters.ordering = ordering;
+  applyFilters();
+}
+
+watch(() => filters.ordering, (ordering) => {
+  const prop = ordering.replace(/^-/, '');
+  if (prop === 'task_name' || prop === 'external_product_id') {
+    taskTable.value?.clearSort();
+  } else {
+    taskTable.value?.sort(prop, ordering.startsWith('-') ? 'descending' : 'ascending');
+  }
+});
 
 function applyFilters() {
   page.value = 1;
@@ -1369,7 +1409,7 @@ onUnmounted(() => window.clearInterval(activityTimer));
 .toolbar { display: flex; flex-wrap: nowrap; align-items: center; gap: 10px; margin-bottom: 16px; overflow-x: auto; }
 .toolbar .el-input { flex: 1 1 420px; min-width: 280px; }
 .toolbar .el-select { flex: 0 0 140px; width: 140px; }
-.toolbar .sort-select { flex-basis: 185px; width: 185px; }
+.toolbar .sort-select { flex-basis: 220px; width: 220px; }
 .toolbar .el-checkbox, .toolbar .el-button { flex: 0 0 auto; }
 .target-bar { display: flex; gap: 10px; margin-bottom: 14px; }
 .target-bar .el-input, .target-bar .el-select { max-width: 320px; flex: 1; }
