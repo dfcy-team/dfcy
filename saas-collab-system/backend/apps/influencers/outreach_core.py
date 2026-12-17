@@ -1,3 +1,5 @@
+from collections import defaultdict
+
 from .models import OutreachTask, SampleFulfillment, influencer_identity_key
 from .scopes import filter_queryset
 
