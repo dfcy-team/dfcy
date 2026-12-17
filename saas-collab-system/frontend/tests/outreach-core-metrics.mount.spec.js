@@ -3,6 +3,17 @@ import { mount } from '@vue/test-utils';
 import { expect, it } from 'vitest';
 import OutreachCoreMetrics from '../src/views/influencers/OutreachCoreMetrics.vue';
 
+it('shows the union separately from the daily creation counts', async () => {
+  const report = { people: '2', complete: true, combined: { pending: 6, overlap: 0, people: 9, complete: true } };
+  const panel = mount(OutreachCoreMetrics, { props: { metrics: { approved: 3, daily_applications: report } } });
+  expect(panel.get('[data-tone="applications"] strong').text()).toBe('9');
+  expect(panel.get('summary').text()).toContain('2 人');
+  await panel.setProps({ metrics: { approved: 3, daily_applications: { ...report, combined: null } } });
+  expect(panel.get('[data-tone="applications"] strong').text()).toBe('待采集');
+  await panel.setProps({ metrics: { daily_applications: { ...report, combined: { complete: false } } } });
+  expect(panel.get('[data-tone="applications"] strong').text()).toBe('待核验');
+});
+
 it('uses cycle applicants rather than either pending count', () => {
   const panel = mount(OutreachCoreMetrics, {
     props: { metrics: { pending_unique: 13, pending_days: 3, pending_expected_days: 13,

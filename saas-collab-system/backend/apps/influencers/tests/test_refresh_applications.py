@@ -17,6 +17,39 @@ def task(pk=1):
                            status=m.OutreachTask.Status.IN_PROGRESS, finalized_at=None, is_deleted=False)
 
 
+def test_pending_union_includes_prestart_and_deduplicates_orders_and_handles():
+    from apps.influencers.outreach_core import pending_union
+    t = task()
+    rows = [(f"creator-{i}", f"user{i}", None, "PENDING") for i in range(6)]
+    rows.extend([rows[0], ("creator-0", "old", "abc", "SHIPPED"), ("other", "other", "", "REJECT_CANCELLED")])
+    snapshot = m.pending_snapshot(t, rows, NOW, True)
+    samples = [(i, "tiktok", f"sample{i}", str(100 + i), "") for i in range(3)]
+    assert pending_union(t, snapshot, samples)["people"] == 9
+    samples[0] = (0, "tiktok", "renamed", "100", "abc")
+    samples[1] = (1, "tiktok", "@USER1", "101", "")
+    result = pending_union(t, snapshot, samples + samples)
+    assert (result["pending"], result["overlap"], result["people"]) == (6, 2, 7)
+    assert "user0" not in str(snapshot) and "creator-0" not in str(snapshot)
+    assert pending_union(t, None, samples) is None
+    t.store_id = 99
+    assert pending_union(t, snapshot, samples) is None
+
+
+def test_pending_from_before_start_and_window_counts_are_separate():
+    from apps.influencers.outreach_core import pending_union
+    t = task()
+    items = [dict(id=str(i), product=dict(id="p"), creator=dict(creator_open_id=str(i)),
+                  create_time=int((NOW - timedelta(days=days)).timestamp()), status=status)
+             for i, (days, status) in enumerate([(3, "PENDING"), (0, "SHIPPED")])]
+    observed = []
+    rows, complete, _ = m.collect(lambda _: dict(total_count=2, sample_applications=items), "p", NOW,
+                                  observations=observed)
+    assert m.aggregate(t, rows, NOW)["report"]["people"] == "1"
+    snapshot = m.pending_snapshot(t, observed, NOW, complete)
+    assert pending_union(t, snapshot, [])["people"] == 1
+    assert not pending_union(t, m.pending_snapshot(t, observed, NOW, False), [])["complete"]
+
+
 def test_days_and_cycle():
     t = task()
     rows = [(NOW, "a"), (NOW, "a"), (t.started_at, "a"), (t.started_at - timedelta(seconds=1), "b")]

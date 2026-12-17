@@ -57,7 +57,7 @@ class SlicePending(Exception):
     pass
 
 
-def collect(fetch, product, now, checkpoint=None, binding=None, secret=None):
+def collect(fetch, product, now, checkpoint=None, binding=None, secret=None, *, observations=None):
     # Persist only keyed digests for application and creator identities.
     # Tokens are credentials. Checkpoints must be private and never logged.
     rows, cursors = {}, set()
@@ -130,6 +130,8 @@ def collect(fetch, product, now, checkpoint=None, binding=None, secret=None):
             who = who if who and who.strip() else None
             if not who:
                 gaps.add("MISSING_CREATOR_ID")
+            if observations is not None and ts <= now.timestamp():
+                observations.append((who, (creator or {}).get("username"), row.get("order_id"), row.get("status")))
             if checkpoint:
                 uid = digest("application:" + uid)
                 who = digest("creator:" + who) if who else None
@@ -404,6 +406,35 @@ def register_jobs(actor, now):
     return registered
 
 
+def pending_snapshot(task, observations, now, complete):
+    from apps.influencers.models import normalize_tiktok_username
+    from apps.influencers.outreach_core import application_token
+
+    people, handles, orders = set(), defaultdict(set), defaultdict(set)
+    for who, username, order, status in observations:
+        if not status or not who:
+            complete = False
+            continue
+        if status == "PENDING":
+            people.add(who)
+        if username:
+            handles[normalize_tiktok_username(username)].add(who)
+        if order:
+            orders[str(order)].add(who)
+
+    def token(value):
+        return application_token(task, "creator", value)
+
+    def links(kind, pairs):
+        # Only save keyed aliases that can prove an overlap, never usernames or orders.
+        return {application_token(task, kind, value): sorted(map(token, ids))
+                for value, ids in pairs.items() if not people.isdisjoint(ids)}
+
+    return {"key": application_token(task, "version", 1), "people": sorted(map(token, people)),
+            "handle": links("handle", handles), "order": links("order", orders),
+            "end": str(now)[:19], "complete": complete}
+
+
 def refresh_product(actor, client, now, saved, store, product, tasks):
     expected = {t.pk: identity(t) for t in tasks}
     deadlines = {t.pk: t.finalized_at for t in tasks}
@@ -414,15 +445,20 @@ def refresh_product(actor, client, now, saved, store, product, tasks):
         binding = hmac.new(settings.SECRET_KEY.encode(), json.dumps(binding_data, sort_keys=True).encode(),
                            hashlib.sha256).hexdigest()
         checkpoint = PrivateCheckpoint(FILE.parent / ".outreach-checkpoints" / (binding + ".json"))
-        rows, complete, reason = collect(fetch, product, now, checkpoint, binding, settings.SECRET_KEY)
+        observations = []
+        rows, complete, reason = collect(fetch, product, now, checkpoint, binding, settings.SECRET_KEY,
+                                         observations=observations)
     except (APIException, ValueError, KeyError, TypeError, AttributeError,
             MarketplaceStoreAuthorization.DoesNotExist,
             MarketplaceStoreAuthorization.MultipleObjectsReturned) as exc:
         raise CommandError(f"task={tasks[0].pk} retained prior report: {type(exc).__name__}") from None
     updated, retained = [], False
+    pending = pending_snapshot(tasks[0], observations, now, complete)
     for t in active(actor, now).filter(pk__in=expected):
         if t.store_id == store and identity(t) == expected[t.pk] and t.finalized_at == deadlines[t.pk]:
             result = aggregate(t, rows, now, complete)
+            if not t.finalized_at:
+                result["pending"] = pending
             prior = saved.get(key(t), {})
             # Do not compare different windows after reopening or correcting a completion date.
             previous = prior.get("report") or {}
