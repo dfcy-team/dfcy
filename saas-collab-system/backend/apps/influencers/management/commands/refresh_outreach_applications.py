@@ -48,7 +48,10 @@ def due(task, saved, now):
 def collect(fetch, product, now):
     rows, cursors = {}, set()
     cursor = total = None
+    deadline = time.monotonic() + 230
     for page in range(1, 201):
+        if time.monotonic() >= deadline:
+            raise ValueError("Pagination timeout")
         data = fetch(cursor)
         count = data.get("total_count")
         if type(count) is not int or count < 0 or total not in (None, count):
@@ -172,7 +175,7 @@ def refresh(actor, client, now, saved):
             idempotency_key=f"applications:{now.date()}:{digest}",
             defaults=dict(run_id=f"TK-APPLY-{now:%Y%m%d}-{tasks[0].task_no}",
                           status="running", started_at=now, enqueued_at=now,
-                          masked_log={"task_nos": [t.task_no for t in tasks], "business_date": str(now.date())}))
+                          masked_log={"status_filter": "ALL", "task_nos": [t.task_no for t in tasks], "business_date": str(now.date())}))
         if not created:
             continue
         try:

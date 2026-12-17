@@ -11,9 +11,10 @@
         <small>成功发送记录去重</small>
       </div>
       <div class="metric" data-tone="applications">
-        <span>累计申请达人</span>
+        <span>申请达人总数</span>
         <strong>{{ metrics.daily_applications?.people ?? '待采集' }}</strong>
-        <small>任务期间按达人跨天去重</small>
+        <small>本商品全部状态 · 跨天去重</small>
+        <small v-if="metrics.daily_applications?.complete === false">未取全，仅显示已核实下限</small>
       </div>
       <div class="metric" data-tone="approved">
         <span>通过人数</span>
@@ -24,16 +25,12 @@
     <details v-if="metrics.daily_applications" class="daily-applications" :key="metrics.daily_applications.start">
       <summary>每日申请人数 · 全期去重 {{ metrics.daily_applications.people }} 人</summary>
       <p>{{ metrics.daily_applications.start }} 至 {{ metrics.daily_applications.end }}（北京）</p>
-      <p>按申请创建日去重，含通过、取消和待审核。跨日可重复，不计入送样总人数。</p>
+      <p>按申请创建日去重，含待审核、通过、拒绝和取消。跨日可重复，不计入送样总人数。</p>
       <p v-if="!metrics.daily_applications.complete" class="partial">平台分页未取完，人数为下限；未核实不等于 0。</p>
       <pre tabindex="0" aria-label="按日期倒序排列的申请人数">{{ metrics.daily_applications.lines }}</pre>
     </details>
-    <details v-if="metrics.pending_review != null" class="daily-applications">
-      <summary>待审核快照 · {{ metrics.pending_date }} · {{ metrics.pending_review }} 人</summary>
-      <p v-if="metrics.pending_unique != null">跨日去重：{{ metrics.pending_days < metrics.pending_expected_days ? '至少 ' : '' }}{{ metrics.pending_unique }} 人，快照覆盖 {{ metrics.pending_days }}/{{ metrics.pending_expected_days }} 天。</p>
-    </details>
     <footer>
-      <div><b>最终总人数：{{ metrics.total }}</b><p>只算系统送样达人，不把待审核人数加进去。取消和删除的送样不计入。</p></div>
+      <div><b>有效送样人数：{{ metrics.total }}</b><p>申请总数按任务期间的申请创建时间统计，同一达人跨天、跨状态只算一次。送样人数单独统计，不与申请人数相加。</p></div>
       <div v-if="metrics.conversion_rate"><b>综合建联转化率：{{ metrics.conversion_rate }}</b><p>通过人数 ÷ 已发送建联人数</p></div>
       <p v-else>发送人数或同周期证据尚未核实，不计算转化率。</p>
     </footer>

@@ -4,6 +4,8 @@ from unittest.mock import Mock
 
 import pytest
 
+
+
 from apps.influencers.management.commands import refresh_outreach_applications as m
 
 NOW = datetime(2026, 12, 12, 21, 5, tzinfo=m.BJ)
@@ -15,7 +17,9 @@ def test_pending_cross_day_union():
     snapshots = [SimpleNamespace(business_date=(NOW - timedelta(days=i)).date(),
                                  applications=[("app", creator, None) for creator in ids])
                  for i, ids in enumerate([range(6), range(6, 13), range(12)])]
-    assert pending_summary(snapshots, start, NOW) == {
+    summary = pending_summary(snapshots, start, NOW)
+    assert summary["pending_lines"].splitlines()[0].split() == ["2026-12-12", "6", "人"]
+    assert {k: summary[k] for k in ("pending_unique", "pending_days", "pending_expected_days")} == {
         "pending_unique": 13, "pending_days": 3, "pending_expected_days": 13,
     }
     assert pending_summary([], start, NOW)["pending_unique"] is None

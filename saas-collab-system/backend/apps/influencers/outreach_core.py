@@ -54,11 +54,14 @@ def daily_applications(task):
 
 
 def pending_summary(snapshots, start, end):
-    creators, dates = set(), set()
+    creators, dates = set(), {}
     for snapshot in snapshots:
-        dates.add(snapshot.business_date)
-        creators.update(row[1] for row in snapshot.applications)
+        ids = {row[1] for row in snapshot.applications}
+        dates[snapshot.business_date] = len(ids)
+        creators.update(ids)
     return {
+        "pending_start": _local_date(start),
+        "pending_lines": "\n".join(f"{day}  {dates[day]:6} 人" for day in sorted(dates, reverse=True)),
         "pending_unique": len(creators) if dates else None,
         "pending_days": len(dates),
         "pending_expected_days": (_local_date(end) - _local_date(start)).days + 1,
