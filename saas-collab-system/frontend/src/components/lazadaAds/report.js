@@ -64,7 +64,7 @@ export function mountReport(document, ADS_DATA, selection = {}) {
 
     if(state.first===last){
       const h=source(s).today;
-      return {overview:{...calc(h.overview),...h.overview},series:h.series,dates:h.hours.map(n=>n.padStart(2,'0')+':00'),time:h.time,mode:'hourly',keys:state.tab==='sd'?sdKeys:keys};
+      return {overview:{...(h.fullTime?{}:calc(h.overview)),...h.overview},series:h.series,dates:h.hours.map(n=>n.padStart(2,'0')+':00'),time:h.time,fullTime:h.fullTime,mode:'hourly',keys:state.tab==='sd'?sdKeys:keys};
     }
     const v=daily(s,state.first,state.last);
     const verified=history();
@@ -196,6 +196,7 @@ export function mountReport(document, ADS_DATA, selection = {}) {
         note=v.time?'指标卡保留全天日报。'+coverage.join('，')+'，缺失时段留空，累计值请勿相加。':'当前日期和归因方式暂无小时数据，指标卡显示全天日报。';
       }else note=v.delta?'指标卡保留日报。23 点累计减日报：'+['spend','revenue'].map(k=>byKey[k].label+' '+(v.delta[k]>0?'+':'')+format(v.delta[k],'money')).join('，')+'。小时累计值请勿相加。':v.verified?'花费和 Guided GMV 的 23 点累计值已与日报核对。小时累计值请勿相加。':'末小时未完结。'+(diffs.length?'曲线末值与稍后采样的汇总有差异（末值 / 汇总）：'+diffs.join('，'):'各时点为累计值，请勿相加。');
     }
+    if(v.fullTime)note='花费、Guided GMV、ROAS 更新至 '+v.time+'，其他指标截至 '+v.fullTime+'。末小时未完结，缺失时段留空。';
     $('chart-note').textContent=[axis,note].filter(Boolean).join(' · ');
     const width=$('chart').clientWidth,height=$('chart').clientHeight,left=shared?53:38,right=12,top=13,bottom=31;
     const w=width-left-right,h=height-top-bottom;
@@ -436,14 +437,21 @@ export function mountReport(document, ADS_DATA, selection = {}) {
   for(const b of document.querySelectorAll('[data-days]'))b.onclick=()=>{const n=Number(b.dataset.days);setRange(last-n,n?last-1:last);};
   const hasToday=!!store().order.today;
   const maxDay=hasToday?last:last-1;
+  const slot=t=>Math.floor((t+8*3600000-25*60000)/3600000);
   const calendar=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Manila'});
   const now=Date.now();
   for(const n of [0,1]){
     const b=document.querySelector('[data-days="'+n+'"]');
     const index=dates.indexOf(calendar.format(now-n*86400000));
-    b.disabled=index<0||index>maxDay;
+    b.disabled=(index<0||index>maxDay)&&!(n===0&&selection.reload);
     b.title=b.disabled?'该日尚未同步':dates[index];
-    b.onclick=()=>setRange(index,index);
+    b.onclick=()=>{
+      if(n===0&&selection.reload&&(index<0||index>maxDay||today!==calendar.format(Date.now())||Number(store().order.today.time.slice(11,13))<(slot(Date.now())%24)&&[10,14,18,22].includes((slot(Date.now())%24)))){
+        selection.start=selection.end=calendar.format(Date.now());
+        selection.reload();return;
+      }
+      setRange(index,index);
+    };
   }
   document.querySelector('[data-days="0"]').textContent='今天';
   document.querySelector('[data-days="1"]').textContent='昨天';
@@ -491,14 +499,24 @@ export function mountReport(document, ADS_DATA, selection = {}) {
   $('export').onclick=()=>exportCsv('report');$('download').onclick=()=>exportCsv(state.view);
   $('page-size').onchange=e=>{state.size=Number(e.target.value);state.page=1;renderReport();};
   $('prev').onclick=()=>{state.page--;renderReport();};$('next').onclick=()=>{state.page++;renderReport();};
+  let checked=Date.now();
+  const timer=selection.reload&&setInterval(()=>{
+    if(document.hidden || state.view!=='report')return;
+    const current=Date.now();
+    if(slot(current)!==slot(checked)&&[10,14,18,22].includes(slot(current)%24)){
+      if(state.first===last||!hasToday){selection.start=selection.end=calendar.format(current);selection.reload();}
+    }
+    checked=current;
+  },60000);
   const resize=new ResizeObserver(()=>drawChart());
   resize.observe($('chart'));
+  if(!selection.start&&hasToday&&today===calendar.format(now))state.first=state.last=last;
   if(selection.start){
     const a=dates.indexOf(selection.start),b=dates.indexOf(selection.end);
     if(selection.tab)Object.assign(state,{tab:selection.tab,attr:selection.attr,view:selection.view});
     if(a>=0&&b>=a&&b<=maxDay){state.first=a;state.last=b;}
-    else notify('该店暂无所选日期数据，已切换至最近 7 个完整报表日');
+    else notify('该日暂未同步，当前显示最近 7 个完整报表日');
   }
   render();
-  return () => { resize.disconnect(); clearTimeout(toastTimer); };
+  return () => { clearInterval(timer); resize.disconnect(); clearTimeout(toastTimer); };
 }

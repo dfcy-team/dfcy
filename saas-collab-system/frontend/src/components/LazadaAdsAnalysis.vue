@@ -29,7 +29,7 @@ import { mountReport } from './lazadaAds/report';
 const layout = '<!doctype html><html lang="zh-CN"><head><style>'+css+'</style></head><body>'+html+'</body></html>';
 const selected = ref(), shops = ref([]), report = shallowRef(null), busy = ref(false), warning = ref('');
 let epoch = 0, dispose;
-const selection = {};
+const selection = { reload: load };
 function switchShop(id) {
   if (selected.value === id) return;
   selected.value = id;
