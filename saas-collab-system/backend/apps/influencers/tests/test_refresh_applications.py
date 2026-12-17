@@ -70,6 +70,21 @@ def test_partial_history_rechecks_only_pending_and_keeps_order_links():
     assert not m.current_pending(t, fetch, history, NOW, False)["complete"]
 
 
+def test_daily_growth_counts_only_first_day_in_beijing():
+    t = task()
+    t.started_at = NOW - timedelta(days=2)
+    rows = [(NOW, "a"), (NOW, "b"), (t.started_at, "a"), (NOW, "b"),
+            (t.started_at - timedelta(seconds=1), "c")]
+    report = m.aggregate(t, rows, NOW)["report"]
+    assert report["growth"] == [
+        {"date": "2026-12-12", "cumulative": 2, "new": 1},
+        {"date": "2026-12-11", "cumulative": 1, "new": 0},
+        {"date": "2026-12-10", "cumulative": 1, "new": 1},
+    ]
+    assert m.daily_counts(report["lines"])["2026-12-12"] == 2
+    assert all(r["new"] is None for r in m.aggregate(t, rows, NOW, False)["report"]["growth"])
+
+
 def test_days_and_cycle():
     t = task()
     rows = [(NOW, "a"), (NOW, "a"), (t.started_at, "a"), (t.started_at - timedelta(seconds=1), "b")]

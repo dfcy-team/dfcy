@@ -205,19 +205,25 @@ def aggregate(task, rows, now, complete=True):
     days, people = defaultdict(set), set()
     for created, who in rows:
         if start <= created <= now:
-            days[created.date()].add(who)
-            people.add(who)
-    dates = (now.date() - timedelta(days=i) for i in range((now.date() - start.date()).days + 1))
+            days[created.astimezone(BJ).date()].add(who)
     def label(count):
         if complete:
             return str(count)
         return f"≥{count}" if count else "未核实"
 
-    lines = "\n".join(f"{day}  {label(len(days[day])):>6} 人" for day in dates)
+    growth, lines = [], []
+    for offset in range((now.date() - start.date()).days + 1):
+        day = start.date() + timedelta(days=offset)
+        before = len(people)
+        people.update(days[day])
+        # Missing earlier pages can shift first appearances to another day.
+        growth.append({"date": day.isoformat(), "cumulative": len(people),
+                       "new": len(people) - before if complete else None})
+        lines.append(f"{day}  {label(len(days[day])):>6} 人")
     return dict(**identity(task), report=dict(start=str(start)[:19], end=str(now)[:19],
                                              finalized=task.finalized_at.isoformat() if task.finalized_at else None,
                                              people=str(len(people)) if complete else (f"至少 {len(people)}" if people else "未核实"),
-                                             lines=lines, complete=complete))
+                                             lines="\n".join(reversed(lines)), growth=growth[::-1], complete=complete))
 
 
 def verified_count(report):

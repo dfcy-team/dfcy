@@ -3,6 +3,23 @@ import { mount } from '@vue/test-utils';
 import { expect, it } from 'vitest';
 import OutreachCoreMetrics from '../src/views/influencers/OutreachCoreMetrics.vue';
 
+it('shows cumulative and first-time applicants, preserving ambiguous history', async () => {
+  const report = { people: '5', complete: true, lines: '2026-12-16      1 人\n2026-12-15      4 人' };
+  const panel = mount(OutreachCoreMetrics, { props: { metrics: { daily_applications: report } } });
+  const cells = () => panel.findAll('tbody tr').map(row => row.findAll('th,td').map(cell => cell.text()));
+  expect(panel.findAll('thead th').map(cell => cell.text())).toEqual(['日期', '累计人数', '当天新增']);
+  expect(cells()).toEqual([['2026-12-16', '5', '1'], ['2026-12-15', '4', '4']]);
+  await panel.setProps({ metrics: { daily_applications: { ...report, people: '4' } } });
+  expect(panel.find('table').exists()).toBe(false);
+  expect(panel.get('pre').text()).toContain('2026-12-16');
+  const growth = [{ date: '2026-12-16', cumulative: 4, new: 0 }];
+  await panel.setProps({ metrics: { daily_applications: { ...report, people: '4', growth } } });
+  expect(cells()).toEqual([['2026-12-16', '4', '0']]);
+  await panel.setProps({ metrics: { daily_applications: { complete: false,
+    growth: [{ date: '2026-12-16', cumulative: 4, new: null }] } } });
+  expect(cells()).toEqual([['2026-12-16', '≥4', '待核实']]);
+});
+
 it('shows the union separately from the daily creation counts', async () => {
   const report = { people: '2', complete: true, combined: { pending: 6, overlap: 0, people: 9, complete: true } };
   const panel = mount(OutreachCoreMetrics, { props: { metrics: { approved: 3, daily_applications: report } } });
