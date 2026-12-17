@@ -28,9 +28,24 @@
     <details v-if="metrics.daily_applications" class="daily-applications" :key="metrics.daily_applications.start">
       <summary>每日申请人数 · 任务期新增去重 {{ metrics.daily_applications.people }} 人</summary>
       <p>{{ metrics.daily_applications.start }} 至 {{ metrics.daily_applications.end }}（北京）</p>
-      <p>按申请创建日去重，含待审核、通过、拒绝和取消。跨日可重复，不计入送样总人数。</p>
-      <p v-if="!metrics.daily_applications.complete" class="partial">平台分页未取完，人数为下限；未核实不等于 0。</p>
-      <pre tabindex="0" aria-label="按日期倒序排列的申请人数">{{ metrics.daily_applications.lines }}</pre>
+      <p v-if="growth.length">含全部申请状态。每位达人只在任务期内首次申请当天计入新增。</p>
+      <p v-if="metrics.daily_applications.complete === false" class="partial">数据未取全，累计仅显示已核实下限，新增待核实。</p>
+      <div v-if="growth.length" class="growth-scroll" tabindex="0">
+        <table aria-label="任务期每日申请达人统计">
+          <thead><tr><th scope="col">日期</th><th scope="col">累计人数</th><th scope="col">当天新增</th></tr></thead>
+          <tbody>
+            <tr v-for="row in growth" :key="row.date">
+              <th scope="row">{{ row.date }}</th>
+              <td>{{ metrics.daily_applications.complete === false ? (row.cumulative ? '≥' + row.cumulative : '待核实') : row.cumulative }}</td>
+              <td>{{ row.new ?? '待核实' }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <template v-else-if="metrics.daily_applications.lines">
+        <p>历史报表仅有当日申请人数，无法确定跨天新增。</p>
+        <pre tabindex="0" aria-label="历史每日申请人数">{{ metrics.daily_applications.lines }}</pre>
+      </template>
     </details>
     <footer>
       <div><b>有效送样人数：{{ metrics.total }}</b><p v-if="combinedMode">申请总数合并本店本商品最近一次采集的待审核达人和本任务有效送样达人，含任务开始前申请且仍待审核的人，同一达人只算一次。</p><p v-else>按任务期申请创建时间统计，跨天、跨状态去重。</p></div>
@@ -45,12 +60,36 @@ import { computed } from 'vue';
 const props = defineProps({ metrics: { type: Object, required: true } });
 const combinedMode = computed(() => Object.hasOwn(props.metrics.daily_applications ?? {}, 'combined'));
 const combined = computed(() => props.metrics.daily_applications?.combined);
+const growth = computed(() => {
+  const report = props.metrics.daily_applications;
+  if (report?.growth?.length) return report.growth;
+  if (!report?.complete || !report.lines) return [];
+  // Legacy daily totals are additive only when they prove there was no overlap.
+  const rows = [];
+  let cumulative = 0;
+  for (const line of report.lines.trim().split('\n').reverse()) {
+    const match = line.trim().match(/^(\d{4}-\d{2}-\d{2})\s+(\d+)\s*人$/);
+    if (!match) return [];
+    const count = Number(match[2]);
+    cumulative += count;
+    rows.push({ date: match[1], cumulative, new: count });
+  }
+  return cumulative === Number(report.people) ? rows.reverse() : [];
+});
 </script>
 
 <style scoped>
 .daily-applications { margin-top: 12px; background: white; border: 1px solid #cfe5df; padding: 12px; border-radius: 9px; }
 .daily-applications summary { color: #105c50; cursor: pointer; font-weight: 600; }
 .daily-applications .partial { color: #925400; }
+.growth-scroll { max-height: 232px; overflow: auto; margin-top: 10px; border: 1px solid #dce8e6; border-radius: 7px; }
+.growth-scroll table { width: 100%; border-spacing: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+.growth-scroll :is(th, td) { padding: 8px clamp(4px, 1vw, 12px); text-align: right; }
+.growth-scroll th:first-child { text-align: left; }
+.growth-scroll thead th { position: sticky; top: 0; background: #e5f3ef; color: #155e50; }
+.growth-scroll tbody th { font-weight: 400; }
+.growth-scroll tbody tr:nth-child(even) { background: #f5faf8; }
+.growth-scroll td:last-child { color: #08765c; font-weight: 600; }
 .daily-applications pre { max-height: 224px; overflow: auto; margin: 10px 0 0; background: repeating-linear-gradient(#f0f8f6 0 32px, white 32px 64px); padding-inline: 10px; font: 14px/32px Consolas, monospace; }
 .outreach-core { --ink: #172b38; --muted: #4d6570; color: var(--ink); margin-top: 16px; padding: 14px; border: 1px solid #dce8e6; border-radius: 10px; background: linear-gradient(135deg, #edf8f5, #fafcfb); overflow-wrap: anywhere; }
 header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
