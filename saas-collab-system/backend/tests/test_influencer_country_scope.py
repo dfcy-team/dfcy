@@ -98,6 +98,31 @@ def test_no_action_or_no_warehouse_does_not_grant_access(scoped):
     assert d['client'].get(ROOT + 'sample-fulfillments/').status_code == 403
 
 
+def test_sample_import_reuses_handle_when_display_name_differs(scoped):
+    from apps.influencers.sample_import import _resolve_creator
+
+    creator = scoped['creators'][0]
+    creator.handle = 'sample.creator'
+    creator.save()
+    assert _resolve_creator(scoped['user'], '@Sample.Creator', None, scoped['store']) == creator
+
+
+def test_sample_nickname_collision_does_not_create_another_draft(scoped):
+    from apps.influencers.sample_import import OrderIssue, _resolve_creator
+
+    creator = scoped['creators'][4]
+    creator.handle = 'c0'
+    creator.save()
+    count = Influencer.objects.count()
+    response = scoped['client'].post(ROOT + 'resolve/', {
+        'nickname': 'C0', 'store_id': scoped['store'].pk,
+    }, format='json')
+    assert response.status_code == 400
+    with pytest.raises(OrderIssue):
+        _resolve_creator(scoped['user'], 'C0', None, scoped['store'])
+    assert Influencer.objects.count() == count
+
+
 def test_nickname_draft_requires_permitted_store_and_gets_country(scoped):
     d = scoped
     r = d['client'].post(ROOT + 'resolve/', {'nickname': 'Country draft'}, format='json')

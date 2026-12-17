@@ -876,6 +876,8 @@ class InfluencerResolveView(ScopedInfluencerView):
             blacklisted_match = next((item for item in exact_matches if item.is_blacklisted), None)
             if blacklisted_match is not None or len(exact_matches) == 1:
                 influencer = blacklisted_match or exact_matches[0]
+            elif exact_matches:
+                raise ValidationError({"nickname": "匹配到多个达人档案，请搜索并选择已有档案。"})
 
             if influencer is None:
                 influencer, created = allocate_sample_nickname_draft(

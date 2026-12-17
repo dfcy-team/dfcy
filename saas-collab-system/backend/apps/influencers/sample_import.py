@@ -29,6 +29,7 @@ from apps.permissions.api_permissions import DeclaredApplicationPermission
 from .models import (
     ImportBatch, Influencer, InfluencerProfile, SampleFulfillment, SampleItem, StoreProductListing,
     active_influencer_restriction_subquery, influencer_has_active_restriction, influencer_identity_queryset,
+    is_valid_tiktok_username, normalize_tiktok_username,
 )
 from .sample_import_csv import MAX_FILE_BYTES, MAX_ROWS, SOURCE_TIME_ZONE, parse_order_csv
 from .sample_nickname import allocate_sample_nickname_draft
@@ -244,10 +245,14 @@ def _resolve_creator(user, nickname, selected_id, store):
         if creator is None:
             raise OrderIssue("influencer_unavailable", "所选达人不可用于当前送样。")
         return creator
-    exact = Influencer.objects.filter(tenant_id=user.tenant_id, platform__iexact="TikTok").filter(
+    identity = (
         Q(name__iexact=nickname)
         | Q(profile__tenant_id=user.tenant_id, profile__display_name__iexact=nickname)
     )
+    account = normalize_tiktok_username(nickname)
+    if is_valid_tiktok_username(account):
+        identity |= Q(handle__iexact=account)
+    exact = Influencer.objects.filter(tenant_id=user.tenant_id, platform__iexact="TikTok").filter(identity)
     matches = list(exact.order_by("pk").values_list("pk", flat=True)[:2])
     if matches:
         candidates = allowed.filter(pk__in=exact.values("pk")).order_by("pk")
