@@ -157,6 +157,62 @@ def test_multiple_orders_never_share_one_video(data):
     assert not VideoResult.objects.exists()
 
 
+def older_sample(data, days, status):
+    then = data.sent - timedelta(days=days)
+    old = SampleFulfillment.objects.create(
+        tenant=data.tenant, fulfillment_no="OLDER", request_key="old", request_hash="hash",
+        store=data.store, influencer=data.creator, owner=data.actor, sample_sent_at=then,
+        external_product_id="123", sample_order_no="OLD",
+    )
+    QuerySet.update(SampleFulfillment.objects.filter(pk=old.pk), status=status, shipped_at=then)
+    return old
+
+
+@pytest.mark.parametrize("status", ["completed", "overdue"])
+@pytest.mark.parametrize("report", [False, True])
+def test_unique_current_window_wins(data, status, report):
+    old = older_sample(data, 30, status)
+    if report:
+        data.video.published_at = None
+        data.video.save()
+        add_report(data, 2)
+    assert run(data) == "completed"
+    assert VideoResult.objects.get().sample_fulfillment_id == data.sample.pk
+    old.refresh_from_db()
+    assert old.status == status
+
+
+def test_day_twenty_still_overlaps(data):
+    older_sample(data, 19, "overdue")
+    assert run(data) == "multiple_samples"
+    data.video.published_at += timedelta(seconds=1)
+    data.video.save()
+    assert run(data) == "completed"
+
+
+def test_late_video_needs_unique_candidate(data):
+    old = older_sample(data, 40, "overdue")
+    qs = SampleFulfillment.objects.filter(pk=data.sample.pk)
+    then = data.sent - timedelta(days=25)
+    QuerySet.update(qs, shipped_at=then, sample_sent_at=then, status="overdue")
+    assert run(data) == "multiple_samples"
+    QuerySet.update(qs, status="cancelled")
+    assert run(data) == "completed"
+    assert VideoResult.objects.get().sample_fulfillment_id == old.pk
+
+
+def test_old_video_link_cannot_be_reassigned(data):
+    old = older_sample(data, 40, "completed")
+    result = VideoResult.objects.create(
+        tenant=data.tenant, store=data.store, influencer=data.creator, sample_fulfillment=old,
+        platform="tiktok", content_type="video", external_content_id=data.video.external_video_id,
+        published_at=data.video.published_at, metric_date=data.video.published_at.date(), currency="PHP",
+    )
+    assert run(data) == "registered_identity_conflict"
+    result.refresh_from_db()
+    assert result.sample_fulfillment_id == old.pk
+
+
 def test_identity_product_and_store_must_all_match(data):
     data.video.creator_username = "different.creator"
     data.video.save()
