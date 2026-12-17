@@ -1,5 +1,6 @@
 """One shop/product per invocation. Publish verified daily counts, never raw identities."""
 import hashlib
+import hmac
 import json
 import os
 import tempfile
@@ -40,51 +41,164 @@ def key(task):
 
 def due(task, saved, now):
     entry = saved.get(key(task), {})
-    return (any(entry.get(k) != v for k, v in identity(task).items())
-            or entry["report"]["end"][:10] != now.date().isoformat()
-            or (now.strftime("%H:%M") >= "21:05" and entry["report"]["end"][11:16] < "21:05"))
+    if any(entry.get(k) != v for k, v in identity(task).items()):
+        return True
+    report = entry.get("report") or {}
+    if task.finalized_at:
+        return not (report.get("complete") is True
+                    and report.get("finalized") == task.finalized_at.isoformat()
+                    and report.get("end") == str(task.finalized_at.astimezone(BJ))[:19])
+    end = report.get("end", "")
+    return (bool(report.get("finalized")) or end[:10] != now.date().isoformat()
+            or (now.strftime("%H:%M") >= "21:05" and end[11:16] < "21:05"))
 
 
-def collect(fetch, product, now):
+class SlicePending(Exception):
+    pass
+
+
+def collect(fetch, product, now, checkpoint=None, binding=None, secret=None):
+    # Persist only keyed digests for application and creator identities.
+    # Tokens are credentials. Checkpoints must be private and never logged.
     rows, cursors = {}, set()
     cursor = total = None
-    deadline = time.monotonic() + 230
-    for page in range(1, 201):
+    page = 0
+    gaps = set()
+    resumed = False
+    started = now.timestamp()
+    if checkpoint is not None:
+        state = checkpoint.load()
+        if state and state.get("binding") == binding and 0 <= now.timestamp() - state.get("started", 0) < 1800:
+            resumed = True
+            started = state["started"]
+            gaps.update(state.get("gaps", []))
+            rows = dict(state["rows"])
+            cursors = set(state["cursors"])
+            cursor, total, page = state["cursor"], state["total"], state["page"]
+        else:
+            checkpoint.clear()
+    def digest(value):
+        if not secret:
+            raise ValueError("Missing checkpoint key")
+        return hmac.new(secret.encode(), value.encode(), hashlib.sha256).hexdigest()
+    def result(reason=None):
+        if checkpoint is not None:
+            checkpoint.clear()
+        known = [(datetime.fromtimestamp(ts, BJ), who) for ts, who in rows.values()
+                 if who is not None and ts <= now.timestamp()]
+        if gaps:
+            reason = ",".join(sorted(gaps | ({reason} if reason else set())))
+        return known, reason is None, reason
+    deadline = time.monotonic() + 180
+    while page < 200:
         if time.monotonic() >= deadline:
-            raise ValueError("Pagination timeout")
+            if checkpoint is None or not page:
+                raise ValueError("Pagination time budget")
+            raise SlicePending()
         data = fetch(cursor)
         count = data.get("total_count")
         if type(count) is not int or count < 0 or total not in (None, count):
+            if checkpoint: checkpoint.clear()
             raise ValueError("unstable total")
         total = count
         items = data.get("sample_applications")
         if not isinstance(items, list):
             raise ValueError("missing applications")
         for row in items:
-            who = row["creator"]["creator_open_id"]
-            uid, ts = row["id"], row["create_time"]
-            if (row["product"]["id"] != product or not isinstance(who, str) or not who.strip()
-                    or not isinstance(uid, str) or not uid or type(ts) is not int
-                    or not 946684800 <= ts < 4102444800):
-                raise ValueError("bad identity or timestamp")
-            if rows.setdefault(uid, (ts, who)) != (ts, who):
+            if not isinstance(row, dict):
+                gaps.add("INVALID_ROW")
+                continue
+            uid, ts = row.get("id"), row.get("create_time")
+            item = row.get("product")
+            if not isinstance(item, dict) or not item.get("id"):
+                gaps.add("MISSING_PRODUCT_ID")
+                continue
+            if item["id"] != product:
+                raise ValueError("unexpected product")
+            if not isinstance(uid, str) or not uid.strip():
+                gaps.add("MISSING_APPLICATION_ID")
+                continue
+            if type(ts) is not int or not 946684800 <= ts < 4102444800:
+                gaps.add("INVALID_CREATE_TIME")
+                continue
+            creator = row.get("creator")
+            if creator is not None and not isinstance(creator, dict):
+                raise ValueError("invalid creator")
+            who = (creator or {}).get("creator_open_id")
+            if who is not None and not isinstance(who, str):
+                raise ValueError("invalid creator id")
+            who = who if who and who.strip() else None
+            if not who:
+                gaps.add("MISSING_CREATOR_ID")
+            if checkpoint:
+                uid = digest("application:" + uid)
+                who = digest("creator:" + who) if who else None
+            value = [ts, who]
+            if list(rows.setdefault(uid, value)) != value:
+                if checkpoint: checkpoint.clear()
                 raise ValueError("conflicting application")
+        if len(rows) > total:
+            raise ValueError("too many applications")
+        page += 1
         cursor = data.get("next_page_token")
-        capped = total >= 9999 and page == 199
-        if cursor in (None, "") or capped:
-            if len(rows) != (9950 if capped else total):
+        if total >= 9999 and page >= 199:
+            return result("PLATFORM_LIMIT")
+        if cursor in (None, ""):
+            if len(rows) != total and not gaps:
                 raise ValueError("incomplete result")
-            return [(datetime.fromtimestamp(ts, BJ), who) for ts, who in rows.values()
-                    if ts <= now.timestamp()], not capped and total < 9999
+            if any(who is None for _, who in rows.values()):
+                return result("MISSING_CREATOR_ID")
+            if total >= 9999:
+                return result("PLATFORM_LIMIT")
+            # A cursor does not establish a consistent snapshot across invocations.
+            return result("CROSS_SLICE_SNAPSHOT_UNVERIFIED" if resumed else None)
         if not isinstance(cursor, str) or cursor in cursors or not items:
             raise ValueError("invalid pagination")
         cursors.add(cursor)
+        if checkpoint:
+            checkpoint.save(dict(binding=binding, started=started, rows=rows, cursors=list(cursors),
+                                 cursor=cursor, total=total, page=page, gaps=sorted(gaps)))
         time.sleep(0.3)
-    raise ValueError("page limit")
+    return result("PLATFORM_LIMIT")
+
+
+class PrivateCheckpoint:
+    def __init__(self, path):
+        self.path = path
+
+    def load(self):
+        if not self.path.exists():
+            return None
+        return json.loads(self.path.read_text(encoding="utf8"))
+
+    def clear(self):
+        self.path.unlink(missing_ok=True)
+
+    def save(self, state):
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Only expire our own checkpoint files while holding the collector lock.
+        for old in self.path.parent.glob("*.json"):
+            if (len(old.stem) == 64 and all(c in "0123456789abcdef" for c in old.stem)
+                    and not old.is_symlink() and time.time() - old.stat().st_mtime > 3600):
+                old.unlink(missing_ok=True)
+        fd, name = tempfile.mkstemp(dir=self.path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf8") as f:
+                json.dump(state, f, separators=(",", ":"))
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(name, self.path)
+        finally:
+            if os.path.exists(name):
+                os.unlink(name)
 
 
 def aggregate(task, rows, now, complete=True):
     start = task.started_at.astimezone(BJ)
+    if task.finalized_at:
+        if not start <= task.finalized_at <= now:
+            raise ValueError("Invalid completion window")
+        now = task.finalized_at.astimezone(BJ)
     days, people = defaultdict(set), set()
     for created, who in rows:
         if start <= created <= now:
@@ -98,8 +212,26 @@ def aggregate(task, rows, now, complete=True):
 
     lines = "\n".join(f"{day}  {label(len(days[day])):>6} 人" for day in dates)
     return dict(**identity(task), report=dict(start=str(start)[:19], end=str(now)[:19],
-                                             people=str(len(people)) if complete else f"至少 {len(people)}",
+                                             finalized=task.finalized_at.isoformat() if task.finalized_at else None,
+                                             people=str(len(people)) if complete else (f"至少 {len(people)}" if people else "未核实"),
                                              lines=lines, complete=complete))
+
+
+def verified_count(report):
+    value = report["people"].split()[-1]
+    return 0 if value == "未核实" else int(value)
+
+
+def daily_counts(lines):
+    counts = {}
+    for line in lines.splitlines():
+        day, number, *_ = line.split()
+        number = number.removeprefix("≥")
+        if number.isdecimal():
+            counts[day] = int(number)
+        elif number != "未核实":
+            raise CommandError("Invalid prior report; retained prior report")
+    return counts
 
 
 def fetcher(actor, task, client):
@@ -132,8 +264,12 @@ def fetcher(actor, task, client):
         query = {"shop_cipher": auth.shop_cipher, "page_size": 50}
         if cursor:
             query["page_token"] = cursor
-        return api._request("/affiliate_seller/202508/sample_applications/search", query=query,
-                            body={"product_id": task.external_product_id}, method="POST")["data"]
+        response = api._request("/affiliate_seller/202508/sample_applications/search", query=query,
+                            body={"product_id": task.external_product_id}, method="POST")
+        if not isinstance(response, dict) or not isinstance(response.get("data"), dict):
+            raise CommandError("MISSING_RESPONSE_DATA")
+        return response["data"]
+    fetch.binding = (auth.pk, auth.integration_config_id, auth.shop_cipher)
     return fetch
 
 
@@ -146,11 +282,16 @@ def publish(saved):
 
 
 def active(actor, now):
+    from django.db.models import F, Q
+
     tasks = OutreachTask.objects.filter(
-        tenant_id=actor.tenant_id, status=OutreachTask.Status.IN_PROGRESS, is_deleted=False,
-        finalized_at__isnull=True, started_at__lt=now, store__platform__platform_type="tiktok",
+        Q(status=OutreachTask.Status.IN_PROGRESS, finalized_at__isnull=True)
+        | Q(status=OutreachTask.Status.COMPLETED, finalized_at__gte=F("started_at"), finalized_at__lte=now),
+        tenant_id=actor.tenant_id, is_deleted=False, started_at__gte=datetime(2026, 11, 1, tzinfo=BJ),
+        started_at__lt=now, store__platform__platform_type="tiktok",
     ).exclude(external_product_id="").select_related("store")
-    return filter_queryset(actor, tasks, "influencers.outreach.manage").order_by("-pk")
+    return filter_queryset(actor, tasks, "influencers.outreach.manage").order_by(
+        F("finalized_at").desc(nulls_first=True), "-pk")
 
 
 def refresh(actor, client, now, saved):
@@ -165,7 +306,7 @@ def refresh(actor, client, now, saved):
             return "cooldown"
         digest = hashlib.sha256(product.encode()).hexdigest()
         mark = f"{KEY}applications:{actor.tenant_id}:{store}:{digest}:{now.date()}"
-        if not client.set(mark, "1", nx=True, ex=90000):
+        if not client.set(mark, "1", nx=True, ex=60):
             continue
         job = job_for(actor, store)
         if not job or not job.is_enabled or job.schedule_type != "cron":
@@ -177,17 +318,31 @@ def refresh(actor, client, now, saved):
                           status="running", started_at=now, enqueued_at=now,
                           masked_log={"status_filter": "ALL", "task_nos": [t.task_no for t in tasks], "business_date": str(now.date())}))
         if not created:
-            continue
+            if run.status != "failed" or run.error_code != "APPLICATION_PAGE_PENDING":
+                continue
+            run.status = "running"
+            run.started_at = now
+            run.finished_at = None
+            run.failed_count = 0
+            run.error_code = ""
+            run.masked_error_message = ""
+            run.save()
+        updated = []
         try:
-            updated, count, complete = refresh_product(actor, client, now, saved, store, product, tasks)
+            updated, count, complete, reason = refresh_product(actor, client, now, saved, store, product, tasks)
+            run.masked_log = {**run.masked_log, "coverage_issue": reason}
             run.fetched_count = count
             run.updated_count = len(updated)
             run.skipped_count = len(tasks) - len(updated)
             run.status = "success" if complete else "failed"
             if not complete:
                 run.failed_count = 1
-                run.error_code = "APPLICATION_PAGE_LIMIT"
-                run.masked_error_message = "分页未取完，仅展示下限"
+                run.error_code = "APPLICATION_INCOMPLETE"
+                run.masked_error_message = f"结果未完整，仅展示已核实下限：{reason}"
+        except SlicePending:
+            run.status = "failed"
+            run.error_code = "APPLICATION_PAGE_PENDING"
+            run.masked_error_message = "分页断点已保存，等待下一次执行"
         except Exception as exc:
             run.status = "failed"
             run.failed_count = 1
@@ -237,39 +392,46 @@ def register_jobs(actor, now):
 
 def refresh_product(actor, client, now, saved, store, product, tasks):
     expected = {t.pk: identity(t) for t in tasks}
+    deadlines = {t.pk: t.finalized_at for t in tasks}
     try:
-        rows, complete = collect(fetcher(actor, tasks[0], client), product, now)
+        fetch = fetcher(actor, tasks[0], client)
+        binding_data = [actor.tenant_id, store, product, str(now.date()), fetch.binding,
+                        sorted((t.pk, identity(t)) for t in tasks)]
+        binding = hmac.new(settings.SECRET_KEY.encode(), json.dumps(binding_data, sort_keys=True).encode(),
+                           hashlib.sha256).hexdigest()
+        checkpoint = PrivateCheckpoint(FILE.parent / ".outreach-checkpoints" / (binding + ".json"))
+        rows, complete, reason = collect(fetch, product, now, checkpoint, binding, settings.SECRET_KEY)
     except (APIException, ValueError, KeyError, TypeError, AttributeError,
             MarketplaceStoreAuthorization.DoesNotExist,
             MarketplaceStoreAuthorization.MultipleObjectsReturned) as exc:
         raise CommandError(f"task={tasks[0].pk} retained prior report: {type(exc).__name__}") from None
     updated = []
     for t in active(actor, now).filter(pk__in=expected):
-        if t.store_id == store and identity(t) == expected[t.pk]:
+        if t.store_id == store and identity(t) == expected[t.pk] and t.finalized_at == deadlines[t.pk]:
             result = aggregate(t, rows, now, complete)
             prior = saved.get(key(t), {})
-            if all(prior.get(k) == v for k, v in expected[t.pk].items()):
+            # Do not compare different windows after reopening or correcting a completion date.
+            previous = prior.get("report") or {}
+            if (all(prior.get(k) == v for k, v in expected[t.pk].items())
+                    and previous.get("end", "") <= result["report"]["end"]
+                    and previous.get("finalized") in (None, result["report"]["finalized"])):
                 old = prior["report"]
                 if old["complete"] and not complete:
-                    raise CommandError("Retained prior verified report")
-                if int(result["report"]["people"]) < int(old["people"].split()[-1]):
+                    raise CommandError(f"Retained prior verified report: {reason}")
+                if verified_count(result["report"]) < verified_count(old):
                     raise CommandError("Declining lifetime count; retained prior report")
-                if old["complete"]:
-                    counts = {line.split()[0]: int(line.split()[1])
-                              for line in result["report"]["lines"].splitlines()}
-                    for line in old["lines"].splitlines():
-                        day, number, *_ = line.split()
-                        if number.isdecimal() and counts.get(day, -1) < int(number):
-                            raise CommandError("Declining daily count; retained prior report")
+                counts = daily_counts(result["report"]["lines"])
+                if any(counts.get(day, 0) < count for day, count in daily_counts(old["lines"]).items()):
+                    raise CommandError("Declining daily count; retained prior report")
             saved[key(t)] = result
             updated.append(t.pk)
     if updated:
         publish(saved)
-    return updated, len(rows), complete
+    return updated, len(rows), complete, reason
 
 
 class Command(BaseCommand):
-    help = "Refresh one due active TikTok product; preview only unless --commit."
+    help = "Refresh one due TikTok product, including missing final reports since November 2026."
 
     def add_arguments(self, parser):
         parser.add_argument("--tenant-id", type=int, required=True)

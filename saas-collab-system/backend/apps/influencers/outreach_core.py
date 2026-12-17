@@ -39,7 +39,9 @@ def daily_applications(task):
     from pathlib import Path
     from zoneinfo import ZoneInfo
 
-    if task.is_deleted or task.status != OutreachTask.Status.IN_PROGRESS or not task.started_at or task.finalized_at:
+    completed = task.status == OutreachTask.Status.COMPLETED
+    if (task.is_deleted or not task.started_at or bool(task.finalized_at) != completed
+            or not (completed or task.status == OutreachTask.Status.IN_PROGRESS)):
         return None
     path = Path(__file__).with_name("daily_applications.json")
     try:
@@ -50,7 +52,16 @@ def daily_applications(task):
         return None
     if row["no"] != task.task_no or row["start"] != str(task.started_at.astimezone(ZoneInfo("Asia/Shanghai"))):
         return None
-    return row["report"]
+    report = row.get("report")
+    if not isinstance(report, dict) or not report.get("end"):
+        return None
+    if not completed:
+        return None if report.get("finalized") else report
+    end = str(task.finalized_at.astimezone(ZoneInfo("Asia/Shanghai")))[:19]
+    if (task.finalized_at < task.started_at or report["end"] > end
+            or report.get("finalized") not in (None, task.finalized_at.isoformat())):
+        return None
+    return {**report, "awaiting_final": not (report.get("finalized") and report["end"] == end and report.get("complete"))}
 
 
 def pending_summary(snapshots, start, end):

@@ -27,7 +27,8 @@ def test_pending_cross_day_union():
 
 def task(pk=1):
     return SimpleNamespace(pk=pk, tenant_id=1, task_no=str(pk), started_at=NOW - timedelta(days=1),
-                           store=SimpleNamespace(code="TK"), store_id=2, external_product_id="p")
+                           store=SimpleNamespace(code="TK"), store_id=2, external_product_id="p",
+                           status=m.OutreachTask.Status.IN_PROGRESS, finalized_at=None, is_deleted=False)
 
 
 def test_days_and_cycle():
@@ -43,17 +44,107 @@ def test_days_and_cycle():
     assert m.due(t, saved, NOW)
 
 
+def test_completed_window_and_stale_preview(tmp_path, monkeypatch):
+    from apps.influencers import outreach_core
+
+    monkeypatch.setattr(outreach_core, "__file__", str(tmp_path / "outreach_core.py"))
+    monkeypatch.setattr(m, "FILE", tmp_path / "daily_applications.json")
+    t = task()
+    rows = [(t.started_at, "a"), (NOW, "a"), (NOW, "b"), (NOW + timedelta(seconds=1), "c")]
+    saved = {m.key(t): m.aggregate(t, rows, NOW - timedelta(hours=1))}
+    m.publish(saved)
+    t.status = m.OutreachTask.Status.COMPLETED
+    t.finalized_at = NOW
+    assert m.due(t, saved, NOW)
+    assert outreach_core.daily_applications(t)["awaiting_final"]
+    later = NOW + timedelta(days=2)
+    partial = m.aggregate(t, rows, later, False)
+    assert m.due(t, {m.key(t): partial}, later)
+    final = m.aggregate(t, rows, later)
+    assert final["report"]["people"] == "2"
+    assert final["report"]["end"] == str(NOW)[:19]
+    assert len(final["report"]["lines"].splitlines()) == 2
+    saved[m.key(t)] = final
+    m.publish(saved)
+    assert not m.due(t, saved, later)
+    assert not outreach_core.daily_applications(t)["awaiting_final"]
+    t.finalized_at -= timedelta(seconds=1)
+    assert m.due(t, saved, later)
+    assert outreach_core.daily_applications(t) is None
+    t.status, t.finalized_at = m.OutreachTask.Status.IN_PROGRESS, None
+    assert outreach_core.daily_applications(t) is None
+    assert m.due(t, saved, NOW)
+
+
+@pytest.mark.django_db
+def test_november_boundary_and_status(monkeypatch):
+    from django.db.models import QuerySet
+    from apps.influencers.tests.test_creation_boundaries import _records, _task
+
+    _, user, store, creator = _records("november-cutoff")
+    monkeypatch.setattr(m, "filter_queryset", lambda actor, tasks, permission: tasks)
+    start = datetime(2026, 11, 1, tzinfo=m.BJ)
+    allowed = []
+    for state, beginning, end, eligible in [
+        ("completed", start, NOW, True), ("in_progress", start, None, True),
+        ("completed", start - timedelta(seconds=1), NOW, False),
+        ("completed", start, None, False), ("paused", start, None, False),
+        ("cancelled", start, NOW, False), ("completed", start, start - timedelta(days=1), False),
+    ]:
+        t = _task(user, store, creator, external_product_id="123456789")
+        QuerySet.update(m.OutreachTask.objects.filter(pk=t.pk), status=state,
+                        started_at=beginning, finalized_at=end)
+        if eligible:
+            allowed.append(t.pk)
+    assert set(m.active(user, NOW).values_list("pk", flat=True)) == set(allowed)
+
+
+def test_shared_product_separate_windows(monkeypatch):
+    ongoing, finished = task(), task(2)
+    finished.status = m.OutreachTask.Status.COMPLETED
+    finished.finalized_at = NOW - timedelta(hours=1)
+    active = Mock()
+    active.filter.return_value = [ongoing, finished]
+    monkeypatch.setattr(m, "active", lambda *_: active)
+    rows = [(finished.finalized_at, "a"), (NOW, "b")]
+    collect = Mock(return_value=(rows, True, None))
+    monkeypatch.setattr(m, "collect", collect)
+    monkeypatch.setattr(m, "fetcher", Mock(return_value=SimpleNamespace(binding="auth")))
+    monkeypatch.setattr(m, "publish", Mock())
+    saved = {}
+    m.refresh_product(ongoing, Mock(), NOW, saved, 2, "p", [ongoing, finished])
+    collect.assert_called_once()
+    assert saved[m.key(ongoing)]["report"]["people"] == "2"
+    assert saved[m.key(finished)]["report"]["people"] == "1"
+
+
 def test_verify_pages():
     item = dict(id="1", creator=dict(creator_open_id="a"), product=dict(id="p"),
                 create_time=int(NOW.timestamp()), status="REJECT_CANCELLED")
     page = dict(sample_applications=[item, item], total_count=1)
-    assert m.collect(lambda _: page, "p", NOW) == ([(NOW, "a")], True)
+    assert m.collect(lambda _: page, "p", NOW) == ([(NOW, "a")], True, None)
     partial = m.aggregate(task(), [(NOW, "a")], NOW, False)["report"]
     assert "未核实" in partial["lines"] and "≥1" in partial["lines"]
     assert partial["people"] == "至少 1"
     for count in [2, None, -1]:
         with pytest.raises(ValueError):
             m.collect(lambda _: dict(page, total_count=count), "p", NOW)
+
+
+@pytest.mark.parametrize("field,reason", [
+    ("id", "MISSING_APPLICATION_ID"), ("create_time", "INVALID_CREATE_TIME"),
+    ("product", "MISSING_PRODUCT_ID"), ("creator", "MISSING_CREATOR_ID"),
+])
+def test_missing_field_keeps_verified_rows(field, reason):
+    item = dict(id="1", creator=dict(creator_open_id="a"), product=dict(id="p"),
+                create_time=int(NOW.timestamp()))
+    bad = dict(item, id="2")
+    del bad[field]
+    page = dict(sample_applications=[item, bad], total_count=2)
+    assert m.collect(lambda _: page, "p", NOW) == ([(NOW, "a")], False, reason)
+    assert m.aggregate(task(), [], NOW, False)["report"]["people"] == "未核实"
+    with pytest.raises(ValueError):
+        m.collect(lambda _: page, "wrong", NOW)
 
 
 def test_one_product_and_recheck(monkeypatch):
@@ -63,6 +154,7 @@ def test_one_product_and_recheck(monkeypatch):
     eligible.filter.return_value = [second]
     monkeypatch.setattr(m, "active", Mock(side_effect=[[first, second], eligible]))
     fetcher = Mock(return_value=lambda _: dict(sample_applications=[], total_count=0))
+    fetcher.return_value.binding = "auth"
     monkeypatch.setattr(m, "fetcher", fetcher)
     monkeypatch.setattr(m, "publish", Mock())
     client = Mock()
@@ -79,7 +171,7 @@ def test_one_product_and_recheck(monkeypatch):
 
 
 def mock_logs(monkeypatch):
-    run = Mock()
+    run = Mock(masked_log={})
     monkeypatch.setattr(m, "job_for", lambda *_: SimpleNamespace(pk=4, is_enabled=True, schedule_type="cron"))
     monkeypatch.setattr(m.SyncRun.objects, "get_or_create", Mock(return_value=(run, True)))
     monkeypatch.setattr(m.SyncJob.objects, "filter", Mock())

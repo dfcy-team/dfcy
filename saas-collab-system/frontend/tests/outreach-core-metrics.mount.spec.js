@@ -41,4 +41,7 @@ it('distinguishes zero, incomplete and missing applicant data', async () => {
   await panel.setProps({ metrics: { daily_applications: { people: '至少 9', complete: false } } });
   expect(count()).toBe('至少 9');
   expect(panel.get('[data-tone="applications"]').text()).toContain('未取全');
+  await panel.setProps({ metrics: { daily_applications: { people: '14', complete: true, awaiting_final: true } } });
+  expect(count()).toBe('14');
+  expect(panel.text()).toContain('待补齐至任务完成时间');
 });
