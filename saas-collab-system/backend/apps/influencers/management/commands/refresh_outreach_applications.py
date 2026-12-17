@@ -57,7 +57,8 @@ class SlicePending(Exception):
     pass
 
 
-def collect(fetch, product, now, checkpoint=None, binding=None, secret=None):
+def collect(fetch, product, now, checkpoint=None, binding=None, secret=None, *, observations=None,
+            budget_seconds=180):
     # Persist only keyed digests for application and creator identities.
     # Tokens are credentials. Checkpoints must be private and never logged.
     rows, cursors = {}, set()
@@ -89,7 +90,7 @@ def collect(fetch, product, now, checkpoint=None, binding=None, secret=None):
         if gaps:
             reason = ",".join(sorted(gaps | ({reason} if reason else set())))
         return known, reason is None, reason
-    deadline = time.monotonic() + 180
+    deadline = time.monotonic() + budget_seconds
     while page < 200:
         if time.monotonic() >= deadline:
             if checkpoint is None or not page:
@@ -130,6 +131,8 @@ def collect(fetch, product, now, checkpoint=None, binding=None, secret=None):
             who = who if who and who.strip() else None
             if not who:
                 gaps.add("MISSING_CREATOR_ID")
+            if observations is not None and ts <= now.timestamp():
+                observations.append((who, (creator or {}).get("username"), row.get("order_id"), row.get("status")))
             if checkpoint:
                 uid = digest("application:" + uid)
                 who = digest("creator:" + who) if who else None
@@ -260,15 +263,21 @@ def fetcher(actor, task, client):
     api = TikTokReadonlyClient(auth.integration_config, auth,
                                http_client=PlatformHttpClient(max_retries=0, transport=transport))
 
-    def fetch(cursor):
+    def fetch(cursor, *, pending_only=False):
+        if client.exists(KEY + "cooldown"):
+            raise CommandError("Shared collection cooldown")
         query = {"shop_cipher": auth.shop_cipher, "page_size": 50}
         if cursor:
             query["page_token"] = cursor
+        body = {"product_id": task.external_product_id}
+        if pending_only:
+            body["status"] = "PENDING"
         response = api._request("/affiliate_seller/202508/sample_applications/search", query=query,
-                            body={"product_id": task.external_product_id}, method="POST")
+                                body=body, method="POST")
         if not isinstance(response, dict) or not isinstance(response.get("data"), dict):
             raise CommandError("MISSING_RESPONSE_DATA")
         return response["data"]
+    fetch.pending = lambda cursor: fetch(cursor, pending_only=True)
     fetch.binding = (auth.pk, auth.integration_config_id, auth.shop_cipher)
     return fetch
 
@@ -286,8 +295,9 @@ def active(actor, now):
 
     tasks = OutreachTask.objects.filter(
         Q(status=OutreachTask.Status.IN_PROGRESS, finalized_at__isnull=True)
-        | Q(status=OutreachTask.Status.COMPLETED, finalized_at__gte=F("started_at"), finalized_at__lte=now),
-        tenant_id=actor.tenant_id, is_deleted=False, started_at__gte=datetime(2026, 11, 1, tzinfo=BJ),
+        | Q(status=OutreachTask.Status.COMPLETED, started_at__gte=datetime(2026, 11, 1, tzinfo=BJ),
+            finalized_at__gte=F("started_at"), finalized_at__lte=now),
+        tenant_id=actor.tenant_id, is_deleted=False,
         started_at__lt=now, store__platform__platform_type="tiktok",
     ).exclude(external_product_id="").select_related("store")
     return filter_queryset(actor, tasks, "influencers.outreach.manage").order_by(
@@ -404,6 +414,53 @@ def register_jobs(actor, now):
     return registered
 
 
+def pending_snapshot(task, observations, now, complete):
+    from apps.influencers.models import normalize_tiktok_username
+    from apps.influencers.outreach_core import application_token
+
+    people, handles, orders = set(), defaultdict(set), defaultdict(set)
+    for who, username, order, status in observations:
+        if not status or not who:
+            complete = False
+            continue
+        if status == "PENDING":
+            people.add(who)
+        if username:
+            handles[normalize_tiktok_username(username)].add(who)
+        if order:
+            orders[str(order)].add(who)
+
+    def token(value):
+        return application_token(task, "creator", value)
+
+    def links(kind, pairs):
+        # Only save keyed aliases that can prove an overlap, never usernames or orders.
+        return {application_token(task, kind, value): sorted(map(token, ids))
+                for value, ids in pairs.items() if not people.isdisjoint(ids)}
+
+    return {"key": application_token(task, "version", 1), "people": sorted(map(token, people)),
+            "handle": links("handle", handles), "order": links("order", orders),
+            "end": str(now)[:19], "complete": complete}
+
+
+def current_pending(task, fetch, observations, now, complete):
+    snapshot = pending_snapshot(task, observations, now, complete)
+    if snapshot["complete"] or not hasattr(fetch, "pending"):
+        return snapshot
+    # Incomplete history (including a resumed slice) cannot establish the current queue.
+    pending = []
+    try:
+        _, verified, _ = collect(fetch.pending, task.external_product_id, now,
+                                 observations=pending, budget_seconds=45)
+    except (APIException, CommandError, ValueError, KeyError, TypeError, AttributeError):
+        return snapshot
+    if not verified or any(status != "PENDING" for _, _, _, status in pending):
+        return snapshot
+    # The pending response determines membership; use known orders only for identity.
+    links = [(who, username, order, "LINK") for who, username, order, _ in observations if who and order]
+    return pending_snapshot(task, pending + links, now, True)
+
+
 def refresh_product(actor, client, now, saved, store, product, tasks):
     expected = {t.pk: identity(t) for t in tasks}
     deadlines = {t.pk: t.finalized_at for t in tasks}
@@ -414,15 +471,22 @@ def refresh_product(actor, client, now, saved, store, product, tasks):
         binding = hmac.new(settings.SECRET_KEY.encode(), json.dumps(binding_data, sort_keys=True).encode(),
                            hashlib.sha256).hexdigest()
         checkpoint = PrivateCheckpoint(FILE.parent / ".outreach-checkpoints" / (binding + ".json"))
-        rows, complete, reason = collect(fetch, product, now, checkpoint, binding, settings.SECRET_KEY)
+        observations = []
+        rows, complete, reason = collect(fetch, product, now, checkpoint, binding, settings.SECRET_KEY,
+                                         observations=observations)
     except (APIException, ValueError, KeyError, TypeError, AttributeError,
             MarketplaceStoreAuthorization.DoesNotExist,
             MarketplaceStoreAuthorization.MultipleObjectsReturned) as exc:
         raise CommandError(f"task={tasks[0].pk} retained prior report: {type(exc).__name__}") from None
     updated, retained = [], False
+    pending = None
+    if any(not t.finalized_at for t in tasks):
+        pending = current_pending(tasks[0], fetch, observations, now, complete)
     for t in active(actor, now).filter(pk__in=expected):
         if t.store_id == store and identity(t) == expected[t.pk] and t.finalized_at == deadlines[t.pk]:
             result = aggregate(t, rows, now, complete)
+            if not t.finalized_at:
+                result["pending"] = pending
             prior = saved.get(key(t), {})
             # Do not compare different windows after reopening or correcting a completion date.
             previous = prior.get("report") or {}
@@ -436,6 +500,9 @@ def refresh_product(actor, client, now, saved, store, product, tasks):
                         or any(counts.get(day, 0) < count for day, count in daily_counts(old["lines"]).items())):
                     # A protected report must not block a different task for this product.
                     retained = True
+                    if not t.finalized_at and pending["complete"] and not previous.get("finalized"):
+                        saved[key(t)] = {**prior, "pending": pending}
+                        updated.append(t.pk)
                     continue
             saved[key(t)] = result
             updated.append(t.pk)

@@ -2,7 +2,7 @@
   <section class="outreach-core" aria-label="建联核心数据">
     <header>
       <h3>建联核心数据</h3>
-      <span v-if="metrics.daily_applications" class="snapshot-label">申请统计截至 {{ metrics.daily_applications.end }}</span>
+      <span v-if="metrics.daily_applications" class="snapshot-label">申请统计截至 {{ combined?.end ?? metrics.daily_applications.end }}</span>
     </header>
     <div class="metric-grid">
       <div class="metric" data-tone="sent">
@@ -12,10 +12,12 @@
       </div>
       <div class="metric" data-tone="applications">
         <span>申请达人总数</span>
-        <strong>{{ metrics.daily_applications?.people ?? '待采集' }}</strong>
-        <small>本商品全部状态 · 跨天去重</small>
+        <strong>{{ combinedMode ? (combined?.complete ? combined.people : combined ? '待核验' : '待采集') : metrics.daily_applications?.people ?? '待采集' }}</strong>
+        <small v-if="combinedMode && combined?.complete">待审核 {{ combined.pending }} + 送样 {{ metrics.approved }} − 重合 {{ combined.overlap }}</small>
+        <small v-else-if="combinedMode">待审核与有效送样合并去重，数据尚未核实</small>
+        <small v-else>任务期全部状态 · 跨天去重</small>
         <small v-if="metrics.daily_applications?.awaiting_final">待补齐至任务完成时间，当前仅显示已核实人数</small>
-        <small v-else-if="metrics.daily_applications?.complete === false">未取全，仅显示已核实下限</small>
+        <small v-else-if="!combinedMode && metrics.daily_applications?.complete === false">未取全，仅显示已核实下限</small>
       </div>
       <div class="metric" data-tone="approved">
         <span>通过人数</span>
@@ -24,14 +26,14 @@
       </div>
     </div>
     <details v-if="metrics.daily_applications" class="daily-applications" :key="metrics.daily_applications.start">
-      <summary>每日申请人数 · 全期去重 {{ metrics.daily_applications.people }} 人</summary>
+      <summary>每日申请人数 · 任务期新增去重 {{ metrics.daily_applications.people }} 人</summary>
       <p>{{ metrics.daily_applications.start }} 至 {{ metrics.daily_applications.end }}（北京）</p>
       <p>按申请创建日去重，含待审核、通过、拒绝和取消。跨日可重复，不计入送样总人数。</p>
       <p v-if="!metrics.daily_applications.complete" class="partial">平台分页未取完，人数为下限；未核实不等于 0。</p>
       <pre tabindex="0" aria-label="按日期倒序排列的申请人数">{{ metrics.daily_applications.lines }}</pre>
     </details>
     <footer>
-      <div><b>有效送样人数：{{ metrics.total }}</b><p>申请总数按任务期间的申请创建时间统计，同一达人跨天、跨状态只算一次。送样人数单独统计，不与申请人数相加。</p></div>
+      <div><b>有效送样人数：{{ metrics.total }}</b><p v-if="combinedMode">申请总数合并本店本商品最近一次采集的待审核达人和本任务有效送样达人，含任务开始前申请且仍待审核的人，同一达人只算一次。</p><p v-else>按任务期申请创建时间统计，跨天、跨状态去重。</p></div>
       <div v-if="metrics.conversion_rate"><b>综合建联转化率：{{ metrics.conversion_rate }}</b><p>通过人数 ÷ 已发送建联人数</p></div>
       <p v-else>发送人数或同周期证据尚未核实，不计算转化率。</p>
     </footer>
@@ -39,7 +41,10 @@
 </template>
 
 <script setup>
-defineProps({ metrics: { type: Object, required: true } });
+import { computed } from 'vue';
+const props = defineProps({ metrics: { type: Object, required: true } });
+const combinedMode = computed(() => Object.hasOwn(props.metrics.daily_applications ?? {}, 'combined'));
+const combined = computed(() => props.metrics.daily_applications?.combined);
 </script>
 
 <style scoped>

@@ -17,9 +17,9 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def reader_span(lines):
+def reader_span(lines, name="daily_applications"):
     tree = ast.parse(b"".join(lines))
-    reader, = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "daily_applications"]
+    reader, = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name]
     return slice(reader.lineno - 1, reader.end_lineno)
 
 
@@ -34,10 +34,13 @@ def prepare(snapshot, operations, destination):
     # Keep the live sample counts, evidence lookups and permissions byte-for-byte.
     lines = original.splitlines(keepends=True)
     candidate = (APP / "outreach_core.py").read_bytes().splitlines(keepends=True)
-    lines[reader_span(lines)] = candidate[reader_span(candidate)]
+    helpers = ["sample_identity_keys", "application_token", "pending_union", "daily_applications"]
+    lines[reader_span(lines)] = [b"\n\n".join(b"".join(candidate[reader_span(candidate, name)]) for name in helpers)]
+    core = b"".join(lines).replace(b'"daily_applications": daily_applications(task)',
+                                  b'"daily_applications": daily_applications(task, visible_samples)')
     command = "refresh_outreach_applications.py"
     files = {
-        "backend/apps/influencers/outreach_core.py": b"".join(lines),
+        "backend/apps/influencers/outreach_core.py": core,
         "operations/outreach-applications/" + command: (APP / "management/commands" / command).read_bytes(),
     }
     for name, data in files.items():

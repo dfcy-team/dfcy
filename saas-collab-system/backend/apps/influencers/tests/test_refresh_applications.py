@@ -17,6 +17,59 @@ def task(pk=1):
                            status=m.OutreachTask.Status.IN_PROGRESS, finalized_at=None, is_deleted=False)
 
 
+def test_pending_union_includes_prestart_and_deduplicates_orders_and_handles():
+    from apps.influencers.outreach_core import pending_union
+    t = task()
+    rows = [(f"creator-{i}", f"user{i}", None, "PENDING") for i in range(6)]
+    rows.extend([rows[0], ("creator-0", "old", "abc", "SHIPPED"), ("other", "other", "", "REJECT_CANCELLED")])
+    snapshot = m.pending_snapshot(t, rows, NOW, True)
+    samples = [(i, "tiktok", f"sample{i}", str(100 + i), "") for i in range(3)]
+    assert pending_union(t, snapshot, samples)["people"] == 9
+    samples[0] = (0, "tiktok", "renamed", "100", "abc")
+    samples[1] = (1, "tiktok", "@USER1", "101", "")
+    result = pending_union(t, snapshot, samples + samples)
+    assert (result["pending"], result["overlap"], result["people"]) == (6, 2, 7)
+    assert "user0" not in str(snapshot) and "creator-0" not in str(snapshot)
+    assert pending_union(t, None, samples) is None
+    t.store_id = 99
+    assert pending_union(t, snapshot, samples) is None
+
+
+def test_pending_from_before_start_and_window_counts_are_separate():
+    from apps.influencers.outreach_core import pending_union
+    t = task()
+    items = [dict(id=str(i), product=dict(id="p"), creator=dict(creator_open_id=str(i)),
+                  create_time=int((NOW - timedelta(days=days)).timestamp()), status=status)
+             for i, (days, status) in enumerate([(3, "PENDING"), (0, "SHIPPED")])]
+    observed = []
+    rows, complete, _ = m.collect(lambda _: dict(total_count=2, sample_applications=items), "p", NOW,
+                                  observations=observed)
+    assert m.aggregate(t, rows, NOW)["report"]["people"] == "1"
+    snapshot = m.pending_snapshot(t, observed, NOW, complete)
+    assert pending_union(t, snapshot, [])["people"] == 1
+    assert not pending_union(t, m.pending_snapshot(t, observed, NOW, False), [])["complete"]
+
+
+def test_partial_history_rechecks_only_pending_and_keeps_order_links():
+    from apps.influencers.outreach_core import pending_union
+    t = task()
+    item = dict(id="1", creator=dict(creator_open_id="a", username="new"), product=dict(id="p"),
+                create_time=int((NOW - timedelta(days=10)).timestamp()), status="PENDING")
+    fetch = SimpleNamespace(pending=Mock(return_value=dict(sample_applications=[item], total_count=1)))
+    history = [("a", "old", "123", "SHIPPED"), ("b", "stale", None, "PENDING")]
+    snapshot = m.current_pending(t, fetch, history, NOW, False)
+    fetch.pending.assert_called_once_with(None)
+    result = pending_union(t, snapshot, [(1, "tiktok", "renamed", "100", "123")])
+    assert result["complete"] and result["pending"] == result["people"] == result["overlap"] == 1
+    fetch.pending.reset_mock()
+    assert m.current_pending(t, fetch, history, NOW, True)["complete"]
+    fetch.pending.assert_not_called()
+    item["status"] = "SHIPPED"
+    assert not m.current_pending(t, fetch, history, NOW, False)["complete"]
+    fetch.pending.side_effect = ValueError("unverified")
+    assert not m.current_pending(t, fetch, history, NOW, False)["complete"]
+
+
 def test_days_and_cycle():
     t = task()
     rows = [(NOW, "a"), (NOW, "a"), (t.started_at, "a"), (t.started_at - timedelta(seconds=1), "b")]
@@ -73,6 +126,7 @@ def test_november_boundary_and_status(monkeypatch):
     allowed = []
     for state, beginning, end, eligible in [
         ("completed", start, NOW, True), ("in_progress", start, None, True),
+        ("in_progress", start - timedelta(days=60), None, True),
         ("completed", start - timedelta(seconds=1), NOW, False),
         ("completed", start, None, False), ("paused", start, None, False),
         ("cancelled", start, NOW, False), ("completed", start, start - timedelta(days=1), False),
