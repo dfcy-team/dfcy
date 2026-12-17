@@ -1,0 +1,10 @@
+[Unit]
+Description=Verify TikTok sample identities daily at 00:20 Beijing
+
+[Timer]
+OnCalendar=*-*-* 00:20:00 Asia/Shanghai
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

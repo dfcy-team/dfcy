@@ -1,0 +1,11 @@
+[Unit]
+Description=Verify TikTok sample order handles before nightly report reconciliation
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+UMask=0077
+TimeoutStartSec=30min
+StandardInput=file:/etc/saas-sample-handle-verify/verify_sample_handles.py
+ExecStart=/usr/bin/docker exec -i production-celery-background-1 python -u manage.py shell --verbosity 0 -c "import sys; exec(sys.stdin.read()); Command().handle(tenant=1, limit=100, apply=True)"

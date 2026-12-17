@@ -46,6 +46,53 @@ def run(data):
     return complete_sample_from_video(actor=data.actor, video_id=data.video.pk)
 
 
+@pytest.fixture
+def draft_order(data):
+    data.creator.code = "draft-123"
+    data.creator.name = "exact.creator"
+    data.creator.handle = ""
+    data.creator.save()
+    QuerySet.update(SampleFulfillment.objects.filter(pk=data.sample.pk), sample_order_no="123456")
+    data.sample.refresh_from_db()
+    return {"code": 0, "data": {"sample_applications": [{
+        "id": "937", "order_id": "123456", "status": "COMPLETED",
+        "product": {"id": "123"}, "creator": {"username": "@EXACT.creator"},
+    }]}}
+
+
+def test_verified_draft_enters_existing_report_matcher(data, draft_order):
+    from apps.influencers.management.commands.verify_sample_handles import verify
+    from apps.influencers.tasks import reconcile_sample_videos_task
+
+    data.video.published_at = None
+    data.video.save()
+    add_report(data, 1)
+    assert verify(data.sample, draft_order) == "verified"
+    assert verify(data.sample, draft_order, True) == "filled"
+    assert verify(data.sample, draft_order, True) == "changed"
+    data.creator.refresh_from_db()
+    assert data.creator.handle == "exact.creator"
+    assert reconcile_sample_videos_task(data.tenant.pk, data.store.pk)["completed"] == 1
+
+
+@pytest.mark.parametrize("case", ["creator", "product", "order_id", "status", "pagination", "duplicate"])
+def test_unverified_draft_is_unchanged(data, draft_order, case):
+    from apps.influencers.management.commands.verify_sample_handles import verify
+
+    if case == "duplicate":
+        Influencer.objects.create(tenant=data.tenant, code="other", platform="tiktok", name="exact.creator")
+    elif case == "pagination":
+        draft_order["data"]["next_page_token"] = "more"
+    else:
+        draft_order["data"]["sample_applications"][0][case] = {
+            "creator": {"username": "another"}, "product": {"id": "other"},
+            "order_id": "42", "status": "CANCELLED",
+        }[case]
+    assert verify(data.sample, draft_order, True) not in {"filled", "verified", "changed"}
+    data.creator.refresh_from_db()
+    assert not data.creator.handle
+
+
 def add_report(data, offset, status="completed"):
     day = (data.sent + timedelta(days=offset)).date()
     batch = TikTokVideoSyncBatch.objects.create(
