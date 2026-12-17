@@ -1169,7 +1169,10 @@ class OutreachTaskDetailView(ScopedInfluencerView):
         if request.query_params.get("include_deleted", "").lower() not in {"1", "true", "yes"}:
             filters["is_deleted"] = False
         task = self.scoped_object(request, OutreachTask, **filters)
-        return success_response(OutreachTaskSerializer(task, context={"request": request}).data)
+        from .outreach_core import outreach_core
+        data = OutreachTaskSerializer(task, context={"request": request}).data
+        data["outreach_core"] = outreach_core(request.user, task)
+        return success_response(data)
 
     def patch(self, request, pk):
         require_scope(request.user, self.write_permission_code)
