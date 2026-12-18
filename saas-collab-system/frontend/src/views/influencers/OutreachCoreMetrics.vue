@@ -6,9 +6,20 @@
     </header>
     <div class="metric-grid">
       <div class="metric" data-tone="sent">
-        <span>已发送建联人数</span>
-        <strong>{{ metrics.sent ?? '待核验' }}</strong>
-        <small>成功发送记录去重</small>
+        <template v-if="metrics.send_counts">
+          <span>建联发送成功次数</span>
+          <strong>{{ sends.total == null ? (sends.pending ? '待核验' : '未匹配') : sends.total + ' 次' }}</strong>
+          <small>邀请函 {{ sends.invite ?? '—' }} · 私信 {{ sends.message ?? '—' }}</small>
+          <small v-if="sends.pending">另有 {{ sends.pending }} 条待核，未计入</small>
+          <small v-if="sends.running">部分记录运行中，显示当前进度</small>
+          <small>同步 {{ sends.captured }}（北京）</small>
+          <small v-if="metrics.sent != null">去重建联人数 {{ metrics.sent }}</small>
+        </template>
+        <template v-else>
+          <span>已发送建联人数</span>
+          <strong>{{ metrics.sent ?? '待核验' }}</strong>
+          <small>成功发送记录去重</small>
+        </template>
       </div>
       <div class="metric" data-tone="applications">
         <span>申请达人总数</span>
@@ -58,6 +69,7 @@
 <script setup>
 import { computed } from 'vue';
 const props = defineProps({ metrics: { type: Object, required: true } });
+const sends = computed(() => props.metrics.send_counts);
 const combinedMode = computed(() => Object.hasOwn(props.metrics.daily_applications ?? {}, 'combined'));
 const combined = computed(() => props.metrics.daily_applications?.combined);
 const growth = computed(() => {
