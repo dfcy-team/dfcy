@@ -126,6 +126,10 @@ class PlatformFailure(Exception):
         self.uncertain = uncertain
 
 
+class TikTokReadThrottled(PlatformFailure):
+    pass
+
+
 class CatalogueShapeMismatch(ValidationError):
     """Historical item-level data cannot be mapped onto today's SKU structure."""
 
@@ -422,6 +426,8 @@ class DiscountAdapter:
                 for key in ("wire_products", "wire_skus", "body_bytes", "json_content_type", "request_id"):
                     if key in wire_diagnostic:
                         diagnostic += " " + key + "=" + str(wire_diagnostic[key])
+            if not write and self.platform == "tiktok" and getattr(exc, "http_status", None) == 429:
+                raise TikTokReadThrottled("TikTok 读取触发接口限流（HTTP 429），请稍后再试，避免连续同步。") from None
             message = "平台提交结果待核对，请勿直接重复提交。" if write else "平台读取失败，请稍后手动重试。"
             raise PlatformFailure(message + diagnostic, uncertain=write) from None
         if not isinstance(payload, dict):
