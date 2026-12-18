@@ -1393,7 +1393,18 @@ _CREATOR_PACING_KEY = "tiktok:creator-search:shared-pacing"
 _CREATOR_PACING_MS = 2000
 
 
-def _claim_creator_request(broker):
+_CREATOR_INTERVAL_KEY = "tiktok:creator-search:adaptive-ms"
+
+
+def _creator_route_keys(route):
+    if route not in ("search", "detail"):
+        raise ValueError("Unknown creator route")
+    # Keep existing search history, but do not apply it to verified detail lookups.
+    interval = _CREATOR_INTERVAL_KEY if route == "search" else "tiktok:creator-detail:adaptive-ms"
+    return interval, f"tiktok:creator-{route}:route-slot"
+
+
+def _claim_creator_request(broker, route="search"):
     from .oauth_errors import OAUTH_RATE_LIMITED
 
     # One shared slot across shops and both current Creator API routes.
@@ -1401,21 +1412,57 @@ def _claim_creator_request(broker):
     local cooldown = redis.call('pttl', KEYS[1])
     if cooldown == -1 then return {1, 300000} end
     if cooldown >= 0 then return {1, cooldown} end
-    if redis.call('set', KEYS[2], 1, 'PX', ARGV[1], 'NX') then return {0, 0} end
-    return {2, redis.call('pttl', KEYS[2])}
+    local busy = math.max(redis.call('pttl', KEYS[2]), redis.call('pttl', KEYS[4]))
+    if busy >= 0 then return {2, busy} end
+    local interval = tonumber(redis.call('get', KEYS[3])) or tonumber(ARGV[1])
+    redis.call('set', KEYS[2], 1, 'PX', ARGV[1])
+    redis.call('set', KEYS[4], 1, 'PX', interval)
+    return {0, 0}
     """
     for attempt in range(2):
         state, wait_ms = broker.eval(
-            script, 2, _CREATOR_COOLDOWN_KEY, _CREATOR_PACING_KEY, _CREATOR_PACING_MS,
+            script, 4, _CREATOR_COOLDOWN_KEY, _CREATOR_PACING_KEY, *_creator_route_keys(route), _CREATOR_PACING_MS,
         )
         if state == 0:
             return
-        if state == 2 and attempt == 0:
+        if state == 2 and attempt == 0 and wait_ms <= _CREATOR_PACING_MS:
             time.sleep(max(1, min(_CREATOR_PACING_MS, wait_ms)) / 1000)
             continue
         error = OAuthFlowError(OAUTH_RATE_LIMITED, "Creator shared request slot unavailable.")
+        error.creator_route = route
+        error.creator_wait_source = "shared_cooldown" if state == 1 else "local_pacing"
         error.retry_after = max(1, (wait_ms + 999) // 1000)
         raise error
+
+
+def _creator_throttle(broker, exc, route):
+    # Increase spacing once per real throttle window; decay after an hour of stability.
+    delay = max(300, int(getattr(exc, "retry_after", 0) or 0))
+    script = """
+    local ttl = redis.call('pttl', KEYS[1])
+    if ttl == -2 then
+        local old = tonumber(redis.call('get', KEYS[2])) or 0
+        redis.call('set', KEYS[2], math.min(60000, math.max(10000, old * 2)), 'EX', ARGV[1] + 3600)
+    end
+    if ttl ~= -1 and ttl < tonumber(ARGV[1]) * 1000 then
+        redis.call('set', KEYS[1], 1, 'EX', ARGV[1])
+    end
+    -- After the shared cooldown, give other routes a chance before retrying this one.
+    local retry_ms = redis.call('pttl', KEYS[1]) + 90000
+    if redis.call('pttl', KEYS[3]) < retry_ms then
+        redis.call('set', KEYS[3], 1, 'PX', retry_ms)
+    end
+    return 1
+    """
+    broker.eval(script, 3, _CREATOR_COOLDOWN_KEY, *_creator_route_keys(route), delay)
+    wait = OAuthFlowError(OAUTH_RATE_LIMITED, "Creator shared cooldown.")
+    wait.creator_route = route
+    wait.creator_wait_source = "provider"
+    wait.creator_limit_scope = getattr(exc, "creator_limit_scope", "unknown")
+    wait.creator_limit_code = "36009002" if getattr(exc, "platform_error_code", None) == "36009002" else (
+        "429" if getattr(exc, "http_status", None) == 429 else "rate_limited")
+    wait.retry_after = delay
+    raise wait from None
 
 
 class TikTokReadonlyClient(ReadonlyClientBase):
@@ -1492,7 +1539,14 @@ class TikTokReadonlyClient(ReadonlyClientBase):
         )
         payload = self._response_json(response)
         if creator_diagnostics and str(payload.get("code")) == "36009002":
-            raise OAuthFlowError(OAUTH_RATE_LIMITED, "TikTok Creator shared rate limit reached.")
+            from .oauth_diagnostics import creator_limit_scope
+            error = OAuthFlowError(OAUTH_RATE_LIMITED, "TikTok Creator rate limit reached.")
+            error.platform_error_code = "36009002"
+            error.creator_limit_scope = creator_limit_scope(payload.get("message"))
+            raw = response.headers.get("Retry-After") or response.headers.get("retry-after")
+            if isinstance(raw, str) and re.fullmatch(r"[0-9]{1,9}", raw):
+                error.retry_after = int(raw)
+            raise error
         if int(payload.get("code") or 0) != 0 or "data" not in payload:
             if creator_diagnostics:
                 raise ReadonlyConfigurationError("CREATOR_DETAIL_PROVIDER_REJECTED")
@@ -1508,25 +1562,41 @@ class TikTokReadonlyClient(ReadonlyClientBase):
         import redis
         from .oauth_errors import OAUTH_RATE_LIMITED
         broker = redis.Redis.from_url(settings.CELERY_BROKER_URL, socket_timeout=2, socket_connect_timeout=2)
-        key = _CREATOR_COOLDOWN_KEY
-        _claim_creator_request(broker)
         self.http.max_retries = 0
-        try:
-            payload = self._request("/affiliate_seller/202508/marketplace_creators/search", method="POST",
-                                    query={"shop_cipher": self.authorization.shop_cipher, "page_size": 12},
-                                    body={"keyword": handle}, creator_diagnostics=True)
-        except OAuthFlowError as exc:
-            if exc.controlled_code == OAUTH_RATE_LIMITED or getattr(exc, "platform_error_code", None) == "36009002":
-                delay = max(300, int(getattr(exc, "retry_after", 0) or 0))
-                broker.eval("if redis.call('ttl',KEYS[1]) < tonumber(ARGV[1]) then redis.call('set',KEYS[1],1,'EX',ARGV[1]) end return 1", 1, key, delay)
-                wait = OAuthFlowError(OAUTH_RATE_LIMITED, "Creator shared cooldown.")
-                wait.retry_after = delay
-                raise wait from None
-            raise
-        rows = (payload.get("data") or {}).get("creators")
-        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
-            raise ValidationError("Invalid TikTok creator search result.")
-        return rows
+        # Preserve a bounded continuation across shared pacing waits, not across accounts.
+        key = "creator:page:" + hashlib.sha256(
+            f"{getattr(self.authorization, 'pk', '')}:{self.authorization.shop_cipher}:{handle}".encode()
+        ).hexdigest()
+        raw = broker.get(key)
+        page, token = json.loads(raw) if isinstance(raw, (bytes, str)) else (1, "")
+        while True:
+            query = {"shop_cipher": self.authorization.shop_cipher, "page_size": 12}
+            if token:
+                query["page_token"] = token
+            _claim_creator_request(broker, "search")
+            try:
+                payload = self._request("/affiliate_seller/202508/marketplace_creators/search", method="POST",
+                                        query=query, body={"keyword": handle}, creator_diagnostics=True)
+            except OAuthFlowError as exc:
+                if exc.controlled_code == OAUTH_RATE_LIMITED or getattr(exc, "platform_error_code", None) == "36009002":
+                    _creator_throttle(broker, exc, "search")
+                if token:
+                    broker.delete(key)
+                raise
+            data = payload.get("data") or {}
+            rows = data.get("creators")
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                raise ValidationError("Invalid TikTok creator search result.")
+            following = data.get("next_page_token")
+            found = any(str(row.get("username") or "").strip().lstrip("@").casefold() ==
+                        handle.strip().lstrip("@").casefold() for row in rows)
+            if (found or page >= 3 or not isinstance(following, str) or not following
+                    or following == token or len(following) > 2048):
+                if token:
+                    broker.delete(key)
+                return rows
+            page, token = page + 1, following
+            broker.setex(key, 1800, json.dumps([page, token]))
 
     def fetch_verified_marketplace_creator(self, creator_open_id, *, version):
         self.resource_type = "affiliate_creator_profile"
@@ -1540,8 +1610,7 @@ class TikTokReadonlyClient(ReadonlyClientBase):
             raise ReadonlyConfigurationError("CREATOR_DETAIL_INVALID_OPEN_ID")
         import redis
         broker = redis.Redis.from_url(settings.CELERY_BROKER_URL, socket_timeout=2, socket_connect_timeout=2)
-        key = _CREATOR_COOLDOWN_KEY
-        _claim_creator_request(broker)
+        _claim_creator_request(broker, "detail")
         try:
             payload = self._request(f"/affiliate_seller/{version}/marketplace_creators/{open_id}",
                                     query={"shop_cipher": self.authorization.shop_cipher,
@@ -1549,11 +1618,7 @@ class TikTokReadonlyClient(ReadonlyClientBase):
                                     creator_diagnostics=True)
         except OAuthFlowError as exc:
             if exc.controlled_code == OAUTH_RATE_LIMITED or getattr(exc, "platform_error_code", None) == "36009002":
-                delay = max(300, int(getattr(exc, "retry_after", 0) or 0))
-                broker.eval("if redis.call('ttl',KEYS[1]) < tonumber(ARGV[1]) then redis.call('set',KEYS[1],1,'EX',ARGV[1]) end return 1", 1, key, delay)
-                wait = OAuthFlowError(OAUTH_RATE_LIMITED, "Creator shared cooldown.")
-                wait.retry_after = delay
-                raise wait from None
+                _creator_throttle(broker, exc, "detail")
             if getattr(exc, "category", None) in {"timeout_uncertain", "network_uncertain", "service_uncertain"}:
                 raise
             code = getattr(exc, "platform_error_code", None)

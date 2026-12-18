@@ -46,19 +46,39 @@ def _rotation_position(queryset):
     return int(value)
 
 
-def _rotation_ids(job, rotation, after, limit, *, priority_job=None, exclude_ids=()):
+def _rotation_ids(job, rotation, after, limit, *, priority_job=None, exclude_ids=(), missing_id_first=False,
+                  legacy_metrics=False, refresh_only=False):
     return plan_market_rotation(tenant_id=job.tenant_id, market=rotation["market"], after=after, limit=limit,
                                 shard_count=rotation["shard_count"], shard_index=rotation["shard_index"],
                                 verified_store_id=rotation["store_id"] if rotation.get("verified_version") else None,
-                                priority_job=priority_job, exclude_ids=exclude_ids)
+                                priority_job=priority_job, exclude_ids=exclude_ids, missing_id_first=missing_id_first,
+                                legacy_metrics=legacy_metrics, refresh_only=refresh_only)
 
 
 def _rotation_batch(job, rotation, origin):
     limit = rotation["batch_size"]
     priority = []
-    if limit > 1 and job.store_authorization_id and not rotation.get("verified_version"):
-        priority = _rotation_ids(job, rotation, 0, limit // 2, priority_job=job)
+    if job.store_authorization_id and not rotation.get("verified_version"):
+        priority = _rotation_ids(job, rotation, 0, limit, priority_job=job, missing_id_first=True)
+        # Prefer cached Open IDs while reserving space for new handle searches.
+        detail_slots = limit - (limit + 4) // 5 - len(priority)
+        if detail_slots > 0:
+            # Drain pre-metrics snapshots without advancing the regular cursor.
+            legacy = []
+            if limit >= 5:
+                slots = min(detail_slots, limit * 2 // 5)
+                legacy = _rotation_ids(job, rotation, 0, slots, priority_job=job,
+                                       exclude_ids=priority, refresh_only=True)
+                if not legacy:
+                    legacy = _rotation_ids(job, rotation, 0, slots, priority_job=job,
+                                           exclude_ids=priority, legacy_metrics=True)
+            if len(legacy) < detail_slots:
+                priority += _rotation_ids(job, rotation, 0, detail_slots - len(legacy),
+                                          priority_job=job, exclude_ids=priority + legacy)
+            priority += legacy
     rest = limit - len(priority)
+    if not rest:
+        return priority, []
     regular = _rotation_ids(job, rotation, origin, rest, exclude_ids=priority)
     if not regular and origin:
         regular = _rotation_ids(job, rotation, 0, rest, exclude_ids=priority)
@@ -233,7 +253,14 @@ class TikTokCollectionAdapter(ProductionReadonlyAdapter):
             else:
                 from apps.influencers.tiktok_creator_lookup import lookup_tiktok_creator
                 version = rotation.get("verified_version") if rotation else None
-                if rotation and _rotation_ids(job, rotation, int(unit) - 1, 1) != [int(unit)]:
+                eligible = (not rotation or _rotation_ids(job, rotation, int(unit) - 1, 1) == [int(unit)])
+                if (not eligible and not version and job.store_authorization_id):
+                    eligible = _rotation_ids(job, rotation, int(unit) - 1, 1, priority_job=job,
+                                             missing_id_first=True) == [int(unit)]
+                    if not eligible and index < priority_count:
+                        eligible = _rotation_ids(job, rotation, int(unit) - 1, 1, priority_job=job,
+                                                 refresh_only=True) == [int(unit)]
+                if not eligible:
                     result = {"status": "candidate", "reason": "rotation_candidate_no_longer_eligible"}
                 else:
                     if version:
@@ -272,3 +299,9 @@ class TikTokCollectionAdapter(ProductionReadonlyAdapter):
             "unverified": sum(r.get("identity_status") not in (None, "matched") for r in receipts),
             "count_unit": "video_daily_metric" if job.resource_type == "video_metrics" else "creator_snapshot",
         }}
+        if job.resource_type == "creator_profile":
+            from apps.influencers.creator_api_snapshot import FIELDS
+            verified = [r.get("creator_api_metrics") or {} for r in receipts if r.get("identity_status") == "matched"]
+            run.masked_log["collection_progress"]["api_metric_coverage"] = {
+                field: sum(field in item for item in verified) for field in FIELDS
+            }

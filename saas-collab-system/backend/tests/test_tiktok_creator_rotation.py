@@ -17,6 +17,37 @@ from apps.integrations import collection_sync
 from apps.integrations.models import CollectionUnitReceipt, PlatformIntegrationConfig, SyncCursor, SyncJob, SyncRun
 
 
+@pytest.mark.django_db
+def test_known_refresh_needs_consistent_snapshot(monkeypatch):
+    from apps.influencers import tiktok_creator_lookup as lookup
+    monkeypatch.setattr(lookup, "allowed_countries", lambda *args: {"PH"})
+    monkeypatch.setattr(lookup, "check_user_permission", lambda *args: True)
+    tenant = Tenant.objects.create(code="known", name="Known")
+    actor = CustomUser.objects.create_user(username="known", tenant=tenant, user_type="internal")
+    platform = PlatformMaster.objects.create(tenant=tenant, code="tk", name="TikTok")
+    store = StoreMaster.objects.create(tenant=tenant, platform=platform, code="shop", name="Shop", country_code="PH")
+    person = Influencer.objects.create(tenant=tenant, code="known", name="Known", handle="known", platform="tiktok")
+    profile = InfluencerProfile.objects.create(tenant=tenant, influencer=person, external_influencer_id="123", market="PH")
+    receipts = []
+    args = dict(actor=actor, influencer_id=person.pk, store_id=store.pk, region="PH", observed_at=timezone.now(),
+                candidate=dict(username="known", selection_region="PH", creator_open_id="a"*30,
+                               follower_count=507, avg_ec_video_view_count=96),
+                commit_receipt=receipts.append)
+    assert lookup.refresh_known_creator(**args) is None
+    snap = TikTokCreatorProfileSnapshot.objects.create(
+        tenant=tenant, influencer=person, store=store, fetched_by=actor, identity_status="matched",
+        external_influencer_id="456", username="known", selection_region="PH", fetched_at=timezone.now()-timedelta(days=1))
+    assert lookup.refresh_known_creator(**args)["reason"] == "archive_identity_conflict"
+    snap.external_influencer_id = "123"
+    snap.save()
+    assert lookup.refresh_known_creator(**args)["status"] == "saved"
+    assert lookup.refresh_known_creator(**args)["reason"] == "snapshot_already_current"
+    snap.refresh_from_db()
+    profile.refresh_from_db()
+    assert snap.follower_count == 507 and profile.external_influencer_id == "123"
+    assert len(receipts) == 1 and receipts[0]["creator_api_metrics"]["avg_ec_video_view_count"] == 96
+
+
 def page(token, *rows, key="seed"):
     return {"next_page_token": token, "search_key": key, "creators": list(rows)}
 
@@ -105,6 +136,32 @@ def test_rotation_is_tenant_scoped_and_skips_matches_and_conflicting_ids():
               for i in (0, 1)]
     assert shards[0].isdisjoint(shards[1])
     assert set.union(*shards) == {a.pk, b.pk}
+    missing = add("")
+    add("", "TH")
+    job = SimpleNamespace(tenant_id=tenant.pk, pk=999, store_authorization_id=1,
+                          store_authorization=SimpleNamespace(store_id=store.pk))
+    assert collection_sync._rotation_batch(
+        job, {"market": "PH", "store_id": store.pk, "batch_size": 1,
+              "shard_count": 1, "shard_index": 0}, 0,
+    ) == ([missing.pk], [])
+    snapshot = TikTokCreatorProfileSnapshot.objects.get(influencer=done)
+    snapshot.fetched_at = timezone.now() - timedelta(days=8)
+    snapshot.save(update_fields=["fetched_at"])
+    assert done.pk in plan_market_rotation(tenant_id=tenant.pk, market="PH")
+    from apps.influencers.creator_api_snapshot import NAMESPACE
+    scope = dict(tenant_id=tenant.pk, market="PH", priority_job=job, legacy_metrics=True)
+    snapshot.username = done.handle
+    snapshot.selection_region = "TH"
+    snapshot.save(update_fields=["username", "selection_region"])
+    assert plan_market_rotation(**scope) == []
+    snapshot.selection_region = "PH"
+    snapshot.save(update_fields=["selection_region"])
+    assert plan_market_rotation(**scope) == [done.pk]
+    profile = InfluencerProfile.objects.get(influencer=done)
+    profile.historical_performance = {NAMESPACE: {"1": {}}}
+    profile.save(update_fields=["historical_performance"])
+    assert plan_market_rotation(**scope) == []
+    assert done.pk in plan_market_rotation(tenant_id=tenant.pk, market="PH")
 
 
 @pytest.mark.django_db
@@ -154,6 +211,29 @@ def test_video_priority_reserves_only_half_the_batch_and_preserves_regular_curso
     assert SyncCursor.objects.get(sync_job=saved_job).cursor_value == str(ids[0])
     assert [call.kwargs["influencer_id"] for call in lookup.call_args_list] == [ids[1], ids[0]]
     assert collection_sync._rotation_batch(job, rotation, 0) == ([ids[2]], [ids[0]])
+    missing = Influencer.objects.create(tenant=tenant, code="missing", name="Missing",
+                                        handle="missing_numeric", platform="tiktok")
+    InfluencerProfile.objects.create(tenant=tenant, influencer=missing, market="PH")
+    CollectionUnitReceipt.objects.create(sync_run=run, unit_key=f"creator_profile:{missing.pk}",
+                                        result={"reason": "rotation_candidate_no_longer_eligible"})
+    assert collection_sync._rotation_batch(job, rotation, 0)[0][0] == missing.pk
+    second_id = uuid4().hex
+    saved_job.lock_token = second_id
+    saved_job.save(update_fields=["lock_token"])
+    adapter.source_run = SyncRun.objects.create(tenant=tenant, sync_job=saved_job, run_id=second_id,
+                                               idempotency_key="missing-priority")
+    adapter.scope = {"collection_plan": {"units": [str(missing.pk)], "rotation": {**rotation, "origin": 0},
+                                          "priority_count": 1}}
+    job.resource_type = "creator_profile"
+    adapter.fetch_page(job)
+    assert lookup.call_args.kwargs["influencer_id"] == missing.pk
+    assert SyncCursor.objects.get(sync_job=saved_job).cursor_value == str(ids[0])
+    CollectionUnitReceipt.objects.create(sync_run=adapter.source_run, unit_key="creator_profile:999999",
+                                        result={"identity_status": "matched", "created": 1,
+                                                "creator_api_metrics": {"avg_ec_live_uv": 0}})
+    adapter.after_page_persist(job, {}, [])
+    assert adapter.source_run.masked_log["collection_progress"]["api_metric_coverage"]["avg_ec_live_uv"] == 1
+    assert adapter.source_run.masked_log["collection_progress"]["api_metric_coverage"]["gmv"] == 0
     creator = Influencer.objects.create(tenant=tenant, code="search-only", name="Creator",
                                         handle="search_only", platform="tiktok")
     InfluencerProfile.objects.create(tenant=tenant, influencer=creator, external_influencer_id="9999", market="PH")
@@ -164,6 +244,27 @@ def test_video_priority_reserves_only_half_the_batch_and_preserves_regular_curso
     )
     candidates = {"tenant_id": tenant.pk, "market": "PH", "priority_job": job}
     assert plan_market_rotation(**candidates) == [ids[2], creator.pk]
+    TikTokCreatorProfileSnapshot.objects.create(
+        tenant=tenant, influencer=creator, store=store, fetched_by=actor, external_influencer_id="9999",
+        username=creator.handle, selection_region="PH", identity_status="matched",
+        fetched_at=timezone.now() - timedelta(days=8),
+    )
+    assert plan_market_rotation(**candidates, legacy_metrics=True) == []
+    from apps.influencers.tiktok_creator_rotation import refresh_cursor_key
+    window = SyncCursor.objects.create(
+        tenant=tenant, sync_job=saved_job, cursor_key=refresh_cursor_key(store.pk, "PH", 1, 0),
+        detail_state={"since": (timezone.now()-timedelta(days=1)).isoformat(), "ids": [creator.pk]},
+    )
+    old = TikTokCreatorProfileSnapshot.objects.get(influencer=creator)
+    old.fetched_at = timezone.now() - timedelta(days=2)
+    old.save(update_fields=["fetched_at"])
+    assert plan_market_rotation(**candidates, refresh_only=True) == [creator.pk]
+    old.fetched_at = timezone.now()
+    old.save(update_fields=["fetched_at"])
+    assert not plan_market_rotation(**candidates, refresh_only=True)
+    window.detail_state["since"] = (timezone.now()-timedelta(days=91)).isoformat()
+    window.save(update_fields=["detail_state"])
+    assert not plan_market_rotation(**candidates, refresh_only=True)
     receipt.result = {**result, "candidate_store_id": store.pk + 1}
     receipt.save(update_fields=["result"])
     assert plan_market_rotation(**candidates) == [ids[2]]

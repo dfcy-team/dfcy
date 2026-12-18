@@ -33,6 +33,17 @@ def callback_url_key(value):
     return (parsed.scheme, parsed.netloc, parsed.path or "/", parsed.query, parsed.fragment)
 
 
+def creator_limit_scope(message):
+    # Retain only explicit provider scope hints, never the wire message.
+    if isinstance(message, str):
+        for label, pattern in (("app_group", r"\bapp(?:lication)?[ _-]+group\b"),
+                               ("shop", r"\bper[ _-]+shop\b"),
+                               ("endpoint", r"\bper[ _-]+endpoint\b")):
+            if re.search(pattern, message, re.I):
+                return label
+    return "unknown"
+
+
 def response_metadata(response, platform):
     result = {"http_status": response.status_code}
     try:
@@ -47,6 +58,8 @@ def response_metadata(response, platform):
             code = str(code)
         result["platform_error_code"] = code if isinstance(code, str) and code in PLATFORM_ERROR_CODES.get(platform, ()) else "UNCLASSIFIED"
     message = data.get("message")
+    if platform == "tiktok" and (response.status_code == 429 or code == "36009002"):
+        result["creator_limit_scope"] = creator_limit_scope(message)
     if (platform == "shopee" and response.status_code == 403
             and isinstance(code, str) and re.search(r"(?<![a-z])ip(?![a-z])", code.lower())
             and isinstance(message, str) and re.search(r"\b(?:whitelist|allowlist)\b", message.lower())):

@@ -221,7 +221,7 @@ class InfluencerPublicSerializer(InfluencerSerializer):
     """
 
     def to_representation(self, instance):
-        from .verified_market import market_label
+        from .verified_market import apply_verified_counts, market_label
 
         data = super().to_representation(instance)
         region = getattr(instance, "_verified_market", None)
@@ -229,6 +229,7 @@ class InfluencerPublicSerializer(InfluencerSerializer):
             data["profile"]["market_source"] = "tiktok_verified" if region else "archive"
             if region:
                 data["profile"]["market"] = market_label(region)
+                apply_verified_counts(instance, data)
         return data
 
     def get_fields(self):
