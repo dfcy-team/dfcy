@@ -110,4 +110,7 @@ def outreach_core(user, task):
     approved = count_system_sample_creators(visible_samples.order_by().values_list(
         "influencer_id", "influencer__platform", "influencer__handle", "influencer__profile__external_influencer_id",
     ).distinct())
-    return {"approved": approved, "total": approved, "daily_applications": daily_applications(task, visible_samples)}
+    from .outreach_sends import send_counts
+
+    return {"approved": approved, "total": approved, "daily_applications": daily_applications(task, visible_samples),
+            "send_counts": send_counts(task)}
