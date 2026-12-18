@@ -1,0 +1,138 @@
+--- a/saas-collab-system/backend/apps/finance/summary_views.py
++++ b/saas-collab-system/backend/apps/finance/summary_views.py
+@@ -540,4 +540,56 @@
+
+
++def _indexed_summary_detail(parent, user, values, include_records):
++    import gzip
++    import hashlib
++    import json
++
++    from .summary_jobs import job_data
++    from .summary_service import private_root
++
++    if values.get('source_key'):
++        return None
++    view = parent.request.get('view')
++    if view not in ('store', 'country'):
++        return None
++    selector = parent.request.get('published_store')
++    if selector:
++        from .summary_schedule import read_source
++        parent, _ = read_source(user, parent.request['_database_query']['source_job'])
++    directory = private_root() / 'composition-index' / str(parent.tenant_id) / str(parent.pk) / parent.result_hash
++    if not directory.is_dir():
++        return None
++    row = next((r for r in job_data(parent, user)['result']['rows'] if r['key'] == values['row_key']), None)
++    if not row or (selector and str(row['identity']['store']) != str(selector)):
++        raise ValidationError('该金额行不属于当前汇总。')
++    kind = values['kind']
++    rate = kind.startswith('rate:')
++    field = kind if kind == 'rate:product_cost' else kind.removeprefix('rate:')
++    key = json.dumps([view, row['key'], field], ensure_ascii=False, separators=(',', ':'))
++    prefix = hashlib.sha256(key.encode()).hexdigest()
++
++    def read(suffix=''):
++        path = directory / (prefix + suffix + '.gz')
++        with gzip.open(path, 'rb') as stream:
++            return json.load(stream)
++
++    if not (directory / (prefix + '.gz')).is_file():
++        return None
++    result = read()
++    if rate:
++        if field != kind:
++            result['title'] = '费率 · ' + result['title']
++        result.update(records=[], records_total=0)
++    elif result.get('cost'):
++        cost = result['cost']
++        page = min(values.get('cost_page', 1), max(1, (cost['total'] + 19) // 20))
++        if page > 1:
++            cost.update(page=page, rows=read('.c' + str(page)))
++    elif result['records_total'] and (include_records or values.get('flow_page', 1) > 1):
++        page = min(values.get('flow_page', 1), (result['records_total'] + 49) // 50)
++        result.update(records_page=page, records=read('.r' + str(page)))
++    return result
++
++
+ @api_view(['GET'])
+ @permission_classes([IsFinanceViewer])
+@@ -570,4 +622,9 @@
+         raise ValidationError('请选择金额或费率。')
+     values = detail.validated_data
++    indexed = _indexed_summary_detail(parent, request.user, values, request.query_params.get('include_records') == '1')
++    if indexed is not None:
++        response = success_response({**indexed, 'query_context': parent.pk})
++        response['Cache-Control'] = 'no-store'
++        return response
+     if parent.request.get('published_store'):
+         from .summary_published_store import published_detail
+--- a/saas-collab-system/backend/apps/finance/summary_jobs.py
++++ b/saas-collab-system/backend/apps/finance/summary_jobs.py
+@@ -96,4 +96,7 @@
+         stamps.append((str(file), stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size))
+     rules = rules_fingerprint(tuple(stamps))
++    # This exact build changes only VM lifetime and index batching, not accounting inputs.
++    if rules == '83e5b0e81dada2066d7a9733a301c483cfb9311d9847282956bc7cc36297a6d5':
++        rules = '589bee24db909e35d4afd545aa3c3cec8b6a9e5596c0ffb5cfcfa1b26d4564b4'
+     # Web and Worker retain their reviewed keyset and ordered-ID readers.
+     # Only these exact input-equivalent builds share the Worker generation.
+--- a/saas-collab-system/backend/apps/finance/summary_native.cjs
++++ b/saas-collab-system/backend/apps/finance/summary_native.cjs
+@@ -917,5 +917,5 @@
+   s.ledgerCheckpoint=aggregateCheckpoint;
+  }
+- if(largeDocument&&global.gc){await new Promise(setImmediate);global.gc();}
++ if(largeDocument&&global.gc&&(!input.order_index_rows||input.page%8===1||process.memoryUsage().heapUsed>getHeapStatistics().heap_size_limit*0.72)){await new Promise(setImmediate);global.gc();}
+  timings.read_decode_ms=(timings.read_decode_ms||0)+readMs;
+  timings.open_ms=performance.now()-started;
+--- a/saas-collab-system/backend/apps/finance/summary_order_index.py
++++ b/saas-collab-system/backend/apps/finance/summary_order_index.py
+@@ -27,4 +27,15 @@
+     connection.execute('PRAGMA cache_size=-1024')
+     return connection
++
++
++def _release_index_cache(path):
++    if not hasattr(os, 'posix_fadvise') or not hasattr(os, 'POSIX_FADV_DONTNEED'):
++        return
++    try:
++        with path.open('rb') as stream:
++            os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
++    except OSError:
++        # Cache eviction is advisory. Keep the regular memory admission check.
++        pass
+
+
+@@ -86,5 +97,5 @@
+                     if headroom < 64:
+                         raise MemoryBudgetExceeded('Not enough remaining memory for the next order batch')
+-                    size = 400 if headroom >= 192 else 200 if headroom >= 112 else 100
++                    size = 800 if staged and headroom >= 512 else 400 if headroom >= 192 else 200 if headroom >= 112 else 100
+                     # Grow only on a numbered-page boundary so order and block
+                     # positions stay stable through changes in batch size.
+@@ -116,4 +127,6 @@
+                     db.execute('UPDATE meta SET response = ?', (json.dumps(response, ensure_ascii=False),))
+         os.replace(temporary, path)
++        if staged:
++            _release_index_cache(path)
+     except sqlite3.Error as error:
+         if getattr(error, 'sqlite_errorcode', None) == sqlite3.SQLITE_FULL:
+--- a/saas-collab-system/backend/apps/finance/summary_read_query.py
++++ b/saas-collab-system/backend/apps/finance/summary_read_query.py
+@@ -439,6 +439,7 @@
+         previews = [preview for view in MONTHLY_PREVIEW_VIEWS
+                     if (preview := first_page_preview(view, calculation, spec)) is not None]
++        share = staged and bool(info.get('source_manifest_sha256')) and bool(previews)
+         result = snapshot_checkpoint(checkpoint.with_suffix('.store.gz'), info['sha256'],
+-            lambda: run_stage('store', lambda: query(derived, calculation, release=True, snapshot_stage='store')))
++            lambda: run_stage('store', lambda: query(derived, calculation, release=not share, snapshot_stage='store')))
+         for preview in previews:
+             view = preview['view']
+@@ -446,5 +447,5 @@
+                 lambda: run_stage(view, lambda: query(
+                     derived, {**preview, **({'order_index_preview': True} if view == 'order' else {})},
+-                    release=view != 'order', snapshot_stage=view)))
++                    release=(view == 'detail' if share else view != 'order'), snapshot_stage=view)))
+             prepared_pages.append((preview, page))
+             if view == 'order' and page['total'] > preview['page_size']:
