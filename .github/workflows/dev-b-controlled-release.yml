@@ -1,0 +1,39 @@
+name: Developer B controlled release
+on:
+  workflow_dispatch:
+    inputs:
+      manifest:
+        description: Independently approved combined manifest SHA256
+        type: string
+        required: true
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+concurrency:
+  group: production-dev-b
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.repository == 'dfcy-team/dfcy' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    environment: Production
+    runs-on: [self-hosted, Linux, production-private-linux, dev-b-controlled]
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: saas-collab-system/deploy/production-control/ci
+      - name: Check fixed batch and request one controlled release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANIFEST: ${{ inputs.manifest }}
+        run: python3 -I -B saas-collab-system/deploy/production-control/ci/dev_b_gate.py release
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: dev-b-${{ github.run_id }}
+          path: |
+            preflight-receipt.json
+            release-receipt.json
+          if-no-files-found: warn
