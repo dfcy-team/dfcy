@@ -517,6 +517,9 @@ def parse_mapped(path, file_name, config, warehouse, month, *, progress=None, ma
             settlement=dict(policy=POLICY,valid=total is not None and order is not None, total=amount(total),
                 order_total=amount(order), lines=lines, currency='CNY',
                 line_difference=amount(total-line_total) if total is not None and line_total is not None else None))
+        if manual_context:
+            from .warehouse_billing_evidence import attach_billing_evidence
+            attach_billing_evidence(reader, facts)
         return audit_file(facts, summary)
     finally:
         if owned: reader.close()

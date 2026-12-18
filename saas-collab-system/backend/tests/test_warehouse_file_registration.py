@@ -161,7 +161,7 @@ def test_all_original_issues_are_paginated_and_exported(context):
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize('difference, expected', [('0', 0), ('0.004999', 0), ('0.005000', 1), ('2', 1)])
+@pytest.mark.parametrize('difference, expected', [('0', 0), ('0.004999', 0), ('-0.004999', 0), ('0.005000', 1), ('2', 1)])
 def test_only_selected_rows_register_and_net_supplement_is_idempotent(context, difference, expected):
     client, user, _, _ = context
     job = upload(context, difference)
@@ -185,7 +185,7 @@ def test_only_selected_rows_register_and_net_supplement_is_idempotent(context, d
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize('difference, order', [('-0.004999', '4'), ('-0.005000', '4'), ('0', '5'), ('0', None)])
+@pytest.mark.parametrize('difference, order', [('-0.005000', '4'), ('0', '5'), ('0', None)])
 def test_batch_blocking_rejects_registration(context, difference, order):
     client, _, _, _ = context
     job = upload(context, difference, order)

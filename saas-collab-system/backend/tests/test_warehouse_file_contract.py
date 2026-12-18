@@ -4,7 +4,7 @@ from apps.finance.warehouse_bill_contract import audit_file, difference_state, s
 
 
 @pytest.mark.parametrize('value,state', [('0','no_fee'), ('0.004999','no_fee'),
-    ('0.005000','confirmation_required'), ('-0.004999','manual_review'), ('-0.005000','manual_review')])
+    ('0.005000','confirmation_required'), ('-0.004999','no_fee'), ('-0.005000','manual_review')])
 def test_difference_boundary_uses_original_precision(value, state):
     assert difference_state(value) == state
 

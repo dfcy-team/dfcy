@@ -19,7 +19,7 @@ from .warehouse_bill_parser import CNY_ORIGINAL, parse_bill, text
 from .warehouse_bill_contract import POLICY as FILE_POLICY
 from .warehouse_fee_models import WarehouseBillRow, WarehouseBillUpload
 from .warehouse_fee_services import CURRENCIES, FeeInput, create_fee, scope_configs
-from .warehouse_bill_matching import LocalOrderLookup, apply_match
+from .warehouse_bill_matching import LocalOrderLookup, apply_match, billing_code
 
 logger = logging.getLogger(__name__)
 MAX_UPLOAD = 128 * 1024**2
@@ -302,7 +302,12 @@ def normalize_rows(user, facts, overrides, file_name, file_hash, settlement=None
         if country not in countries:
             errors.append('当前租户缺少对应国家站点档案')
         use_order_warehouse = overrides.get('order_warehouse') and fact['kind'] == 'order'
-        warehouse = None if use_order_warehouse else resolve('warehouses', fact.get('raw_warehouses') or [raw_wh], country)
+        evidence = fact.get('billing_evidence') if file_policy and overrides.get('order_warehouse') else None
+        if evidence and fact['kind'] == 'other' and not raw_wh:
+            code = billing_code(country, evidence['warehouse'])
+            warehouse = warehouse_by_id.get(lookup.billing_warehouses.get((country, code)))
+        else:
+            warehouse = None if use_order_warehouse else resolve('warehouses', fact.get('raw_warehouses') or [raw_wh], country)
         if not warehouse and not use_order_warehouse:
             errors.append('仓库未唯一匹配或多仓归属冲突，请核对本账单映射')
         store = None
@@ -321,6 +326,8 @@ def normalize_rows(user, facts, overrides, file_name, file_hash, settlement=None
         data.update(warehouse_id=warehouse.pk if warehouse else None, store_id=store.pk if store else None,
                     note=f'原账单：{file_name}；工作表：{fact["sheet"]}；行：{fact["row"]}')
         matching_source = {**fact, 'order_warehouse':bool(overrides.get('order_warehouse')), 'original_order_id': fact['external_order_id'], 'lookup_numbers': cny_original}
+        if not evidence:
+            matching_source.pop('billing_evidence', None)
         match_error = apply_match(lookup, data, matching_source)
         if not file_policy and fact['kind'] == 'order' and matching_source.get('order_unlinked') and not data['store_id']:
             platform = next((p for p in ['shopee', 'tiktok', 'lazada'] if p in fact.get('raw_platform', '').lower()), '')
@@ -348,6 +355,8 @@ def normalize_rows(user, facts, overrides, file_name, file_hash, settlement=None
                           detail_amount=fact['amount'], detail_currency=fact['currency'])
         if fact.get('settlement_evidence'):
             source['settlement_evidence'] = fact['settlement_evidence']
+        if evidence:
+            source['billing_evidence'] = evidence
         source.update(original_order_id=fact['external_order_id'], tracking_numbers=fact.get('tracking_numbers', []),
                       matching=matching_source['matching'], order_unlinked=bool(matching_source.get('order_unlinked')))
         yield WarehouseBillRow(number=number, data=data, source=source, error='；'.join(dict.fromkeys(errors)), status='error' if errors else 'valid')

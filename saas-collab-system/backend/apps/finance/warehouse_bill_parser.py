@@ -110,8 +110,12 @@ class BillReader:
     def close(self):
         self.archive.close()
 
-    def rows(self, sheet, columns=None, *, with_types=False, with_formulas=False):
-        if sheet in self.oversized:
+    def rows(self, sheet, columns=None, *, with_types=False, with_formulas=False, billing_evidence=False):
+        # Only the streamed Jifeng evidence projection may exceed the ordinary sheet limit.
+        if sheet in self.oversized and not (
+            billing_evidence and sheet == '极风订单' and
+            self.archive.getinfo(self.sheets[sheet]).file_size <= 1024**3
+        ):
             raise BillError(f'工作表“{sheet}”超过512 MiB，无法读取，请拆分后再试。')
         if self.progress:
             self.progress(sheet, 0)
