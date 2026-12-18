@@ -1,0 +1,101 @@
+{
+  "patch_sha256": "22e04b6eefeb3323d509e186dba6672b09d99d268ce7139636e04f7abd8b2f2c",
+  "lf_before_after": {
+    "frontend/src/views/sales-management/OrderAftersales.vue": [
+      "7280db12956bd03920596897def627bec7e667c2847c407e2399dff8fa7db1fb",
+      "8ba1a52567c7ce4075cd7c1f4493e9ba072a5b6046f013c70de5ffdc5077bf02"
+    ],
+    "frontend/src/views/sales-management/AftersalesRequests.vue": [
+      "e4064ed4371e40229d2d39334af1682912ed6d6ee3814103734d9ab32b8f45b6",
+      "2beb59e1cd878647dedf00effa86a075c38ba4b7354a9eb575013ab99d4cfe6f"
+    ],
+    "backend/apps/sales_management/aftersales_api.py": [
+      "a90fce51feb3713bbb6627b19c0aedc64eaee2dff9e76ea1a599c9b669381b50",
+      "c1481e7af6946988d5caf9326cda5d17ebfa35ac11c8c9868c13301352dddf80"
+    ],
+    "backend/tests/test_returns_ui.py": [
+      null,
+      "5b266d6f980b84ab5f20c6aa630f9b3d4a405b376a62766d6428d9bad5fbff28"
+    ],
+    "backend/apps/integrations/adapters.py": [
+      "436b264730e87d9471f880e4035aa15d06edeabc30c51afd61deaae97c5684da",
+      "d5987b2e4fced2a302b0edeb2529b4c51713b0208c9caaeb8b3d760d54708536"
+    ],
+    "backend/apps/sales_management/services.py": [
+      "9d74479bf7f35659b986300beb01935cf9b62b28b4cb5287efdbc63d9c1e94e1",
+      "a92a1d68698e8b9b925dfc284398bb1a35c66fda9fd5e3291a6ecf40062ae94c"
+    ],
+    "backend/apps/integrations/return_logistics.py": [
+      "07afc11fda2c255a7efc2f16c091b0b9220a29112c84d936bb0291e0e898b41a",
+      "906e6a3e238121099d0a076d651f23c61ece4791a0eb1bf8f527201779269fc0"
+    ],
+    "backend/apps/integrations/order_field_mapping.py": [
+      "9123f641fdb025c14bfa246f0d5647d4804888fc32c97a859c34a9e65a26913a",
+      "4b79285cfec601ff1a4f296958de3509855d711734abeb7f10810605e9a2ce85"
+    ],
+    "backend/apps/sales_management/aftersales.py": [
+      "baae5f143ba9eef5f2e3a059e5106e3d071d1753dee021379a15bdd682f8655e",
+      "96deed51352a008897b92213c6cbf9d0848b83cf7730c9cca182fa3746ff16b6"
+    ],
+    "backend/apps/sales_management/tasks.py": [
+      "09dbc3f65b3c1497d60b8188bca463d223ebb52720645286b8e461a1b7574c74",
+      "2b32e968e26d14239b60a7f486f746c380d2edb66db0f181ed259ee9f5db0181"
+    ],
+    "backend/apps/sales_management/aftersales_clients.py": [
+      "90f46bb32b5836d32222a4faf4738ebc5f914e3c23e15ba3cba5a6def88ab4cb",
+      "c2c94ec784d97569479a7dbf243229847afb4db6937a34ef389f59ba8f0dce99"
+    ],
+    "backend/apps/sales_management/aftersales_transport.py": [
+      "28bc078970209dcfdf24b13b07fdeeca11e3b3c3462dc9192aa9e4db05fbba8c",
+      "13a3f34d3a28c6a70006e2cfab26037ca86eca7ccb028680d054cb46e07f2338"
+    ],
+    "backend/apps/sales_management/aftersales_decisions.py": [
+      "5aae8b7b49bfbd4db461c3164297b5ef6d1b9c782fb19cddcb9df1d4db079cd4",
+      "22c817bef6e302874d8253759de2a298c3b97840ae35640bcf5b9e7910e952c5"
+    ],
+    "frontend/src/views/sales-management/AftersalesDecisions.vue": [
+      "24a775d5498a971508907b296a7bdd77f300c4aa8c909b858a3187f6f5cfa6f7",
+      "24f988a57ad5545ee98ad3b1e32b5e957c3b6979ba262bd6b61f1117d75264b3"
+    ],
+    "backend/tests/test_order_aftersales.py": [
+      "372a82c19973f1b0e13f3133c99b6c2c5592b4bf59965555dc16a98b4162c0f9",
+      "b2e6c96593bc2118c90022411ed59150e4549db713e453aaf2650ed2a17603bd"
+    ],
+    "backend/tests/test_aftersales_r11.py": [
+      null,
+      "3e9dd1daeb10fffd29ac5fcd35a2d39671f2c1e6588d86ac8e44f1a1a7fed5ec"
+    ],
+    "backend/apps/sales_management/management/commands/reconcile_aftersales.py": [
+      null,
+      "cf85d24772c8d54d6fcb7236b12eaeec650cbb54e5576ff243c427ce6cfff6d4"
+    ]
+  },
+  "service_overrides": {
+    "production-backend-1": {
+      "backend/apps/integrations/adapters.py": [
+        "107bde845f9934a06edb15d5995b758bfd34a5a34e48a79bec7073c78a568e30",
+        "92dcdf84ae17072184916fc81e59c7f99b038bd65a4ab7665960c24af3022c40"
+      ]
+    },
+    "production-celery-control-1": {
+      "backend/apps/integrations/adapters.py": [
+        "70f4e3ce3a224243e4c42ffbbcd8fba6082983b0dc8db396f9a21c7b70e77eee",
+        "dd8d8e5946026bbe8b35a6b6f416a32ee5b3006021711be6981e5d18fdee54d7"
+      ]
+    },
+    "production-celery-1": {
+      "backend/apps/integrations/adapters.py": [
+        "c29aa2039e10884198495648054f55fed9ae1fa46a5dd6b61ce21803c16fa4f5",
+        "77d4d53975988f194b02b2b1853bd99a8bfd0141313921917bc0557e65d6edbe"
+      ]
+    }
+  },
+  "entry_before_after": [
+    "728cdfccefcc25ade5473c7703543bd12731209b0e07682c28de4010347d1df3",
+    "b7df42c47a03d51fb611475327a69e27e9c5583b44cd480c88e1d61d24793043"
+  ],
+  "assets": {
+    "SalesReturnList-b25d6fe154cbac59.css": "b25d6fe154cbac5964c748b3ac4e4d0f5471b884fc8280e6689cf5682f4387d1",
+    "SalesReturnList-r15-4eb9d6b51499bcbd.js": "4eb9d6b51499bcbd4e93f5caaa1f6c56041bfa7d2248e648474c579f8c90ca68"
+  }
+}
