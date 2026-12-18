@@ -5,7 +5,7 @@ from .warehouse_bill_parser import BillError, text
 
 
 def month_name(name):
-    return re.sub(r'20\d{2}(?:[年.\-/]\d{1,2}月?|(?:0[1-9]|1[0-2]))', '{月份}', name).strip()
+    return re.sub(r'[\s\-－–—]*20\d{2}(?:[年.\-/]\d{1,2}月?|(?:0[1-9]|1[0-2]))[\s\-－–—]*', '{月份}', name).strip()
 
 
 def labelled_total_rows(rows, header, money_column):

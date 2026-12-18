@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+from zipfile import BadZipFile
 
 from django.db.models import Count
 from django.http import StreamingHttpResponse
@@ -31,17 +32,10 @@ class WarehouseBillView(APIView):
             return success_response({'results': [describe(owned_job(request.user, j.pk)) for j in jobs]})
         job = owned_job(request.user, pk)
         if self.operation == 'format-preview':
-            from .warehouse_bill_formats import inspect_file, rules_for, resolution_samples
+            from .warehouse_bill_formats import resolution_samples
             from .warehouse_bill_rule_resolution import editable_config
             try:
-                data = inspect_file(source_path(job))
-                data['rule_resolutions'] = {}
-                for rule in rules_for(request.user):
-                    try:
-                        config = editable_config(rule.config, resolution_samples(source_path(job), rule.config))
-                        data['rule_resolutions'][str(rule.pk)] = {'version': rule.version, 'config': config}
-                    except BillError as exc:
-                        data['rule_resolutions'][str(rule.pk)] = {'version': rule.version, 'error': str(exc)}
+                data = format_sample(request.user, source_path(job))
                 snapshot = job.overrides.get('format_config') or job.summary.get('applied_rule', {}).get('config')
                 if snapshot:
                     try:
@@ -126,6 +120,46 @@ class WarehouseBillView(APIView):
         return success_response(describe(job), status=200 if request.data.get('operation') in {'edit', 'restore', 'settle','register', 'save_drafts', 'allocate_difference'} else 202)
 
 
+def format_sample(user, source):
+    from .warehouse_bill_formats import inspect_file, rules_for, resolution_samples
+    from .warehouse_bill_rule_resolution import editable_config
+    data = inspect_file(source)
+    resolutions = data['rule_resolutions'] = {}
+    for rule in rules_for(user):
+        try:
+            config = editable_config(rule.config, resolution_samples(source, rule.config))
+            resolutions[str(rule.pk)] = {'version': rule.version, 'config': config}
+        except BillError as exc:
+            resolutions[str(rule.pk)] = {'version': rule.version, 'error': str(exc)}
+    return data
+
+
+def preview_sample(request):
+    from .warehouse_bill_uploads import MAX_UPLOAD, ParseOptions
+    from .warehouse_bill_formats import inspect_file, parse_new_bill
+    require_original(request.user)
+    file = request.FILES['file']
+    if not file.name.lower().endswith('.xlsx') or file.size > MAX_UPLOAD:
+        raise ValidationError('请选择不超过128MB的xlsx账单。')
+    try:
+        payload = json.loads(request.data.get('sample', '{}'))
+    except (ValueError, TypeError):
+        raise ValidationError('样本配置无效。')
+    if payload == {}:
+        return format_sample(request.user, file)
+    if isinstance(payload, dict) and set(payload) == {'spec'} and isinstance(payload['spec'], dict):
+        return inspect_file(file, payload['spec'])
+    if not isinstance(payload, dict) or not payload.get('format_config'):
+        raise ValidationError('试解析需要当前格式配置。')
+    serializer = ParseOptions(data=payload)
+    serializer.is_valid(raise_exception=True)
+    facts, summary = parse_new_bill(request.user, file, file.name,
+        {**serializer.validated_data, 'order_warehouse':True})
+    return {'count':len(facts), 'shipment_counts':summary.get('shipment_counts', {}), 'total':summary['file_total'], 'difference':summary['net_difference'],
+            'blocking':summary['validation']['blocking'], 'issues':summary['validation']['count'],
+            'messages':list(dict.fromkeys(i['message'] for i in summary['validation']['items'][:10]))}
+
+
 class WarehouseFormatRuleView(APIView):
     permission_classes = [DeclaredApplicationPermission]
     read_permission_code = PREFIX + 'import'
@@ -138,9 +172,16 @@ class WarehouseFormatRuleView(APIView):
         return success_response({'results':[describe_rule(r, files[str(r.pk)]) for r in rules]})
 
     def post(self, request):
-        from .warehouse_bill_formats import save_rule, describe_rule
+        from .warehouse_bill_formats import save_rule, describe_rule, archive_rule
         try:
+            if 'file' in request.FILES:
+                return success_response(preview_sample(request))
+            if request.data.get('operation') == 'archive':
+                archive_rule(request.user, request.data)
+                return success_response({'archived':True})
             return success_response(describe_rule(save_rule(request.user, request.data)),status=201)
+        except BadZipFile as exc:
+            raise ValidationError('无法读取样本，请检查 Excel 文件是否损坏。') from exc
         except BillError as exc:
             raise ValidationError(str(exc)) from exc
 
