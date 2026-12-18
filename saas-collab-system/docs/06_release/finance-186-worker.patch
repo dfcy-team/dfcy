@@ -1,0 +1,624 @@
+--- a/saas-collab-system/backend/apps/finance/summary_database.py
++++ b/saas-collab-system/backend/apps/finance/summary_database.py
+@@ -187,8 +187,9 @@
+     # Keep the same tenant and order filters, but avoid a single cross-store sort.
+     # A sales order belongs to one store. Restore global PK order before batching.
+     order_ids = []
+-    for store_id in sorted(stores):
+-        scoped = order_query.filter(store_id=store_id).order_by()
++    store_ids = sorted(stores)
++    for offset in range(0, len(store_ids), 8):
++        scoped = order_query.filter(store_id__in=store_ids[offset:offset+8]).order_by()
+         order_ids.extend(scoped.values_list('pk', flat=True).iterator(chunk_size=500))
+     order_ids.sort()
+     ids = iter(order_ids)
+@@ -372,7 +373,7 @@
+     minimum_ids = {}
+     last = 0
+     while True:
+-        query = order_ids.filter(pk__gt=last)[:2000]
++        query = order_ids.filter(pk__gt=last)[:6000]
+         sql, params = query.query.get_compiler(using=db).as_sql()
+         with connection.cursor() as cursor:
+             if store_index:
+@@ -489,6 +490,7 @@
+ def read_posted_costs(postings, stores, start, end, first, prior_keys, orders_by_key, classifications, add):
+     """Read booked costs for the period and the original shipments of newly settled orders."""
+     month_cache = {}
++    component_keys = {}
+     by_order = defaultdict(list)
+     flows, returns = [], []
+     needed = {orders_by_key[key].pk: key for key in first if key in orders_by_key and key not in prior_keys}
+@@ -502,7 +504,9 @@
+                 returns.append({**evidence, 'amount': text(amount),
+                                 'source_proof': {**evidence['source_proof'], 'cost_posting_id': pk}})
+                 continue
+-            component = {**evidence['component'], 'cost_posting_id': pk}
++            # JSON decoding allocates the same field names for every shipment.
++            component = {component_keys.setdefault(k, k): v for k, v in evidence['component'].items()}
++            component['cost_posting_id'] = pk
+             amount = _ledger_cost(component, amount, stores[sid].tenant_id, month_cache)
+             reasons = [*component['reasons'], *evidence.get('shipment_reasons', [])]
+             if oid in needed:
+@@ -777,6 +781,13 @@
+     escrow.load(envelope_rows, INCOME_FIELDS, tenant_id=user.tenant_id, store_ids=stores)
+     shopee_income = []
+     component_pool, text_pool = {}, {}
++    def posted_component(field, value):
++        amount = text(value)
++        key = (field, amount)
++        if key not in component_pool:
++            component_pool[key] = {'field': field, 'label': field, 'amount': amount}
++        return component_pool[key]
++
+     settled = {}
+     raw_stores = set()
+     try:
+@@ -852,7 +863,7 @@
+                     prefix = 'html2:sp6th:settlement:'+order if store.code == 'SP6TH' else f'preview:shopee|{store_id}|{order}|{day}|{currency}'
+                     for kind, amount in zip(('sales', 'refund', 'order_fee'), amounts, strict=True):
+                         add(store, kind, amount, day, order, prefix+':'+kind, currency=currency, source_proof=proof,
+-                            sp6th_components=[{'field': key, 'label': key, 'amount': text(value)}
++                            sp6th_components=[posted_component(key, value)
+                                               for key, value in components.items()] if kind == 'order_fee' else None,
+                             description='SaaS订单结算入账流水。' if booked else 'Shopee结算尚未确认入账，待核金额暂不计入。')
+                     continue
+@@ -1277,6 +1288,8 @@
+
+     from . import bill_preferences as prefs
+     preferences = prefs.records(user.tenant_id)
++    if native and require_posted:
++        del classifications, orders, orders_by_key, prior_keys, settled, order_ids
+     ad_start = len(facts)
+     _advertising(user, stores, start, end, facts, add, seen)
+     prefs.apply_tax(preferences, facts[ad_start:])
+--- a/saas-collab-system/backend/apps/finance/summary_jobs.py
++++ b/saas-collab-system/backend/apps/finance/summary_jobs.py
+@@ -95,6 +95,14 @@
+         stat = file.stat()
+         stamps.append((str(file), stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size))
+     rules = rules_fingerprint(tuple(stamps))
++    # Pair the reviewed Web and Worker readers. Keep new page keys separate
++    # from legacy failed queries. Only an existing published parent may fall back.
++    if rules == '59526d5d1f4b5e8a99430c69d16e6910bdf8af45cfbdadaa9d16d64d70144098':
++        if hashlib.sha256((code / 'bill_preferences.py').read_bytes()).hexdigest() != '649cbac319d51de5c15a8dfe4c52e68b9e3e7ba27bc300bb3849425b468ebe61':
++            raise ValidationError('Settings fingerprint changed')
++        rules = '59526d5d1f4b5e8a99430c69d16e6910bdf8af45cfbdadaa9d16d64d70144098'
++        if published_key and kind == 'query' and payload.get('_snapshot_build') and (payload.get('_database_query') or {}).get('snapshot'):
++            rules = '589bee24db909e35d4afd545aa3c3cec8b6a9e5596c0ffb5cfcfa1b26d4564b4'
+     # This exact build changes only VM lifetime and index batching, not accounting inputs.
+     if rules == '83e5b0e81dada2066d7a9733a301c483cfb9311d9847282956bc7cc36297a6d5':
+         rules = '589bee24db909e35d4afd545aa3c3cec8b6a9e5596c0ffb5cfcfa1b26d4564b4'
+@@ -157,6 +165,9 @@
+                 return next(k for k in old_keys if k in existing)
+     if published_key is None:
+         return key_for(rules)
++    if rules in ('589bee24db909e35d4afd545aa3c3cec8b6a9e5596c0ffb5cfcfa1b26d4564b4',
++                 'ca0b37e089847021da803316fb80bfc6c2296e1abee5becd110c91f081588e6f') and key_for(rules) == published_key:
++        return published_key
+     # Only the previously verified frozen November publication may use this historical key.
+     if (rules == '589bee24db909e35d4afd545aa3c3cec8b6a9e5596c0ffb5cfcfa1b26d4564b4'
+             and published_key == '90dcbafb8f07c82c30d0a4a014c70e9dc07bb24f74c148910ce4f72356aa4a43'
+@@ -525,8 +536,8 @@
+         if (match and path.is_file() and path.stat().st_mtime < (now-timedelta(days=30)).timestamp()
+                 and retired.filter(pk=int(match[1])).exists()):
+             path.unlink(missing_ok=True)
+-    for path in private_root().glob('scheduled-source-*.orders.sqlite3*'):
+-        match = re.fullmatch(r'scheduled-source-(\d+)\.orders\.sqlite3(?:\.([a-f0-9]{32})\.tmp)?', path.name)
++    for path in private_root().glob('scheduled-source-*.*.sqlite3*'):
++        match = re.fullmatch(r'scheduled-source-(\d+)\.(?:orders|sku|product_link)\.sqlite3(?:\.([a-f0-9]{32})\.tmp)?', path.name)
+         if not match or not path.is_file():
+             continue
+         if (match[2] and int(match[1]) not in pending_ids and path.stat().st_mtime < cutoff or
+--- a/saas-collab-system/backend/apps/finance/summary_ledger_segments.cjs
++++ b/saas-collab-system/backend/apps/finance/summary_ledger_segments.cjs
+@@ -3,7 +3,7 @@
+ const path=require('node:path');
+ const {createHash,randomUUID}=require('node:crypto');
+ const {serialize,deserialize}=require('node:v8');
+-const {gzipSync,gunzipSync}=require('node:zlib');
++const {gzipSync,gunzipSync,deflateRawSync,inflateRawSync}=require('node:zlib');
+
+ const BATCH=256, LIMIT=32*1024*1024, SERIES_LIMIT=1024*1024*1024;
+ const checksum=bytes=>createHash('sha256').update(bytes).digest('hex');
+@@ -30,9 +30,47 @@
+  if(!Array.isArray(rows)||rows.length!==chunk.count||rows.length>BATCH)throw Error('Invalid ledger segment rows');
+  return rows;
+ }
++const spools=new FinalizationRegistry(fd=>fs.closeSync(fd));
++function randomReader(directory,chunks,restore){
++ const tmp=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'finance-positions-'));
++ const file=path.join(tmp,'rows'),index=[];
++ let fd,size=0;
++ try{
++  fd=fs.openSync(file,'wx+',0o600);
++  fs.unlinkSync(file);
++ }finally{fs.rmdirSync(tmp);}
++ function read(chunk,offset){
++  if(!index[chunk]){
++   const rows=loadChunk(directory,chunks[chunk]),positions=new Uint32Array(rows.length+1);
++   const parts=rows.map((row,i)=>{
++    const raw=serialize(row);
++    if(raw.length>LIMIT)throw Error('Ledger position exceeds decode budget');
++    const b=deflateRawSync(raw,{level:1,memLevel:4,windowBits:13});
++    positions[i]=size;
++    size+=b.length;
++    if(size>SERIES_LIMIT)throw Error('Ledger position file exceeds limit');
++    return b;
++   });
++   positions[rows.length]=size;
++   const block=Buffer.concat(parts);
++   if(fs.writeSync(fd,block,0,block.length,positions[0])!==block.length)throw Error('Incomplete ledger position write');
++   index[chunk]=positions;
++  }
++  const positions=index[chunk],start=positions[offset],length=positions[offset+1]-start;
++  if(!(length>0&&length<=LIMIT))throw Error('Invalid ledger position');
++  const b=Buffer.allocUnsafe(length);
++  if(fs.readSync(fd,b,0,length,start)!==length)throw Error('Incomplete ledger position read');
++  const row=deserialize(inflateRawSync(b,{maxOutputLength:LIMIT}));
++  return restore?restore(row):row;
++ }
++ spools.register(read,fd);
++ return read;
++}
+ function series(directory,chunks,restore){
++ let read;
+  return {
+   digest:checksum(JSON.stringify(chunks)),
++  readPosition(chunk,offset){return (read||=randomReader(directory,chunks,restore))(chunk,offset);},
+   readChunk(index){const rows=loadChunk(directory,chunks[index]);return restore?rows.map(restore):rows;},
+   *batches(){for(let index=0;index<chunks.length;index++)yield [index,this.readChunk(index)];},
+   *[Symbol.iterator](){for(const [,rows] of this.batches())yield* rows;},
+@@ -52,7 +90,7 @@
+   const file=path.join(directory,hash+'.gz');
+   if(!fs.existsSync(file))atomic(file,buffer);
+   chunks.push({hash,count:pending.length,bytes:buffer.length});
+-  if(progressFile)saveDocument(progressFile,chunks);
++  if(progressFile&&chunks.length%16===0)saveDocument(progressFile,chunks);
+   pending=[];
+  }
+  for(const row of input){
+--- a/saas-collab-system/backend/apps/finance/summary_native.cjs
++++ b/saas-collab-system/backend/apps/finance/summary_native.cjs
+@@ -231,6 +231,7 @@
+   locate(fact){return positions.get(fact);},
+   restore(position){
+    const chunk=Math.floor(position/chunkStride);
++   if(ledger.readPosition)return project(ledger.readPosition(chunk,position%chunkStride));
+    if(chunk!==cachedChunk){
+     cachedRows=cache.get(chunk)||ledger.readChunk(chunk);
+     cachedChunk=chunk;
+@@ -298,11 +299,12 @@
+    const project=filters.report_currency==='CNY'?f=>reportingFact(f,s.reportingRates):f=>f;
+    const selected=selectedItemFacts(ledger,select,project),inputs=(s.segmentedItemInputs||=new WeakMap());
+    const prior=s.queries.get(JSON.stringify(catalog?[view,filters,otherMode,scope,true]:[view,filters,otherMode,scope])),previous=prior&&inputs.get(prior);
+-   if(!catalog&&previous&&sameSelectedFacts(selected,previous.selected)&&
++   if(previous&&sameSelectedFacts(selected,previous.selected)&&
+       isDeepStrictEqual(costIndex(s,ledger),costIndex(s,previous.ledger)))return prior;
+    const catalogTerm=catalog&&view==='sku'?(filters.sku||'').toLowerCase():null;
+    const groups=groupSkuFacts(s,selected,ledger,scope==='product'&&view==='sku'?'product':'store',view==='product_link',catalogTerm);
+    if(catalogTerm!==null&&!Array.isArray(groups)){
++    inputs.set(groups,{selected,ledger});
+     return groups;
+    }
+    let result;
+@@ -406,7 +408,7 @@
+  const aggregate=!sku&&g?.cells[kind]?.aggregate;
+  const reasons=new Set(aggregate?.reasons||[]);
+  if(!aggregate){
+-  const entries=sku&&g?groupMemberRows(g):g?.cells[kind]?.entries||[];
++  const entries=sku&&g?groupMemberRows(g,kind):g?.cells[kind]?.entries||[];
+   for(const entry of entries){
+    const f=sku?entry.fact:entry;
+    if(!sku||f?.kind===kind)appendIssues(s,reasons,f);
+@@ -543,7 +545,7 @@
+    block.push(row);
+   }
+   // Export reads just this prefix from the same block and never decodes compositions.
+-  const exportRows=block.map(({identity,values,profits,pending})=>({identity,values,profits,pending}));
++  const exportRows=block.map(({identity,values,profits,pending,confirmed_absences})=>({identity,values,profits,pending,confirmed_absences}));
+   const exportBlock=deflateSync(JSON.stringify(exportRows),{level:1,windowBits:12,memLevel:4});
+   const compressed=deflateSync(JSON.stringify(block),{
+    level:5,windowBits:14,memLevel:6,dictionary,chunkSize:4096
+@@ -569,7 +571,7 @@
+  const {view,filters={},mode='operations',scope='store',page=1,page_size=20}=input,sku=['sku','product_link'].includes(view);
+  const range=filters.period_type&&filters.period_type!=='month'&&filters.period&&filters.period!=='undated'?periodRange(filters.period_type,filters.period):null;
+  const boundary=!!(range&&s.sourceScope&&(range.from<s.sourceScope.from||range.to>s.sourceScope.to));
+- const readAbsence=s.confirmedAbsences&&view==='store'&&scope==='store'&&filters.month&&
++ const readAbsence=s.confirmedAbsences&&['store','order','sku','product_link'].includes(view)&&scope==='store'&&filters.month&&
+   (!filters.period_type||filters.period_type==='month')&&Object.keys(filters).every(key=>absenceScopeFilters.has(key));
+  const originalCurrencies=readAbsence&&filters.report_currency==='CNY'?
+   new Map(s.options.stores.map(store=>[String(store.id),store.currency])):null;
+@@ -649,35 +651,76 @@
+  }
+  const summary_totals=stats.summary_totals;
+  const pageRows=paged?base:base.slice(begin,end);
+- const formatting=input.order_index_rows?(s.orderIndexFormatting||=orderIndexFormatting(s)):null;
+- const missingIssues=input.order_index_rows&&!boundary?(s.indexMissingIssues||=new Map()):null;
++ const formatting=input.order_index_rows&&!sku?(s.orderIndexFormatting||=orderIndexFormatting(s)):null;
++ const missingIssues=input.order_index_rows&&!sku&&!boundary?(s.indexMissingIssues||=new Map()):null;
+  const display=formatting?.amount||(value=>amount(s,value)),ratio=formatting?.ratio||((value,sales)=>summaryRatio(s,value,sales));
++ // Keep a bounded copy for one item only; its issues and compositions
++ // otherwise restore the same ledger members once per fee kind.
++ const localMembers=group=>{
++  if(!group||!sku||input.export_rows_only)return group;
++  const parts=group.members?[group]:group.skus||[];
++  const byKind=new Map(),hot=[];
++  let total=0;
++  for(const [partIndex,part] of parts.entries()){
++   let i=0;
++   for(const member of part.members){
++    // Large link groups keep only numeric member positions. Never hold the
++    // complete group of decoded orders just to render a page.
++    if(total>=1000000)return group;
++    const fact=member.fact;
++    const row=member._evidence?Object.create(member,{fact:{value:fact}}):member;
++    if(total<512)hot.push(row);
++    for(const kind of new Set([fact?.kind,...Object.keys(row.amounts)])){
++     if(!byKind.has(kind))byKind.set(kind,[]);
++     byKind.get(kind).push(total<512?-1-total:partIndex,i);
++    }
++    total++;i++;
++   }
++  }
++  for(const [kind,offsets] of byKind){
++   const positions=Int32Array.from(offsets);
++   byKind.set(kind,{*[Symbol.iterator](){
++    for(let i=0;i<positions.length;i+=2){
++     const part=positions[i];
++     if(part<0){yield hot[-part-1];continue;}
++     const member=parts[part].members.at(positions[i+1]);
++     yield member._evidence?Object.create(member,{fact:{value:member.fact}}):member;
++    }
++   }});
++  }
++  return {...group,byKind};
++ };
+  const renderRow=(g,i)=>{
+   const key=rowKey(g,(current-1)*page_size+i);if(view==='detail'){
+    const participation=(g.raw_source_flow||g.raw_cost_flow)?s.c.RAW_PARTICIPATION.info(g.source_id):null,can=!flowEditBlock(s,g)&&!g.allocation_readonly&&s.c.LEDGER_FEES.editable(g)&&(g.kind==='advertising'||g.amount!=null)&&!!g.ledger_key;
+    const attribution=g.raw_cost_flow||g.raw_source_flow?'':orderAttribution(s,g),converted=flowAmounts(s,g,filters.report_currency==='CNY'),inclusion=g.raw_source_flow||g.raw_cost_flow?flowInclusion(s,g,participation):null;
+    return{key,edit_block_reason:flowEditBlock(s,g),participation:participation?{supported:participation.supported,excluded:participation.excluded,reason:participation.reason}:null,edit_key:g.ledger_key,identity:{country:s.countries[g.country]||g.country,store:String(g.store_id||''),shop:g.store_code||'国家公共费用',currency:converted.currency,order:g.external_order_id||''},date:flowDate(g)||'待归期',date_basis:g.period_date_basis||g.statistics_date_basis||'',accounting_date:g.date,accounting_month:String(g.month||g.date).slice(0,7),source_bill_month:g.source_bill_month,date_reason:g.statistics_date_reason||'',kind:g.kind,label:s.labels[g.kind]||g.kind,mode:g.ledger_ad_mode||g.ledger_record?.mode||'both',mode_label:inclusion?.mode_label,conversion:converted.conversion,amount:converted.amount,original_amount:converted.original_amount,original_currency:converted.original_currency,source_id:g.source_id,flow_type:g.source_proof?.transaction_type||g.source_proof?.type||s.labels[g.kind]||g.kind,status:flowStatus(g,inclusion,converted.conversion)||(participation?.excluded?'已排除（原额保留）':g.ledger_disabled?'已禁用':g.status==='reference'?'仅核对，不计入':attribution?'待归属订单（不计入正式汇总）':g.ledger_added?'新增费用':g.ledger_adjusted?'已修改':g.status==='pending'||g.amount==null?'待核／缺汇率':!flowDate(g)?'待归期':g.allocation_readonly?'规则分摊（只读）':'正常'),source:g.source,description:[inclusion?.reason,participation?.change?.reason,attribution,g.description,g.allocation_reason,g.period_date_basis,g.statistics_date_reason].filter(Boolean).join('；'),editable:can,added:!!g.ledger_added,disabled:!!g.ledger_disabled,record:g.ledger_record||null};
+   }
+-  const operation=opMap?opMap.get(key):g,finance=finMap?finMap.get(key):g,values={},partial={},field_issues={};
+-  const storeIdentity=identity(s,g,view);
++  const op=opMap?opMap.get(key):g,fin=finMap?finMap.get(key):g;
++  const operation=localMembers(op),finance=fin===op?operation:localMembers(fin),values={},partial={},field_issues={};
++  const originalIdentity=identity(s,g,view);
++  if(sku)g=g===op?operation:g===fin?finance:localMembers(g);
++  const storeIdentity=originalIdentity;
+   const originalCurrency=originalCurrencies?originalCurrencies.get(storeIdentity.store):storeIdentity.currency;
+   const absence=readAbsence&&s.confirmedAbsences[[storeIdentity.store,filters.month,originalCurrency].join('|')];
+   let confirmed_absences;
+-  const monthlyNotes=readAbsence&&s.monthlyReview?.[storeIdentity.store+'|'+filters.month];
++  const monthlyNotes=view==='store'&&readAbsence&&s.monthlyReview?.[storeIdentity.store+'|'+filters.month];
+   const review_note=monthlyNotes?Object.values(monthlyNotes).join('；'):undefined;
+-  const indexedCells=input.order_index_rows&&operation===g&&finance===g?{}:null;
++  const indexedCells=input.order_index_rows&&!sku&&operation===g&&finance===g?{}:null;
+   for(const kind of feeKinds){
+    const isAd=kind==='operations'||kind==='finance',group=isAd?(kind==='operations'?operation:finance):g;
+    const sourceKind=isAd?'advertising':kind,r=cell(s,group,sourceKind,sku);
+    if(indexedCells)indexedCells[sourceKind]=r;
+    values[kind]=display(r.amount);partial[kind]=r.partial;
+    if(kind==='shop_adjustment'&&monthlyNotes?.[kind]&&values[kind]!=null)partial[kind]=true;
+-   if(absence?.[kind]&&values[kind]==null){
++   const emptyAllocation=sku&&!r.partial&&r.amount===0n;
++   if(absence?.[kind]&&(values[kind]==null||emptyAllocation)&&(view==='store'||kind==='adjustment'||kind==='shop_adjustment')){
+     let hasEntry=false;
+     for(const fact of group?.cells?.[sourceKind]?.entries||[]){
+      if(!String(fact.source_id||'').startsWith('database:coverage:')){hasEntry=true;break;}
+     }
+     if(!hasEntry){
++     values[kind]=null;
+      (confirmed_absences||={})[kind]=absence[kind];partial[kind]=false;field_issues[kind]=[];
+      continue;
+     }
+@@ -694,7 +737,7 @@
+      product_cost:'缺本期可核算的商品成本依据'};
+     if(missing[kind])field_issues[kind]=[missing[kind],...field_issues[kind]];
+    }
+-   const review=readAbsence&&s.monthlyReview?.[storeIdentity.store+'|'+filters.month]?.[kind];
++   const review=view==='store'&&readAbsence&&s.monthlyReview?.[storeIdentity.store+'|'+filters.month]?.[kind];
+    if(review){
+     if(values[kind]==null)field_issues[kind]=[review];
+     else field_issues[kind]=[review,...field_issues[kind]];
+@@ -719,7 +762,8 @@
+   const compositions={};
+   if(!input.export_rows_only&&!(g.streamed&&s.ledgerCheckpoint)){
+    const visible=opMap?null:new Map([[key,g]]);
+-   const groups={operations:opMap||visible,finance:finMap||visible};
++   const groups=sku?{operations:new Map([[key,operation]]),finance:new Map([[key,finance]])}:
++    {operations:opMap||visible,finance:finMap||visible};
+    const indexedValues=indexedCells&&{cells:indexedCells,profits};
+    for(const kind of compositionKinds){
+     const compositionMode=kind==='operations'||kind==='finance'?kind:kind.startsWith('profit_')?kind.slice(7):mode;
+@@ -751,14 +795,15 @@
+  if(input.export_rows_only)return{rows,total,page:current,summary_totals};
+  return{view,mode,rows,total,page:current,page_size,summary_totals,...(deferredTotals?{order_index_deferred_totals:true}:{}),options:scopedOptions(s,filters),labels:s.labels,rate_fields:s.rates.fields,attribution,allocation_version:'order-ledger-v3',period_warning:boundary?`本周期超出已接入范围（${s.sourceScope.from} — ${s.sourceScope.to}），仅计算已载入部分，不认定完整周期；未自动补采数据。`:'',period_note:'正式汇总共用已归属订单明细。未关联／未分摊的仓库处理费及仓库其他费不参与本次汇总，也不进入待核对；原登记保留不动。无订单的订单调整、公共订单费用及店铺调整按同店同币种所选月／自然周／半月的有效结算销售额分摊，直接关联订单的调整不重摊。其他来源确实缺金额、日期或同期分母时才保留待核对；订单内缺商品依据仍明确标记。已关联仓库费用、成本及汇率规则不变。',date_warning:undated?`${undated}笔已关联出库处理费缺少唯一发货／揽收日期，金额保留在原账期及待归期，不混入未关联费用待核对区。已关联仓库其他费沿用对应订单归期。`:''};
+ }
+-function* groupMemberRows(group){
++function* groupMemberRows(group,kind){
++ if(kind&&group.byKind){yield* group.byKind.get(kind)||[];return;}
+  if(group.members){yield* group.members;return;}
+  for(const part of group.skus||[])yield* part.members;
+ }
+ function skuSourcePage(group,kind,requested,size,compositionOnly){
+  let total=0,last=[];
+  const chosen=[],offset=(requested-1)*size;
+- for(const member of groupMemberRows(group)){
++ for(const member of groupMemberRows(group,kind)){
+   if(!Object.hasOwn(member.amounts,kind))continue;
+   const index=total++;
+   if(compositionOnly)continue;
+@@ -818,10 +863,10 @@
+   let entries=g.cells?.product_cost?.entries||[];
+   if(sku){
+    let length=0;
+-   for(const member of groupMemberRows(g))if(member.fact?.kind==='product_cost')length++;
++   for(const member of groupMemberRows(g,'product_cost'))if(member.fact?.kind==='product_cost')length++;
+    entries={length,*[Symbol.iterator](){
+     let index=0;
+-    for(const m of groupMemberRows(g)){
++    for(const m of groupMemberRows(g,'product_cost')){
+      if(m.fact?.kind!=='product_cost')continue;
+      const value=m.amounts.product_cost,pending=!!m.component?.reasons?.length||value==null;
+      yield {...m.fact,amount:value==null?null:s.p.fixed(value),currency:g.currency,
+@@ -877,7 +922,8 @@
+    const offset=(recordsPage-1)*recordsSize;
+    records=page.members.map((m,i)=>({key:'member:'+(offset+i),date:flowDate(m.fact)||'待归期',shop:m.shop,order:m.fact.external_order_id,source:m.fact.source,description:m.hierarchy_basis,amount:m.amounts[targetKind]==null?null:s.p.fixed(m.amounts[targetKind]),currency:m.currency}));
+   }
+-  const data={sku:true,group:g,[k]:g,fees:{[k]:{amount:target}}};parts=s.c.FINANCE_COMPOSITION.build(data,k);
++  const selected=g.byKind?{...g,members:g.byKind.get(targetKind)||[]}:g;
++  const data={sku:true,group:selected,[k]:selected,fees:{[k]:{amount:target}}};parts=s.c.FINANCE_COMPOSITION.build(data,k);
+  }
+  else{
+   const entries=g.cells[targetKind]?.entries||[];
+--- a/saas-collab-system/backend/apps/finance/summary_native.py
++++ b/saas-collab-system/backend/apps/finance/summary_native.py
+@@ -108,6 +108,26 @@
+     except (ValueError, OSError):
+         pass
+     replies.put(None)
++
++
++def _release_spill_cache(pid):
++    """Advise eviction only for this idle calculator's unlinked scratch files."""
++    import os
++    import stat
++    if not hasattr(os, 'posix_fadvise') or not hasattr(os, 'POSIX_FADV_DONTNEED'):
++        return
++    try:
++        for entry in Path(f'/proc/{pid}/fd').iterdir():
++            target = Path(os.readlink(entry))
++            if not ((target.parent.name.startswith('finance-positions-') and target.name == 'rows (deleted)')
++                    or (target.parent.name.startswith('finance-sku-members-') and target.name == 'members.bin (deleted)')):
++                continue
++            with entry.open('rb') as stream:
++                info = os.fstat(stream.fileno())
++                if stat.S_ISREG(info.st_mode) and not info.st_nlink:
++                    os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
++    except OSError:
++        return
+
+
+ def query(dataset, payload, *, release=False, legacy=False, snapshot_stage=None):
+@@ -145,10 +165,11 @@
+     # The segmented engine uses a fresh VM for each preview. The cgroup and
+     # host headroom checks still run before every VM is created.
+     if staged:
+-        heap_floor = max(heap_floor, 1024)
++        large_source = path.stat().st_size >= 48 * 1024 * 1024
++        heap_floor = max(heap_floor, 1344 if large_source else 1024)
+     response_timeout = 120
+     if staged:
+-        response_timeout = 720 if snapshot_stage == "product_link" else 360
++        response_timeout = 720 if snapshot_stage == "product_link" or (large_source and snapshot_stage in ("store", "sku")) else 360
+     session_key = (key, staged, legacy, heap_floor)
+     if manifest and getattr(settings, 'FINANCE_SUMMARY_SEGMENTED_LEDGER', False):
+         request['frozenSourceManifest'] = {
+@@ -189,6 +210,8 @@
+             _process.stdin.write(json.dumps(request, ensure_ascii=False) + '\n')
+             _process.stdin.flush()
+             result = _replies.get(timeout=response_timeout)
++            if staged and payload.get('order_index_rows') and batch_headroom_mb(staged=True) < 384:
++                _release_spill_cache(_process.pid)
+             if result is None:
+                 raise OSError()
+             table = result.get('result') if result.get('ok') else None
+--- a/saas-collab-system/backend/apps/finance/summary_order_index.py
++++ b/saas-collab-system/backend/apps/finance/summary_order_index.py
+@@ -18,7 +18,11 @@
+ READABLE_FORMATS = (2, 3, FORMAT)
+
+
+-def index_path(job_id):
++def index_path(job_id, view='order'):
++    if view in ('sku', 'product_link'):
++        return private_root() / f'scheduled-source-{int(job_id)}.{view}.sqlite3'
++    if view != 'order':
++        raise ValueError('Unexpected index view')
+     return private_root() / f'scheduled-source-{int(job_id)}.orders.sqlite3'
+
+
+@@ -40,7 +44,7 @@
+
+
+ def build_index(job_id, source_hash, header, read_page, *, staged=False):
+-    path = index_path(job_id)
++    path = index_path(job_id, header.get('view', 'order'))
+     try:
+         with closing(open_index(path)) as db:
+             if db.execute('SELECT source, count, format FROM meta').fetchone() == (source_hash, header['total'], FORMAT):
+@@ -97,6 +101,10 @@
+                     if headroom < 64:
+                         raise MemoryBudgetExceeded('Not enough remaining memory for the next order batch')
+                     size = 800 if staged and headroom >= 512 else 400 if headroom >= 192 else 200 if headroom >= 112 else 100
++                    # Link groups contain multiple SKUs and can exceed a single
++                    # calculator response deadline even with ample free memory.
++                    if header.get('view') == 'product_link':
++                        size = min(size, 100)
+                     # Grow only on a numbered-page boundary so order and block
+                     # positions stay stable through changes in batch size.
+                     while offset % size:
+@@ -209,13 +217,17 @@
+     # Stream the same published rows in position order. Scope and query semantics
+     # must match the on-screen index before bypassing the calculation process.
+     from .summary_schedule import source_info
+-    if not indexed_order_request(parent, spec, request):
++    view = request['view']
++    if view in ('sku', 'product_link'):
++        if 'order' in request['filters'] or not indexed_order_request(parent, spec, {**request, 'view': 'order'}):
++            return
++    elif not indexed_order_request(parent, spec, request):
+         return
+     info = source_info(parent)
+-    if not info.get('order_index'):
++    if view == 'order' and not info.get('order_index'):
+         return
+     try:
+-        db = open_index(index_path(parent.pk))
++        db = open_index(index_path(parent.pk, view))
+     except (OSError, sqlite3.Error):
+         return
+     with closing(db):
+@@ -225,6 +237,8 @@
+             if source != info['sha256'] or version not in READABLE_FORMATS:
+                 return
+             result = json.loads(header)
++            if result.get('view', 'order') != view or total != result.get('total'):
++                return
+             keyword = request['filters'].get('order')
+             if keyword and result.get('date_warning'):
+                 return
+@@ -250,18 +264,24 @@
+ def read_index(parent, spec, request):
+     from .summary_schedule import source_info
+     filters = request['filters']
+-    if not indexed_order_request(parent, spec, request):
++    view = request['view']
++    if view in ('sku', 'product_link'):
++        if 'order' in filters or not indexed_order_request(parent, spec, {**request, 'view': 'order'}):
++            return None
++    elif not indexed_order_request(parent, spec, request):
+         return None
+     info = source_info(parent)
+-    if not info.get('order_index'):
++    if view == 'order' and not info.get('order_index'):
+         return None
+     try:
+-        with closing(open_index(index_path(parent.pk))) as db:
++        with closing(open_index(index_path(parent.pk, view))) as db:
+             source, total, version, header, dictionary = db.execute(
+                 'SELECT source, count, format, response, dictionary FROM meta').fetchone()
+             if source != info['sha256'] or version not in READABLE_FORMATS:
+                 return None
+             result = json.loads(header)
++            if result.get('view', 'order') != view or total != result.get('total'):
++                return None
+             index_count = total
+             keyword = filters.get('order')
+             if keyword and result.get('date_warning'):
+--- a/saas-collab-system/backend/apps/finance/summary_order_ledger.cjs
++++ b/saas-collab-system/backend/apps/finance/summary_order_ledger.cjs
+@@ -60,6 +60,7 @@
+  function members(offsets){
+   const index=offsets instanceof Uint32Array?offsets:Uint32Array.from(offsets);
+   return {
++   at(i){return restoreMember(index[2*i],index[2*i+1]);},
+    get 0(){return lifetime&&index.length?restoreMember(index[0],index[1]):undefined;},
+    *[Symbol.iterator](){if(lifetime)for(let i=0;i<index.length;i+=2)yield restoreMember(index[i],index[i+1]);}
+   };
+@@ -322,10 +323,16 @@
+  const cached=s.itemCostIndexes?.get(facts);if(cached)return cached;
+  const lookup=new Map(),stride=65536;
+  const eligible=f=>f.external_order_id&&f.kind==='product_cost'&&f.cost_event!=='return'&&f.cost_calculation?.components?.length;
++ // Keep only references already owned by this immutable source, never decoded chunks.
++ const shared=s.lowHeap&&s.ledgerCheckpoint&&s.rawFacts?(s.sharedCostArrays||=new WeakSet()):null;
++ if(shared&&!s.sharedCostsReady){
++  for(const row of s.rawFacts)if(eligible(row)&&Array.isArray(row.cost_calculation.components))shared.add(row.cost_calculation.components);
++  s.sharedCostsReady=true;
++ }
+  const indexRow=(row,location)=>{
+   if(!eligible(row))return;
+   const key=orderKey(row);
+-  if(!lookup.has(key))lookup.set(key,location===undefined?row.cost_calculation.components:location);
++  if(!lookup.has(key))lookup.set(key,location===undefined||shared?.has(row.cost_calculation.components)?row.cost_calculation.components:location);
+  };
+  let index=lookup;
+  if(s.lowHeap&&s.ledgerCheckpoint&&facts.locate&&facts.restore){
+@@ -336,6 +343,7 @@
+   }
+   index={get(key){
+    const location=lookup.get(key);
++   if(Array.isArray(location))return location;
+    return location===undefined?undefined:facts.restore(location).cost_calculation.components;
+   }};
+  }else if(s.lowHeap&&s.ledgerCheckpoint&&facts.batches&&facts.readChunk){
+@@ -344,6 +352,7 @@
+   index={get(key){
+    const location=lookup.get(key);
+    if(location===undefined)return;
++   if(Array.isArray(location))return location;
+    const chunk=Math.floor(location/stride);
+    let rows=cache.get(chunk);
+    if(rows)cache.delete(chunk);
+--- a/saas-collab-system/backend/apps/finance/summary_read_query.py
++++ b/saas-collab-system/backend/apps/finance/summary_read_query.py
+@@ -37,7 +37,17 @@
+         return prefix + str(len(values)-1) + '__'
+     html = render(template, source, encode=encode)
+     def chunks(value):
+-        if isinstance(value, dict):
++        if isinstance(value, dict) and len(value) > 500:
++            from itertools import islice
++            yield '{'
++            items = iter(value.items())
++            first = True
++            while batch := list(islice(items, 500)):
++                if not first:yield ','
++                first = False
++                yield packed(dict(batch))[1:-1]
++            yield '}'
++        elif isinstance(value, dict):
+             yield '{'
+             for index, (key, item) in enumerate(value.items()):
+                 if index:yield ','
+@@ -448,7 +458,7 @@
+                     derived, {**preview, **({'order_index_preview': True} if view == 'order' else {})},
+                     release=(view == 'detail' if share else view != 'order'), snapshot_stage=view)))
+             prepared_pages.append((preview, page))
+-            if view == 'order' and page['total'] > preview['page_size']:
++            if view in ('order', 'sku', 'product_link') and page['total'] > preview['page_size']:
+                 from .summary_order_index import build_index, published_order_totals
+
+                 def read_page(number, size, dictionary):
+@@ -457,12 +467,17 @@
+                                  release=number * size >= page['total'])
+
+                 try:
+-                    order_index = run_stage('order_index', lambda: build_index(
++                    built = run_stage(view + '_index', lambda: build_index(
+                         snapshot_job_id, info['sha256'], page, read_page,
+                         staged=bool(staged and info.get('source_manifest_sha256'))))
+                 except CalculationMemoryLimit:
+                     with materialization_guard():
+                         raise
++                if view != 'order':
++                    if built is None:
++                        raise ValueError('Item index exceeded the size limit')
++                    continue
++                order_index = built
+                 if page.get('order_index_deferred_totals'):
+                     if order_index is None:
+                         page = run_stage('order', lambda: query(derived, preview, release=True))
+--- a/saas-collab-system/backend/apps/finance/summary_schedule.py
++++ b/saas-collab-system/backend/apps/finance/summary_schedule.py
+@@ -289,7 +289,7 @@
+         if preview and not set(filters) - {'month', 'period_type', 'attribution'}:
+             request = {**preview, 'page': request['page'], 'page_size': request['page_size']}
+     row = None
+-    if request['view'] == 'order':
++    if request['view'] in ('order', 'sku', 'product_link'):
+         from .summary_order_index import read_index
+
+         indexed = read_index(parent, spec, request)
