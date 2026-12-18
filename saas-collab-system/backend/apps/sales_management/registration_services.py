@@ -771,6 +771,82 @@ def partial_draft(user, data):
 
 
 
+@transaction.atomic
+def save_gcash_drawer(user, pk, data, files):
+    if not isinstance(data, dict) or type(data.get("version")) is not int:
+        raise ValidationError("请提供当前登记版本。")
+    row = locked_registration(user, "gcash", pk, "edit")
+    if row.version != data["version"] or row.status not in {"draft", "registered"}:
+        raise StateConflict("记录已变化，请刷新后核对。")
+    payload = data.get("payload")
+    changes = data.get("changes", [])
+    operation = data.get("operation")
+    if not isinstance(payload, dict) or set(payload) - FIELDS["gcash"] or not isinstance(changes, list) or len(changes) > 40:
+        raise ValidationError("登记内容无效。")
+    if operation not in ({"correct"} if row.status == "registered" else {"save", "register"}):
+        raise StateConflict("操作与登记状态不一致。")
+    store_id = data.get("store_id")
+    number = data.get("number", "")
+    if not isinstance(number, str) or len(number) > 191 or (store_id is not None and type(store_id) is not int):
+        raise ValidationError("请核对店铺和订单号。")
+    if row.snapshot.get("historical_backfill") and payload.get("type", row.payload["type"]) != row.payload["type"]:
+        raise ValidationError("历史补录不可更改费用类型。")
+    association_changed = (store_id != row.store_id or number != registration_number(row))
+    if row.snapshot.get("pending_order_number") and association_changed:
+        raise ValidationError("待关联记录必须保留原订单号和店铺。")
+    if association_changed and (row.status != "draft" or row.snapshot.get("brand")):
+        raise ValidationError("已付款或品牌费用不能直接变更归属。")
+    if row.snapshot.get("incomplete") or association_changed:
+        if store_id:
+            store_for(user, "gcash", "edit", store_id)
+        elif not row.snapshot.get("incomplete"):
+            raise ValidationError("请先选择店铺。")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{0,191}", number):
+            raise ValidationError("请核对订单号。")
+        if number and payload.get("type") != "refund":
+            raise ValidationError("仅客户退款可关联订单。")
+        order_id = None
+        if number and store_id:
+            matches = SalesOrder.objects.filter(tenant=user.tenant, store_id=store_id, external_order_id=number)
+            if matches.count() != 1:
+                raise ValidationError("订单未唯一匹配，请核对店铺和订单号。")
+            order_id = matches.get().pk
+        before = row.payload
+        values = {k: v for k, v in before.items() if k in FIELDS["gcash"]}
+        values.update(payload)
+        if not store_id or not values.get("amount") or not values.get("paid_at"):
+            if not row.snapshot.get("incomplete") or operation != "save":
+                raise ValidationError("请补齐店铺、金额和付款日期。")
+            row = partial_draft(user, dict(resume=pk, version=row.version, idempotency_key="resume-"+str(pk),
+                                           payload=values, store_id=store_id, number=number, has_images=bool(files)))
+        else:
+            entry = {"order_number": ""} if not number and values.get("type") == "refund" else None
+            if entry and row.order_id:
+                raise ValidationError("已有订单的退款请填写正确的订单号。")
+            checked, _ = create_registration(user, "gcash", store_id, order_id, values, "drawer-"+str(pk),
+                                             preview=True, entry=entry)
+            if checked.pk:
+                raise StateConflict("登记标识冲突。")
+            previous = [registration_store(row), registration_number(row)]
+            for key in ("daily_refund", "pending_order_number", "incomplete", "draft_number"):
+                row.snapshot.pop(key, None)
+            row.snapshot.update(checked.snapshot)
+            row.store, row.order, row.payload = checked.store, checked.order, checked.payload
+            row.version += 1
+            row.save()
+            audit(row, user, "edit", before, "归属调整 %s → %s" % (previous, [registration_store(row), registration_number(row)]))
+    else:
+        row = edit_registration(user, "gcash", pk, payload, row.version, data.get("reason", ""))
+    for index, change in enumerate(changes):
+        if not isinstance(change, dict):
+            raise ValidationError("图片操作无效。")
+        row = change_media(user, pk, {**change, "version": row.version}, files.get("image"+str(index)))
+    if operation == "register":
+        row = registration_action(user, "gcash", pk, "register", expected_version=row.version)
+    return row
+
+
+
 def representation(row, user):
     data = copy.deepcopy(row.payload)
     if row.kind == "gcash":
