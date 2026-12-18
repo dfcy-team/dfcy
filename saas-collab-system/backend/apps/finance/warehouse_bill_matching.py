@@ -7,6 +7,8 @@ from django.db.models import Q
 from apps.commerce.models import SalesOrder, ShipmentRecord
 from apps.integrations.models import SyncRawEnvelope
 from apps.integrations.raw_services import payload_digest
+from apps.masterdata.models import WarehouseMaster
+from .warehouse_fee_models import WarehouseBookingReference
 
 
 MATCH_ERRORS = {
@@ -85,6 +87,8 @@ class LocalOrderLookup:
         self.booking_refs = defaultdict(set)
         self.booking_missing = set()
         self.warehouse_results = {}
+        self.warehouse_states = {}
+        self.billing_warehouses = {}
         self.use_order_warehouse = any(source.get('order_warehouse') for _, source in rows)
         self.lookup_numbers = any(source.get('lookup_numbers') for _, source in rows)
         ids, tracking, bookings = set(), set(), set()
@@ -110,10 +114,14 @@ class LocalOrderLookup:
 
         if self.use_order_warehouse:
             from apps.sales_management.warehouse_order_models import OrderWarehouseLookup
+            if any(src.get('billing_evidence') for _, src in rows):
+                self.billing_warehouses = {(w.country_code, w.code): w.pk for w in
+                    WarehouseMaster.objects.filter(tenant=user.tenant, status='active')}
             ids = {o.pk for index in [self.orders, self.tracking, self.bookings] for matches in index.values() for o in matches.values()}
             ordered_ids = sorted(ids)
             for offset in range(0, len(ordered_ids), 500):
                 for row in OrderWarehouseLookup.objects.filter(order_id__in=ordered_ids[offset:offset+500], order__tenant=user.tenant).select_related('warehouse'):
+                    self.warehouse_states[row.order_id] = (row.status, row.warehouse_id)
                     if row.status == 'matched' and row.warehouse_id and row.warehouse.tenant_id == user.tenant_id:
                         self.warehouse_results[row.order_id] = (row.warehouse_id, row.warehouse.country_code)
 
@@ -126,6 +134,16 @@ class LocalOrderLookup:
                 self.orders[order.external_order_id][order.pk] = order
 
     def load_references(self, wanted, bookings):
+        if bookings:
+            refs = WarehouseBookingReference.objects.filter(store__tenant=self.user.tenant,
+                store__platform__platform_type='shopee', booking__in=bookings)
+            for booking, external, store in refs.values_list('booking', 'external_order_id', 'store_id'):
+                self.booking_refs[booking].add((external, store))
+            details = SalesOrder.objects.filter(tenant=self.user.tenant, platform__platform_type='shopee',
+                source_details__booking_sn__in=bookings)
+            for booking, external, store in details.values_list('source_details__booking_sn', 'external_order_id', 'store_id'):
+                if booking in bookings:
+                    self.booking_refs[booking].add((external, store))
         numbers = sorted(wanted)
         for offset in range(0, len(numbers), 500):
             batch = numbers[offset:offset + 500]
@@ -145,7 +163,7 @@ class LocalOrderLookup:
         # Full tracking may exist only in retained, immutable local API envelopes.
         # Masked references are never fuzzy-matched; no network operation occurs.
         pairs = defaultdict(set)
-        envelopes = SyncRawEnvelope.objects.filter(tenant=self.user.tenant, platform='shopee').filter(
+        envelopes = SyncRawEnvelope.objects.filter(tenant=self.user.tenant, platform='shopee', payload_storage_alias__isnull=True).filter(
             Q(sync_run__sync_job__resource_type__in=['sales_order', 'shipment'])
             | Q(endpoint__icontains='get_tracking_number')).order_by()
         for store, payload, digest in envelopes.values_list('store_id', 'payload', 'payload_hash').iterator(chunk_size=100):
@@ -209,7 +227,7 @@ class LocalOrderLookup:
             if 'store_id' in source.get('correction', {}).get('changes', {}) and data.get('store_id') != order.store_id:
                 return {**base, 'status': 'store_conflict'}
             status = 'booking_matched' if has_booking else 'reservation_matched' if is_reservation else 'matched'
-            return {**base, 'status': status,
+            return {**base, 'status': status, 'order_status': order.normalized_status,
                     'order_id': order.pk, 'external_order_id': order.external_order_id, 'store_id': order.store_id}
         if eligible:
             return {**base, 'status': 'ambiguous'}
@@ -233,12 +251,46 @@ class LocalOrderLookup:
         return {**base, 'status': 'missing_order'}
 
 
+def billing_code(country, name):
+    return {('PH', 'Weplay-PH'): 'PH001', ('PH', 'HY-(026)'): 'PH001',
+            ('MY', 'MY-A1'): 'MY003', ('MY', 'SA_01'): 'MY002', ('MY', '恒置'): 'MY001',
+            ('TH', '泰国泰博'): 'TH001', ('TH', 'THA-A1'): 'TH002'}.get((country, name))
+
+
 def apply_match(lookup, data, source):
     result = lookup.resolve(data, source)
     if source.get('order_warehouse') and data['kind'] == 'order':
         data['warehouse_id'] = None
         if result['status'] in {'matched', 'booking_matched', 'reservation_matched'}:
             warehouse = lookup.warehouse_results.get(result['order_id'])
+            evidence = source.get('billing_evidence') or {}
+            if evidence:
+                source['matching'] = result
+                data.update(store_id=result['store_id'], external_order_id=result['external_order_id'])
+                if evidence.get('conflict') or evidence.get('order') != result['original_order_id'] or (
+                        'external_order_id' in source.get('correction', {}).get('changes', {})):
+                    return '原表仓库依据冲突或订单号已修改，请核对。'
+                if reservation(result['original_order_id']):
+                    if evidence.get('package_status') == '已取消' or result['order_status'] not in {'completed', 'fulfilled'}:
+                        return '预约单已取消或尚未完成，请核对发货及收费依据。'
+                    if result['status'] == 'reservation_matched':
+                        return '预约单仅有物流关联，缺少正式订单对应依据，请核对。'
+                    order = lookup.orders[result['external_order_id']][result['order_id']]
+                    if evidence.get('store') and evidence['store'].strip().casefold() not in {
+                            (v or '').strip().casefold() for v in (order.store.name, order.store.code, order.store.platform_store_name)}:
+                        return '预约单店铺与原表不一致，请核对。'
+                code = billing_code(data['country'], evidence['warehouse'])
+                billed = lookup.billing_warehouses.get((data['country'], code))
+                state, bound = lookup.warehouse_states.get(result['order_id'], ('none', None))
+                if not billed or (bound and bound != billed) or state not in {'none', 'pending', 'matched'}:
+                    return '收费仓库未确认、查仓异常或履约仓库不一致，请核对。'
+                if state in {'none', 'pending'} and result['order_status'] not in {'cancelled', 'canceled'}:
+                    warehouse = (billed, data['country'])
+                    result['warehouse_basis'] = 'bill'
+                elif not warehouse or warehouse[0] != billed:
+                    return '收费仓库与订单仓库无法一致确认，请核对。'
+                else:
+                    result['warehouse_basis'] = 'order_and_bill'
             if not warehouse or warehouse[1] != data['country']:
                 source['matching'] = result
                 data.update(store_id=result['store_id'], external_order_id=result['external_order_id'])
@@ -246,6 +298,8 @@ def apply_match(lookup, data, source):
             data['warehouse_id'] = warehouse[0]
             result['warehouse_id'] = warehouse[0]
     source['matching'] = result
+    if (source.get('billing_evidence') or {}).get('package_status') == '已取消':
+        return '极风包裹已取消，请核对是否应收处理费。'
     if result['status'] in {'matched', 'booking_matched', 'reservation_matched'}:
         data.update(store_id=result['store_id'], external_order_id=result['external_order_id'])
     if data['kind'] == 'order' and result['status'] not in {'matched', 'booking_matched', 'reservation_matched'}:

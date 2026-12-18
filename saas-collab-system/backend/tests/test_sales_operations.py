@@ -337,8 +337,10 @@ def test_exact_thirty_percent_and_historical_day_do_not_trigger_yesterday_diagno
 
 
 @pytest.mark.django_db
-def test_sales_operations_rejects_uncompleted_ranges_and_bad_pagination():
+def test_sales_operations_rejects_uncompleted_ranges_and_bad_pagination(monkeypatch):
     *_, client = _fixture("ops-validation")
+    now = datetime(2026, 12, 1, 12, tzinfo=ZoneInfo(settings.SUPPLY_CHAIN_TIME_ZONE))
+    monkeypatch.setattr(timezone, "now", lambda: now.astimezone(UTC))
     assert client.get(URL, {"date_from": "2026-12-01", "date_to": "2026-12-01"}).status_code == 400
     assert client.get(URL, {"date_from": DAY, "date_to": DAY, "page_size": 51}).status_code == 400
     assert client.get(URL, {"date_from": DAY, "date_to": DAY, "page": 10001}).status_code == 400

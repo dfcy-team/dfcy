@@ -4,6 +4,18 @@ from django.conf import settings
 from django.db import models
 
 
+class WarehouseBookingReference(models.Model):
+    """Verified original Shopee booking to order pairs, including conflicting candidates."""
+    store = models.ForeignKey('masterdata.StoreMaster', on_delete=models.CASCADE)
+    booking = models.CharField(max_length=19)
+    external_order_id = models.CharField(max_length=191)
+    envelope_id = models.PositiveBigIntegerField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(
+            fields=['booking', 'store', 'external_order_id'], name='fee_booking_store_order')]
+
+
 class WarehouseFee(models.Model):
     tenant = models.ForeignKey('tenants.Tenant', on_delete=models.PROTECT)
     kind = models.CharField(max_length=10, choices=[('order', '订单处理费'), ('other', '仓库其他处理费')])
