@@ -68,11 +68,25 @@ describe('local order registration pages', () => {
     state.permissions.add(`${prefix[kind]}.submit`);
     const wrapper = mount(OrderRegistrations, { global: { stubs } });
     await flushPromises();
-    wrapper.vm.selected = { id: 1, status: 'draft', requested_by: 1, payload: {}, snapshot: {}, evidence_count: 0, evidence: [], audit: [] };
+    wrapper.vm.selected = { id: 1, status: 'draft', requested_by: 1, payload: {}, snapshot: {}, can_view_evidence:true, evidence_count: 0, evidence: [], audit: [] };
     wrapper.vm.editing = true;
     await flushPromises();
     expect(wrapper.find('input[type="file"]').exists()).toBe(kind === 'gcash');
-    expect(wrapper.text().includes('截图凭证')).toBe(kind === 'gcash');
+    expect(wrapper.text()).not.toContain('截图凭证');
+    if(kind==='gcash'){
+      expect(wrapper.findAll('.gc-media')).toHaveLength(1);
+      expect(wrapper.findAll('input[type=file]')).toHaveLength(2);
+      expect(wrapper.findAll('input[type=file]:not([hidden])')).toHaveLength(0);
+      wrapper.vm.selected.status='registered';
+      await flushPromises();
+      expect(wrapper.findAll('.gc-media')).toHaveLength(1);
+      wrapper.vm.selected.can_view_evidence=false;
+      await flushPromises();
+      expect(wrapper.find('input[type=file]').exists()).toBe(false);
+      wrapper.vm.selected.status='draft';
+      wrapper.vm.selected.can_view_evidence=true;
+      await flushPromises();
+    }
     expect(wrapper.vm.actions.some(action => action.code === (state.route.meta.registrationKind === 'exchange' ? 'submit' : 'register'))).toBe(true);
     if (kind !== 'gcash') {
       expect(wrapper.vm.actions.some(action => action.code === (kind === 'exchange' ? 'submit' : 'register'))).toBe(true);

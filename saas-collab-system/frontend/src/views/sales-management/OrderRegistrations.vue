@@ -135,7 +135,7 @@
       <el-alert v-if="selected?.duplicate_order_count" :title="`同一订单还有 ${selected.duplicate_order_count} 条同类登记，请核对重复业务或部分退款。`" type="warning" :closable="false" />
       <el-alert v-if="kind === 'exchange' && ['pending_update', 'update_failed'].includes(selected?.status)" title="审批已通过，但待发货明细尚未更新，登记未完成。请重试更新；若明细已变化，请取消异常申请后重新申请。" type="warning" :closable="false" />
       <template v-if="!dialogMode && selected">
-        <div v-if="kind === 'gcash' && selected.payload.type === 'refund' && !selected.order_id && !selected.deleted_at && can('edit') && ['draft','registered'].includes(selected.status)" class="order-lookup">
+        <div v-if="kind === 'gcash' && selected.payload.type === 'refund' && !selected.snapshot?.incomplete && !selected.order_id && !selected.deleted_at && can('edit') && ['draft','registered'].includes(selected.status)" class="order-lookup">
           <el-input v-model="orderNumber" placeholder="补充本店铺完整订单号" />
           <el-button :disabled="busy || !orderNumber.trim()" @click="bindOrder">补充订单</el-button>
         </div>
@@ -160,24 +160,6 @@
             <div v-for="(name,key) in optional" :key="key"><span>{{ name }}</span>{{ selected.payload[key] || '—' }}</div>
             <div><span>登记时间</span>{{ formatTime(selected.created_at) }}</div>
           </details>
-          <h3>付款凭证</h3>
-          <GcashProof v-if="selected.can_view_evidence && selected.evidence?.length" :key="selected.id+'-'+selected.version" :row="selected" :read="readEvidence" />
-          <small v-else>{{ selected.evidence_count ? '当前账号无权查看付款截图' : '暂无付款截图' }}</small>
-          <template v-if="selected.can_view_evidence">
-            <h3>备注图片 · {{ selected.note_images?.length||0 }} 张</h3>
-            <GcashProof v-if="selected.note_images?.length" :key="'n'+selected.version" :row="{...selected,evidence:selected.note_images}" :read="readEvidence"/>
-            <template v-if="!selected.deleted_at&&can('edit')&&['draft','registered'].includes(selected.status)">
-              <small>图片操作立即保存，删除和替换保留历史。每组最多 10 张，每张 ≤ 5 MB。</small>
-              <div v-for="group in ['payment','note']" :key="group" tabindex="0" style="border:1px dashed #b9cde8;padding:12px;border-radius:8px;margin-top:10px" @dragover.prevent @drop.prevent="media(group,$event.dataTransfer.files)" @paste="media(group,$event.clipboardData.files)">
-                <label style="color:#2563eb;cursor:pointer">＋ 添加{{ group==='payment'?'付款截图':'备注图片' }} · 可拖入或粘贴<input hidden type="file" multiple accept="image/png,image/jpeg,image/webp" @change="media(group,$event.target.files);$event.target.value=''"></label>
-                <div v-for="(img,i) in (group==='payment'?selected.evidence:selected.note_images)" :key="img.id" style="margin-top:8px">
-                  <el-button link @click="previewEvidence(img)">查看第 {{ i+1 }} 张</el-button>
-                  <label style="color:#2563eb;cursor:pointer">替换<input type="file" hidden accept="image/png,image/jpeg,image/webp" @change="media(group,$event.target.files,img);$event.target.value=''"></label>
-                  <el-button link type="danger" :disabled="busy||(group==='payment'&&selected.status==='registered'&&selected.evidence_count===1)" @click="media(group,[],img)">删除</el-button>
-                </div>
-              </div>
-            </template>
-          </template>
         </section>
         <h3 v-if="!gcash">业务概览</h3><el-descriptions v-if="!gcash" :column="2" border><el-descriptions-item label="订单号">{{ selected.order_number || (selected.payload.type === 'refund' ? '待补订单' : '—') }}</el-descriptions-item><el-descriptions-item label="登记时间">{{ formatTime(selected.created_at) }}</el-descriptions-item><el-descriptions-item v-if="kind === 'promotion'" label="整单金额">{{ selected.payload.order_amount }} {{ selected.payload.currency }}</el-descriptions-item><el-descriptions-item v-if="kind === 'promotion'" label="服务费">{{ selected.payload.fee_amount }} {{ selected.payload.fee_currency }}</el-descriptions-item><el-descriptions-item v-if="kind === 'promotion'" label="汇率">1 {{ selected.payload.fee_currency }} = {{ selected.payload.exchange_rate }} {{ selected.payload.currency }}</el-descriptions-item><el-descriptions-item v-if="kind === 'promotion'" label="整单成本">{{ selected.payload.cost }} {{ selected.payload.currency }}</el-descriptions-item><el-descriptions-item v-if="kind === 'promotion'" label="汇率日期／来源" :span="2">{{ selected.payload.rate_date || '同币种不需要' }} · {{ selected.payload.rate_source || '—' }}</el-descriptions-item><el-descriptions-item v-if="kind === 'gcash'" label="实际付款">{{ selected.payload.amount }} {{ selected.payload.currency }}</el-descriptions-item><el-descriptions-item v-if="kind === 'gcash'" label="付款日期">{{ selected.payload.paid_at }}</el-descriptions-item><el-descriptions-item v-if="kind === 'gcash'" label="收款人／手机号">{{ selected.payload.recipient || '—' }} · {{ selected.payload.phone || '—' }}</el-descriptions-item><el-descriptions-item v-if="kind === 'gcash'" label="付款账户／参考号">{{ selected.payload.payment_account || '—' }} · {{ selected.payload.transaction_reference || '—' }}</el-descriptions-item><el-descriptions-item v-if="kind === 'exchange'" label="调整原因" :span="2">{{ selected.payload.reason }}</el-descriptions-item><el-descriptions-item label="备注" :span="2">{{ selected.payload.note || '—' }}</el-descriptions-item></el-descriptions>
       </template>
@@ -199,14 +181,35 @@
       </el-form>
 
       <template v-if="selected">
+        <section v-if="gcash" class="gc-media">
+          <p v-if="!selected.can_view_evidence" class="muted">图片受权限保护，当前账号无法查看原图。</p>
+          <template v-for="group in ['payment','note']" :key="group">
+            <section v-if="selected.can_view_evidence || group==='payment' || selected.requested_by===auth.currentUser?.id">
+              <h3>{{ group==='payment'?'付款截图':'备注图片' }}<small v-if="group==='payment'||selected.can_view_evidence"> · {{ group==='payment'?selected.evidence_count:mediaItems(group).length }} 张</small></h3>
+              <GcashProof v-if="selected.can_view_evidence && mediaItems(group).length" :key="group+'-'+selected.id+'-'+selected.version" :row="{id:selected.id,evidence:mediaItems(group)}" :read="readEvidence"/>
+              <template v-if="canManageMedia(group)">
+                <label class="gc-dropzone" tabindex="0" @keydown.enter.prevent="$event.currentTarget.querySelector('input').click()" @dragover.prevent @drop.prevent="media(group,$event.dataTransfer.files)" @paste="media(group,$event.clipboardData.files)">
+                  ＋ 添加{{ group==='payment'?'付款截图':'备注图片' }} · 可拖入或粘贴
+                  <input hidden type="file" multiple accept="image/png,image/jpeg,image/webp" :disabled="busy" @change="media(group,$event.target.files);$event.target.value=''">
+                </label>
+                <div v-for="(img,i) in mediaItems(group)" :key="img.id" class="gc-media-row">
+                  <el-button link @click="previewEvidence(img)">查看第 {{ i+1 }} 张</el-button>
+                  <label>替换<input type="file" hidden accept="image/png,image/jpeg,image/webp" :disabled="busy" @change="media(group,$event.target.files,img);$event.target.value=''"></label>
+                  <el-button link type="danger" :disabled="busy||(group==='payment'&&selected.status==='registered'&&selected.evidence_count===1)" @click="media(group,[],img)">删除</el-button>
+                </div>
+              </template>
+              <small v-else-if="selected.can_view_evidence&&!mediaItems(group).length">暂无图片</small>
+            </section>
+          </template>
+          <small v-if="canManageMedia('payment')">图片操作立即保存。每组最多 10 张，每张 ≤ 5 MB，支持 JPG、PNG、WebP。请遮盖密码和验证码。</small>
+        </section>
       <div v-if="gcash && !dialogMode" class="detail-heading"><el-button v-if="!selected.deleted_at && !dialogMode && can('edit') && ['draft', 'rejected', 'withdrawn'].includes(selected.status)" type="primary" plain :disabled="busy" @click="selected.snapshot?.incomplete ? (editing=false,editDraft(selected)) : open(selected, true)">编辑草稿</el-button><el-button v-if="!dialogMode && kind !== 'exchange' && selected.status === 'registered' && can('edit')" @click="startCorrection">更正登记（保留历史）</el-button><el-button v-if="canDelete(selected) && !dirty" type="danger" plain :disabled="busy || Boolean(recovery)" @click="beginLifecycle(selected, 'delete')">删除草稿</el-button><el-button v-if="selected.deleted_at && can('edit')" type="primary" plain :disabled="busy" @click="beginLifecycle(selected, 'restore')">恢复登记</el-button></div>
         <div v-if="kind === 'exchange'" class="snapshot-grid"><section v-for="key in ['original', 'before', 'after']" :key="key"><h3>{{ selected.snapshot?.historical ? { original: '原订单商品快照', before: '历史换货前（留档）', after: '历史换货后（仅留档，未执行）' }[key] : { original: '首次原始整单', before: '本次调整前', after: '本次最终整单' }[key] }}</h3><ul><li v-for="line in selected.snapshot?.[key]" :key="line.sku_id">{{ skuLabel(line.sku_id) }} × {{ line.quantity }}</li></ul><p v-if="!selected.snapshot?.[key]?.length">暂无明细快照</p></section></div>
         <p v-for="(change, field) in selected.snapshot?.import_adjustments" :key="field" class="order-note">历史补录调整 · {{ { amount: '付款金额', order_amount: '订单金额', fee_amount: '费用', note: '备注' }[field] || field }}：{{ change.original || '空白' }} → {{ change.adjusted }} {{ change.currency || '' }}</p>
         <template v-if="kind === 'gcash' && selected.order_id"><details><summary>退款核对（两种来源不相加）</summary><p class="order-note">本系统已登记退款：{{ refundSummary(selected.gcash_registered_refunds) }}</p><p class="order-note">平台已完成退款：{{ refundSummary(selected.platform_completed_refunds) }}。平台采集可能有延迟。</p></details></template>
-        <template v-if="kind === 'gcash' || selected.evidence_count">
-        <h3>{{ kind === 'gcash' ? '截图凭证' : '历史附件（保留）' }} <small>{{ selected.evidence_count }} 张</small></h3><p v-if="kind === 'gcash'" class="muted">仅保存已发生业务的证明，上传前请遮盖PIN、密码和验证码。最多10张，每张PNG／JPEG不超过5MB。</p>
-        <label v-if="kind === 'gcash' && !selected.deleted_at && ['draft', 'rejected', 'withdrawn'].includes(selected.status) && !correcting && can('edit')" class="evidence-field">上传付款截图<input type="file" accept="image/png,image/jpeg" :disabled="busy || Boolean(recovery)" @change="upload" /></label>
-        <p v-if="selected.can_view_evidence === false" class="muted">凭证及收款信息受敏感信息权限保护，当前账号不可查看原文。</p><p v-else-if="!selected.evidence_count" class="muted">尚未上传凭证{{ kind === 'gcash' ? '，请核对实际付款信息后登记' : '' }}。</p><div v-else class="evidence-list"><div v-for="evidence in selected.evidence" :key="evidence.id"><span>{{ evidence.name }}</span><el-button link type="primary" @click="previewEvidence(evidence)">预览</el-button><el-button link @click="downloadEvidence(evidence)">下载</el-button></div></div>
+        <template v-if="!gcash && selected.evidence_count">
+        <h3>历史附件（保留） <small>{{ selected.evidence_count }} 张</small></h3>
+        <p v-if="selected.can_view_evidence === false" class="muted">凭证及收款信息受敏感信息权限保护，当前账号不可查看原文。</p><div v-else class="evidence-list"><div v-for="evidence in selected.evidence" :key="evidence.id"><span>{{ evidence.name }}</span><el-button link type="primary" @click="previewEvidence(evidence)">预览</el-button><el-button link @click="downloadEvidence(evidence)">下载</el-button></div></div>
         </template>
         <section v-if="actions.length && !correcting" class="review-panel">
           <h3>核对与处理</h3><p>{{ selected.order_number || '其他付款' }} · {{ kind === 'exchange' ? changeSummary(selected.payload.changes) : `${selected.payload.cost || selected.payload.amount} ${selected.payload.currency}` }}</p>
@@ -328,8 +331,19 @@ async function review(list){
    error.value=failed.length?'以下记录需回查：'+failed.join('；'):''
  })
 }
+function mediaItems(group){
+  const row=selected.value
+  return row.can_view_evidence ? (group==='payment'?row.evidence:row.note_images)||[] : []
+}
+function canManageMedia(group){
+  const r=selected.value
+  if(!r||r.deleted_at||!can('edit')||correcting.value||recovery.value)return false
+  if(r.status==='registered')return r.can_view_evidence
+  return r.status==='draft'&&(r.can_view_evidence||group==='payment'||r.requested_by===auth.currentUser?.id)
+}
 async function media(group,files,image){
- if(busy.value||(!files.length&&!image))return
+ if(busy.value||!canManageMedia(group)||(!files.length&&!image))return
+ if(dirty.value){error.value='请先保存草稿修改，再管理图片。';return}
  const row=selected.value,batch=Array.from(files),action=image?(batch.length?'replace':'remove'):'add'
  if(image){try{await ElMessageBox.confirm('确定'+(batch.length?'替换':'删除')+'该图片？操作立即保存。','图片管理')}catch{return}}
  if(selected.value!==row)return
@@ -339,12 +353,14 @@ async function media(group,files,image){
      for(const file of batch.length?batch:[null]){
        if(selected.value?.id!==row.id)return
        const body=new FormData()
-       body.append('version',version);body.append('media_action',action);body.append('group',group)
+       if(row.can_view_evidence||group==='note'){
+         body.append('version',version);body.append('media_action',action);body.append('group',group)
+       }
        if(image)body.append('image_id',image.id)
        if(file)body.append('file',file)
        const result=await call({url:base()+row.id+'/evidence/',method:'post',data:body,timeout:60000})
        if(selected.value?.id!==row.id)return
-       version=result.version;fillRecord(result)
+       version=result.version;selected.value=result;pendingAction.value=null
      }
    }finally{await loadRows()}
  })
@@ -502,7 +518,6 @@ function requestAction(action) { if (dirty.value || recovery.value) return; if (
 async function act(operation) { if (dirty.value || recovery.value) return; await guarded(async () => { const data = await write({ method: 'post', url: `${base()}${selected.value.id}/${operation}/`, data: { note: decisionNote.value, version: selected.value.version } }); fillRecord(data); feedback.value = data.status === 'update_failed' ? '审批已通过，但内部明细更新失败，请核对后重试更新。' : `处理完成：${statuses[data.status]}。${kind.value === 'exchange' ? '仅表示本系统处理状态。' : data.status === 'registered' ? '已确认实际付款，系统不会重复转账。' : '仅更新登记记录，不撤销实际付款。'}`; await loadRows(); }); }
 async function recover() { await guarded(async () => { const pending = recovery.value; const data = await call({ url: pending.id ? `${base()}${pending.id}/` : base(), ...(pending.id ? {} : { params: { request_key: pending.key } }) }); const record = pending.id ? data : data.results?.[0]; if (record) { fillRecord(record); recovery.value = null; feedback.value = '已读取服务器最新记录，请核对状态及内容后继续。'; } else { pending.canRetry = true; error.value = '暂未查到原提交，可重试原提交；内容和登记标识保持不变，不要另建重复记录。'; } await loadRows(); }); }
 async function retryOriginal() { if (!recovery.value?.canRetry) return; await guarded(async () => { const data = await write(recovery.value.config); fillRecord(data); recovery.value = null; feedback.value = '已获取原提交结果，请核对记录。'; await loadRows(); }); }
-async function upload(event) { const file = event.target.files?.[0]; if (!file) return; if (file.size > 5 * 1048576 || !['image/png', 'image/jpeg'].includes(file.type)) { error.value = '请选择不超过5MB的PNG／JPEG截图。'; event.target.value = ''; return; } await guarded(async () => { const data = new FormData(); data.append('file', file); selected.value = await call({ method: 'post', url: `${base()}${selected.value.id}/evidence/`, data }); feedback.value = '凭证已保存。'; await loadRows(); }); event.target.value = ''; }
 async function downloadEvidence(evidence) { await guarded(async () => { const result = await downloadApiFile(`${base()}${selected.value.id}/evidence/${evidence.id}/`, evidence.name); if (result?.success === false) throw new Error(result.message); }); }
 async function readEvidence(rowId, evidenceId) {
   const current = generation, access = getAccessToken(), membership = sessionStorage.getItem('saas-collab.active-membership.v1'); const response = await fetch(`${apiBaseUrl}${base()}${rowId}/evidence/${evidenceId}/`, { headers: { ...(access ? { Authorization: `Bearer ${access}` } : {}), ...(membership && /^\d+$/.test(membership) ? { 'X-Org-Membership': membership } : {}) } }); if (current !== generation) return; if (!response.ok) throw new Error('凭证读取失败或当前账号无查看权限。'); const blob = await response.blob(); if (current !== generation) return; if (!['image/png', 'image/jpeg','image/webp'].includes(blob.type)) throw new Error('返回内容不是可预览的截图。');
@@ -564,4 +579,15 @@ onBeforeUnmount(() => { clearTimeout(filterTimer); generation++; window.removeEv
 .registration-editor { color: #20313d; }.registration-editor h3 { margin: 22px 0 12px; font-size: 14px; color: #20313d; }.detail-heading, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0; }.detail-heading > span { flex: 1; font-size: 12px; color: #475569; }.registration-editor :deep(.el-button + .el-button), .registration-page :deep(.el-button + .el-button) { margin-left: 0; }.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 18px; }.form-grid > *, .change-grid > * { min-width: 0; }.registration-editor :deep(.el-select), .registration-editor :deep(.el-input-number) { width: 100%; }.order-lookup { display: flex; gap: 8px; width: 100%; }.order-note { margin: 0 0 14px; color: #334155; font-size: 13px; line-height: 1.8; }.change-row { padding: 12px; margin-bottom: 12px; border: 1px solid #dce4e9; border-radius: 6px; }.change-heading { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 13px; }.change-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 12px; }.field-error { color: #b91c1c; font-size: 13px; }.snapshot-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 20px; padding: 0 0 16px; border-bottom: 1px solid #e2e8ec; }.snapshot-grid h3 { margin-top: 0; }.snapshot-grid ul { padding-left: 18px; margin: 0; font-size: 13px; line-height: 1.8; }.snapshot-grid p { font-size: 12px; color: #475569; }.evidence-field { display: grid; gap: 8px; margin: 14px 0; font-size: 13px; }.evidence-field input { max-width: 100%; }.evidence-list > div { display: flex; align-items: center; gap: 12px; padding: 9px 0; border-bottom: 1px solid #e2e8ec; }.evidence-list span { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; }.evidence-image { display: block; max-width: 100%; height: auto; margin: auto; }.review-panel { margin-top: 20px; padding-top: 4px; border-top: 1px solid #dce4e9; }.review-panel p { font-size: 13px; line-height: 1.8; }.confirmation { padding: 14px; border: 1px solid #bfdbfe; border-radius: 6px; background: #eff6ff; font-size: 13px; }.registration-editor :deep(.el-form-item__label) { color: #334155; }.registration-editor :deep(input::placeholder), .registration-page :deep(input::placeholder) { color: #64748b; }
 @media (max-width: 1000px) { .toolbar > .el-select { flex: 1 1 170px; }.toolbar :deep(.el-date-editor) { flex: 1 1 300px; } }
 @media (max-width: 700px) { .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }.metrics > div { border-bottom: 1px solid #e2e8ec; }.metrics > div:nth-child(even) { border-right: 0; }.metrics > div:nth-child(n+3) { border-bottom: 0; }.workspace-card { padding: 12px; }.form-grid, .snapshot-grid, .change-grid { grid-template-columns: 1fr; }.detail-heading { align-items: flex-start; }.toolbar > .el-input { min-width: 100%; }.order-lookup { flex-wrap: wrap; } }
+</style>
+
+<style scoped>
+.gc-media{display:grid;gap:14px;padding:16px 0;border-top:1px solid #e4e9f2}
+.gc-media h3{font-size:14px;margin:0 0 8px}
+.gc-media small{font-weight:400;color:#63748b;line-height:1.6}
+.gc-dropzone{display:block;padding:12px;border:1px dashed #acc8f6;border-radius:8px;background:#f8fbff}
+.gc-dropzone:focus,.gc-dropzone:hover{background:#edf5ff}
+.gc-media label{color:#2465cd;cursor:pointer}
+.gc-media-row{display:flex;gap:12px;align-items:center;margin-top:10px}
+.gc-media-row label{margin-left:auto}
 </style>
