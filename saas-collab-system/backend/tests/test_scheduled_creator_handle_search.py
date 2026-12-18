@@ -39,6 +39,27 @@ def test_creator_search_first_page_and_shared_backoff(code):
         assert request.call_count == 2
 
 
+def test_search_resumes_after_pacing():
+    broker = Mock()
+    broker.get.side_effect = [None, b'[2, "next"]']
+    request = Mock(side_effect=[{"data": {"creators": [], "next_page_token": "next"}},
+                                {"data": {"creators": [{"username": "target"}]}}])
+    client = SimpleNamespace(http=SimpleNamespace(), _request=request,
+                             authorization=SimpleNamespace(shop_cipher="shop", scopes=["scope"]))
+    runtime = dict(affiliate_seller_creator_read_approved=True, affiliate_seller_creator_scope="scope")
+    search = TikTokReadonlyClient.search_marketplace_creator_handle
+    with patch("redis.Redis.from_url", return_value=broker), patch(
+        "apps.integrations.readonly_clients.get_runtime_platform_config", return_value=runtime
+    ), patch("apps.integrations.readonly_clients._claim_creator_request",
+             side_effect=[None, OAuthFlowError(OAUTH_RATE_LIMITED), None]):
+        with pytest.raises(OAuthFlowError):
+            search(client, "target")
+        assert search(client, "target") == [{"username": "target"}]
+    assert request.call_count == 2 and request.call_args.kwargs["query"]["page_token"] == "next"
+    broker.setex.assert_called_once()
+    broker.delete.assert_called_once()
+
+
 def test_creator_pacing_waits_once_and_rechecks_provider_cooldown():
     from apps.integrations.readonly_clients import _claim_creator_request
 

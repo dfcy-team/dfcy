@@ -17,6 +17,37 @@ from apps.integrations import collection_sync
 from apps.integrations.models import CollectionUnitReceipt, PlatformIntegrationConfig, SyncCursor, SyncJob, SyncRun
 
 
+@pytest.mark.django_db
+def test_known_refresh_needs_consistent_snapshot(monkeypatch):
+    from apps.influencers import tiktok_creator_lookup as lookup
+    monkeypatch.setattr(lookup, "allowed_countries", lambda *args: {"PH"})
+    monkeypatch.setattr(lookup, "check_user_permission", lambda *args: True)
+    tenant = Tenant.objects.create(code="known", name="Known")
+    actor = CustomUser.objects.create_user(username="known", tenant=tenant, user_type="internal")
+    platform = PlatformMaster.objects.create(tenant=tenant, code="tk", name="TikTok")
+    store = StoreMaster.objects.create(tenant=tenant, platform=platform, code="shop", name="Shop", country_code="PH")
+    person = Influencer.objects.create(tenant=tenant, code="known", name="Known", handle="known", platform="tiktok")
+    profile = InfluencerProfile.objects.create(tenant=tenant, influencer=person, external_influencer_id="123", market="PH")
+    receipts = []
+    args = dict(actor=actor, influencer_id=person.pk, store_id=store.pk, region="PH", observed_at=timezone.now(),
+                candidate=dict(username="known", selection_region="PH", creator_open_id="a"*30,
+                               follower_count=507, avg_ec_video_view_count=96),
+                commit_receipt=receipts.append)
+    assert lookup.refresh_known_creator(**args) is None
+    snap = TikTokCreatorProfileSnapshot.objects.create(
+        tenant=tenant, influencer=person, store=store, fetched_by=actor, identity_status="matched",
+        external_influencer_id="456", username="known", selection_region="PH", fetched_at=timezone.now()-timedelta(days=1))
+    assert lookup.refresh_known_creator(**args)["reason"] == "archive_identity_conflict"
+    snap.external_influencer_id = "123"
+    snap.save()
+    assert lookup.refresh_known_creator(**args)["status"] == "saved"
+    assert lookup.refresh_known_creator(**args)["reason"] == "snapshot_already_current"
+    snap.refresh_from_db()
+    profile.refresh_from_db()
+    assert snap.follower_count == 507 and profile.external_influencer_id == "123"
+    assert len(receipts) == 1 and receipts[0]["creator_api_metrics"]["avg_ec_video_view_count"] == 96
+
+
 def page(token, *rows, key="seed"):
     return {"next_page_token": token, "search_key": key, "creators": list(rows)}
 

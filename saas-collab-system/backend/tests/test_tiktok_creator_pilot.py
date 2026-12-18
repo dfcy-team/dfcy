@@ -292,8 +292,6 @@ def test_existing_creator_refreshes_by_nickname_then_updates_same_snapshot(marke
     )
     job = SyncJob.objects.create(tenant=record.tenant, integration_config=config, store_authorization=record,
                                  resource_type="creator_profile")
-    run = SyncRun.objects.create(tenant=record.tenant, sync_job=job, run_id="metric-refresh",
-                                idempotency_key="metric-refresh")
     open_id = "creator_" + "a" * 30
     monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.get_runtime_platform_config",
                         lambda platform: {"creator_query_bindings": [binding]})
@@ -312,11 +310,9 @@ def test_existing_creator_refreshes_by_nickname_then_updates_same_snapshot(marke
     args = dict(actor=record.updated_by, influencer_id=creator.pk, store_id=store.pk, search_handle=True,
                 commit_receipt=callback, lookup_job_id=job.pk)
     result = lookup_tiktok_creator(**args)
-    assert result["reason"] == "handle_only_unverified"
-    detail.assert_not_called()
-    CollectionUnitReceipt.objects.create(sync_run=run, unit_key=f"creator_profile:{creator.pk}",
-                                        result={**result, "candidate_store_id": store.pk})
-    result = lookup_tiktok_creator(**args)
+    assert result["status"] == "saved"
+    assert callback.call_count == 1
+    assert callback.call_args.args[0]["identity_source"] == "verified_archive_handle"
     assert result["snapshot"]["follower_count"] == 42
     assert result["snapshot"]["nickname"] == "New name"
     assert result["snapshot"]["avg_ec_video_view_count"] == 125
@@ -327,7 +323,7 @@ def test_existing_creator_refreshes_by_nickname_then_updates_same_snapshot(marke
     profile.refresh_from_db()
     assert profile.external_influencer_id == "123456789"
     search.assert_called_once_with(creator.handle)
-    detail.assert_called_once_with(open_id, version="202608")
+    detail.assert_not_called()
 
 
 def test_even_exact_tiktok_binding_cannot_refresh_when_global_switch_is_off(monkeypatch):

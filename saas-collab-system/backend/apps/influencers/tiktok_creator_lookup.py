@@ -172,6 +172,76 @@ def _video_creator_lookup(client, *, tenant_id, store_id, region, handle):
     )
 
 
+def refresh_known_creator(*, actor, influencer_id, store_id, region, candidate, observed_at, commit_receipt):
+    """Reuse verified archive identity, never promote an Open ID to a numeric ID."""
+    handle = normalize_tiktok_username(candidate.get("username"))
+    markets = allowed_countries(actor, "influencers.manage")
+    if (not handle or not is_valid_tiktok_username(handle)
+            or candidate.get("selection_region") != region
+            or not check_user_permission(actor, "influencers.manage")
+            or (markets is not None and region not in markets)
+            or not TikTokCreatorProfileSnapshot.objects.filter(
+                tenant_id=actor.tenant_id, influencer_id=influencer_id, identity_status="matched").exists()):
+        return None
+    with transaction.atomic():
+        tenant = actor.tenant_id
+        Tenant.objects.select_for_update().get(pk=tenant)
+        current = Influencer.objects.select_for_update().get(tenant_id=tenant, pk=influencer_id)
+        profile = InfluencerProfile.objects.select_for_update().get(tenant_id=tenant, influencer=current)
+        numeric = profile.external_influencer_id
+        conflict = {"status": "candidate", "reason": "archive_identity_conflict"}
+        if (current.is_deleted or current.status != "active" or current.platform.lower() != "tiktok"
+                or not profile.is_active or not re.fullmatch(r"[1-9][0-9]{0,19}", numeric or "")
+                or normalize_tiktok_username(current.handle) != handle
+                or (profile.market or "").strip().lower() not in MARKETS.get(region, ())
+                or influencer_has_active_restriction(current, for_update=True)
+                or influencer_identity_queryset(current, for_update=True).exclude(pk=current.pk).exists()):
+            return conflict
+        if InfluencerProfile.objects.filter(tenant_id=tenant, external_influencer_id=numeric).exclude(
+                influencer_id=influencer_id).exists():
+            return {"status": "candidate", "reason": "external_id_conflict"}
+        open_id = candidate.get("creator_open_id")
+        if not isinstance(open_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{20,160}", open_id) or open_id.isdecimal():
+            return None
+        videos = TikTokShopVideo.objects.filter(tenant_id=tenant, store_id=store_id, creator_open_id=open_id)
+        if videos.exclude(creator_id__in=("", numeric)).exists():
+            return {"status": "candidate", "reason": "external_id_conflict"}
+        snapshots = list(TikTokCreatorProfileSnapshot.objects.select_for_update().filter(
+            tenant_id=tenant, influencer=current).order_by("-fetched_at"))
+        if not snapshots or any(
+                row.identity_status != "matched" or row.external_influencer_id != numeric
+                or normalize_tiktok_username(row.username) != handle or row.selection_region != region
+                for row in snapshots):
+            return conflict
+        if snapshots[0].fetched_at >= observed_at:
+            return {"status": "candidate", "reason": "snapshot_already_current"}
+        previous = next((row for row in snapshots if row.store_id == store_id), snapshots[0])
+        followers = candidate.get("follower_count")
+        if type(followers) is not int or not 0 <= followers <= 2**63 - 1:
+            followers = None
+        nickname = str(candidate.get("nickname") or "").strip()[:160]
+        if followers is None and not nickname and not observed_metrics(candidate):
+            return None
+        snapshot, created = TikTokCreatorProfileSnapshot.objects.update_or_create(
+            tenant_id=tenant, influencer=current, store_id=store_id,
+            defaults=dict(fetched_by=actor, external_influencer_id=numeric, username=handle,
+                          nickname=nickname or previous.nickname, selection_region=region,
+                          follower_count=previous.follower_count if followers is None else followers,
+                          fetched_at=observed_at, identity_status="matched"))
+        metrics = update_snapshot_metrics(profile, snapshot, [(candidate, observed_at)])
+        receipt = dict(created=int(created), updated=int(not created), skipped=0, identity_status="matched",
+                       snapshot_id=snapshot.pk, identity_source="verified_archive_handle")
+        if metrics:
+            receipt.update(creator_api_metrics=metrics["metrics"], metric_observed_at=metrics["metric_observed_at"])
+        write_operation_log(tenant=actor.tenant, user=actor, module="influencers", action="tiktok_creator_lookup",
+                            object_type="influencer", object_id=current.pk,
+                            after_data={"store_id": store_id, "identity_status": "matched",
+                                        "identity_source": receipt["identity_source"]})
+        commit_receipt(receipt)
+        return {"status": "saved", "snapshot": _snapshot_data(snapshot, profile.historical_performance),
+                "rename_preview": None}
+
+
 def lookup_tiktok_creator(*, actor, influencer_id, store_id, commit_receipt=None, search_handle=False,
                          verified_version=None, lookup_job_id=None):
     if verified_version is not None and search_handle:
@@ -276,8 +346,14 @@ def lookup_tiktok_creator(*, actor, influencer_id, store_id, commit_receipt=None
                 search_followers = int(search_followers)
             if type(search_followers) is int and 0 <= search_followers <= 2**63 - 1:
                 candidate["follower_count"] = search_followers
-            return {"status": "candidate", "reason": "handle_only_unverified",
-                    "candidate": candidate | observed_metrics(matches[0])}
+            candidate.update(observed_metrics(matches[0]))
+            if lookup_job_id and commit_receipt is not None and archive_creator_id:
+                result = refresh_known_creator(
+                    actor=actor, influencer_id=influencer_id, store_id=store_id, region=authorization.region.upper(),
+                    candidate=candidate, observed_at=observed_at, commit_receipt=commit_receipt)
+                if result:
+                    return result
+            return {"status": "candidate", "reason": "handle_only_unverified", "candidate": candidate}
     elif verified_version is None:
         creator = client.fetch_marketplace_creator(creator_id)
     else:

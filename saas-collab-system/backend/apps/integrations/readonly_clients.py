@@ -1562,20 +1562,41 @@ class TikTokReadonlyClient(ReadonlyClientBase):
         import redis
         from .oauth_errors import OAUTH_RATE_LIMITED
         broker = redis.Redis.from_url(settings.CELERY_BROKER_URL, socket_timeout=2, socket_connect_timeout=2)
-        _claim_creator_request(broker, "search")
         self.http.max_retries = 0
-        try:
-            payload = self._request("/affiliate_seller/202508/marketplace_creators/search", method="POST",
-                                    query={"shop_cipher": self.authorization.shop_cipher, "page_size": 12},
-                                    body={"keyword": handle}, creator_diagnostics=True)
-        except OAuthFlowError as exc:
-            if exc.controlled_code == OAUTH_RATE_LIMITED or getattr(exc, "platform_error_code", None) == "36009002":
-                _creator_throttle(broker, exc, "search")
-            raise
-        rows = (payload.get("data") or {}).get("creators")
-        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
-            raise ValidationError("Invalid TikTok creator search result.")
-        return rows
+        # Preserve a bounded continuation across shared pacing waits, not across accounts.
+        key = "creator:page:" + hashlib.sha256(
+            f"{getattr(self.authorization, 'pk', '')}:{self.authorization.shop_cipher}:{handle}".encode()
+        ).hexdigest()
+        raw = broker.get(key)
+        page, token = json.loads(raw) if isinstance(raw, (bytes, str)) else (1, "")
+        while True:
+            query = {"shop_cipher": self.authorization.shop_cipher, "page_size": 12}
+            if token:
+                query["page_token"] = token
+            _claim_creator_request(broker, "search")
+            try:
+                payload = self._request("/affiliate_seller/202508/marketplace_creators/search", method="POST",
+                                        query=query, body={"keyword": handle}, creator_diagnostics=True)
+            except OAuthFlowError as exc:
+                if exc.controlled_code == OAUTH_RATE_LIMITED or getattr(exc, "platform_error_code", None) == "36009002":
+                    _creator_throttle(broker, exc, "search")
+                if token:
+                    broker.delete(key)
+                raise
+            data = payload.get("data") or {}
+            rows = data.get("creators")
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                raise ValidationError("Invalid TikTok creator search result.")
+            following = data.get("next_page_token")
+            found = any(str(row.get("username") or "").strip().lstrip("@").casefold() ==
+                        handle.strip().lstrip("@").casefold() for row in rows)
+            if (found or page >= 3 or not isinstance(following, str) or not following
+                    or following == token or len(following) > 2048):
+                if token:
+                    broker.delete(key)
+                return rows
+            page, token = page + 1, following
+            broker.setex(key, 1800, json.dumps([page, token]))
 
     def fetch_verified_marketplace_creator(self, creator_open_id, *, version):
         self.resource_type = "affiliate_creator_profile"
