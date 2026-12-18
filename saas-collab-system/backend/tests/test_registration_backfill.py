@@ -2,17 +2,18 @@ from unittest.mock import patch
 
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
+from rest_framework.exceptions import ValidationError
 
 from apps.sales_management.registration_import import run_import
 from apps.sales_management.registration_models import OrderRegistration
-from apps.sales_management.registration_services import registration_action
-from tests.test_order_registrations import context
+from apps.sales_management.registration_services import registration_action, upload_evidence
+from tests.test_order_registrations import context, screenshot
 from tests.test_registration_import import xlsx
 
 pytestmark = pytest.mark.django_db
 
 
-def test_backfill_rounds_and_preserves_original_without_evidence(context):
+def test_backfill_rounds_and_preserves_original_and_requires_evidence_to_register(context):
     user, _, store, _, _ = context
     data = {"store_code": store.name, "group": "precision", "type": "其他",
             "amount": "12601.4041", "currency": "PHP", "paid_at": "2026-08-03"}
@@ -28,8 +29,12 @@ def test_backfill_rounds_and_preserves_original_without_evidence(context):
     saved = run_import(user, "gcash", upload(), None, backfill=True,
                        confirm=True, expected_hash=preview["file_hash"])
     row = OrderRegistration.objects.get(pk=saved["results"][0]["id"])
+    assert row.status == "draft" and not row.evidence.exists()
+    with pytest.raises(ValidationError, match="请至少上传一张付款截图"):
+        registration_action(user, "gcash", row.pk, "register", expected_version=row.version)
+    upload_evidence(user, "gcash", row.pk, screenshot())
     row = registration_action(user, "gcash", row.pk, "register", expected_version=row.version)
-    assert row.status == "registered" and not row.evidence.exists()
+    assert row.status == "registered" and row.evidence.exists()
     data["store_code"] = store.code
     retry = run_import(user, "gcash", xlsx("gcash", [data]), None, backfill=True)
     assert retry["results"][0]["status"] == "existing"
