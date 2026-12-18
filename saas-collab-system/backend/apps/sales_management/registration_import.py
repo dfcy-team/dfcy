@@ -1,4 +1,5 @@
 import hashlib
+import re
 import io
 import json
 import stat
@@ -19,7 +20,7 @@ from apps.masterdata.models import StoreMaster
 from apps.products.models import ProductSKU
 
 from .registration_models import RegistrationImportBatch
-from .registration_services import create_registration, digest, masked, require, store_for, upload_evidence, validate_evidence
+from .registration_services import BRAND_PREFIX, brand_access, create_registration, digest, masked, require, store_for, upload_evidence, validate_evidence
 from .registration_rules import CURRENCY_DIGITS, decimal_value, gcash_remark
 
 
@@ -39,6 +40,9 @@ def registration_template(kind):
         elif row[0].value == "附件":
             row[1].value = "退款或达人佣金在确认已付款前需提供 1 至 10 张截图。" if kind == "gcash" else "本类型无需截图或附件。"
     workbook["说明"].append(["历史补录", "GCash／推广勾选历史补录后按币种精度四舍五入并保留原值；GCash空备注自动补齐。请在预览核对后确认。店铺支持编码或唯一全称。"])
+    if kind == "gcash":
+        workbook["说明"].append(["退款关联", "历史退款有号未匹配时保留原号，后续同店自动关联。备注含“店铺待核实”的行暂不导入。"])
+        workbook["说明"].append(["品牌公共费用", "仅限全部店铺权限的历史达人佣金。店铺填“品牌公共费用/品牌名”，订单号留空。"])
     content = io.BytesIO()
     workbook.save(content)
     workbook.close()
@@ -132,20 +136,34 @@ def read_inputs(kind, excel, attachment_zip):
     return groups, attachments, file_hash
 
 
-def group_payload(user, kind, identity, group):
+def group_payload(user, kind, identity, group, *, backfill=False):
     if group["errors"]:
         raise ValidationError("；".join(group["errors"]))
-    stores = list(StoreMaster.objects.filter(tenant=user.tenant).filter(Q(code=identity[0]) | Q(name=identity[0]))[:2])
-    if len(stores) != 1:
-        raise ValidationError("店铺编码／全称不存在或匹配不唯一，请填写明确的店铺编码。")
-    store = stores[0]
-    store_for(user, kind, "import", store.pk)
+    first = group["data"][0]
+    history = kind == "gcash" and backfill
+    if kind == "gcash" and "店铺待核实" in str(first.get("note", "")):
+        raise ValidationError("店铺待核实，暂不导入。")
+    if history and identity[0].startswith(BRAND_PREFIX):
+        brand_access(user, "import")
+        name = identity[0][len(BRAND_PREFIX):]
+        if not name.strip() or name != name.strip() or len(name) > 80 or identity[1] or first["type"] != "达人佣金":
+            raise ValidationError("品牌公共费用仅用于无订单的达人佣金，请填写品牌名称。")
+        store = None
+    else:
+        stores = list(StoreMaster.objects.filter(tenant=user.tenant).filter(Q(code=identity[0]) | Q(name=identity[0]))[:2])
+        if len(stores) != 1:
+            raise ValidationError("店铺编码／全称不存在或匹配不唯一，请填写明确的店铺编码。")
+        store = stores[0]
+        store_for(user, kind, "import", store.pk)
     order = None
     if identity[1]:
-        order = SalesOrder.objects.filter(tenant=user.tenant, store=store, external_order_id=identity[1]).first()
+        matches = SalesOrder.objects.filter(tenant=user.tenant, external_order_id=identity[1])
+        order = matches.filter(store=store).first()
         if not order:
-            raise ValidationError("订单号不存在或不属于当前店铺。")
-    first = group["data"][0]
+            if not history or first["type"] not in {"退款", "客户退款"} or matches.exists():
+                raise ValidationError("订单号不存在或不属于当前店铺。")
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,190}", identity[1]):
+                raise ValidationError("请核实历史退款订单号格式。")
     filenames = set()
     for data in group["data"]:
         filenames.update(name.strip() for name in str(data.get("attachments", "")).split(";") if name.strip())
@@ -188,7 +206,7 @@ def group_payload(user, kind, identity, group):
 
 def process_group(user, kind, identity, group, attachments, file_hash, preview, *, historical=False, backfill=False):
     with transaction.atomic():
-        store, order, payload, filenames = group_payload(user, kind, identity, group)
+        store, order, payload, filenames = group_payload(user, kind, identity, group, backfill=backfill)
         if filenames - set(attachments):
             raise ValidationError("指定附件在ZIP中缺失。")
         if historical and filenames:
@@ -211,10 +229,16 @@ def process_group(user, kind, identity, group, attachments, file_hash, preview, 
                 adjustments["note"] = {"original": "", "adjusted": payload["note"]}
         for name in filenames:
             validate_evidence(attachments[name])
-        canonical_identity = (store.code, identity[1], identity[2])
-        row, created = create_registration(user, kind, store.pk, order.pk if order else None, payload,
+        code = store.code if store else identity[0]
+        store_id = store.pk if store else None
+        canonical_identity = (code, identity[1], identity[2])
+        row, created = create_registration(user, kind, store_id, order.pk if order else None, payload,
                                            "import:" + digest([kind, canonical_identity]), batch_key=file_hash, permission_action="import", historical=historical, preview=preview, source_data=original_payload, backfill=backfill)
         if created and backfill:
+            if not store:
+                row.snapshot["brand"] = code[len(BRAND_PREFIX):]
+            elif kind == "gcash" and not order and identity[1]:
+                row.snapshot["pending_order_number"] = identity[1]
             row.snapshot.update({"historical_backfill": True, "import_adjustments": adjustments})
             if not preview:
                 row.save(update_fields=["snapshot"])
@@ -225,7 +249,7 @@ def process_group(user, kind, identity, group, attachments, file_hash, preview, 
         if created and not preview:
             for name in sorted(filenames):
                 upload_evidence(user, kind, row.pk, SimpleUploadedFile(name, attachments[name]), permission_action="import")
-        result = {"rows": group["rows"], "group": identity[2], "store_id": store.pk, "store_code": store.code,
+        result = {"rows": group["rows"], "group": identity[2], "store_id": store_id, "store_code": code,
                   "order_number": identity[1], "attachment_count": len(filenames), "valid": True,
                   "status": "existing" if not created else "preview" if preview else "created",
                   "id": None if preview else row.pk, "payload": masked(row.payload), "snapshot": row.snapshot}

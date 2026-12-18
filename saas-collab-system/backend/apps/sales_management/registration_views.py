@@ -18,7 +18,7 @@ from apps.products.models import ProductSKU
 from apps.permissions.api_permissions import DeclaredApplicationPermission
 
 from .registration_models import OrderRegistration, RegistrationEvidence, RegistrationImportBatch
-from .registration_services import (bind_gcash_order, create_registration, edit_registration, registration_action,
+from .registration_services import (allocate_brand, registration_number, registration_store, bind_gcash_order, create_registration, edit_registration, registration_action,
                                     representation, scoped, store_for, upload_evidence, set_registration_deleted)
 from .views import _pagination
 from .scopes import filter_sales_queryset
@@ -34,16 +34,27 @@ def filtered_registrations(qs, request, kind, *, overview=False):
         if request.query_params.get(param):
             if param == "store_id" and (not request.query_params[param].isdigit() or int(request.query_params[param]) <= 0):
                 raise ValidationError("店铺编号无效。")
-            qs = qs.filter(**{field: request.query_params[param]})
+            if kind == "gcash" and param == "order_number":
+                qs = qs.filter(Q(order__external_order_id=request.query_params[param]) |
+                               Q(order__isnull=True, snapshot__pending_order_number=request.query_params[param]))
+            else:
+                qs = qs.filter(**{field: request.query_params[param]})
     if kind == "gcash" and not overview and request.query_params.get("type"):
-        qs = qs.filter(payload__type=request.query_params["type"])
+        category = request.query_params["type"]
+        if category == "brand":
+            qs = qs.filter(store__isnull=True)
+        elif category == "pending":
+            qs = qs.filter(order__isnull=True, snapshot__has_key="pending_order_number")
+        else:
+            qs = qs.filter(store__isnull=False, payload__type=category)
     if kind == "gcash":
         if request.query_params.get("search"):
             text = request.query_params["search"].strip()
             qs = qs.filter(Q(order__external_order_id__icontains=text) | Q(store__code__icontains=text)
+                           | Q(snapshot__pending_order_number__icontains=text) | Q(snapshot__brand__icontains=text)
                            | Q(requested_by__username__icontains=text))
         if not overview and request.query_params.get("missing_order") == "1":
-            qs = qs.filter(order__isnull=True, payload__type="refund", status="registered")
+            qs = qs.filter(order__isnull=True, payload__type="refund", status="registered").exclude(snapshot__has_key="pending_order_number")
     dates = {}
     for param in ("created_from", "created_to"):
         value = request.query_params.get(param)
@@ -140,7 +151,7 @@ class RegistrationView(APIView):
                 if self.kind == "gcash":
                     payload["paid_at"] = gcash_payment_date(payload["paid_at"])
                     payload["note"] = gcash_remark(payload.pop("reason", ""), payload.get("note", ""))
-                values = [row.pk, row.store.code, row.order.external_order_id if row.order_id else "", row.status,
+                values = [row.pk, registration_store(row), registration_number(row), row.status,
                           payload.get("currency", ""), payload.get("amount", payload.get("order_amount", "")), payload.get("cost", ""), row.created_at.astimezone(ZoneInfo("Asia/Shanghai")).isoformat(),
                           row.deleted_at.isoformat() if row.deleted_at else "", row.deleted_by.username if row.deleted_by_id else "", row.delete_reason]
                 if self.kind == "exchange":
@@ -239,13 +250,17 @@ class RegistrationView(APIView):
             totals, paid, counts = {}, {}, {"all": 0}
             missing = 0
             source = scope if overview else qs
-            for status, deleted, order_id, item in source.values_list("status", "deleted_at", "order_id", "payload").iterator():
-                key = item["type"]
+            for status, deleted, order_id, item, store_id, snapshot in source.values_list(
+                    "status", "deleted_at", "order_id", "payload", "store_id", "snapshot").iterator():
+                key = item["type"] if store_id else "brand"
+                pending = not order_id and snapshot.get("pending_order_number")
+                if pending:
+                    counts["pending"] = counts.get("pending", 0) + 1
                 counts["all"] += 1
                 counts[key] = counts.get(key, 0) + 1
                 if status != "registered" or deleted:
                     continue
-                if key == "refund" and not order_id:
+                if key == "refund" and not order_id and not pending:
                     missing += 1
                 paid[key] = paid.get(key, 0) + 1
                 group = totals.setdefault(key, {})
@@ -305,6 +320,9 @@ class RegistrationView(APIView):
         return success_response(representation(row, request.user), status=201 if created else 200)
 
     def patch(self, request, pk):
+        if self.kind == "gcash" and "allocate_store" in request.data:
+            row = allocate_brand(request.user, pk, request.data["allocate_store"], request.data.get("version"))
+            return success_response(representation(row, request.user))
         if self.kind == "gcash" and "bind_order" in request.data:
             row = bind_gcash_order(request.user, pk, request.data["bind_order"], request.data.get("version"))
             return success_response(representation(row, request.user))

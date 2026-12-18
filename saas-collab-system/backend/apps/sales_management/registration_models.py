@@ -20,7 +20,7 @@ class OrderRegistration(models.Model):
         GCASH = "gcash", "GCash退款登记"
 
     tenant = models.ForeignKey("tenants.Tenant", on_delete=models.PROTECT)
-    store = models.ForeignKey("masterdata.StoreMaster", on_delete=models.PROTECT)
+    store = models.ForeignKey("masterdata.StoreMaster", on_delete=models.PROTECT, null=True)
     order = models.ForeignKey("commerce.SalesOrder", on_delete=models.PROTECT, null=True, blank=True, related_name="registrations")
     kind = models.CharField(max_length=20, choices=Kind.choices)
     status = models.CharField(max_length=24, default="draft")
