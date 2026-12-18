@@ -17,7 +17,7 @@ const stubs = {
   ElButton: { emits: ['click'], props: ['disabled'], template: '<button :disabled="disabled" type="button" @click="$emit(\'click\')"><slot /></button>' },
   ElForm: { template: '<form><slot /></form>' }, ElFormItem: { template: '<div><slot /></div>' },
   ElDialog: { name: 'ElDialog', props: ['modelValue', 'title', 'closeOnClickModal'], emits: ['update:modelValue'], template: '<div v-if="modelValue" role="dialog" :aria-label="title"><button aria-label="关闭弹窗" @click="$emit(\'update:modelValue\', false)">关闭</button><slot /></div>' },
-  ElDrawer: { name: 'ElDrawer', props: ['modelValue', 'title'], template: '<aside v-if="modelValue" aria-label="登记详情抽屉"><slot /></aside>' },
+  ElDrawer: { name: 'ElDrawer', props: ['modelValue', 'title'], template: '<aside v-if="modelValue" aria-label="登记详情抽屉"><slot /><slot name="footer" /></aside>' },
   ElDescriptions: { template: '<dl><slot /></dl>' }, ElDescriptionsItem: { template: '<div><slot /></div>' },
   ElInput: true, ElSelect: true, ElOption: true, ElInputNumber: true, ElCheckbox: true,
   ElTable: true, ElTableColumn: true, ElPagination: true, RegistrationImportPanel: true,
@@ -54,7 +54,7 @@ describe('local order registration pages', () => {
     expect(action.label).toBe('确认已付款并登记');
     wrapper.vm.requestAction(action);
     await flushPromises();
-    expect(wrapper.text()).toContain('草稿尚未确认付款');
+    if(kind==='gcash') expect(wrapper.text()).not.toContain('核对与处理'); else expect(wrapper.text()).toContain('草稿尚未确认付款');
     expect(wrapper.text()).not.toContain('（不付款）');
     expect(state.requestApi.mock.calls.every(([config]) => config.method !== 'post')).toBe(true);
     state.requestApi.mockImplementation(async config => ({ success: true, data: config.method === 'post' ? { ...wrapper.vm.selected, status: 'registered', version: 2 } : { results: [], count: 0 } }));
@@ -69,7 +69,7 @@ describe('local order registration pages', () => {
     const wrapper = mount(OrderRegistrations, { global: { stubs } });
     await flushPromises();
     wrapper.vm.selected = { id: 1, status: 'draft', requested_by: 1, payload: {}, snapshot: {}, can_view_evidence:true, evidence_count: 0, evidence: [], audit: [] };
-    wrapper.vm.editing = true;
+    wrapper.vm.editing = true;wrapper.vm.dialogMode = kind==='gcash';
     await flushPromises();
     expect(wrapper.find('input[type="file"]').exists()).toBe(kind === 'gcash');
     expect(wrapper.text()).not.toContain('截图凭证');
@@ -77,9 +77,11 @@ describe('local order registration pages', () => {
       expect(wrapper.findAll('.gc-media')).toHaveLength(1);
       expect(wrapper.findAll('input[type=file]')).toHaveLength(2);
       expect(wrapper.findAll('input[type=file]:not([hidden])')).toHaveLength(0);
-      wrapper.vm.selected.status='registered';
+      wrapper.vm.selected.status='registered';wrapper.vm.dialogMode=false;
       await flushPromises();
       expect(wrapper.findAll('.gc-media')).toHaveLength(1);
+      expect(wrapper.find('input[type=file]').exists()).toBe(false);
+      expect(wrapper.text()).toContain('更正登记');
       wrapper.vm.selected.can_view_evidence=false;
       await flushPromises();
       expect(wrapper.find('input[type=file]').exists()).toBe(false);
@@ -105,17 +107,17 @@ describe('local order registration pages', () => {
       gcash_counts:{all:2,refund:1,commission:1},gcash_totals:{refund:{PHP:'1210.00'}},gcash_paid:{refund:1}}}));
     const wrapper = mount(OrderRegistrations, { global: { stubs } });
     await flushPromises();
-    expect(wrapper.findAll('.gc-tabs button')).toHaveLength(9);
-    expect(wrapper.findAll('.gc-metrics [role=button]')).toHaveLength(5);
-    expect(wrapper.findAll('.gc-more')[1].findAll('button').map(x=>x.text())).toEqual(['历史其他付款','已删除记录','批量删除草稿']);
-    await wrapper.findAll('.gc-tabs button')[6].trigger('click');
+    expect(wrapper.findAll('.gc-tabs button')).toHaveLength(11);
+    expect(wrapper.findAll('.gc-metrics [role=button]')).toHaveLength(6);
+    expect(wrapper.findAll('.gc-more')[1].findAll('button').map(x=>x.text())).toEqual(['批量删除草稿']);
+    await wrapper.findAll('.gc-tabs button')[7].trigger('click');
     await flushPromises();
     expect(state.requestApi.mock.calls.at(-1)[0].params.type).toBe('brand');
     expect(wrapper.findAll('.gc-table th').map(el=>el.text())).toEqual(['付款日期','店铺 / 品牌','费用项目','付款金额','平台订单号','付款凭证','登记人','状态','操作']);
     expect(wrapper.find('.metrics').text()).toContain('₱1,210.00');
     expect(wrapper.text()).toContain('批量登记');
     expect(wrapper.text()).toContain('导出筛选结果');
-    await wrapper.findAll('.gc-tabs button')[4].trigger('click');
+    await wrapper.findAll('.gc-tabs button')[5].trigger('click');
     await flushPromises();
     expect(state.requestApi.mock.calls.at(-1)[0].params.type).toBe('commission');
     wrapper.vm.dateRange = ['2026-12-01','2026-12-16'];
@@ -151,9 +153,9 @@ describe('local order registration pages', () => {
     await flushPromises();
     wrapper.vm.newRecord();
     await flushPromises();
-    expect(wrapper.find('el-input-stub[type="date"]').exists()).toBe(true);
-    expect(wrapper.find('[label="付款日期（中国时间，YYYY-MM-DD）"]').exists()).toBe(true);
-    expect(wrapper.findAll('[label="备注"]')).toHaveLength(1);
+    expect(wrapper.find('.gc-entry input[type=date]').exists()).toBe(true);
+    expect(wrapper.find('.gc-entry').text()).toContain('付款日期');
+    expect(wrapper.find('.gc-entry').text()).toContain('备注');
     expect(wrapper.find('[label="原因"]').exists()).toBe(false);
     expect(wrapper.vm.form.payload).not.toHaveProperty('reason');
   });
@@ -203,6 +205,15 @@ describe('local order registration pages', () => {
     await flushPromises();
     wrapper.vm.newRecord();
     await flushPromises();
+    if(kind==='gcash'){
+      expect(wrapper.find('.gc-entry').exists()).toBe(true);
+      expect(wrapper.find('.registration-dialog').exists()).toBe(false);
+      await wrapper.find('.gc-entry').findAll('button').find(b=>b.text()==='取消').trigger('click');
+      await flushPromises();
+      expect(wrapper.vm.quick).toBe(false);
+      expect(state.requestApi.mock.calls.every(([config]) => config.method !== 'post')).toBe(true);
+      return;
+    }
     expect(wrapper.find('[role="dialog"]').exists()).toBe(true);
     expect(wrapper.find('section.registration-editor').exists()).toBe(false);
     expect(wrapper.findComponent({ name: 'ElDialog' }).props('closeOnClickModal')).toBe(false);

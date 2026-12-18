@@ -14,9 +14,7 @@
         <details ref="moreMenu" class="gc-more" @keydown.esc="moreMenu.open=false" @focusout="leaveMenu">
           <summary>更多操作 ⌄</summary>
           <div @click="moreMenu.open=false">
-            <button @click="selectTab('other')">历史其他付款</button>
-            <button @click="toggleTrash">已删除记录</button>
-            <button v-if="can('edit')" class="gc-danger" @click="bulk=true">批量删除草稿</button>
+            <button v-if="can('edit')" class="gc-danger" @click="statusTab('draft')" >批量删除草稿</button>
           </div>
         </details>
         <button v-if="can('create')" type="button" class="gc-primary" :disabled="busy" @click="newRecord"><svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg>新增登记</button>
@@ -24,11 +22,11 @@
       <template v-else><el-button :disabled="busy" :type="trash ? 'primary' : ''" plain @click="toggleTrash">{{ trash ? '返回正常记录' : '已删除记录' }}</el-button><el-button v-if="can('import') && !trash" @click="historyVisible = true">导入记录</el-button><el-button v-if="can('import') && !trash" @click="importVisible = true">批量登记</el-button><el-button v-if="can('export')" :disabled="busy || count === null" @click="exportRecords">导出筛选结果</el-button><el-button v-if="can('create') && !trash" type="primary" :disabled="busy" @click="newRecord">新建登记</el-button></template>
     </template>
     <el-alert v-if="trash" title="已删除记录：仅从正常列表移除，原登记、凭证和操作历史均保留。恢复换货登记时会重新校验当前订单及商品明细。" type="info" :closable="false" show-icon />
-    <GcashEntry v-if="quick" ref="entry" :resume="resume" :call="call" :optional="optional" :currencies="currencies" @close="quick=false;resume=null" @saved="refreshGcash" />
+    <GcashEntry v-if="quick" ref="entry" :call="call" :optional="optional" :currencies="currencies" @close="quick=false" @saved="refreshGcash" />
     <template v-if="gcash && !trash">
       <div class="metrics gc-metrics gc-panel" style="grid-template-columns:repeat(auto-fit,minmax(185px,1fr))" aria-label="已登记（已付款）">
-        <div v-for="key in ['refund','commission','brand','unlinked']" :key="key" role="button" tabindex="0" @click="selectTab(key)" @keydown.enter="selectTab(key)" @keydown.space.prevent="selectTab(key)">
-          <span class="gc-tile"><svg viewBox="0 0 24 24"><path :d="icons[key]" /></svg></span>
+        <div v-for="key in ['refund','commission','other','brand','unlinked']" :key="key" role="button" tabindex="0" @click="selectTab(key)" @keydown.enter="selectTab(key)" @keydown.space.prevent="selectTab(key)">
+          <span class="gc-tile"><svg viewBox="0 0 24 24"><path :d="icons[key]||icons.image" /></svg></span>
           <section>
             <span>{{ key==='unlinked'?'待关联及补订单':tabs[key] }}</span>
             <strong v-if="key === 'unlinked'">{{ count == null ? '—' : missing + (counts.pending || 0) }} 笔<small>待关联 {{ counts.pending || 0 }} · 待补 {{ missing }}</small></strong>
@@ -38,27 +36,27 @@
         <div role="button" tabindex="0" @click="statusTab('draft')" @keydown.enter="statusTab('draft')"><section><span>草稿</span><strong>{{ counts.draft || 0 }} 笔<small>未入账</small></strong></section></div><span class="gc-sr">已登记（已付款）</span>
       </div>
       <section class="gc-panel" aria-label="登记列表">
-        <div class="gc-tabs" style="overflow:auto">
+        <div class="gc-tabs" style="overflow:auto;gap:18px">
+          <button :aria-pressed="!filters.status&&!filters.type" @click="selectTab('')">全部登记 {{ counts.all||0 }}</button>
+          <button :aria-pressed="filters.status==='registered'" @click="statusTab('registered')">已付款 {{ Object.values(paid).reduce((sum,n)=>sum+n,0) }}</button>
           <button :aria-pressed="filters.status==='draft'" @click="statusTab('draft')">草稿 {{ counts.draft||0 }}</button>
-          <button :aria-pressed="filters.status==='registered'" @click="statusTab('registered')">已付款</button>
-          <button v-for="(name,key) in tabs" :key="key" :aria-pressed="!filters.status && filters.type === key" @click="selectTab(key)">{{ name }} {{ count == null ? '—' : key === 'missing' ? missing : counts[key || 'all'] || 0 }}</button>
+          <button v-for="key in ['missing','refund','commission','other','brand','pending']" :key="key" :aria-pressed="!filters.status && filters.type === key" @click="selectTab(key)">{{ tabs[key] }} {{ count == null ? '—' : key === 'missing' ? missing : counts[key] || 0 }}</button>
+          <button :aria-pressed="filters.status==='void'" @click="statusTab('void')">已作废 {{ counts.void||0 }}</button>
+          <button style="margin-left:auto" @click="toggleTrash">已删除</button>
         </div>
         <form class="gc-tools" aria-label="登记筛选" @submit.prevent="filterNow">
           <label class="gc-search"><svg viewBox="0 0 24 24"><path :d="icons.search" /></svg><input v-model="filters.order_number" type="search" aria-label="登记搜索" placeholder="搜索订单号、店铺、品牌或登记人" @input="scheduleFilter"></label>
           <el-select v-model="filters.store_id" filterable remote :remote-method="searchFilterStores" clearable placeholder="全部店铺" aria-label="店铺" @change="filterNow">
             <el-option v-for="s in filterStores" :key="s.id" :value="s.id" :label="s.code" />
           </el-select>
-          <el-select v-model="filters.status" clearable placeholder="全部状态" aria-label="付款状态" @change="filterNow"><el-option v-for="k in availableStatuses" :key="k" :label="statuses[k]" :value="k" /></el-select>
           <el-date-picker v-model="dateRange" type="daterange" value-format="YYYY-MM-DD" start-placeholder="付款开始日期" end-placeholder="结束日期" range-separator="至" @change="filterNow" />
           <button type="submit">查询</button>
           <button type="button" @click="load">刷新</button>
           <button type="button" @click="resetFilters"><svg viewBox="0 0 24 24"><path :d="icons.reset" /></svg>重置</button>
           <small>按付款日期统计 · {{ currencyLabel }}</small>
         </form>
-        <div v-if="batchId || bulk || filters.status || ['other','unlinked'].includes(filters.type)" class="gc-context">
+        <div v-if="batchId || bulk || filters.type==='unlinked'" class="gc-context">
           <el-tag v-if="batchId" closable @close="clearBatch">导入批次 #{{ batchId }}</el-tag>
-          <el-tag v-if="filters.status" closable @close="filters.status='';filterNow()">{{ statuses[filters.status] }}</el-tag>
-          <el-tag v-if="filters.type==='other'" closable @close="selectTab('')">历史其他付款</el-tag>
           <el-tag v-if="filters.type==='unlinked'" closable @close="selectTab('')">待关联及补订单</el-tag>
           <template v-if="bulk"><button @click="selectedIds=rows.filter(canDelete).map(r=>r.id)">全选本页草稿</button><button :disabled="!selectedIds.length || busy" @click="review(rows.filter(r=>selectedIds.includes(r.id)))">批量确认已付款</button><button :disabled="!selectedIds.length || busy" @click="beginBatchDelete">删除所选草稿（{{ selectedIds.length }}）</button><button @click="bulk=false;selectedIds=[]">退出多选</button></template>
         </div>
@@ -78,10 +76,13 @@
                 <td><button v-if="r.can_view_evidence && r.evidence?.length" class="gc-link" @click="showProof(r)"><svg viewBox="0 0 24 24"><path :d="icons.image" /></svg>付款 {{ r.evidence.length }} 张</button><span v-else class="gc-muted">{{ r.evidence_count ? r.evidence_count+' 张 · 受限' : '—' }}</span> <button class="gc-link" v-if="r.note_images?.length" @click="showProof({...r,evidence:r.note_images})">备注 {{ r.note_images.length }} 张</button></td>
                 <td>{{ r.requested_by_name || '—' }}</td>
                 <td><span class="gc-state" :class="stateClass(r)">{{ stateLabel(r) }}</span><small v-if="r.status==='draft'" style="display:block;color:#af570f">{{ missingInfo(r) }}</small></td>
-                <td><button class="gc-link" :disabled="busy" @click="open(r)">{{ isMissing(r) && can('edit') ? '补订单' : '详情' }}</button>
-                  <template v-if="canDelete(r)"><button class="gc-link" @click="editDraft(r)">编辑</button>
-                  <button class="gc-link" v-if="!missingInfo(r)" :disabled="busy" @click="review([r])">确认付款</button>
-                  <button class="gc-link" style="color:#be3131" @click="beginLifecycle(r,'delete')">删除</button></template></td>
+                <td><template v-if="canDelete(r)">
+                  <button class="gc-link" :disabled="busy" @click="open(r,true)">继续登记</button>
+                  <button class="gc-link" style="color:#be3131" :disabled="busy" @click="beginLifecycle(r,'delete')">删除</button>
+                </template><button v-else class="gc-link" :disabled="busy" @click="open(r)">详情</button></td>
+
+
+
               </tr>
               <tr v-if="!rows.length"><td colspan="10" class="gc-empty">{{ listError ? '登记读取失败' : busy || count===null ? '正在加载登记…' : '没有符合条件的登记' }} <button class="gc-link" @click="resetFilters">{{ listError?'重试':'清除筛选' }}</button></td></tr>
             </tbody>
@@ -125,20 +126,20 @@
       <GcashProof :row="proofRow" :read="readEvidence" />
     </el-dialog>
 
-    <component :is="dialogMode ? ElDialog : ElDrawer" v-if="editing" class="registration-editor" :class="{ 'registration-dialog': dialogMode, 'gc-drawer':gcash && !dialogMode }" aria-label="登记详情" :model-value="editing" :title="gcash && !dialogMode ? '登记详情' : selected ? `${title} #${selected.id}` : `新建${title}`" :width="'900px'" :size="gcash ? 'min(540px, 100vw)' : 'min(900px, 100vw)'" append-to-body :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy" :before-close="beforeClose" @update:model-value="editing = $event">
-      <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" role="alert" /><el-alert v-if="feedback" :title="feedback" :type="selected?.status === 'update_failed' ? 'warning' : 'success'" :closable="false" /><el-alert v-if="listError && selected" :title="`登记处理结果已保留，但列表未刷新：${listError}。请勿重复提交，可关闭后刷新列表。`" type="warning" :closable="false" />
+    <component :is="!gcash && dialogMode ? ElDialog : ElDrawer" v-if="editing" class="registration-editor" :class="{ 'registration-dialog': !gcash && dialogMode, 'gc-drawer':gcash }" aria-label="登记详情" :model-value="editing" :title="gcash ? ((correcting?'更正登记':dialogMode?(selected?'继续登记':'新增登记'):'登记详情')+(selected?' · #'+selected.id:'')) : selected ? `${title} #${selected.id}` : `新建${title}`" :width="'900px'" :size="gcash ? 'min(540px, 100vw)' : 'min(900px, 100vw)'" append-to-body :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy" :before-close="beforeClose" @update:model-value="editing = $event">
+      <el-alert v-if="error && !gcash" :title="error" type="error" show-icon :closable="false" role="alert" /><el-alert v-if="feedback" :title="feedback" :type="selected?.status === 'update_failed' ? 'warning' : 'success'" :closable="false" /><el-alert v-if="listError && selected" :title="`登记处理结果已保留，但列表未刷新：${listError}。请勿重复提交，可关闭后刷新列表。`" type="warning" :closable="false" />
       <el-alert v-if="recovery" title="提交结果尚未确认。请先核对服务器记录，不要另建重复登记。" type="warning" :closable="false" /><div v-if="recovery" class="actions"><el-button :loading="busy" @click="recover">核对服务器结果</el-button><el-button v-if="recovery.canRetry" :loading="busy" @click="retryOriginal">重试原提交（保持原登记标识）</el-button></div>
       <el-button v-if="conflict && selected" :disabled="busy" @click="open(selected, dialogMode)">重新加载当前登记并核对</el-button>
-      <div v-if="selected && (!gcash || dialogMode)" class="detail-heading"><el-tag :type="statusType(selected.status)">{{ selected.deleted_at ? '已删除 · ' : '' }}{{ statuses[selected.status] }}</el-tag><span>{{ selected.store_code }} · {{ selected.store }} · {{ selected.requested_by_name || '—' }}</span><el-button v-if="!selected.deleted_at && !dialogMode && can('edit') && ['draft', 'rejected', 'withdrawn'].includes(selected.status)" type="primary" plain :disabled="busy" @click="selected.snapshot?.incomplete ? (editing=false,editDraft(selected)) : open(selected, true)">编辑草稿</el-button><el-button v-if="!dialogMode && kind !== 'exchange' && selected.status === 'registered' && can('edit')" @click="startCorrection">更正登记（保留历史）</el-button><el-button v-if="canDelete(selected) && !dirty" type="danger" plain :disabled="busy || Boolean(recovery)" @click="beginLifecycle(selected, 'delete')">删除草稿</el-button><el-button v-if="selected.deleted_at && can('edit')" type="primary" plain :disabled="busy" @click="beginLifecycle(selected, 'restore')">恢复登记</el-button></div>
+      <div v-if="selected && !gcash" class="detail-heading"><el-tag :type="statusType(selected.status)">{{ selected.deleted_at ? '已删除 · ' : '' }}{{ statuses[selected.status] }}</el-tag><span>{{ selected.store_code }} · {{ selected.store }} · {{ selected.requested_by_name || '—' }}</span><el-button v-if="!selected.deleted_at && !dialogMode && can('edit') && ['draft', 'rejected', 'withdrawn'].includes(selected.status)" type="primary" plain :disabled="busy" @click="open(selected, true)">编辑草稿</el-button><el-button v-if="!dialogMode && kind !== 'exchange' && selected.status === 'registered' && can('edit')" @click="startCorrection">更正登记（保留历史）</el-button><el-button v-if="canDelete(selected) && !dirty" type="danger" plain :disabled="busy || Boolean(recovery)" @click="beginLifecycle(selected, 'delete')">删除草稿</el-button><el-button v-if="selected.deleted_at && can('edit')" type="primary" plain :disabled="busy" @click="beginLifecycle(selected, 'restore')">恢复登记</el-button></div>
       <el-alert v-if="selected?.deleted_at" :title="`已删除：${formatTime(selected.deleted_at)} · ${selected.deleted_by_name}；原因：${selected.delete_reason}。凭证和历史保留，恢复前不可编辑或提交。`" type="info" :closable="false" />
       <el-alert v-if="selected?.status === 'historical_recorded'" title="此记录为历史补录。商品快照仅用于核对历史事实，未修改订单、待发货明细、库存或仓库数据，不能提交审批或执行换货。" type="info" :closable="false" />
-      <el-alert v-if="selected?.duplicate_order_count" :title="`同一订单还有 ${selected.duplicate_order_count} 条同类登记，请核对重复业务或部分退款。`" type="warning" :closable="false" />
+      <el-alert v-if="selected?.duplicate_order_count && (!gcash||dialogMode)"  :title="`同一订单还有 ${selected.duplicate_order_count} 条同类登记，请核对重复业务或部分退款。`" type="warning" :closable="false" />
       <el-alert v-if="kind === 'exchange' && ['pending_update', 'update_failed'].includes(selected?.status)" title="审批已通过，但待发货明细尚未更新，登记未完成。请重试更新；若明细已变化，请取消异常申请后重新申请。" type="warning" :closable="false" />
       <template v-if="!dialogMode && selected">
-        <div v-if="kind === 'gcash' && selected.payload.type === 'refund' && !selected.snapshot?.incomplete && !selected.order_id && !selected.deleted_at && can('edit') && ['draft','registered'].includes(selected.status)" class="order-lookup">
+        <details v-if="kind === 'gcash' && selected.payload.type === 'refund' && !selected.snapshot?.incomplete && !selected.order_id && !selected.deleted_at && can('edit') && ['draft','registered'].includes(selected.status)" ><summary>补充订单</summary><div class="order-lookup">
           <el-input v-model="orderNumber" placeholder="补充本店铺完整订单号" />
           <el-button :disabled="busy || !orderNumber.trim()" @click="bindOrder">补充订单</el-button>
-        </div>
+        </div></details>
         <section v-if="gcash" class="gc-detail">
           <div><span class="gc-tag" :class="selected.payload.type">{{ !selected.store_id && selected.snapshot?.brand ? '品牌公共费用' : category(selected.payload.type) }}</span>
             <span class="gc-state" :class="stateClass(selected)">{{ stateLabel(selected) }}</span></div>
@@ -147,23 +148,23 @@
           <div v-if="selected.store_id"><span>店铺</span>{{ selected.store_code || selected.store }}</div>
           <div v-if="selected.snapshot?.brand"><span>品牌</span>{{ selected.snapshot.brand }}</div>
           <div v-if="selected.snapshot?.purpose"><span>费用用途</span>{{ selected.snapshot.purpose }}</div>
-          <div v-if="selected.snapshot?.brand && !selected.store_id && !selected.deleted_at && can('edit') && ['draft','registered'].includes(selected.status)">
-            <el-select :key="selected.id" placeholder="整笔分配至店铺" filterable remote :remote-method="searchStores" @visible-change="v => v && searchStores()" @change="allocateBrand">
+          <details v-if="selected.snapshot?.brand && !selected.store_id && !selected.deleted_at && can('edit') && ['draft','registered'].includes(selected.status)">
+            <summary>分配品牌费用</summary><el-select :key="selected.id" placeholder="整笔分配至店铺" filterable remote :remote-method="searchStores" @visible-change="v => v && searchStores()" @change="allocateBrand">
               <el-option v-for="s in stores" :key="s.id" :value="s.id" :label="s.code" :disabled="s.currency !== selected.payload.currency" />
             </el-select>
-          </div>
+          </details>
           <small v-if="isPending(selected)">保留原订单号，同店订单同步后自动关联。</small>
           <div v-if="selected.payload.type==='refund' || selected.order_number"><span>平台订单号</span>{{ selected.order_number || '待补订单' }}</div>
           <div><span>登记人</span>{{ selected.requested_by_name || '—' }}</div>
-          <div><span>备注</span>{{ selected.payload.note || '—' }}</div>
-          <details><summary>补充信息</summary>
-            <div v-for="(name,key) in optional" :key="key"><span>{{ name }}</span>{{ selected.payload[key] || '—' }}</div>
-            <div><span>登记时间</span>{{ formatTime(selected.created_at) }}</div>
-          </details>
+
+
+
+
+
         </section>
         <h3 v-if="!gcash">业务概览</h3><el-descriptions v-if="!gcash" :column="2" border><el-descriptions-item label="订单号">{{ selected.order_number || (selected.payload.type === 'refund' ? '待补订单' : '—') }}</el-descriptions-item><el-descriptions-item label="登记时间">{{ formatTime(selected.created_at) }}</el-descriptions-item><el-descriptions-item v-if="kind === 'promotion'" label="整单金额">{{ selected.payload.order_amount }} {{ selected.payload.currency }}</el-descriptions-item><el-descriptions-item v-if="kind === 'promotion'" label="服务费">{{ selected.payload.fee_amount }} {{ selected.payload.fee_currency }}</el-descriptions-item><el-descriptions-item v-if="kind === 'promotion'" label="汇率">1 {{ selected.payload.fee_currency }} = {{ selected.payload.exchange_rate }} {{ selected.payload.currency }}</el-descriptions-item><el-descriptions-item v-if="kind === 'promotion'" label="整单成本">{{ selected.payload.cost }} {{ selected.payload.currency }}</el-descriptions-item><el-descriptions-item v-if="kind === 'promotion'" label="汇率日期／来源" :span="2">{{ selected.payload.rate_date || '同币种不需要' }} · {{ selected.payload.rate_source || '—' }}</el-descriptions-item><el-descriptions-item v-if="kind === 'gcash'" label="实际付款">{{ selected.payload.amount }} {{ selected.payload.currency }}</el-descriptions-item><el-descriptions-item v-if="kind === 'gcash'" label="付款日期">{{ selected.payload.paid_at }}</el-descriptions-item><el-descriptions-item v-if="kind === 'gcash'" label="收款人／手机号">{{ selected.payload.recipient || '—' }} · {{ selected.payload.phone || '—' }}</el-descriptions-item><el-descriptions-item v-if="kind === 'gcash'" label="付款账户／参考号">{{ selected.payload.payment_account || '—' }} · {{ selected.payload.transaction_reference || '—' }}</el-descriptions-item><el-descriptions-item v-if="kind === 'exchange'" label="调整原因" :span="2">{{ selected.payload.reason }}</el-descriptions-item><el-descriptions-item label="备注" :span="2">{{ selected.payload.note || '—' }}</el-descriptions-item></el-descriptions>
       </template>
-      <el-form v-if="dialogMode" ref="formElement" label-position="top" :disabled="busy || locked || Boolean(recovery)" @submit.prevent="save">
+      <el-form v-if="dialogMode && (!gcash || !selected)" ref="formElement" label-position="top" :disabled="busy || locked || Boolean(recovery)" @submit.prevent="save">
         <h3>关联业务</h3><div class="form-grid"><el-form-item label="店铺" required :error="fieldErrors.store_id"><el-select v-model="form.store_id" filterable remote :remote-method="searchStores" :disabled="Boolean(selected)" @change="clearOrder"><el-option v-for="store in stores" :key="store.id" :label="`${store.code} · ${store.name}`" :value="store.id" /></el-select></el-form-item><el-form-item label="平台订单号" :required="kind !== 'gcash' || form.payload.type === 'refund'" :error="fieldErrors.order_id"><div class="order-lookup"><el-input v-model="orderNumber" :disabled="Boolean(selected)" placeholder="输入完整订单号" /><el-button :disabled="!form.store_id || !orderNumber || Boolean(selected)" @click="findOrder">关联订单</el-button></div></el-form-item></div>
         <p v-if="order" class="order-note">已关联 {{ order.number }} · 来源整单金额 {{ order.source_order_amount }} {{ order.currency }} · 状态 {{ order.status }}。来源金额仅供核对，不替代人工登记金额。</p>
         <el-alert v-if="kind === 'exchange' && order?.adjustment_blockers?.length" :title="order.adjustment_blockers.join('；')" type="warning" :closable="false" />
@@ -181,37 +182,72 @@
       </el-form>
 
       <template v-if="selected">
-        <section v-if="gcash" class="gc-media">
-          <p v-if="!selected.can_view_evidence" class="muted">图片受权限保护，当前账号无法查看原图。</p>
-          <template v-for="group in ['payment','note']" :key="group">
-            <section v-if="selected.can_view_evidence || group==='payment' || selected.requested_by===auth.currentUser?.id">
-              <h3>{{ group==='payment'?'付款截图':'备注图片' }}<small v-if="group==='payment'||selected.can_view_evidence"> · {{ group==='payment'?selected.evidence_count:mediaItems(group).length }} 张</small></h3>
-              <GcashProof v-if="selected.can_view_evidence && mediaItems(group).length" :key="group+'-'+selected.id+'-'+selected.version" :row="{id:selected.id,evidence:mediaItems(group)}" :read="readEvidence"/>
-              <template v-if="canManageMedia(group)">
-                <label class="gc-dropzone" tabindex="0" @keydown.enter.prevent="$event.currentTarget.querySelector('input').click()" @dragover.prevent @drop.prevent="media(group,$event.dataTransfer.files)" @paste="media(group,$event.clipboardData.files)">
-                  ＋ 添加{{ group==='payment'?'付款截图':'备注图片' }} · 可拖入或粘贴
-                  <input hidden type="file" multiple accept="image/png,image/jpeg,image/webp" :disabled="busy" @change="media(group,$event.target.files);$event.target.value=''">
-                </label>
-                <div v-for="(img,i) in mediaItems(group)" :key="img.id" class="gc-media-row">
-                  <el-button link @click="previewEvidence(img)">查看第 {{ i+1 }} 张</el-button>
-                  <label>替换<input type="file" hidden accept="image/png,image/jpeg,image/webp" :disabled="busy" @change="media(group,$event.target.files,img);$event.target.value=''"></label>
-                  <el-button link type="danger" :disabled="busy||(group==='payment'&&selected.status==='registered'&&selected.evidence_count===1)" @click="media(group,[],img)">删除</el-button>
-                </div>
-              </template>
-              <small v-else-if="selected.can_view_evidence&&!mediaItems(group).length">暂无图片</small>
-            </section>
+        <section v-if="gcash" class="unified">
+          <template v-if="dialogMode">
+            <div class="gc-context"><span>登记人 · {{ selected.requested_by_name || '—' }}</span><b>{{ correcting?'已付款 · 更正中':'草稿 · 未入账' }}</b></div>
+            <h3>费用项目</h3>
+            <div v-if="selected.snapshot?.brand">品牌公共费用 · {{ selected.snapshot.brand }} · {{ selected.snapshot.purpose }}</div>
+            <div v-else class="gc-types"><button type="button" v-for="(label,key) in {refund:'客户退款',commission:'达人佣金',other:'其他付款'}" :key="key" :aria-pressed="form.payload.type===key" :disabled="busy||correcting||!!selected.snapshot?.historical_backfill||!!selected.snapshot?.pending_order_number" @click="chooseKind(key)">{{ label }}</button></div>
+            <div v-if="!selected.snapshot?.brand" class="gc-fields">
+              <label v-if="form.payload.type==='refund'">平台订单号
+                <input v-model.trim="orderNumber" :disabled="busy||correcting||!!selected.snapshot?.pending_order_number" placeholder="输入完整订单号" @input="matchDraft">
+              </label>
+              <div :style="form.payload.type!=='refund'?'grid-column:1/-1':''">店铺
+                <el-select v-model="form.store_id" filterable remote :remote-method="searchStores" @visible-change="v=>v&&searchStores()" placeholder="搜索店铺" :disabled="busy||correcting||!!selected.snapshot?.pending_order_number">
+                  <el-option v-for="store in stores" :key="store.id" :value="store.id" :label="store.code" />
+                </el-select>
+              </div>
+            </div>
+            <small v-if="matchHint">{{ matchHint }}</small>
+            <small v-if="correcting">已付款的店铺及关联订单不可直接改绑。</small>
+            <div class="gc-fields">
+              <label>付款金额 *<div style="display:flex"><input v-model.trim="form.payload.amount" inputmode="decimal" placeholder="0.00" :disabled="busy"><select v-model="form.payload.currency" :disabled="busy" style="width:82px;flex:none"><option v-for="c in currencies" :key="c">{{c}}</option></select></div></label>
+              <label>付款日期 *<input type="date" v-model="form.payload.paid_at" :disabled="busy"></label>
+            </div>
           </template>
-          <small v-if="canManageMedia('payment')">图片操作立即保存。每组最多 10 张，每张 ≤ 5 MB，支持 JPG、PNG、WebP。请遮盖密码和验证码。</small>
+          <DrawerMedia ref="drawerMedia" :key="selected.id+'-'+selected.version+'-'+dialogMode" :row="selected" :read="readEvidence" :editable="dialogMode&&!locked&&can('edit')" v-model:note="form.payload.note" :busy="busy" @error="error=$event" @reading="readingMedia=$event" @change="mediaChanged=true"/>
+          <details>
+            <summary>补充信息 <small v-if="dialogMode"> · 7 项均选填</small></summary>
+            <div class="gc-fields">
+              <label v-for="(label,key) in optional" :key="key">{{ label }}
+                <input v-if="dialogMode" v-model="form.payload[key]" maxlength="180" :disabled="busy||String(selected.payload[key]||'').startsWith('***')">
+                <p v-else>{{ selected.payload[key]||'—' }}</p>
+              </label>
+            </div>
+          </details>
+          <label v-if="correcting">更正原因 *<textarea v-model="correctionReason" maxlength="500" placeholder="请说明本次更正的原因"></textarea></label>
         </section>
-      <div v-if="gcash && !dialogMode" class="detail-heading"><el-button v-if="!selected.deleted_at && !dialogMode && can('edit') && ['draft', 'rejected', 'withdrawn'].includes(selected.status)" type="primary" plain :disabled="busy" @click="selected.snapshot?.incomplete ? (editing=false,editDraft(selected)) : open(selected, true)">编辑草稿</el-button><el-button v-if="!dialogMode && kind !== 'exchange' && selected.status === 'registered' && can('edit')" @click="startCorrection">更正登记（保留历史）</el-button><el-button v-if="canDelete(selected) && !dirty" type="danger" plain :disabled="busy || Boolean(recovery)" @click="beginLifecycle(selected, 'delete')">删除草稿</el-button><el-button v-if="selected.deleted_at && can('edit')" type="primary" plain :disabled="busy" @click="beginLifecycle(selected, 'restore')">恢复登记</el-button></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
         <div v-if="kind === 'exchange'" class="snapshot-grid"><section v-for="key in ['original', 'before', 'after']" :key="key"><h3>{{ selected.snapshot?.historical ? { original: '原订单商品快照', before: '历史换货前（留档）', after: '历史换货后（仅留档，未执行）' }[key] : { original: '首次原始整单', before: '本次调整前', after: '本次最终整单' }[key] }}</h3><ul><li v-for="line in selected.snapshot?.[key]" :key="line.sku_id">{{ skuLabel(line.sku_id) }} × {{ line.quantity }}</li></ul><p v-if="!selected.snapshot?.[key]?.length">暂无明细快照</p></section></div>
         <p v-for="(change, field) in selected.snapshot?.import_adjustments" :key="field" class="order-note">历史补录调整 · {{ { amount: '付款金额', order_amount: '订单金额', fee_amount: '费用', note: '备注' }[field] || field }}：{{ change.original || '空白' }} → {{ change.adjusted }} {{ change.currency || '' }}</p>
-        <template v-if="kind === 'gcash' && selected.order_id"><details><summary>退款核对（两种来源不相加）</summary><p class="order-note">本系统已登记退款：{{ refundSummary(selected.gcash_registered_refunds) }}</p><p class="order-note">平台已完成退款：{{ refundSummary(selected.platform_completed_refunds) }}。平台采集可能有延迟。</p></details></template>
+        <template v-if="kind === 'gcash' && selected.order_id"><details :open="dialogMode && !!selected.duplicate_order_count"><summary>退款核对（两种来源不相加）</summary><p class="order-note">本系统已登记退款：{{ refundSummary(selected.gcash_registered_refunds) }}</p><p class="order-note">平台已完成退款：{{ refundSummary(selected.platform_completed_refunds) }}。平台采集可能有延迟。</p></details></template>
         <template v-if="!gcash && selected.evidence_count">
         <h3>历史附件（保留） <small>{{ selected.evidence_count }} 张</small></h3>
         <p v-if="selected.can_view_evidence === false" class="muted">凭证及收款信息受敏感信息权限保护，当前账号不可查看原文。</p><div v-else class="evidence-list"><div v-for="evidence in selected.evidence" :key="evidence.id"><span>{{ evidence.name }}</span><el-button link type="primary" @click="previewEvidence(evidence)">预览</el-button><el-button link @click="downloadEvidence(evidence)">下载</el-button></div></div>
         </template>
-        <section v-if="actions.length && !correcting" class="review-panel">
+        <section v-if="!gcash && actions.length && !correcting" class="review-panel">
           <h3>核对与处理</h3><p>{{ selected.order_number || '其他付款' }} · {{ kind === 'exchange' ? changeSummary(selected.payload.changes) : `${selected.payload.cost || selected.payload.amount} ${selected.payload.currency}` }}</p>
           <p v-if="kind === 'promotion'">整单 {{ selected.payload.order_amount }} {{ selected.payload.currency }} + 服务费 {{ selected.payload.fee_amount }} {{ selected.payload.fee_currency }} × 汇率 {{ selected.payload.exchange_rate }}</p>
           <p v-if="kind === 'gcash'">付款日期 {{ selected.payload.paid_at }} · 交易参考号 {{ selected.payload.transaction_reference || '未填写' }} · 凭证 {{ selected.evidence_count }} 张</p>
@@ -220,10 +256,34 @@
           <div class="actions"><el-button v-for="action in actions" :key="action.code" :type="['void', 'cancel', 'reject'].includes(action.code) ? 'danger' : 'primary'" plain :disabled="busy || dirty || Boolean(recovery)" @click="requestAction(action)">{{ action.label }}</el-button></div>
           <div v-if="pendingAction" class="confirmation"><strong>确认{{ pendingAction.label }}？</strong><p>{{ notice }}</p><el-button type="primary" :loading="busy" @click="act(pendingAction.code)">{{ pendingAction.code === 'register' ? '确认已付款并登记' : '核对无误，确认处理' }}</el-button><el-button :disabled="busy" @click="pendingAction = null">返回核对</el-button></div>
         </section>
-        <details v-if="gcash"><summary>操作与更正历史</summary><RegistrationAuditTrail :events="selected.audit || []" :statuses="statuses" /></details>
+        <details v-if="gcash"><summary>操作历史</summary><RegistrationAuditTrail :events="selected.audit || []" :statuses="statuses" /></details>
         <template v-else><h3>操作与更正历史</h3><RegistrationAuditTrail :events="selected.audit || []" :statuses="statuses" /></template>
       </template>
-      <template v-if="gcash && !dialogMode" #footer><div class="gc-foot"><span>登记 #{{ selected?.id }}</span><el-button @click="editing=false" :disabled="busy">关闭</el-button></div></template>
+      <template v-if="gcash && selected" #footer>
+        <el-alert v-if="error" :title="error" type="error" :closable="false" />
+        <div class="unified-footer" v-if="voidMode">
+          <el-input type="textarea" v-model="decisionNote" maxlength="500" placeholder="必填：请说明作废原因。仅作废登记，不撤销实际付款。"/>
+          <div class="gc-foot"><el-button :disabled="busy" @click="voidMode=false;decisionNote=''">取消</el-button><el-button type="danger" :disabled="busy||!decisionNote.trim()" @click="confirmVoid">确认作废</el-button></div>
+        </div>
+        <div v-else class="gc-foot">
+          <template v-if="correcting">
+            <el-button :disabled="busy||readingMedia" @click="cancelCorrection">取消更正</el-button>
+            <el-button type="primary" :disabled="busy||readingMedia" @click="saveDrawer('correct')">保存更正</el-button>
+          </template>
+          <template v-else-if="dialogMode&&canDelete(selected)">
+            <el-button type="danger" plain :disabled="busy||readingMedia" @click="deleteCurrent">删除草稿</el-button>
+            <div><el-button :disabled="busy||readingMedia" @click="saveDrawer('save')">保存草稿</el-button>
+            <el-button type="primary" :disabled="busy||readingMedia" @click="saveDrawer('register')">确认已付款</el-button></div>
+          </template>
+          <template v-else>
+            <el-button v-if="allowCorrection" type="danger" plain :disabled="busy" @click="voidMode=true;decisionNote=''">作废登记</el-button>
+            <span v-else>登记 #{{selected.id}}</span>
+            <div><el-button v-if="allowCorrection" type="primary" :disabled="busy" @click="startCorrection">更正登记</el-button>
+            <el-button :disabled="busy" @click="editing=false">关闭</el-button></div>
+          </template>
+        </div>
+      </template>
+
     </component>
 
     <el-dialog v-model="importVisible" :title="`${title} · 批量登记`" width="1120px" :close-on-click-modal="false" :before-close="beforeImportClose" destroy-on-close><RegistrationImportPanel v-if="importVisible" ref="importPanel" :key="kind" :kind="kind" :can-view="can('view')" @imported="load" @open-record="openImported" @view-batch="viewBatch" /></el-dialog>
@@ -251,6 +311,7 @@ import { requestApi, downloadApiFile } from '../../api/request';
 import { apiBaseUrl } from '../../api/baseUrl';
 import { getAccessToken } from '../../utils/authSession';
 import GcashProof from './GcashProof.vue';
+import DrawerMedia from './DrawerMedia.vue';
 import './gcash.css';
 import GcashEntry from './GcashEntry.vue';
 import AppPage from '../../components/AppPage.vue';
@@ -275,7 +336,7 @@ const icons = {
 const isPending = r => !r.order_id && r.snapshot?.pending_order_number && ['registered','draft'].includes(r.status);
 const isMissing = r => !isPending(r) && r.status==='registered' && r.payload.type==='refund' && !r.order_id;
 const stateClass = r => isMissing(r) ? 'missing' : r.status;
-const stateLabel = r => isPending(r) ? (r.status==='draft' ? '草稿 · 待关联' : '已登记 · 待关联') : isMissing(r) ? '待补订单' : r.status==='registered' ? '已登记' : statuses[r.status];
+const stateLabel = r => isPending(r) ? (r.status==='draft' ? '草稿 · 待关联' : '已登记 · 待关联') : isMissing(r) ? '待补订单' : r.status==='registered' ? '已付款' : statuses[r.status];
 const brand = r => (r.store_code || r.store || '店')[0].toUpperCase();
 const currencyLabel = computed(() => {
   const units = new Set(Object.values(gcashTotals.value).flatMap(group=>Object.keys(group)));
@@ -301,12 +362,12 @@ function leaveMenu(e){
   const menu=e.currentTarget;
   setTimeout(() => { if (!menu.contains(document.activeElement)) menu.open=false; }, 0);
 }
-const resume=ref(null)
-function editDraft(r){
- if(!r.snapshot?.incomplete)return open(r,true)
- if(r.can_view_evidence===false && Object.keys(optional).some(k=>r.payload[k])){error.value='补充收款信息需要敏感信息权限';return}
- resume.value=r;quick.value=true
-}
+
+
+
+
+
+
 function missingInfo(r){
  return [r.snapshot?.incomplete?'待补资料':'',!r.payload.amount?'缺金额':'',!r.payload.paid_at?'缺日期':'',!r.evidence_count?'缺付款截图':''].filter(Boolean).join('、')
 }
@@ -331,40 +392,40 @@ async function review(list){
    error.value=failed.length?'以下记录需回查：'+failed.join('；'):''
  })
 }
-function mediaItems(group){
-  const row=selected.value
-  return row.can_view_evidence ? (group==='payment'?row.evidence:row.note_images)||[] : []
-}
-function canManageMedia(group){
-  const r=selected.value
-  if(!r||r.deleted_at||!can('edit')||correcting.value||recovery.value)return false
-  if(r.status==='registered')return r.can_view_evidence
-  return r.status==='draft'&&(r.can_view_evidence||group==='payment'||r.requested_by===auth.currentUser?.id)
-}
-async function media(group,files,image){
- if(busy.value||!canManageMedia(group)||(!files.length&&!image))return
- if(dirty.value){error.value='请先保存草稿修改，再管理图片。';return}
- const row=selected.value,batch=Array.from(files),action=image?(batch.length?'replace':'remove'):'add'
- if(image){try{await ElMessageBox.confirm('确定'+(batch.length?'替换':'删除')+'该图片？操作立即保存。','图片管理')}catch{return}}
- if(selected.value!==row)return
- await guarded(async()=>{
-   let version=row.version
-   try{
-     for(const file of batch.length?batch:[null]){
-       if(selected.value?.id!==row.id)return
-       const body=new FormData()
-       if(row.can_view_evidence||group==='note'){
-         body.append('version',version);body.append('media_action',action);body.append('group',group)
-       }
-       if(image)body.append('image_id',image.id)
-       if(file)body.append('file',file)
-       const result=await call({url:base()+row.id+'/evidence/',method:'post',data:body,timeout:60000})
-       if(selected.value?.id!==row.id)return
-       version=result.version;selected.value=result;pendingAction.value=null
-     }
-   }finally{await loadRows()}
- })
-}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 function showProof(row){ proofRow.value=row; }
 
@@ -372,7 +433,7 @@ const prefix = computed(() => ({ exchange: 'sales_management.exchange', promotio
 const title = computed(() => ({ exchange: '换货登记', promotion: '订单推广登记', gcash: 'GCash退款登记' }[kind.value]));
 const subtitle = computed(() => ({ exchange: '核对原商品与调整结果，跟进审批及内部待发货明细更新。', promotion: '关联真实订单，登记服务费、兑换汇率与整单推广成本。', gcash: '登记已发生的人工付款，按订单核对退款与截图凭证。' }[kind.value]));
 const notice = computed(() => kind.value === 'exchange' ? '仅在出库前调整内部待发货明细。审批通过不代表仓库已发货；不修改平台订单、不预占库存。' : kind.value === 'promotion' ? '“已登记”表示已确认实际支付推广费用；草稿尚未确认付款。系统不发起转账，更正和作废不撤销实际付款。' : '“已登记”表示已确认实际付款；草稿尚未确认付款。系统不发起转账，作废登记不撤销实际付款。');
-const statuses = { draft: '草稿', pending: '待审批', pending_update: '审批通过，待更新', update_failed: '审批通过，更新异常', rejected: '驳回', withdrawn: '撤回', cancelled: '取消', completed: '完成', historical_recorded: '历史已登记（未执行换货）', approved: '审批通过（历史）', registered: '已登记（已付款）', void: '作废' };
+const statuses = { draft: '草稿', pending: '待审批', pending_update: '审批通过，待更新', update_failed: '审批通过，更新异常', rejected: '驳回', withdrawn: '撤回', cancelled: '取消', completed: '完成', historical_recorded: '历史已登记（未执行换货）', approved: '审批通过（历史）', registered: '已登记（已付款）', void: '已作废' };
 const availableStatuses = computed(() => kind.value === 'exchange' ? ['draft', 'pending', 'pending_update', 'update_failed', 'rejected', 'withdrawn', 'cancelled', 'completed', 'historical_recorded'] : kind.value === 'promotion' ? ['draft', 'registered', 'void', 'cancelled', 'pending', 'rejected', 'withdrawn', 'approved'] : ['draft', 'registered', 'void']);
 const currencies = ['PHP', 'CNY', 'USD', 'MYR', 'THB', 'SGD', 'BRL', 'HKD', 'EUR', 'TWD', 'IDR', 'VND', 'JPY', 'KRW'];
 const rows = ref([]), count = ref(null), summary = ref({}), page = ref(1), pageSize = ref(20), dateRange = ref([]), batchId = ref(''), selectedIds = ref([]);
@@ -395,7 +456,7 @@ const storeCurrency = computed(() => stores.value.find(s => s.id === form.store_
 const crossCurrency = computed(() => storeCurrency.value !== '店铺币种' && form.payload.fee_currency !== storeCurrency.value);
 const locked = computed(() => !dialogMode.value || Boolean(selected.value?.deleted_at) || Boolean(selected.value && !correcting.value && !['draft', 'rejected', 'withdrawn'].includes(selected.value.status)));
 const draftState = () => JSON.stringify([form.store_id, form.order_id, orderNumber.value, form.payload, correcting.value, correctionReason.value]);
-const dirty = computed(() => editing.value && dialogMode.value && baseline.value !== draftState());
+const dirty = computed(() => editing.value && dialogMode.value && (mediaChanged.value || baseline.value !== draftState()));
 const statusType = status => ['completed', 'approved', 'registered'].includes(status) ? 'success' : ['pending', 'pending_update'].includes(status) ? 'warning' : ['update_failed', 'rejected'].includes(status) ? 'danger' : 'info';
 const formatTime = value => value ? new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '—';
 const markClean = () => { baseline.value = draftState(); };
@@ -411,7 +472,7 @@ function showError(e) { if (e.stale) return; conflict.value = e.status === 409; 
 async function guarded(task) { if (busy.value) return; const current = generation; busy.value = true; error.value = ''; try { await task(); } catch (e) { showError(e); } finally { if (current === generation) busy.value = false; } }
 async function loadRows() {
   const sequence = ++listSequence;
-  try { const data = await call({ url: base(), params: { ...params(), page: page.value, page_size: gcash.value && !trash.value ? 8 : pageSize.value, ...(gcash.value && !trash.value ? {overview:1} : {}) } }); if (sequence !== listSequence) return; counts.value = {...data.gcash_counts,draft:data.gcash_drafts||0}; paid.value = data.gcash_paid || {}; gcashTotals.value = data.gcash_totals || {}; missing.value = data.missing_count || 0; rows.value = data.results; count.value = data.count; summary.value = data.summary || {}; selectedIds.value = []; listError.value = ''; }
+  try { const data = await call({ url: base(), params: { ...params(), page: page.value, page_size: gcash.value && !trash.value ? 8 : pageSize.value, ...(gcash.value && !trash.value ? {overview:1} : {}) } }); if (sequence !== listSequence) return; counts.value = {...data.gcash_counts,draft:data.gcash_drafts||0,void:data.gcash_void||0}; paid.value = data.gcash_paid || {}; gcashTotals.value = data.gcash_totals || {}; missing.value = data.missing_count || 0; rows.value = data.results; count.value = data.count; summary.value = data.summary || {}; selectedIds.value = []; listError.value = ''; }
   catch (e) { if (!e.stale && sequence === listSequence) { rows.value = []; count.value = null; summary.value = {}; listError.value = e.message || '读取失败，请重试。'; } }
 }
 async function load() { await guarded(loadRows); }
@@ -421,8 +482,8 @@ const canDelete = row => Boolean(row && !row.deleted_at && ['draft', 'rejected',
 const selectableRow = row => canDelete(row) || (!row.deleted_at && kind.value === 'exchange' && can('submit') && ['draft', 'rejected', 'withdrawn'].includes(row.status) && row.requested_by === auth.currentUser?.id);
 const submitSelectionAllowed = computed(() => rows.value.filter(row => selectedIds.value.includes(row.id)).every(row => row.requested_by === auth.currentUser?.id));
 async function toggleTrash() { clearTimeout(filterTimer); bulk.value=false; if (!(await canDiscard())) return; editing.value = false; selected.value = null; trash.value = !trash.value; feedback.value = ''; error.value = ''; selectedIds.value = []; await queryRecords(); }
-function beginLifecycle(row, operation) {
-  if (busy.value || recovery.value || dirty.value || !can('edit')) return;
+function beginLifecycle(row, operation, confirmed=false) {
+  if (busy.value || recovery.value || (dirty.value&&!confirmed) || !can('edit')) return;
   if (operation === 'delete' ? !canDelete(row) : !row.deleted_at) return;
   Object.assign(lifecycle, { visible: true, operation, targets: [{ id: row.id, version: row.version }], reason: '', error: '', uncertain: false });
 }
@@ -441,7 +502,7 @@ async function submitLifecycle() {
     try {
       const data = await call({ method: 'post', url: targets.length === 1 ? `${base()}${targets[0].id}/${operation}/` : `${base()}batch-delete/`, data: targets.length === 1 ? { version: targets[0].version, note: reason } : { ids: targets.map(row => row.id), versions: Object.fromEntries(targets.map(row => [String(row.id), row.version])), note: reason } });
       lifecycle.visible = false;
-      if (targets.length === 1 && selected.value?.id === data.id) { fillRecord(data); dialogMode.value = false; order.value = null; }
+      if (targets.length === 1 && selected.value?.id === data.id) { if(gcash.value)editing.value=false; fillRecord(data); dialogMode.value = false; order.value = null; }
       const failures = data.results?.filter(row => !row.success) || [];
       feedback.value = operation === 'restore' ? '登记已恢复，原凭证和历史保留；后续操作仍需核对。' : `${targets.length - failures.length} 张草稿已移入已删除记录，可恢复。`;
       await loadRows();
@@ -478,14 +539,80 @@ async function bindOrder() {
 }
 async function refreshGcash() { page.value=1; await loadRows(); }
 function newRecord() {
-  if (kind.value === 'gcash' && can('edit')) { quick.value=true; return; }
+  if (kind.value === 'gcash') { quick.value=true; return; }
   dialogMode.value = true; selected.value = null; order.value = null; skus.value = []; orderNumber.value = ''; decisionNote.value = ''; correcting.value = false; correctionReason.value = ''; pendingAction.value = null; recovery.value = null; fieldErrors.value = {}; error.value = ''; feedback.value = ''; editing.value = true;
   Object.assign(form, { store_id: filters.store_id || null, order_id: null, idempotency_key: crypto.randomUUID(), payload: kind.value === 'exchange' ? { changes: [{ action: 'add', add_quantity: 1 }], reason: '', note: '' } : kind.value === 'promotion' ? { order_amount: '', fee_amount: '', fee_currency: 'PHP', exchange_rate: '1', rate_date: '', rate_source: '', note: '' } : { type: 'refund', amount: '', currency: 'PHP', paid_at: '', note: '', recipient: '', phone: '', payment_account: '', transaction_reference: '' } });
   stores.value = [...filterStores.value]; markClean();
 }
 function fillRecord(data) { selected.value = data; form.store_id = data.store_id; form.order_id = data.order_id; orderNumber.value = data.order_number || ''; form.payload = JSON.parse(JSON.stringify(data.payload)); if (kind.value === 'promotion') for (const key of ['cost', 'currency', 'source_order_amount', 'source_amount_field']) delete form.payload[key]; correcting.value = false; correctionReason.value = ''; pendingAction.value = null; fieldErrors.value = {}; markClean(); }
-async function open(row, edit = false) { if (editing.value && !(await canDiscard())) return; await guarded(async () => { const data = await call({ url: `${base()}${row.id}/` }); dialogMode.value = edit; order.value = null; skus.value = []; stores.value = [...filterStores.value]; if (!stores.value.some(store => store.id === data.store_id)) stores.value.push({ id: data.store_id, code: data.store_code || '', name: data.store, currency: data.payload.currency }); error.value = ''; feedback.value = ''; recovery.value = null; decisionNote.value = ''; fillRecord(data); editing.value = true; if (data.order_number && !gcash.value) { try { const options = await call({ url: `${base()}options/`, params: { store_id: data.store_id, order_number: data.order_number } }); order.value = options.order; skus.value = options.skus; } catch (e) { showError(e); } } markClean(); }); }
+async function open(row, edit = false) { if (editing.value && !(await canDiscard())) return; await guarded(async () => { const data = await call({ url: `${base()}${row.id}/` }); resetDrawer();dialogMode.value = gcash.value ? canDelete(data) : edit; order.value = null; skus.value = []; stores.value = [...filterStores.value]; if (data.store_id && !stores.value.some(store => store.id === data.store_id)) stores.value.push({ id: data.store_id, code: data.store_code || '', name: data.store, currency: data.payload.currency }); error.value = ''; feedback.value = ''; recovery.value = null; decisionNote.value = ''; fillRecord(data); editing.value = true; if (data.order_number && !gcash.value) { try { const options = await call({ url: `${base()}options/`, params: { store_id: data.store_id, order_number: data.order_number } }); order.value = options.order; skus.value = options.skus; } catch (e) { showError(e); } } markClean(); }); }
 function resetChange(change) { for (const key of ['old_sku_id', 'new_sku_id', 'reduce_quantity', 'add_quantity']) delete change[key]; if (change.action !== 'add') change.reduce_quantity = 1; if (change.action !== 'reduce') change.add_quantity = 1; }
+const drawerMedia=ref(null),mediaChanged=ref(false),readingMedia=ref(false),voidMode=ref(false),matchHint=ref('')
+const allowCorrection=computed(()=>selected.value?.status==='registered'&&!selected.value.deleted_at&&can('edit'))
+let lookupSequence=0
+function resetDrawer(){
+ mediaChanged.value=false;readingMedia.value=false;voidMode.value=false;matchHint.value='';lookupSequence++
+}
+function chooseKind(key){
+ if(key===form.payload.type)return
+ form.payload.type=key;orderNumber.value=key===selected.value.payload.type?(selected.value.order_number||''):'';form.order_id=key===selected.value.payload.type?selected.value.order_id:null;matchHint.value='';lookupSequence++
+}
+async function matchDraft(){
+ const n=orderNumber.value,seq=++lookupSequence
+ form.order_id=null;matchHint.value=n?'正在匹配订单…':''
+ if(!n)return
+ await new Promise(resolve=>setTimeout(resolve,260))
+ if(seq!==lookupSequence)return
+ try{
+  const result=await call({url:base()+'options/',params:{match_order:n}})
+  if(seq!==lookupSequence)return
+  const matches=result.matches||[]
+  if(matches.length===1){
+   const m=matches[0]
+   stores.value=[{id:m.store_id,code:m.code,currency:m.currency},...stores.value.filter(s=>s.id!==m.store_id)]
+   form.store_id=m.store_id;form.order_id=m.id;form.payload.currency=m.currency
+   matchHint.value='已匹配 '+m.code+' · 订单金额 '+money(m.amount,m.currency)
+  }else matchHint.value=matches.length?'匹配多家店铺，请核对后选择。':'未匹配到订单，请核对订单号和店铺。'
+ }catch(e){if(seq===lookupSequence)matchHint.value='匹配失败，请重新输入。'}
+}
+async function deleteCurrent(){
+ if(dirty.value&&!(await canDiscard()))return
+ beginLifecycle(selected.value,'delete',true)
+}
+async function confirmVoid(){
+ if(!decisionNote.value.trim()||!allowCorrection.value)return
+ await act('void')
+ if(selected.value?.status==='void')voidMode.value=false
+}
+async function saveDrawer(operation){
+ if(busy.value||readingMedia.value||locked.value||recovery.value)return
+ const r=selected.value
+ if(matchHint.value==='正在匹配订单…'){error.value='请等待订单匹配完成';return}
+ const payload={...form.payload}
+ for(const k of Object.keys(optional))if(String(payload[k]||'').startsWith('***'))delete payload[k]
+ if(operation==='correct'&&!correctionReason.value.trim()){error.value='请填写更正原因';return}
+ if(operation!=='save'&&(!Number(payload.amount)||!payload.paid_at)){error.value='请填写付款金额和日期';return}
+ if(operation==='register'&&!drawerMedia.value.count('payment')){error.value='请至少上传一张付款截图';return}
+ if(operation==='register'){
+  try{await ElMessageBox.confirm('确认已经支付 '+money(payload.amount,payload.currency)+'？仅登记已发生的付款，不发起转账。','确认已付款',{confirmButtonText:'确认登记',cancelButtonText:'返回核对'})}catch{return}
+ }
+ if(selected.value!==r||!editing.value)return
+ lookupSequence++
+ await guarded(async()=>{
+   const body=new FormData()
+   const changes=drawerMedia.value.append(body)
+   body.append('drawer',JSON.stringify({operation,changes,payload,version:r.version,store_id:form.store_id,number:orderNumber.value||'',reason:correctionReason.value}))
+   const result=await call({url:base()+r.id+'/',method:'patch',data:body,timeout:120000})
+   resetDrawer();fillRecord(result)
+   if(operation==='correct'){dialogMode.value=false;markClean()}else editing.value=false
+   feedback.value=operation==='register'?'已确认付款并登记':operation==='correct'?'已保存更正，保留操作记录':'已保存草稿，未计入付款统计'
+   await loadRows()
+ })
+
+}
+watch(editing,open=>{if(!open)resetDrawer()})
+
+
 function validate() {
   const errors = {}, payload = form.payload;
   if (!form.store_id && !selected.value?.snapshot?.brand) errors.store_id = '请选择店铺。';
@@ -503,8 +630,8 @@ async function save() {
   if (!validate()) { error.value = '请检查标记的字段，内容尚未提交。'; await nextTick(); formElement.value?.$el?.querySelector('.is-error input, .is-error textarea, .field-error')?.focus(); return; }
   await guarded(async () => { const payload = JSON.parse(JSON.stringify(form.payload)); if (kind.value === 'promotion' && payload.fee_currency === storeCurrency.value) payload.exchange_rate = '1'; if (kind.value === 'gcash' && selected.value) for (const key of Object.keys(optional)) if (String(payload[key] || '').startsWith('***')) delete payload[key]; const wasCorrection = correcting.value; const config = selected.value ? { method: 'patch', url: `${base()}${selected.value.id}/`, data: { payload, version: selected.value.version, reason: correcting.value ? correctionReason.value : '' } } : { method: 'post', url: base(), data: { ...form, payload } }; const data = await write(config); fillRecord(data); feedback.value = wasCorrection ? '更正已保存，历史记录保留。' : (kind.value === 'gcash' ? '草稿已保存，可继续上传凭证并核对处理。' : '草稿已保存，请核对业务内容后继续处理。'); await loadRows(); });
 }
-function startCorrection() { dialogMode.value = true; correcting.value = true; correctionReason.value = ''; error.value = ''; feedback.value = ''; markClean(); }
-function cancelCorrection() { fillRecord(selected.value); dialogMode.value = false; markClean(); }
+function startCorrection() { if(gcash.value)orderNumber.value=selected.value.order_number||''; dialogMode.value = true; correcting.value = true; correctionReason.value = ''; error.value = ''; feedback.value = ''; markClean(); }
+function cancelCorrection() { resetDrawer();error.value='';fillRecord(selected.value); dialogMode.value = false; markClean(); }
 const actions = computed(() => {
   const row = selected.value; if (!row || row.deleted_at) return []; const result = [];
   if (kind.value === 'gcash') { if (row.status === 'draft' && !row.snapshot?.incomplete && can('edit')) result.push({ code: 'register', label: '确认已付款并登记' }); if (row.status === 'registered' && can('edit')) result.push({ code: 'void', label: '作废登记' }); return result; }
@@ -557,7 +684,7 @@ const exchangePreview = computed(() => {
   if (![...after.values()].some(qty => qty > 0)) return null;
   return [...after].map(([id, qty]) => ({ sku_id: id, before: before.get(id) || 0, after: qty }));
 });
-async function canDiscard() { if (busy.value || entry.value?.busy || entry.value?.reading || importPanel.value?.busy) return false; if (!quick.value && !dirty.value && !recovery.value && !importPanel.value?.hasFiles) return true; try { await ElMessageBox.confirm(recovery.value ? '提交结果尚未确认，离开前建议先核对服务器记录。仍要离开吗？' : importPanel.value?.hasFiles ? '离开会清除当前选择的文件和预览，已导入的记录不会删除。确认离开吗？' : '有尚未保存的内容，离开将丢失这些修改。确认放弃吗？', '离开登记', { confirmButtonText: '放弃并离开', cancelButtonText: '继续填写', type: 'warning' }); return true; } catch { return false; } }
+async function canDiscard() { if (busy.value || readingMedia.value || entry.value?.busy || entry.value?.reading || importPanel.value?.busy) return false; if (!quick.value && !dirty.value && !recovery.value && !importPanel.value?.hasFiles) return true; try { await ElMessageBox.confirm(recovery.value ? '提交结果尚未确认，离开前建议先核对服务器记录。仍要离开吗？' : importPanel.value?.hasFiles ? '离开会清除当前选择的文件和预览，已导入的记录不会删除。确认离开吗？' : '有尚未保存的内容，离开将丢失这些修改。确认放弃吗？', '离开登记', { confirmButtonText: '放弃并离开', cancelButtonText: '继续填写', type: 'warning' }); return true; } catch { return false; } }
 async function beforeClose(done) { if (await canDiscard()) { editing.value = false; clearImage(); done(); } }
 async function beforeImportClose(done) { if (importPanel.value?.busy) return; if (importPanel.value?.hasFiles) { try { await ElMessageBox.confirm('关闭会清除当前文件和预览，已确认导入的批次可在导入记录中查询。确认关闭吗？', '关闭批量登记', { confirmButtonText: '关闭', cancelButtonText: '继续核对' }); } catch { return; } } done(); }
 function unload(event) { if (quick.value || dirty.value || recovery.value) { event.preventDefault(); event.returnValue = ''; } }
@@ -581,13 +708,21 @@ onBeforeUnmount(() => { clearTimeout(filterTimer); generation++; window.removeEv
 @media (max-width: 700px) { .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }.metrics > div { border-bottom: 1px solid #e2e8ec; }.metrics > div:nth-child(even) { border-right: 0; }.metrics > div:nth-child(n+3) { border-bottom: 0; }.workspace-card { padding: 12px; }.form-grid, .snapshot-grid, .change-grid { grid-template-columns: 1fr; }.detail-heading { align-items: flex-start; }.toolbar > .el-input { min-width: 100%; }.order-lookup { flex-wrap: wrap; } }
 </style>
 
+
 <style scoped>
-.gc-media{display:grid;gap:14px;padding:16px 0;border-top:1px solid #e4e9f2}
-.gc-media h3{font-size:14px;margin:0 0 8px}
-.gc-media small{font-weight:400;color:#63748b;line-height:1.6}
-.gc-dropzone{display:block;padding:12px;border:1px dashed #acc8f6;border-radius:8px;background:#f8fbff}
-.gc-dropzone:focus,.gc-dropzone:hover{background:#edf5ff}
-.gc-media label{color:#2465cd;cursor:pointer}
-.gc-media-row{display:flex;gap:12px;align-items:center;margin-top:10px}
-.gc-media-row label{margin-left:auto}
+.unified{font-size:14px;color:#223754}
+.gc-context{display:flex;justify-content:space-between;background:#f2f6fc;padding:12px;border-radius:8px;margin-bottom:14px}
+.gc-context b{color:#9b5a05}
+.gc-types,.gc-fields{display:grid;gap:12px;margin:10px 0 16px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.gc-types{grid-template-columns:repeat(3,minmax(0,1fr))}
+.unified :is(input:not(.el-select__input),select,textarea),.gc-types button{min-width:0;box-sizing:border-box;background:white;border:1px solid #d7dfec;border-radius:7px;padding:10px 8px;width:100%;font:inherit;color:inherit}
+.unified :is(input:not(.el-select__input),select,textarea,.el-select){margin-top:6px}
+.unified :disabled{background:#f6f8fb;color:#69778a}
+.gc-types button[aria-pressed=true]{color:#2563eb;background:#edf4ff;border-color:#80a9ff}
+.gc-types button{cursor:pointer}
+.gc-drawer details{margin:12px 0;padding:12px 0;border-top:1px solid #e1e8f1}
+.gc-drawer summary{cursor:pointer;font-weight:600}
+.gc-foot{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px}
+.gc-foot .el-button{margin-left:3px;padding:8px 10px}
+.gc-drawer :deep(.el-drawer__footer){border-top:1px solid #e1e8f1;padding:14px}
 </style>

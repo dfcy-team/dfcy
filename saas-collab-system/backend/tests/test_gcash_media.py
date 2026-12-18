@@ -52,3 +52,35 @@ def test_partial_api(context):
     image_id=updated['note_images'][0]['id']
     assert api.post(path+'evidence/',dict(image_id=image_id,media_action='remove',group='note',version=updated['version']),format='multipart').status_code==200
     assert api.get(path+'evidence/'+str(image_id)+'/').status_code==404
+
+def test_drawer_atomic_save_and_register(context):
+    import json
+    from tests.test_sales_management import client_for
+    from tests.test_order_registrations import screenshot, gcash
+    user, _, store, order, _ = context
+    grant(user,'finance.gcash.sensitive')
+    api=client_for(user)
+    row=gcash(context)
+    path=f'/api/internal/commerce/registrations/gcash/{row.pk}/'
+    data=dict(version=row.version,store_id=row.store_id,number=order.external_order_id,
+              payload=dict(row.payload,amount='19'),operation='register',changes=[dict(group='note',media_action='add')])
+    def send(file=None):
+        return api.patch(path,dict(drawer=json.dumps(data),**({'image0':file} if file else {})),format='multipart')
+    assert send(screenshot()).status_code==400
+    row.refresh_from_db()
+    assert row.status=='draft' and row.version==data['version'] and row.evidence.count()==0
+    data['changes'][0]['group']='payment'
+    result=send(screenshot())
+    assert result.status_code==200,result.content[:160]
+    paid=result.json()['data']
+    assert paid['status']=='registered' and paid['evidence_count']==1
+    assert send().status_code==409
+    data.update(operation='correct',version=paid['version'],reason='recheck',changes=[dict(group='payment',media_action='remove',image_id=paid['evidence'][0]['id'])])
+    data['payload']['amount']='29'
+    assert send().status_code==400
+    row.refresh_from_db()
+    assert row.version==paid['version'] and row.payload['amount']==paid['payload']['amount']
+    data['changes'][0]['media_action']='replace'
+    assert send(screenshot('blue')).status_code==200
+    row.refresh_from_db()
+    assert row.status=='registered' and row.evidence.count()==2

@@ -262,7 +262,7 @@ class RegistrationView(APIView):
         extra = {}
         if self.kind == "gcash":
             totals, paid, counts = {}, {}, {"all": 0}
-            draft_count = 0
+            draft_count = void_count = 0
             missing = 0
             source = scope if overview else qs
             for status, deleted, order_id, item, store_id, snapshot in source.values_list(
@@ -270,6 +270,8 @@ class RegistrationView(APIView):
                 key = "brand" if snapshot.get("brand") else item["type"]
                 if status == "draft":
                     draft_count += 1
+                elif status == "void":
+                    void_count += 1
                 pending = not order_id and snapshot.get("pending_order_number")
                 if pending:
                     counts["pending"] = counts.get("pending", 0) + 1
@@ -284,7 +286,7 @@ class RegistrationView(APIView):
                 code = item["currency"]
                 group[code] = group.get(code, Decimal(0)) + Decimal(item["amount"])
             extra["gcash_totals"] = {k: {c: str(v) for c, v in group.items()} for k, group in totals.items()}
-            extra.update(gcash_drafts=draft_count, missing_count=missing, gcash_counts=counts, gcash_paid=paid)
+            extra.update(gcash_void=void_count, gcash_drafts=draft_count, missing_count=missing, gcash_counts=counts, gcash_paid=paid)
             if overview:
                 qs = qs.order_by("-payload__paid_at", "-id")
         if not overview:
@@ -343,6 +345,14 @@ class RegistrationView(APIView):
         return success_response(representation(row, request.user), status=201 if created else 200)
 
     def patch(self, request, pk):
+        if self.kind == "gcash" and "drawer" in request.data:
+            import json
+            from .registration_services import save_gcash_drawer
+            try:
+                data = json.loads(request.data["drawer"])
+            except (TypeError, ValueError):
+                raise ValidationError("登记请求格式错误。") from None
+            return success_response(representation(save_gcash_drawer(request.user, pk, data, request.FILES), request.user))
         if self.kind == "gcash" and "allocate_store" in request.data:
             row = allocate_brand(request.user, pk, request.data["allocate_store"], request.data.get("version"))
             return success_response(representation(row, request.user))
