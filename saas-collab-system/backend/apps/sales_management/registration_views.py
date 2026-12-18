@@ -27,7 +27,7 @@ from .registration_import import run_import, registration_template
 from .registration_rules import gcash_payment_date, gcash_remark
 
 
-def filtered_registrations(qs, request, kind):
+def filtered_registrations(qs, request, kind, *, overview=False):
     if request.query_params.get("request_key"):
         qs = qs.filter(idempotency_key=request.query_params["request_key"], requested_by=request.user)
     for param, field in (("store_id", "store_id"), ("status", "status"), ("order_number", "order__external_order_id")):
@@ -35,15 +35,15 @@ def filtered_registrations(qs, request, kind):
             if param == "store_id" and (not request.query_params[param].isdigit() or int(request.query_params[param]) <= 0):
                 raise ValidationError("店铺编号无效。")
             qs = qs.filter(**{field: request.query_params[param]})
-    if kind == "gcash" and request.query_params.get("type"):
+    if kind == "gcash" and not overview and request.query_params.get("type"):
         qs = qs.filter(payload__type=request.query_params["type"])
     if kind == "gcash":
         if request.query_params.get("search"):
             text = request.query_params["search"].strip()
             qs = qs.filter(Q(order__external_order_id__icontains=text) | Q(store__code__icontains=text)
                            | Q(requested_by__username__icontains=text))
-        if request.query_params.get("missing_order") == "1":
-            qs = qs.filter(order__isnull=True, payload__type="refund")
+        if not overview and request.query_params.get("missing_order") == "1":
+            qs = qs.filter(order__isnull=True, payload__type="refund", status="registered")
     dates = {}
     for param in ("created_from", "created_to"):
         value = request.query_params.get(param)
@@ -229,19 +229,35 @@ class RegistrationView(APIView):
             return success_response(representation(row, request.user))
         if not request.query_params.get("request_key"):
             qs = qs.filter(deleted_at__isnull=not deleted_view(request))
+        overview = self.kind == "gcash" and request.query_params.get("overview") == "1"
+        scope = filtered_registrations(qs, request, self.kind, overview=True) if overview else None
         qs = filtered_registrations(qs, request, self.kind)
         summary = {row["status"]: row["total"] for row in qs.values("status").annotate(total=Count("id"))}
         page, size = _pagination(request)
         extra = {}
         if self.kind == "gcash":
-            totals = {}
-            for item in qs.filter(status="registered", deleted_at__isnull=True).values_list("payload", flat=True).iterator():
-                group = totals.setdefault(item["type"], {})
+            totals, paid, counts = {}, {}, {"all": 0}
+            missing = 0
+            source = scope if overview else qs
+            for status, deleted, order_id, item in source.values_list("status", "deleted_at", "order_id", "payload").iterator():
+                key = item["type"]
+                counts["all"] += 1
+                counts[key] = counts.get(key, 0) + 1
+                if status != "registered" or deleted:
+                    continue
+                if key == "refund" and not order_id:
+                    missing += 1
+                paid[key] = paid.get(key, 0) + 1
+                group = totals.setdefault(key, {})
                 code = item["currency"]
                 group[code] = group.get(code, Decimal(0)) + Decimal(item["amount"])
             extra["gcash_totals"] = {k: {c: str(v) for c, v in group.items()} for k, group in totals.items()}
-            extra["missing_count"] = qs.filter(status="registered", order__isnull=True, payload__type="refund").count()
-        return success_response({**extra, "count": sum(summary.values()), "summary": summary, "results": [representation(row, request.user) for row in qs.order_by("-id")[(page - 1) * size:page * size]]})
+            extra.update(missing_count=missing, gcash_counts=counts, gcash_paid=paid)
+            if overview:
+                qs = qs.order_by("-payload__paid_at", "-id")
+        if not overview:
+            qs = qs.order_by("-id")
+        return success_response({**extra, "count": sum(summary.values()), "summary": summary, "results": [representation(row, request.user) for row in qs[(page - 1) * size:page * size]]})
 
     def post(self, request, pk=None):
         if self.operation in {"import-preview", "import-confirm"}:
