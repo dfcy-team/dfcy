@@ -72,12 +72,14 @@ def lines(batch, attempts):
     return list(configs.values())
 
 
+SUBMITTING = Q(status="uncertain", finished_at__isnull=True, batch__status="running", message="正在提交，结果须回查")
 NOT_SUBMITTED = Q(status="dispatch_failed") | Q(status="failed", message__contains="前序操作中断")
 ERROR_STATES = ["failed", "changed", "blocked", "conflict"]
 
 
 def outcome():
-    return Case(When(NOT_SUBMITTED, then=Value("not_submitted")), default=F("status"))
+    return Case(When(SUBMITTING, then=Value("submitting")),
+                When(NOT_SUBMITTED, then=Value("not_submitted")), default=F("status"))
 
 
 def result_counts(attempts):
@@ -92,7 +94,7 @@ def detail_filter(attempts, params):
     states = {"changed":["succeeded"], "failed":["failed","changed","blocked","conflict","dispatch_failed","uncertain"],
               "noop":["noop"], "unmatched":["skipped"], "uncertain":["uncertain"]}
     if params.get("result") in states:
-        attempts = attempts.filter(status__in=states[params["result"]])
+        attempts = attempts.filter(status__in=states[params["result"]]).exclude(SUBMITTING)
     if params.get("line"):
         line = params["line"]
         ids = [pk for pk,ns in attempts.values_list("pk","target__rows").iterator(chunk_size=100)

@@ -53,6 +53,34 @@ function setup(initial=[row()],options={},teleport=true){
 }
 const click=async(w,text)=>w.findAll('button').find(b=>b.text()===text).trigger('click');
 describe('discount sheet interaction',()=>{
+  it.each([['spu','HYYL510'],['spec1','01'],['spec2','120'],['price','229']])('keeps the first typed character in %s',async(field,value)=>{
+    const {wrapper:w}=setup([row({[field]:'old'})]);
+    try {
+      const cell=w.get(`[data-row="0"][data-col="${fields.indexOf(field)}"]`);
+      await cell.trigger('pointerdown');
+      await cell.get('.cell-focus').trigger('keydown',{key:value[0]});
+      await flushPromises();
+      const input=w.get('input.cell-editor');
+      expect(input.element.value).toBe(value[0]);
+      expect([input.element.selectionStart,input.element.selectionEnd]).toEqual([1,1]);
+      input.element.setRangeText(value.slice(1));
+      await input.trigger('input');
+      await input.trigger('keydown',{key:'Tab'});
+      expect(w.props('modelValue')[0][field]).toBe(value);
+    } finally { w.unmount(); }
+  });
+  it.each(['dblclick','enter'])('selects existing text on %s without changing the value',async(mode)=>{
+    const {wrapper:w}=setup([row({spec1:'01'})]);
+    try {
+      const cell=w.get('[data-row="0"][data-col="3"]');
+      if(mode==='dblclick')await cell.trigger('dblclick');
+      else await cell.get('.cell-focus').trigger('keydown',{key:'Enter'});
+      await flushPromises();
+      const input=w.get('input.cell-editor').element;
+      expect(input.value).toBe('01');
+      expect([input.selectionStart,input.selectionEnd]).toEqual([0,2]);
+    } finally { w.unmount(); }
+  });
   it('renders the real popover outside the sheet and keeps it within the viewport',async()=>{
     const bounds=vi.spyOn(HTMLElement.prototype,'getBoundingClientRect').mockImplementation(function(){
       return this.classList.contains('sheet-popover')?{height:340,width:290}:

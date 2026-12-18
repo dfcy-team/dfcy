@@ -86,7 +86,8 @@ def read(adapter, attempt):
             from .tk_quick_read import detail
             metadata, items = detail(adapter, external_id, identities)
         else:
-            metadata, items = adapter.detail_for_rules(external_id, configs)
+            rules = [r for r in configs if activity["id"] in r["activity_ids"]]
+            metadata, items = adapter.detail_for_rules(external_id, rules)
         state["metadata"][str(activity["id"])] = {**activity,
             **{k: metadata.get(k) for k in ("name", "kind", "status", "start", "end", "product_level")}}
         state["collected"].extend({**item, "activity_id": activity["id"]} for item in items)

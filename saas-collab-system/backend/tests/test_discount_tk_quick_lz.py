@@ -4,13 +4,12 @@ from unittest.mock import Mock, patch
 
 import pytest
 from rest_framework.exceptions import ValidationError
-from django.test import override_settings
 
 from tests.test_discounts import shop, item
 from apps.discounts.models import Activity, Attempt, Batch, Item
 from apps.discounts.provider import DiscountAdapter, TK_BASE
 from apps.discounts.tk_quick_read import catalogue, detail, refresh_headers
-from apps.discounts.preview_read import read, finish
+from apps.discounts.preview_read import enqueue, read, finish
 from apps.discounts.sync_state import store_sync_states
 
 
@@ -137,9 +136,8 @@ def test_lz_pages_are_small_and_offset_matches_page_size():
         {"filter": "all", "limit": 20, "offset": 0}, {"filter": "all", "limit": 20, "offset": 20}]
 
 
-@override_settings(DISCOUNTS_LIVE_ENABLED=True)
-def test_tk_ui_preview_is_async_and_request_identity_is_enforced(shop):
-    user, store, client = shop
+def test_existing_tk_reader_enforces_request_identity(shop):
+    user, store, _ = shop
     store.platform.platform_type = "tiktok"
     store.platform.save(update_fields=["platform_type"])
     activity = Activity.objects.create(tenant=user.tenant, store=store, platform="tiktok", external_id="100", name="test",
@@ -147,11 +145,10 @@ def test_tk_ui_preview_is_async_and_request_identity_is_enforced(shop):
     request = {"request_id": str(uuid.uuid4()), "source": "quick", "configs": [{"store_id": store.pk,
         "activity_ids": [activity.pk], "spu": "HYYL312", "spec1": "", "spec2": "120", "price": "329"}]}
     with patch("apps.discounts.services.queue"):
-        first = client.post("/api/internal/marketing/discounts/tiktok/preview/", request, format="json")
-        same = client.post("/api/internal/marketing/discounts/tiktok/preview/", request, format="json")
-        assert first.status_code == same.status_code == 202
-        assert first.data["data"]["read_batch_id"] == same.data["data"]["read_batch_id"]
+        request_id = uuid.UUID(request.pop("request_id"))
+        first = enqueue(user, "tiktok", request, request_id)
+        assert enqueue(user, "tiktok", request, request_id).pk == first.pk
         request["configs"][0]["price"] = "330"
-        changed = client.post("/api/internal/marketing/discounts/tiktok/preview/", request, format="json")
-    assert changed.status_code == 400
+        with pytest.raises(ValidationError):
+            enqueue(user, "tiktok", request, request_id)
     assert Batch.objects.exclude(source="preview_read").count() == 0

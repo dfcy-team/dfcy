@@ -168,7 +168,16 @@ function editCell(index,col,initial) {
       searchInput.value?.focus();
     });return;
   }
-  editing.value={key:row.key,field};editText.value=initial??String(row[field]||'');nextTick(()=>{const input=Array.isArray(cellInput.value)?cellInput.value[0]:cellInput.value;input?.focus();if(!['start','end'].includes(field))input?.select();});
+  editing.value={key:row.key,field};
+  editText.value=initial??String(row[field]||'');
+  nextTick(()=>{
+    const input=Array.isArray(cellInput.value)?cellInput.value[0]:cellInput.value;
+    if(!input)return;
+    input.focus();
+    if(input.type!=='text')return;
+    if(initial===undefined)input.select();
+    else input.setSelectionRange(input.value.length,input.value.length);
+  });
 }
 function commitEdit() {
   if(!editing.value)return;const {key,field}=editing.value;editing.value=null;
