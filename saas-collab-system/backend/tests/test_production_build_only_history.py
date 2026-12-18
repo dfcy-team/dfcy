@@ -232,6 +232,7 @@ def test_controller_helper_imports_from_repo_root_and_fingerprints_business_tree
             "apps/masterdata/migrations/0022_merge_local_fx_vm370.py",
             "apps/sales_management/migrations/0006_registration_and_aftersales.py",
             "apps/sales_management/migrations/0007_registration_and_aftersales_permissions.py",
+            "apps/sales_management/migrations/0023_gcash_brand_scope.py",
             "apps/integrations/migrations/0054_daily_ads_shared_raw.py",
             "apps/permissions/migrations/0054_role_permissions_customized.py",
             "apps/listings/migrations/0005_platformproductdetail_platform_image_url.py",
