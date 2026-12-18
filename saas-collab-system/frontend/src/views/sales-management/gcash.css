@@ -15,8 +15,8 @@
 .gc-page .gc-more>div button:hover,.gc-page .gc-tools button:hover,.gc-page .gc-pages button:hover{color:var(--gc-blue);background:#f4f8ff}
 .gc-page :is(.gc-panel,.app-page__actions) svg:not(.el-icon svg){width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle}
 .gc-page .gc-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-.gc-page .metrics.gc-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:23px 0;margin:0 0 20px;gap:0}
-.gc-page .metrics.gc-metrics>div{padding:0 8%;display:flex;gap:16px;align-items:center;min-height:0;border:none;background:white}
+.gc-page .metrics.gc-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:23px 0;margin:0 0 20px;gap:0}
+.gc-page .metrics.gc-metrics>div{cursor:pointer;padding:0 6%;display:flex;gap:16px;align-items:center;min-height:0;border:none;background:white}
 .gc-page .metrics.gc-metrics>div+div{border-left:1px solid var(--gc-border)}
 .gc-page .gc-metrics section span,.gc-page .gc-panel small,.gc-page .gc-muted{color:var(--gc-muted);font-size:13px}
 .gc-page .metrics.gc-metrics strong{display:block;color:#182845;font-size:25px;line-height:1.4;margin-top:3px;overflow-wrap:anywhere}
@@ -101,3 +101,13 @@
 .gc-page .gc-more>div{right:auto;left:0}
 .gc-entry .el-drawer__footer .el-button{padding:6px;margin-left:4px}
 }
+
+.gc-page .metrics.gc-metrics>div:hover{background:#f7faff}
+.gc-page .metrics.gc-metrics>div:nth-child(3) .gc-tile{background:#f1ebff;color:#7c50c4}
+.gc-page .metrics.gc-metrics>div:nth-child(4) .gc-tile{background:#fff3df;color:#c87b12}
+.gc-page .gc-more>div{min-width:156px}
+.gc-page .app-page__actions .gc-more>div button{display:block;border:none;text-align:left;border-radius:5px;padding:10px 14px}
+.gc-page .app-page__actions .gc-more>div button.gc-danger{color:#c43838;border-top:1px solid #eee}
+.gc-page .gc-tabs{overflow-x:auto}
+.gc-page .gc-tools .el-date-editor{min-width:220px;width:270px}
+@media(max-width:950px){.gc-page .metrics.gc-metrics{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:16px}}

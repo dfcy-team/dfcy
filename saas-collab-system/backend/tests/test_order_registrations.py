@@ -223,7 +223,7 @@ def test_gcash_evidence_currency_duplicate_and_masking(context):
 
 
 @pytest.mark.parametrize("fields", [{}, {"payment_account": "account-test"}, {"transaction_reference": "reference-test"}])
-def test_gcash_account_reference_and_evidence_are_optional(context, fields):
+def test_gcash_account_reference_optional_but_proof_required(context, fields):
     creator, _, _, _, _ = context
     for number in range(2):
         row = gcash(context, key=f"optional-{number}", kind="other")
@@ -231,6 +231,9 @@ def test_gcash_account_reference_and_evidence_are_optional(context, fields):
         row.payload.pop("transaction_reference")
         row.payload.update(fields)
         row.save(update_fields=["payload"])
+        with pytest.raises(ValidationError):
+            registration_action(creator, "gcash", row.pk, "register", expected_version=row.version)
+        upload_evidence(creator, "gcash", row.pk, screenshot(["blue", "red"][number]))
         row = registration_action(creator, "gcash", row.pk, "register", expected_version=row.version)
         assert row.status == "registered" and row.transaction_key is None and row.approval_id is None
         with pytest.raises(StateConflict):

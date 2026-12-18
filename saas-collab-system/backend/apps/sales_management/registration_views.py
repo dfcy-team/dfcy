@@ -18,7 +18,7 @@ from apps.products.models import ProductSKU
 from apps.permissions.api_permissions import DeclaredApplicationPermission
 
 from .registration_models import OrderRegistration, RegistrationEvidence, RegistrationImportBatch
-from .registration_services import (allocate_brand, registration_number, registration_store, bind_gcash_order, create_registration, edit_registration, registration_action,
+from .registration_services import (gcash_brands, allocate_brand, registration_number, registration_store, bind_gcash_order, create_registration, edit_registration, registration_action,
                                     representation, scoped, store_for, upload_evidence, set_registration_deleted)
 from .views import _pagination
 from .scopes import filter_sales_queryset
@@ -31,6 +31,8 @@ def filtered_registrations(qs, request, kind, *, overview=False):
     if request.query_params.get("request_key"):
         qs = qs.filter(idempotency_key=request.query_params["request_key"], requested_by=request.user)
     for param, field in (("store_id", "store_id"), ("status", "status"), ("order_number", "order__external_order_id")):
+        if overview and param == "status":
+            continue
         if request.query_params.get(param):
             if param == "store_id" and (not request.query_params[param].isdigit() or int(request.query_params[param]) <= 0):
                 raise ValidationError("店铺编号无效。")
@@ -42,16 +44,18 @@ def filtered_registrations(qs, request, kind, *, overview=False):
     if kind == "gcash" and not overview and request.query_params.get("type"):
         category = request.query_params["type"]
         if category == "brand":
-            qs = qs.filter(store__isnull=True)
+            qs = qs.filter(store__isnull=True, snapshot__has_key="brand")
+        elif category == "unlinked":
+            qs = qs.filter(order__isnull=True, payload__type="refund").filter(Q(status="registered") | Q(snapshot__has_key="pending_order_number"))
         elif category == "pending":
             qs = qs.filter(order__isnull=True, snapshot__has_key="pending_order_number")
         else:
-            qs = qs.filter(store__isnull=False, payload__type=category)
+            qs = qs.filter(Q(store__isnull=False) | Q(snapshot__has_key="incomplete"), payload__type=category)
     if kind == "gcash":
         if request.query_params.get("search"):
             text = request.query_params["search"].strip()
             qs = qs.filter(Q(order__external_order_id__icontains=text) | Q(store__code__icontains=text)
-                           | Q(snapshot__pending_order_number__icontains=text) | Q(snapshot__brand__icontains=text)
+                           | Q(snapshot__draft_number__icontains=text) | Q(snapshot__pending_order_number__icontains=text) | Q(snapshot__brand__icontains=text)
                            | Q(requested_by__username__icontains=text))
         if not overview and request.query_params.get("missing_order") == "1":
             qs = qs.filter(order__isnull=True, payload__type="refund", status="registered").exclude(snapshot__has_key="pending_order_number")
@@ -130,6 +134,10 @@ class RegistrationView(APIView):
         if self.operation == "export":
             qs = scoped(request.user, self.kind, "export", include_deleted=True).filter(deleted_at__isnull=not deleted_view(request))
             qs = filtered_registrations(qs, request, self.kind).select_related("order", "store", "requested_by", "deleted_by")
+            current_page = self.kind == "gcash" and request.query_params.get("current_page") == "1"
+            if current_page:
+                page, size = _pagination(request)
+                qs = qs.order_by("-payload__paid_at", "-id")[(page - 1) * size:page * size]
             if qs.count() > 5000:
                 raise ValidationError("单次导出最多5000条，请按店铺或状态缩小范围。")
             response = HttpResponse(content_type="text/csv; charset=utf-8")
@@ -138,7 +146,7 @@ class RegistrationView(APIView):
             writer = csv.writer(response)
             extra_headers = {"exchange": ["变化类型", "原SKU", "减少数量", "新SKU", "增加数量", "原因", "备注"],
                              "promotion": ["推广服务费", "服务费币种", "兑换汇率", "汇率日期", "汇率来源", "备注"],
-                             "gcash": ["登记类型", "付款日期", "备注"]}[self.kind]
+                             "gcash": ["登记类型", "付款日期", "备注", "品牌", "费用用途"]}[self.kind]
             writer.writerow(["登记编号", "店铺编码", "订单号", "状态", "币种", "登记金额", "登记成本", "创建时间", "删除时间", "删除人", "删除原因", *extra_headers])
             sku_ids = set()
             if self.kind == "exchange":
@@ -146,10 +154,10 @@ class RegistrationView(APIView):
                     for change in payload.get("changes", []):
                         sku_ids.update(change[key] for key in ("old_sku_id", "new_sku_id") if change.get(key))
             sku_codes = dict(ProductSKU.objects.filter(tenant=request.user.tenant, pk__in=sku_ids).values_list("id", "sku_code"))
-            for row in qs.order_by("id"):
+            for row in (qs if current_page else qs.order_by("id")):
                 payload = dict(row.payload)
                 if self.kind == "gcash":
-                    payload["paid_at"] = gcash_payment_date(payload["paid_at"])
+                    payload["paid_at"] = gcash_payment_date(payload["paid_at"]) if payload.get("paid_at") else ""
                     payload["note"] = gcash_remark(payload.pop("reason", ""), payload.get("note", ""))
                 values = [row.pk, registration_store(row), registration_number(row), row.status,
                           payload.get("currency", ""), payload.get("amount", payload.get("order_amount", "")), payload.get("cost", ""), row.created_at.astimezone(ZoneInfo("Asia/Shanghai")).isoformat(),
@@ -162,6 +170,10 @@ class RegistrationView(APIView):
                 else:
                     keys = ("fee_amount", "fee_currency", "exchange_rate", "rate_date", "rate_source", "note") if self.kind == "promotion" else ("type", "paid_at", "note")
                     extras = [[payload.get(key, "") for key in keys]]
+                    if self.kind == "gcash":
+                        if row.snapshot.get("brand"):
+                            extras[0][0] = "品牌公共费用"
+                        extras[0].extend([row.snapshot.get("brand", ""), row.snapshot.get("purpose", "")])
                 for extra in extras or [[""] * len(extra_headers)]:
                     writer.writerow(["'" + value if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")) else value for value in [*values, *extra]])
             response["Cache-Control"] = "private, no-store"
@@ -170,6 +182,8 @@ class RegistrationView(APIView):
             stores = filter_sales_queryset(request.user, self.read_permission_code, StoreMaster.objects.filter(tenant=request.user.tenant),
                                            {"store_ids": "id", "platforms": "platform__platform_type", "regions": "country_code"},
                                            resource_code="finance.gcash" if self.kind == "gcash" else "sales_management.sales")
+            if self.kind == "gcash" and request.query_params.get("brands") == "1":
+                return success_response({"brands": gcash_brands(request.user)})
             if self.kind == "gcash" and request.query_params.get("match_order"):
                 matches = []
                 orders = SalesOrder.objects.filter(tenant=request.user.tenant, store__in=stores,
@@ -232,7 +246,7 @@ class RegistrationView(APIView):
         if pk:
             row = get_object_or_404(qs, pk=pk)
             if evidence_id:
-                evidence = get_object_or_404(RegistrationEvidence, pk=evidence_id, registration=row)
+                evidence = get_object_or_404(RegistrationEvidence.objects.exclude(pk__in=row.snapshot.get("removed_media", [])), pk=evidence_id, registration=row)
                 response = FileResponse(io.BytesIO(bytes(evidence.content)), content_type=evidence.media_type, as_attachment=True, filename=evidence.name)
                 response["Cache-Control"] = "private, no-store"
                 response["X-Content-Type-Options"] = "nosniff"
@@ -248,11 +262,14 @@ class RegistrationView(APIView):
         extra = {}
         if self.kind == "gcash":
             totals, paid, counts = {}, {}, {"all": 0}
+            draft_count = 0
             missing = 0
             source = scope if overview else qs
             for status, deleted, order_id, item, store_id, snapshot in source.values_list(
                     "status", "deleted_at", "order_id", "payload", "store_id", "snapshot").iterator():
-                key = item["type"] if store_id else "brand"
+                key = "brand" if snapshot.get("brand") else item["type"]
+                if status == "draft":
+                    draft_count += 1
                 pending = not order_id and snapshot.get("pending_order_number")
                 if pending:
                     counts["pending"] = counts.get("pending", 0) + 1
@@ -267,7 +284,7 @@ class RegistrationView(APIView):
                 code = item["currency"]
                 group[code] = group.get(code, Decimal(0)) + Decimal(item["amount"])
             extra["gcash_totals"] = {k: {c: str(v) for c, v in group.items()} for k, group in totals.items()}
-            extra.update(missing_count=missing, gcash_counts=counts, gcash_paid=paid)
+            extra.update(gcash_drafts=draft_count, missing_count=missing, gcash_counts=counts, gcash_paid=paid)
             if overview:
                 qs = qs.order_by("-payload__paid_at", "-id")
         if not overview:
@@ -304,6 +321,9 @@ class RegistrationView(APIView):
         if pk:
             if self.operation in {"delete", "restore"}:
                 row = set_registration_deleted(request.user, self.kind, pk, request.data.get("version"), request.data.get("note", ""), restore=self.operation == "restore")
+            elif self.kind == "gcash" and self.operation == "evidence" and request.data.get("media_action"):
+                from .registration_services import change_media
+                row = change_media(request.user, pk, request.data, request.FILES.get("file"))
             elif self.operation == "evidence":
                 upload_evidence(request.user, self.kind, pk, request.FILES.get("file"))
                 row = get_object_or_404(scoped(request.user, self.kind, "edit"), pk=pk)
@@ -314,9 +334,12 @@ class RegistrationView(APIView):
                     raise ValidationError("操作必须提供当前登记版本号。")
                 row = registration_action(request.user, self.kind, pk, self.operation, request.data.get("note", ""), expected_version=version)
             return success_response(representation(row, request.user))
+        if self.kind == "gcash" and request.data.get("partial") is True:
+            from .registration_services import partial_draft
+            return success_response(representation(partial_draft(request.user, request.data), request.user))
         row, created = create_registration(request.user, self.kind, request.data.get("store_id"), request.data.get("order_id"),
                                            request.data.get("payload"), request.data.get("idempotency_key"),
-                                           historical=request.data.get("historical", False), evidence_hashes=request.data.get("evidence_hashes"))
+                                           entry=request.data.get("entry"), historical=request.data.get("historical", False), evidence_hashes=request.data.get("evidence_hashes"))
         return success_response(representation(row, request.user), status=201 if created else 200)
 
     def patch(self, request, pk):

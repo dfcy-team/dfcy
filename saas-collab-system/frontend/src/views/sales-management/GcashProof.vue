@@ -1,7 +1,7 @@
 <template>
   <div class="gc-proof">
-    <img v-if="url" :src="url" :alt="'付款截图 '+(index+1)">
-    <p v-else role="status">{{ error || '正在加载付款截图…' }}</p>
+    <img v-if="url" @click="zoom=!zoom" :style="zoom?'max-height:none;max-width:none;cursor:zoom-out':'cursor:zoom-in'" :src="url" :alt="'图片 '+(index+1)">
+    <a v-if="url" :href="url" :download="row.evidence[index].name">下载原图</a><p v-else role="status">{{ error || '正在加载图片…' }}</p>
     <div v-if="row.evidence.length>1">
       <button :disabled="index===0" @click="index--">上一张</button>
       {{ index+1 }} / {{ row.evidence.length }}
@@ -12,7 +12,7 @@
 <script setup>
 import { ref, watch } from 'vue';
 const props=defineProps(['row','read']);
-const index=ref(0), url=ref(''), error=ref('');
+const zoom=ref(false),index=ref(0), url=ref(''), error=ref('');
 watch(index, async (value, _, cleanup) => {
   let disposed=false;
   cleanup(() => { disposed=true; if(url.value) URL.revokeObjectURL(url.value); url.value=''; });
@@ -24,7 +24,7 @@ watch(index, async (value, _, cleanup) => {
 }, {immediate:true});
 </script>
 <style scoped>
-.gc-proof {text-align:center;padding:12px 0}
+.gc-proof {overflow:auto;max-height:70vh;text-align:center;padding:12px 0}
 img {max-width:100%;max-height:62vh;object-fit:contain}
 button {padding:6px 10px;color:#2563eb;border:1px solid #d7dfec;border-radius:7px;background:white;margin:8px;cursor:pointer}
 button:disabled {opacity:.45}
