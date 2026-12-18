@@ -29,7 +29,7 @@ EDITABLE = {"draft", "rejected", "withdrawn"}
 FIELDS = {
     "exchange": {"changes", "reason", "note"},
     "promotion": {"order_amount", "fee_amount", "fee_currency", "exchange_rate", "rate_date", "rate_source", "note"},
-    "gcash": {"type", "amount", "currency", "paid_at", "reason", "note", "recipient", "phone", "payment_account", "transaction_reference"},
+    "gcash": {"type", "amount", "currency", "paid_at", "reason", "note", "recipient", "phone", "payment_account", "transaction_reference", "bank_name", "bank_account", "payment_method"},
 }
 
 
@@ -65,7 +65,7 @@ def store_for(user, kind, action, store_id):
 
 def masked(payload):
     value = copy.deepcopy(payload)
-    for field in ("phone", "recipient", "payment_account", "transaction_reference"):
+    for field in ("phone", "recipient", "payment_account", "transaction_reference", "bank_name", "bank_account", "payment_method"):
         if value.get(field):
             value[field] = "***" + str(value[field])[-4:]
     return value
@@ -104,7 +104,7 @@ def exchange_ready(order, detail):
         raise StateConflict("订单已关联出库／发运，不能进行发货前换货。")
 
 
-def validated_payload(kind, data, store, order):
+def validated_payload(kind, data, store, order, *, backfill=False):
     if not isinstance(data, dict) or set(data) - FIELDS[kind]:
         raise ValidationError("登记包含未支持字段；计算结果、凭据及状态不可直接填写。")
     data = copy.deepcopy(data)
@@ -122,14 +122,18 @@ def validated_payload(kind, data, store, order):
         data = {**promotion_cost(data, store.currency), "note": data.get("note", ""),
                 "source_order_amount": str(order.order_total_amount), "source_amount_field": "order_total_amount"}
     elif kind == "gcash":
-        if data.get("type") not in {"refund", "other"}:
-            raise ValidationError("类型只能为退款或其他。")
-        if data["type"] == "refund" and not order:
+        if data.get("type") not in {"refund", "commission", "other"}:
+            raise ValidationError("请选择退款或达人佣金。")
+        if data["type"] == "refund" and not order and not backfill:
             raise ValidationError("退款必须关联当前店铺订单。")
         data["note"] = gcash_remark(data.pop("reason", ""), data.get("note", ""))
-        if not data["note"] or len(data["note"]) > 500:
+        if data["type"] == "commission" and order:
+            raise ValidationError("达人佣金不关联订单。")
+        if (data["type"] == "other" and not data["note"]) or len(data["note"]) > 500:
             raise ValidationError({"note": "请填写备注（退款原因或其他支出用途），最多500字符。"})
         data["amount"] = str(money(data.get("amount"), data.get("currency"), "amount"))
+        if Decimal(data["amount"]) <= 0:
+            raise ValidationError("付款金额必须大于零。")
         data["paid_at"] = gcash_payment_date(data.get("paid_at", ""))
         if data.get("phone") and (not isinstance(data["phone"], str) or not data["phone"].replace("+", "", 1).isdigit()):
             raise ValidationError("手机号必须为文本数字，可包含开头的加号。")
@@ -139,7 +143,7 @@ def validated_payload(kind, data, store, order):
 
 
 @transaction.atomic
-def create_registration(user, kind, store_id, order_id, data, key, batch_key="", permission_action="create", *, historical=False, preview=False, source_data=None):
+def create_registration(user, kind, store_id, order_id, data, key, batch_key="", permission_action="create", *, historical=False, preview=False, source_data=None, evidence_hashes=None, backfill=False):
     if type(historical) is not bool or (historical and kind != "exchange"):
         raise ValidationError("历史补录仅适用于换货登记，模式必须为布尔值。")
     store = store_for(user, kind, permission_action, store_id)
@@ -148,10 +152,18 @@ def create_registration(user, kind, store_id, order_id, data, key, batch_key="",
     if not isinstance(key, str) or not 1 <= len(key) <= 100:
         raise ValidationError("登记标识必须为1至100字符。")
     request_hash = digest([kind, store.id, order_id, data if source_data is None else source_data])
+    if evidence_hashes is not None:
+        if (kind != "gcash" or not isinstance(evidence_hashes, list) or not 1 <= len(evidence_hashes) <= 10
+                or not all(isinstance(h, str) and len(h) == 64 and all(c in "0123456789abcdef" for c in h) for h in evidence_hashes)
+                or len(set(evidence_hashes)) != len(evidence_hashes)):
+            raise ValidationError("请提供 1 至 10 张不同的付款截图。")
+        request_hash = digest([request_hash, evidence_hashes])
     if historical:
         request_hash = digest(["historical_exchange", request_hash])
     existing = OrderRegistration.objects.filter(tenant=user.tenant, idempotency_key=key).first()
     if existing:
+        if evidence_hashes and existing.requested_by_id != user.pk:
+            raise StateConflict("登记标识已被使用。")
         if existing.deleted_at:
             raise StateConflict("原登记已删除，请到已删除记录中核对并恢复，不能重复创建。")
         if existing.request_hash != request_hash:
@@ -165,7 +177,7 @@ def create_registration(user, kind, store_id, order_id, data, key, batch_key="",
             raise ValidationError("订单不属于当前店铺。") from None
     if kind != "gcash" and not order:
         raise ValidationError("必须关联订单。")
-    payload = validated_payload(kind, data, store, order)
+    payload = validated_payload(kind, data, store, order, backfill=backfill and permission_action == "import")
     active_order, snapshot = None, {}
     if kind == "exchange" and historical:
         lines = {}
@@ -193,6 +205,9 @@ def create_registration(user, kind, store_id, order_id, data, key, batch_key="",
         after = validate_adjustment(order, detail, payload)
         active_order = order
         snapshot = {"original": detail.original_lines, "before": detail.lines, "after": after, "detail_version": detail.version}
+    if evidence_hashes:
+        check_registered_images(user, evidence_hashes)
+        snapshot["expected_images"] = evidence_hashes
     if preview and kind != "exchange":
         return OrderRegistration(tenant=user.tenant, store=store, order=order, kind=kind, payload=payload, snapshot=snapshot), True
     row = OrderRegistration.objects.create(tenant=user.tenant, store=store, order=order, kind=kind, payload=payload,
@@ -299,6 +314,30 @@ def edit_registration(user, kind, pk, payload, version, reason=""):
     return row
 
 
+def check_registered_images(user, hashes):
+    if RegistrationEvidence.objects.filter(registration__tenant=user.tenant, registration__kind="gcash",
+                                           registration__status="registered", sha256__in=hashes).exists():
+        raise StateConflict("付款截图已登记，请核对，勿重复付款登记。")
+
+
+@transaction.atomic
+def bind_gcash_order(user, pk, number, version):
+    row = locked_registration(user, "gcash", pk, "edit")
+    if (row.order_id or row.payload.get("type") != "refund" or row.version != version
+            or row.status not in {"registered", "draft"}):
+        raise StateConflict("仅可为缺少订单的退款补充订单，请刷新核对。")
+    if not isinstance(number, str) or not number.strip():
+        raise ValidationError("请输入完整订单号。")
+    order = SalesOrder.objects.filter(tenant=user.tenant, store=row.store, external_order_id=number.strip()).first()
+    if not order:
+        raise ValidationError("当前店铺不存在此订单。")
+    row.order = order
+    row.version += 1
+    row.save(update_fields=["order", "version", "updated_at"])
+    audit(row, user, "bind_order", reason=f"补充关联订单 #{order.pk}")
+    return row
+
+
 def gcash_key(row):
     account = row.payload.get("payment_account") or ""
     reference = row.payload.get("transaction_reference") or ""
@@ -375,6 +414,15 @@ def _registration_decision(user, kind, pk, action, note="", *, expected_version=
         if kind == "gcash":
             if row.status != "draft":
                 raise StateConflict("只能登记草稿。")
+            hashes = set(row.evidence.values_list("sha256", flat=True))
+            if not hashes and row.payload["type"] != "other":
+                raise ValidationError("请至少上传一张付款截图。")
+            if row.snapshot.get("expected_images") and hashes != set(row.snapshot["expected_images"]):
+                raise StateConflict("截图尚未传齐，请补齐原截图后再登记。")
+            if hashes:
+                # Serialize final duplicate checks across stores within one tenant.
+                type(user.tenant).objects.select_for_update().get(pk=row.tenant_id)
+                check_registered_images(user, hashes)
             row.transaction_key = gcash_key(row)
             prevent_duplicate_transaction(row)
         else:
@@ -479,11 +527,19 @@ def upload_evidence(user, kind, pk, uploaded, permission_action="edit"):
     row = locked_registration(user, kind, pk, permission_action)
     if row.status not in EDITABLE:
         raise StateConflict("仅草稿／驳回／撤回状态可上传凭证。")
-    if not uploaded or uploaded.size > 5 * 1024 * 1024 or row.evidence.count() >= 10:
+    if not uploaded or uploaded.size > 5 * 1024 * 1024:
         raise ValidationError("最多10张截图，每张不超过5MB。")
     content = uploaded.read()
     media = validate_evidence(content)
-    evidence, _ = RegistrationEvidence.objects.get_or_create(registration=row, sha256=hashlib.sha256(content).hexdigest(),
+    checksum = hashlib.sha256(content).hexdigest()
+    existing = row.evidence.filter(sha256=checksum).first()
+    if existing:
+        return existing
+    if row.evidence.count() >= 10:
+        raise ValidationError("最多10张截图。")
+    if row.snapshot.get("expected_images") and checksum not in row.snapshot["expected_images"]:
+        raise StateConflict("请上传本次登记原选的截图。")
+    evidence, _ = RegistrationEvidence.objects.get_or_create(registration=row, sha256=checksum,
                                                              defaults={"name": uploaded.name[:180], "media_type": media, "content": content, "uploaded_by": user})
     audit(row, user, "evidence_upload")
     return evidence
@@ -518,7 +574,7 @@ def representation(row, user):
             "deleted_at": row.deleted_at.isoformat() if row.deleted_at else None, "deleted_by_name": row.deleted_by.username if row.deleted_by_id else "", "delete_reason": row.delete_reason,
             "approval_status": row.approval.status if row.approval_id else None, "detail_updated": row.status == "completed" if row.kind == "exchange" else None,
             "store": row.store.name, "store_code": row.store.code, "order_id": row.order_id, "order_number": row.order.external_order_id if row.order_id else "",
-            "payload": data, "snapshot": row.snapshot, "sku_details": sku_details, "requested_by": row.requested_by_id,
+            "payload": data, "snapshot": {k: v for k, v in row.snapshot.items() if k != "expected_images"}, "sku_details": sku_details, "requested_by": row.requested_by_id,
             "requested_by_name": row.requested_by.username, "can_view_evidence": row.kind != "gcash" or sensitive,
             "created_at": row.created_at.isoformat(), "evidence_count": row.evidence.count(), "evidence": [{"id": e.id, "name": e.name} for e in row.evidence.all()] if row.kind != "gcash" or sensitive else [],
             "duplicate_order_count": OrderRegistration.objects.filter(tenant=row.tenant, kind=row.kind, order=row.order, deleted_at__isnull=True).exclude(pk=row.pk).count() if row.order_id else 0,

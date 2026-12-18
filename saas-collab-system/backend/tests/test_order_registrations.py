@@ -200,9 +200,9 @@ def gcash(context, key="refund", kind="refund"):
                                 "payment_account": "account-test", "transaction_reference": "reference-test"}, key)[0]
 
 
-def screenshot():
+def screenshot(color="white"):
     content = io.BytesIO()
-    Image.new("RGB", (2, 2), "white").save(content, format="PNG")
+    Image.new("RGB", (2, 2), color).save(content, format="PNG")
     return SimpleUploadedFile("proof.png", content.getvalue(), content_type="image/png")
 
 
@@ -325,3 +325,52 @@ def test_no_external_requests_from_internal_approval(context):
     with patch("socket.create_connection", side_effect=AssertionError("External request forbidden")), patch("urllib.request.urlopen", side_effect=AssertionError("External request forbidden")):
         row = registration_action(creator, "exchange", exchange(context).pk, "submit")
         registration_action(reviewer, "exchange", row.id, "approve")
+
+def test_gcash_quick_entry(context):
+    creator, _, store, order, _ = context
+    api = client_for(creator)
+    url = "/api/internal/commerce/registrations/gcash/"
+    result = api.get(url + "options/", {"match_order": order.external_order_id})
+    assert result.json()["data"]["matches"][0]["id"] == order.pk
+    payload = {"type": "commission", "amount": "25", "currency": "PHP", "paid_at": "2026-12-15",
+               "bank_account": "0000001111", "bank_name": "test"}
+    row = create_registration(creator, "gcash", store.pk, None, payload, "commission")[0]
+    assert representation(row, creator)["payload"]["bank_account"] == "***1111"
+    with pytest.raises(ValidationError):
+        registration_action(creator, "gcash", row.pk, "register")
+    for color in ["red", "blue"]:
+        upload_evidence(creator, "gcash", row.pk, screenshot(color))
+    registered = registration_action(creator, "gcash", row.pk, "register")
+    assert registered.status == "registered" and registered.evidence.count() == 2
+    assert api.get(url).json()["data"]["gcash_totals"]["commission"]["PHP"] == "25.00"
+    another = gcash(context, "dup")
+    upload_evidence(creator, "gcash", another.pk, screenshot("blue"))
+    with pytest.raises(StateConflict):
+        registration_action(creator, "gcash", another.pk, "register")
+    with pytest.raises(ValidationError):
+        create_registration(creator, "gcash", store.pk, None, {**payload, "amount": "0"}, "bad")
+
+
+def test_gcash_partial_upload_and_history(context):
+    import hashlib
+    creator, _, store, order, _ = context
+    payload = {"type": "refund", "amount": "25", "currency": "PHP", "paid_at": "2026-12-15"}
+    with pytest.raises(ValidationError):
+        create_registration(creator, "gcash", store.pk, None, payload, "manual")
+    row = create_registration(creator, "gcash", store.pk, None, payload, "history",
+                              permission_action="import", backfill=True)[0]
+    upload_evidence(creator, "gcash", row.pk, screenshot())
+    row = registration_action(creator, "gcash", row.pk, "register")
+    api = client_for(creator)
+    url = "/api/internal/commerce/registrations/gcash/"
+    assert api.patch(f"{url}{row.pk}/", {"version": row.version, "bind_order": order.external_order_id}, format="json").status_code == 200
+    row.refresh_from_db()
+    assert row.order == order and row.status == "registered"
+    hashes = [hashlib.sha256(screenshot(c).read()).hexdigest() for c in ("red", "blue")]
+    row = create_registration(creator, "gcash", store.pk, order.pk, payload, "quick", evidence_hashes=hashes)[0]
+    upload_evidence(creator, "gcash", row.pk, screenshot("red"))
+    with pytest.raises(StateConflict):
+        registration_action(creator, "gcash", row.pk, "register")
+    upload_evidence(creator, "gcash", row.pk, screenshot("blue"))
+    registration_action(creator, "gcash", row.pk, "register")
+    assert api.get(url, {"date_field": "paid_at", "created_from": "2026-12-15", "created_to": "2026-12-15"}).json()["data"]["gcash_totals"]["refund"]["PHP"] == "50.00"

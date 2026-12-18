@@ -8,7 +8,7 @@
     <p class="limits">XLSX ≤ 5MB，最多500行。<template v-if="kind === 'gcash'">ZIP ≤ 25MB、最多100个根目录文件。截图名称与表格一致，多张用英文分号分隔。</template><template v-else>无需截图或附件，仅上传登记表。</template></p>
     <div class="import-files">
       <label>登记表（xlsx，必选）<input :key="`sheet-${inputVersion}`" type="file" accept=".xlsx" :disabled="busy" @change="setFile($event, 'file')" /><small>{{ file ? `${file.name} · ${fileSize(file.size)}` : '请选择本页面对应的模板，不要混用其他登记类型。' }}</small></label>
-      <label v-if="kind === 'gcash'">截图附件（ZIP根目录）<input :key="`zip-${inputVersion}`" type="file" accept=".zip" :disabled="busy" @change="setFile($event, 'attachments')" /><small>{{ attachments ? `${attachments.name} · ${fileSize(attachments.size)}` : '截图可选；如表格填写了附件名，须提供对应ZIP。' }}</small></label>
+      <label v-if="kind === 'gcash'">截图附件（ZIP根目录）<input :key="`zip-${inputVersion}`" type="file" accept=".zip" :disabled="busy" @change="setFile($event, 'attachments')" /><small>{{ attachments ? `${attachments.name} · ${fileSize(attachments.size)}` : '草稿可后补截图；填写附件名时须提供对应 ZIP。' }}</small></label>
     </div>
     <div class="import-actions"><el-button type="primary" plain :disabled="!file || busy" :loading="busy" @click="run(false)">校验预览（不导入）</el-button><el-button :disabled="busy || (!file && !attachments)" @click="reset">清除文件</el-button><span v-if="busy" role="status">正在校验或导入，请勿重复提交。</span></div>
     <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" role="alert" />
@@ -40,7 +40,7 @@ const file = ref(null), attachments = ref(null), preview = ref(null), busy = ref
 const historical = ref(false), backfill = ref(false);
 let generation = 0;
 const title = computed(() => ({ exchange: '换货登记', promotion: '订单推广登记', gcash: 'GCash退款登记' }[props.kind]));
-const guidance = computed(() => ({ exchange: '同一分组可有多行商品变化；原因和备注必须一致。原SKU减少量以当前待发货数量为准。', promotion: '每张登记一行；跨币种填写汇率日期和来源。整单成本由服务端计算。', gcash: '每张登记一行；手机号和交易参考号按文本填写，付款日期使用YYYY-MM-DD，填写备注，截图可选；店铺支持编码或唯一全称。' }[props.kind]));
+const guidance = computed(() => ({ exchange: '同一分组可有多行商品变化；原因和备注必须一致。原SKU减少量以当前待发货数量为准。', promotion: '每张登记一行；跨币种填写汇率日期和来源。整单成本由服务端计算。', gcash: '每张登记一行；手机号和交易参考号按文本填写，付款日期使用YYYY-MM-DD，类型可填退款或达人佣金，备注选填，确认登记前需上传截图；店铺支持编码或唯一全称。' }[props.kind]));
 const resultLabels = { preview: '通过，未导入', error: '错误，未导入', created: '已创建草稿', existing: '已存在，不重复创建' };
 const validCount = computed(() => preview.value?.results.filter(row => row.valid).length || 0);
 const errorCount = computed(() => preview.value?.results.filter(row => !row.valid).length || 0);
