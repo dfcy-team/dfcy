@@ -1,0 +1,176 @@
+--- a/apps/sales_management/return_lookup.py
++++ b/apps/sales_management/return_lookup.py
+@@ -192,6 +192,14 @@
+         result = execute_operation(actor=user, authorization=auth, name='GLINK_QUERY_ASN_NOTIFY',
+             payload=request_payload(auth, trackingNumbers=[tracking]))
+         records = list_value(result['data'], 'asnInfoList')
++        # The tracking endpoint returns [] with a null total on a miss.
++        # Require an explicit zero from the return-only endpoint as well.
++        if not records and 'total' in result['data'] and (
++                result['data']['total'] is None or count(result['data']['total']) == 0):
++            confirmation = execute_operation(actor=user, authorization=auth, name='GLINK_BATCH_QUERY_ASN_NOTIFY',
++                payload=request_payload(auth, trackingNumbers=[tracking], asnType='RETURN', page=1, pageSize=100))['data']
++            if confirmation.get('asnInfoList', False) in (None, []) and count(confirmation.get('total')) == 0:
++                raise ValidationError('未查到退货单。', code='return_not_found')
+         if len(records) != 1 or records[0].get('trackingNumber') != tracking or not records[0].get('asnNumber'):
+             raise ValidationError('退货运单未唯一匹配百世入库单。')
+         from apps.integrations.best_glink import check_identity
+--- a/apps/sales_management/tasks.py
++++ b/apps/sales_management/tasks.py
+@@ -151,6 +151,11 @@
+     queried, received, failed, no_lookup = 0, 0, 0, 0
+     blocked = False
+     budget_exceeded = False
++    sliced = bool(scheduled and reservation and authorization.provider == 'jifeng_wms')
++    continuing = False
++    attempted = 0
++    lease = row.running_until
++    next_run = row.next_run_at
+     started = monotonic()
+     try:
+         candidates = visible_cases(user, MANAGE).filter(warehouse=authorization.warehouse, requires_return=True)
+@@ -170,12 +175,19 @@
+             matched = OrderWarehouseLookup.objects.filter(warehouse=authorization.warehouse, status='matched').values('order_id')
+             ready = candidates.filter(~Q(tracking_no='', warehouse_return_no='') | Q(order_id__in=matched))
+         no_lookup = candidates.count() - ready.count()
++        if sliced:
++            ready = ready.filter(Q(last_checked_at__isnull=True) |
++                                 Q(last_checked_at__lte=now - timedelta(minutes=row.interval_minutes)))
+         for batch in return_batches(ready, glink):
+             case = batch[0]
+             # Do not silently limit an hourly scan to the first few orders.
+             # Stop before the worker hard limit and report incomplete coverage.
+-            if monotonic() - started >= 600:
++            elapsed = monotonic() - started
++            if elapsed >= 600:
+                 budget_exceeded = True
++                break
++            if sliced and (attempted >= 100 or elapsed >= 300):
++                continuing = True
+                 break
+             # Recheck before each external call: permissions or the binding may
+             # have been revoked while the previous request was in flight.
+@@ -231,6 +243,7 @@
+                 if not case.tracking_no and not case.warehouse_return_no and not return_erp(case):
+                     no_lookup += 1
+                     continue
++                attempted += 1
+                 report = query_return(user, case, authorization_id=authorization.pk)
+                 queried += 1
+                 if report['status'] not in {'matched', 'not_found', 'evidence', 'unsupported', 'unverified'}:
+@@ -249,7 +262,16 @@
+         failed += 1
+     finally:
+         code = 'AFTERSALES_BINDING_OR_PERMISSION_INVALID' if blocked else 'AFTERSALES_QUERY_FAILED' if failed else 'AFTERSALES_POLL_TIME_BUDGET' if budget_exceeded else 'AFTERSALES_MISSING_RETURN_LOOKUP' if no_lookup else ''
+-        AftersalesSyncSettings.objects.filter(pk=pk).update(running_until=None, last_error_code=code)
++        current = AftersalesSyncSettings.objects.filter(pk=pk, running_until=lease)
++        if continuing:
++            continuing = bool(current.filter(is_enabled=True, next_run_at=next_run,
++                authorization_id=authorization.pk, requested_by_id=user.pk).update(
++                    running_until=None, last_error_code=code, next_run_at=timezone.now() + timedelta(minutes=1)))
++        if not continuing:
++            current.update(running_until=None, last_error_code=code)
++    if continuing and not failed:
++        return {'status': 'continuing', 'queried': queried, 'received_documents': received,
++                'failed': failed, 'missing_lookup': no_lookup, 'budget_exceeded': False}
+     return {'status': 'blocked' if blocked else 'partial' if failed or no_lookup or budget_exceeded else 'finished' if queried else 'no_targets', 'queried': queried,
+             'received_documents': received, 'failed': failed, 'missing_lookup': no_lookup, 'budget_exceeded': budget_exceeded}
+
+--- /dev/null
++++ b/tests/test_aftersales_r17.py
+@@ -0,0 +1,95 @@
++from datetime import timedelta
++from types import SimpleNamespace as Obj
++from unittest.mock import patch
++
++import pytest
++from django.utils import timezone
++from rest_framework.exceptions import ValidationError
++
++from apps.sales_management import tasks
++from apps.sales_management.return_lookup import glink_returns
++from tests.test_aftersales_return_lookup import authorize
++from tests.test_order_aftersales import case_data
++
++pytestmark = pytest.mark.django_db
++
++
++@pytest.mark.parametrize('confirmation,absent', [
++    ({'total': 0, 'asnInfoList': None}, True),
++    ({'total': '0', 'asnInfoList': []}, True),
++    ({'total': 1, 'asnInfoList': []}, False),
++    ({'total': None, 'asnInfoList': None}, False),
++    ({'total': 0}, False),
++    ({'total': 1, 'asnInfoList': [{'trackingNumber': 'OTHER'}]}, False),
++])
++def test_tracking_empty(confirmation, absent):
++    auth = Obj(integration_config=Obj(environment='pilot', platform_config={'customer_code':'TEST'}),
++               integration_config_id=1, external_warehouse_code='WH', warehouse_id=1,
++               external_warehouse_region='PH', provider='best_ecapi')
++    case = Obj(pk=1, warehouse_return_no='', tracking_no='RT', expectation_reviewed=False)
++    with patch('apps.permissions.ui_p6_scopes.integration_values_allowed', return_value=True), patch(
++        'apps.integrations.warehouse_api_service.execute_operation',
++        side_effect=[{'data': {'asnInfoList': [], 'total': None}}, {'data': confirmation}]
++    ) as call, pytest.raises(ValidationError) as error:
++        glink_returns(None, auth, [case])
++    assert (error.value.get_codes() == ['return_not_found']) == absent
++    assert [c.kwargs['name'] for c in call.call_args_list] == ['GLINK_QUERY_ASN_NOTIFY','GLINK_BATCH_QUERY_ASN_NOTIFY']
++
++
++def test_slice_and_cooldown(case_data):
++    user, warehouse, order, case = case_data
++    setting = tasks.AftersalesSyncSettings.objects.create(tenant=user.tenant, authorization=authorize(user, warehouse),
++        requested_by=user, interval_minutes=60, is_enabled=True)
++    case.warehouse = warehouse
++    case.tracking_no = 'RT'
++    case.save()
++    def dispatch():
++        setting.next_run_at = timezone.now() + timedelta(minutes=5)
++        setting.save(update_fields=['next_run_at'])
++        return tasks.synchronize_aftersales.run(setting.pk, scheduled=True, reservation=setting.next_run_at.isoformat())
++
++    with patch('apps.sales_management.return_lookup.query_return', return_value={'status':'not_found'}) as read:
++        with patch.object(tasks, 'monotonic', side_effect=[0, 301]):
++            result = dispatch()
++        setting.refresh_from_db()
++        assert result['status'] == 'continuing'
++        assert timezone.now() < setting.next_run_at < timezone.now() + timedelta(minutes=2)
++        read.assert_not_called()
++        assert tasks.synchronize_aftersales.run(setting.pk, scheduled=True, reservation='obsolete')['status']=='not_due'
++        case.last_checked_at = timezone.now()
++        case.save(update_fields=['last_checked_at'])
++        setting.next_run_at = None
++        setting.save(update_fields=['next_run_at'])
++        dispatch()
++        read.assert_not_called()
++        case.last_checked_at -= timedelta(minutes=61)
++        case.save(update_fields=['last_checked_at'])
++        setting.next_run_at = None
++        setting.save(update_fields=['next_run_at'])
++        dispatch()
++        read.assert_called_once()
++
++
++def test_slice_resumes_without_rechecking(case_data):
++    user, warehouse, order, case = case_data
++    setting = tasks.AftersalesSyncSettings.objects.create(tenant=user.tenant, authorization=authorize(user, warehouse),
++        requested_by=user, interval_minutes=60, is_enabled=True)
++    tasks.AftersalesCase.objects.bulk_create([tasks.AftersalesCase(tenant=user.tenant, store=case.store,
++        warehouse=warehouse, tracking_no=f'RT{n}', source_key=f'fake:{n}', requires_return=True) for n in range(101)])
++    seen = set()
++
++    def read(user, obj, **kwargs):
++        assert obj.pk not in seen
++        seen.add(obj.pk)
++        tasks.AftersalesCase.objects.filter(pk=obj.pk).update(last_checked_at=timezone.now())
++        return {'status':'not_found'}
++
++    with patch('apps.sales_management.return_lookup.query_return', side_effect=read):
++        for n, expected in [(100, 'continuing'), (1, 'finished')]:
++            setting.next_run_at = timezone.now() + timedelta(minutes=5)
++            setting.save(update_fields=['next_run_at'])
++            token = setting.next_run_at.isoformat()
++            result = tasks.synchronize_aftersales.run(setting.pk, scheduled=True, reservation=token)
++            assert result['status'] == expected and result['queried'] == n and not result['failed']
++            assert tasks.synchronize_aftersales.run(setting.pk, scheduled=True, reservation=token)['status']=='not_due'
++    assert len(seen) == 101
