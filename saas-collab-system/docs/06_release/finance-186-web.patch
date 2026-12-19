@@ -9,7 +9,7 @@
 +    if rules == '91f0391c5f5b45c24c8282c1bae94bb8427eb3bbd3116b57fa41fcb60f051248':
 +        if hashlib.sha256((code / 'bill_preferences.py').read_bytes()).hexdigest() != '649cbac319d51de5c15a8dfe4c52e68b9e3e7ba27bc300bb3849425b468ebe61':
 +            raise ValidationError('Settings fingerprint changed')
-+        rules = 'a1dce344dacb6dcb6640608174a1bc7c0d9343fa96f752bc43196481c25b68a4'
++        rules = 'bce925a57d619aed5db0dd6d3b7fb189aea3b3eb51bf3653a7da187adf02e048'
 +        if published_key and kind == 'query' and payload.get('_snapshot_build') and (payload.get('_database_query') or {}).get('snapshot'):
 +            rules = '589bee24db909e35d4afd545aa3c3cec8b6a9e5596c0ffb5cfcfa1b26d4564b4'
      # Web and Worker retain their reviewed keyset and ordered-ID readers.
