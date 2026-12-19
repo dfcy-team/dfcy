@@ -1,0 +1,131 @@
+--- a/saas-collab-system/backend/apps/finance/summary_jobs.py
++++ b/saas-collab-system/backend/apps/finance/summary_jobs.py
+@@ -87,6 +87,14 @@
+         stat = file.stat()
+         stamps.append((str(file), stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size))
+     rules = rules_fingerprint(tuple(stamps))
++    # Pair the reviewed Web and Worker readers. Keep new page keys separate
++    # from legacy failed queries. Only an existing published parent may fall back.
++    if rules == '91f0391c5f5b45c24c8282c1bae94bb8427eb3bbd3116b57fa41fcb60f051248':
++        if hashlib.sha256((code / 'bill_preferences.py').read_bytes()).hexdigest() != '649cbac319d51de5c15a8dfe4c52e68b9e3e7ba27bc300bb3849425b468ebe61':
++            raise ValidationError('Settings fingerprint changed')
++        rules = 'bce925a57d619aed5db0dd6d3b7fb189aea3b3eb51bf3653a7da187adf02e048'
++        if published_key and kind == 'query' and payload.get('_snapshot_build') and (payload.get('_database_query') or {}).get('snapshot'):
++            rules = '589bee24db909e35d4afd545aa3c3cec8b6a9e5596c0ffb5cfcfa1b26d4564b4'
+     # Web and Worker retain their reviewed keyset and ordered-ID readers.
+     # Only these exact input-equivalent builds share the Worker generation.
+     if rules == 'e2de5498064f5b67508787f1494a0ed043345dc67626ced56871a39c8a94917f':
+@@ -150,6 +158,9 @@
+                 return next(k for k in old_keys if k in existing)
+     if published_key is None:
+         return key_for(rules)
++    if rules in ('589bee24db909e35d4afd545aa3c3cec8b6a9e5596c0ffb5cfcfa1b26d4564b4',
++                 'ca0b37e089847021da803316fb80bfc6c2296e1abee5becd110c91f081588e6f') and key_for(rules) == published_key:
++        return published_key
+     # Only the previously verified frozen November publication may use this historical key.
+     if (rules == '589bee24db909e35d4afd545aa3c3cec8b6a9e5596c0ffb5cfcfa1b26d4564b4'
+             and published_key == '90dcbafb8f07c82c30d0a4a014c70e9dc07bb24f74c148910ce4f72356aa4a43'
+@@ -501,8 +512,8 @@
+         if (match and path.is_file() and path.stat().st_mtime < (now-timedelta(days=30)).timestamp()
+                 and retired.filter(pk=int(match[1])).exists()):
+             path.unlink(missing_ok=True)
+-    for path in private_root().glob('scheduled-source-*.orders.sqlite3*'):
+-        match = re.fullmatch(r'scheduled-source-(\d+)\.orders\.sqlite3(?:\.([a-f0-9]{32})\.tmp)?', path.name)
++    for path in private_root().glob('scheduled-source-*.*.sqlite3*'):
++        match = re.fullmatch(r'scheduled-source-(\d+)\.(?:orders|sku|product_link)\.sqlite3(?:\.([a-f0-9]{32})\.tmp)?', path.name)
+         if not match or not path.is_file():
+             continue
+         if (match[2] and int(match[1]) not in pending_ids and path.stat().st_mtime < cutoff or
+--- a/saas-collab-system/backend/apps/finance/summary_order_index.py
++++ b/saas-collab-system/backend/apps/finance/summary_order_index.py
+@@ -18,7 +18,11 @@
+ READABLE_FORMATS = (2, 3, FORMAT)
+
+
+-def index_path(job_id):
++def index_path(job_id, view='order'):
++    if view in ('sku', 'product_link'):
++        return private_root() / f'scheduled-source-{int(job_id)}.{view}.sqlite3'
++    if view != 'order':
++        raise ValueError('Unexpected index view')
+     return private_root() / f'scheduled-source-{int(job_id)}.orders.sqlite3'
+
+
+@@ -29,7 +33,7 @@
+
+
+ def build_index(job_id, source_hash, header, read_page, *, staged=False):
+-    path = index_path(job_id)
++    path = index_path(job_id, header.get('view', 'order'))
+     try:
+         with closing(open_index(path)) as db:
+             if db.execute('SELECT source, count, format FROM meta').fetchone() == (source_hash, header['total'], FORMAT):
+@@ -198,13 +202,17 @@
+     # Stream the same published rows in position order. Scope and query semantics
+     # must match the on-screen index before bypassing the calculation process.
+     from .summary_schedule import source_info
+-    if not indexed_order_request(parent, spec, request):
++    view = request['view']
++    if view in ('sku', 'product_link'):
++        if 'order' in request['filters'] or not indexed_order_request(parent, spec, {**request, 'view': 'order'}):
++            return
++    elif not indexed_order_request(parent, spec, request):
+         return
+     info = source_info(parent)
+-    if not info.get('order_index'):
++    if view == 'order' and not info.get('order_index'):
+         return
+     try:
+-        db = open_index(index_path(parent.pk))
++        db = open_index(index_path(parent.pk, view))
+     except (OSError, sqlite3.Error):
+         return
+     with closing(db):
+@@ -214,6 +222,8 @@
+             if source != info['sha256'] or version not in READABLE_FORMATS:
+                 return
+             result = json.loads(header)
++            if result.get('view', 'order') != view or total != result.get('total'):
++                return
+             keyword = request['filters'].get('order')
+             if keyword and result.get('date_warning'):
+                 return
+@@ -239,18 +249,24 @@
+ def read_index(parent, spec, request):
+     from .summary_schedule import source_info
+     filters = request['filters']
+-    if not indexed_order_request(parent, spec, request):
++    view = request['view']
++    if view in ('sku', 'product_link'):
++        if 'order' in filters or not indexed_order_request(parent, spec, {**request, 'view': 'order'}):
++            return None
++    elif not indexed_order_request(parent, spec, request):
+         return None
+     info = source_info(parent)
+-    if not info.get('order_index'):
++    if view == 'order' and not info.get('order_index'):
+         return None
+     try:
+-        with closing(open_index(index_path(parent.pk))) as db:
++        with closing(open_index(index_path(parent.pk, view))) as db:
+             source, total, version, header, dictionary = db.execute(
+                 'SELECT source, count, format, response, dictionary FROM meta').fetchone()
+             if source != info['sha256'] or version not in READABLE_FORMATS:
+                 return None
+             result = json.loads(header)
++            if result.get('view', 'order') != view or total != result.get('total'):
++                return None
+             index_count = total
+             keyword = filters.get('order')
+             if keyword and result.get('date_warning'):
+--- a/saas-collab-system/backend/apps/finance/summary_schedule.py
++++ b/saas-collab-system/backend/apps/finance/summary_schedule.py
+@@ -335,7 +335,7 @@
+         if preview and not set(filters) - {'month', 'period_type', 'attribution'}:
+             request = {**preview, 'page': request['page'], 'page_size': request['page_size']}
+     row = None
+-    if request['view'] == 'order':
++    if request['view'] in ('order', 'sku', 'product_link'):
+         from .summary_order_index import read_index
+
+         indexed = read_index(parent, spec, request)
