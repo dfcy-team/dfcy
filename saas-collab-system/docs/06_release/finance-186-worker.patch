@@ -80,10 +80,10 @@
      rules = rules_fingerprint(tuple(stamps))
 +    # Pair the reviewed Web and Worker readers. Keep new page keys separate
 +    # from legacy failed queries. Only an existing published parent may fall back.
-+    if rules == '59526d5d1f4b5e8a99430c69d16e6910bdf8af45cfbdadaa9d16d64d70144098':
++    if rules == 'a1dce344dacb6dcb6640608174a1bc7c0d9343fa96f752bc43196481c25b68a4':
 +        if hashlib.sha256((code / 'bill_preferences.py').read_bytes()).hexdigest() != '649cbac319d51de5c15a8dfe4c52e68b9e3e7ba27bc300bb3849425b468ebe61':
 +            raise ValidationError('Settings fingerprint changed')
-+        rules = '59526d5d1f4b5e8a99430c69d16e6910bdf8af45cfbdadaa9d16d64d70144098'
++        rules = 'a1dce344dacb6dcb6640608174a1bc7c0d9343fa96f752bc43196481c25b68a4'
 +        if published_key and kind == 'query' and payload.get('_snapshot_build') and (payload.get('_database_query') or {}).get('snapshot'):
 +            rules = '589bee24db909e35d4afd545aa3c3cec8b6a9e5596c0ffb5cfcfa1b26d4564b4'
      # This exact build changes only VM lifetime and index batching, not accounting inputs.
@@ -202,16 +202,20 @@
      return groups;
     }
     let result;
-@@ -406,7 +408,7 @@
+@@ -405,8 +407,10 @@
+ function fieldIssues(s,g,kind,sku){
   const aggregate=!sku&&g?.cells[kind]?.aggregate;
   const reasons=new Set(aggregate?.reasons||[]);
-  if(!aggregate){
+- if(!aggregate){
 -  const entries=sku&&g?groupMemberRows(g):g?.cells[kind]?.entries||[];
++ if(sku&&g?.memberStats){
++  for(const reason of g.memberStats.issues.get(kind)||[])reasons.add(reason);
++ }else if(!aggregate){
 +  const entries=sku&&g?groupMemberRows(g,kind):g?.cells[kind]?.entries||[];
    for(const entry of entries){
     const f=sku?entry.fact:entry;
     if(!sku||f?.kind===kind)appendIssues(s,reasons,f);
-@@ -543,7 +545,7 @@
+@@ -543,7 +547,7 @@
     block.push(row);
    }
    // Export reads just this prefix from the same block and never decodes compositions.
@@ -220,7 +224,7 @@
    const exportBlock=deflateSync(JSON.stringify(exportRows),{level:1,windowBits:12,memLevel:4});
    const compressed=deflateSync(JSON.stringify(block),{
     level:5,windowBits:14,memLevel:6,dictionary,chunkSize:4096
-@@ -569,7 +571,7 @@
+@@ -569,7 +573,7 @@
   const {view,filters={},mode='operations',scope='store',page=1,page_size=20}=input,sku=['sku','product_link'].includes(view);
   const range=filters.period_type&&filters.period_type!=='month'&&filters.period&&filters.period!=='undated'?periodRange(filters.period_type,filters.period):null;
   const boundary=!!(range&&s.sourceScope&&(range.from<s.sourceScope.from||range.to>s.sourceScope.to));
@@ -229,7 +233,7 @@
    (!filters.period_type||filters.period_type==='month')&&Object.keys(filters).every(key=>absenceScopeFilters.has(key));
   const originalCurrencies=readAbsence&&filters.report_currency==='CNY'?
    new Map(s.options.stores.map(store=>[String(store.id),store.currency])):null;
-@@ -649,35 +651,76 @@
+@@ -649,35 +653,89 @@
   }
   const summary_totals=stats.summary_totals;
   const pageRows=paged?base:base.slice(begin,end);
@@ -243,7 +247,14 @@
 + const localMembers=group=>{
 +  if(!group||!sku||input.export_rows_only)return group;
 +  const parts=group.members?[group]:group.skus||[];
-+  const byKind=new Map(),hot=[];
++  const byKind=new Map(),hot=[],issues=new Map(),counts=new Map();
++  let costCount=0;
++  function decoded(member){
++   // Spilled members are freshly restored per iterator. Keep the decoded
++   // fact only for this row, never on the shared source or catalog.
++   if(member._evidence&&!member._summary)member._summary=member.fact;
++   return member;
++  }
 +  let total=0;
 +  for(const [partIndex,part] of parts.entries()){
 +   let i=0;
@@ -251,10 +262,16 @@
 +    // Large link groups keep only numeric member positions. Never hold the
 +    // complete group of decoded orders just to render a page.
 +    if(total>=1000000)return group;
-+    const fact=member.fact;
-+    const row=member._evidence?Object.create(member,{fact:{value:fact}}):member;
++    const row=decoded(member),fact=row.fact;
++    if(fact){
++     if(!issues.has(fact.kind))issues.set(fact.kind,new Set());
++     appendIssues(s,issues.get(fact.kind),fact);
++     if(fact.kind==='product_cost')costCount++;
++    }
++    const amountKeys=Object.keys(row.amounts);
++    for(const k of amountKeys)counts.set(k,(counts.get(k)||0)+1);
 +    if(total<512)hot.push(row);
-+    for(const kind of new Set([fact?.kind,...Object.keys(row.amounts)])){
++    for(const kind of new Set([fact?.kind,...amountKeys])){
 +     if(!byKind.has(kind))byKind.set(kind,[]);
 +     byKind.get(kind).push(total<512?-1-total:partIndex,i);
 +    }
@@ -268,11 +285,11 @@
 +     const part=positions[i];
 +     if(part<0){yield hot[-part-1];continue;}
 +     const member=parts[part].members.at(positions[i+1]);
-+     yield member._evidence?Object.create(member,{fact:{value:member.fact}}):member;
++     yield decoded(member);
 +    }
 +   }});
 +  }
-+  return {...group,byKind};
++  return {...group,byKind,memberStats:{issues,counts,costCount}};
 + };
   const renderRow=(g,i)=>{
    const key=rowKey(g,(current-1)*page_size+i);if(view==='detail'){
@@ -313,7 +330,7 @@
       (confirmed_absences||={})[kind]=absence[kind];partial[kind]=false;field_issues[kind]=[];
       continue;
      }
-@@ -694,7 +737,7 @@
+@@ -694,7 +752,7 @@
       product_cost:'缺本期可核算的商品成本依据'};
      if(missing[kind])field_issues[kind]=[missing[kind],...field_issues[kind]];
     }
@@ -322,7 +339,7 @@
     if(review){
      if(values[kind]==null)field_issues[kind]=[review];
      else field_issues[kind]=[review,...field_issues[kind]];
-@@ -719,7 +762,8 @@
+@@ -719,7 +777,8 @@
    const compositions={};
    if(!input.export_rows_only&&!(g.streamed&&s.ledgerCheckpoint)){
     const visible=opMap?null:new Map([[key,g]]);
@@ -332,7 +349,7 @@
     const indexedValues=indexedCells&&{cells:indexedCells,profits};
     for(const kind of compositionKinds){
      const compositionMode=kind==='operations'||kind==='finance'?kind:kind.startsWith('profit_')?kind.slice(7):mode;
-@@ -751,14 +795,15 @@
+@@ -751,14 +810,16 @@
   if(input.export_rows_only)return{rows,total,page:current,summary_totals};
   return{view,mode,rows,total,page:current,page_size,summary_totals,...(deferredTotals?{order_index_deferred_totals:true}:{}),options:scopedOptions(s,filters),labels:s.labels,rate_fields:s.rates.fields,attribution,allocation_version:'order-ledger-v3',period_warning:boundary?`本周期超出已接入范围（${s.sourceScope.from} — ${s.sourceScope.to}），仅计算已载入部分，不认定完整周期；未自动补采数据。`:'',period_note:'正式汇总共用已归属订单明细。未关联／未分摊的仓库处理费及仓库其他费不参与本次汇总，也不进入待核对；原登记保留不动。无订单的订单调整、公共订单费用及店铺调整按同店同币种所选月／自然周／半月的有效结算销售额分摊，直接关联订单的调整不重摊。其他来源确实缺金额、日期或同期分母时才保留待核对；订单内缺商品依据仍明确标记。已关联仓库费用、成本及汇率规则不变。',date_warning:undated?`${undated}笔已关联出库处理费缺少唯一发货／揽收日期，金额保留在原账期及待归期，不混入未关联费用待核对区。已关联仓库其他费沿用对应订单归期。`:''};
  }
@@ -343,6 +360,7 @@
   for(const part of group.skus||[])yield* part.members;
  }
  function skuSourcePage(group,kind,requested,size,compositionOnly){
++ if(compositionOnly&&group.memberStats)return {members:[],total:group.memberStats.counts.get(kind)||0,page:1};
   let total=0,last=[];
   const chosen=[],offset=(requested-1)*size;
 - for(const member of groupMemberRows(group)){
@@ -350,12 +368,14 @@
    if(!Object.hasOwn(member.amounts,kind))continue;
    const index=total++;
    if(compositionOnly)continue;
-@@ -818,10 +863,10 @@
+@@ -817,11 +878,11 @@
+  if(k==='product_cost'&&!isRate){
    let entries=g.cells?.product_cost?.entries||[];
    if(sku){
-    let length=0;
+-   let length=0;
 -   for(const member of groupMemberRows(g))if(member.fact?.kind==='product_cost')length++;
-+   for(const member of groupMemberRows(g,'product_cost'))if(member.fact?.kind==='product_cost')length++;
++   let length=g.memberStats?.costCount||0;
++   if(!g.memberStats)for(const member of groupMemberRows(g,'product_cost'))if(member.fact?.kind==='product_cost')length++;
     entries={length,*[Symbol.iterator](){
      let index=0;
 -    for(const m of groupMemberRows(g)){
@@ -363,7 +383,7 @@
       if(m.fact?.kind!=='product_cost')continue;
       const value=m.amounts.product_cost,pending=!!m.component?.reasons?.length||value==null;
       yield {...m.fact,amount:value==null?null:s.p.fixed(value),currency:g.currency,
-@@ -877,7 +922,8 @@
+@@ -877,7 +938,8 @@
     const offset=(recordsPage-1)*recordsSize;
     records=page.members.map((m,i)=>({key:'member:'+(offset+i),date:flowDate(m.fact)||'待归期',shop:m.shop,order:m.fact.external_order_id,source:m.fact.source,description:m.hierarchy_basis,amount:m.amounts[targetKind]==null?null:s.p.fixed(m.amounts[targetKind]),currency:m.currency}));
    }
