@@ -25,18 +25,37 @@ def prepared(shop):
     return batch, selected, request
 
 
-@override_settings(DISCOUNTS_LIVE_ENABLED=True)
-def test_preview_http_queues_without_platform_io(shop):
+@pytest.mark.parametrize("platform", ["shopee", "tiktok", "lazada"])
+@pytest.mark.parametrize("live", [True, False])
+def test_retired_quick_preview_never_starts_a_read(shop, platform, live):
     user, store, client = shop
-    authorize(user, store)
-    selected = activity(store)
-    with patch("apps.discounts.services.queue"), patch.object(DiscountAdapter, "call") as network:
-        response = client.post("/api/internal/marketing/discounts/shopee/preview/",
-            {**request_for(store, selected), "request_id": str(uuid.uuid4())}, format="json")
-    assert response.status_code == 202
-    assert response.data["data"]["read_batch_id"]
+    store.platform.platform_type = platform
+    store.platform.save(update_fields=["platform_type"])
+    payload = {**request_for(store, activity(store)), "request_id": str(uuid.uuid4())}
+    with override_settings(DISCOUNTS_LIVE_ENABLED=live), patch("apps.discounts.services.queue") as queue, \
+            patch.object(DiscountAdapter, "call") as network:
+        response = client.post(f"/api/internal/marketing/discounts/{platform}/preview/", payload, format="json")
+    assert response.data["success"] is False
+    assert response.data["code"] == "DISCOUNT_QUICK_PREVIEW_RETIRED"
+    assert "复制" in response.data["message"] and "刷新" in response.data["message"]
+    assert response.data["data"] is None
     network.assert_not_called()
-    assert not Preview.objects.exists()
+    queue.assert_not_called()
+    assert not Batch.objects.exists() and not Preview.objects.exists()
+
+
+def test_old_quick_preview_cannot_bypass_confirmed_sheet(shop):
+    batch, selected, _ = prepared(shop)
+    metadata = {"external_id": selected.external_id, "name": "Synthetic", "kind": "FIXED_PRICE",
+                "status": "ongoing", "start": selected.start, "end": selected.end, "product_level": "VARIATION"}
+    with patch.object(DiscountAdapter, "detail_for_rules", return_value=(metadata, [item()])):
+        run_batch(batch.pk)
+    with patch("apps.discounts.views.submit", side_effect=AssertionError("unexpected submit")) as submit:
+        response = shop[2].post("/api/internal/marketing/discounts/shopee/submit/",
+            {"preview_id": str(preview_id(batch.pk)), "request_id": str(uuid.uuid4())}, format="json")
+    submit.assert_not_called()
+    assert response.data["code"] == "DISCOUNT_QUICK_PREVIEW_RETIRED"
+    assert Batch.objects.count() == 1
 
 
 def test_preview_progress_pages_ids_before_reading_large_checkpoints(shop):

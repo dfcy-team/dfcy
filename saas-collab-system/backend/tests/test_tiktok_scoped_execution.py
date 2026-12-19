@@ -71,26 +71,32 @@ def execute_case(change=None, race=False):
     obj = Adapter(); manager = Mock()
     with patch.object(services.Attempt.objects, "filter", manager), patch.object(services, "save_activity", side_effect=AssertionError("partial cache overwrite forbidden")):
         services.execute_price_group(obj, [attempt])
-    return obj, manager.return_value.update.call_args_list
+    return obj, manager
 
 
 def test_scoped_execution_uses_bounded_reads_and_never_replaces_cache():
-    obj, updates = execute_case()
+    obj, manager = execute_case()
     assert obj.writes == 1 and obj.reads == 3
-    assert any(c.kwargs.get("status") == "succeeded" for c in updates)
+    manager.assert_called_with(status="uncertain")
+    bulk = manager.return_value.bulk_update
+    bulk.assert_called_once()
+    (saved,), fields = bulk.call_args.args
+    assert {"status", "target"} <= set(fields)
+    assert saved.pk == 1 and saved.status == "succeeded"
+    assert saved.target["readback_price"] == "330"
 
 
 @pytest.mark.parametrize("change", [{"seller_sku": "OTHER-120"}, {"original_price": "700"}])
 def test_identity_or_original_price_change_blocks_write(change):
-    obj, updates = execute_case(change=change)
+    obj, manager = execute_case(change=change)
     assert obj.writes == 0
-    assert any(c.kwargs.get("status") == "changed" for c in updates)
+    assert any(c.kwargs.get("status") == "changed" for c in manager.return_value.update.call_args_list)
 
 
 def test_external_change_between_initial_read_and_chunk_blocks_write():
-    obj, updates = execute_case(race=True)
+    obj, manager = execute_case(race=True)
     assert obj.writes == 0 and obj.reads == 2
-    assert any(c.kwargs.get("status") == "changed" for c in updates)
+    assert any(c.kwargs.get("status") == "changed" for c in manager.return_value.update.call_args_list)
 
 
 def test_server_live_preview_submit_does_not_read_network_under_row_lock(shop):
