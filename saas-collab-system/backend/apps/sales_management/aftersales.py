@@ -1,7 +1,7 @@
 """Local-only reconciliation. Platform refunds and warehouse inventory are never written."""
 import calendar
 from collections import Counter
-from datetime import UTC
+from datetime import timedelta, UTC
 from zoneinfo import ZoneInfo
 
 from django.db import transaction
@@ -105,6 +105,9 @@ def quantities(case):
 
 
 def refresh_case(case, *, now=None):
+    from celery import current_task
+
+    delivery = (current_task.request.delivery_info or {}) if current_task else {}
     now = now or timezone.now()
     previous = case.return_status
     received = quantities(case)
@@ -115,6 +118,23 @@ def refresh_case(case, *, now=None):
         state = 'not_required'
     elif case.requires_return is None:
         state = 'unknown'
+    elif delivery.get('routing_key') in {'warehouse-orders', 'sync-history'}:
+        if case.pending_since is None and not case.refund_id:
+            case.pending_since = now
+            case.due_at = now + timedelta(days=14)
+        # Legacy workers cannot distinguish a manual decision from a lookup result.
+        # Keep existing decisions for the full reconciler, even on a full receipt.
+        if previous in ('failed', 'waived', 'review'):
+            state = previous
+        elif complete and case.allocations.filter(line__receipt__received_at__isnull=True).exists():
+            state = 'arrived'
+        elif complete:
+            state = 'received'
+        elif not case.pending_since or not case.due_at or now >= case.due_at:
+            # Only the full R15 reconciler can verify post-deadline warehouse evidence.
+            state = 'review'
+        else:
+            state = 'partial' if any(received.values()) else 'pending'
     else:
         if case.pending_since is None:
             case.pending_since = now
