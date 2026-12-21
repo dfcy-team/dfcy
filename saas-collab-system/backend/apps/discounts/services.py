@@ -17,7 +17,7 @@ from .notice import after_finish
 from .domain import MAX_TARGETS, digest, money, quick_targets
 from .models import READ_SOURCES, Activity, AppPacer, Attempt, Batch, Item, Preview, StoreLease
 from .permissions import require_stores, stores_for
-from .provider import DiscountAdapter, PlatformFailure, authorization
+from .provider import DiscountAdapter, PlatformFailure, TikTokReadThrottled, authorization
 
 ITEM_FIELDS = ("product_id", "sku_id", "seller_sku", "spu", "spec1", "spec2", "original_price", "price",
                "discount", "purchase_limit", "start", "end")
@@ -76,7 +76,7 @@ def save_activity(store, platform, metadata, items, generation):
     return activity
 
 
-def queue(batch):
+def queue(batch, *, countdown=0):
     from .tasks import execute
     if not getattr(settings, "DISCOUNTS_WORKERS_ENABLED", False):
         Batch.objects.filter(pk=batch.pk, status="queued").update(status="dispatch_failed", message="折扣执行服务未启用；未投递、未调用平台。")
@@ -84,7 +84,7 @@ def queue(batch):
         after_finish(batch.pk)
         return
     try:
-        execute.apply_async(args=[str(batch.pk)], queue="shopee-flash-sync" if batch.source in READ_SOURCES else "shopee-flash", retry=False)
+        execute.apply_async(args=[str(batch.pk)], queue="shopee-flash-sync" if batch.source in READ_SOURCES else "shopee-flash", retry=False, **({"countdown": countdown} if countdown else {}))
     except Exception:
         Batch.objects.filter(pk=batch.pk, status="queued").update(status="dispatch_failed", message="任务投递失败，未调用平台；可手动重新提交。")
         Attempt.objects.filter(batch=batch, status="queued").update(status="dispatch_failed", message="任务未投递，未提交平台")
@@ -558,6 +558,7 @@ def _run_batch(batch_id, sync_guard=None):
         # Each checkpoint is bounded but can be several MiB. Load one store's
         # attempt at a time, rather than expanding every store's JSON together.
         groups = ([pending_rows.get(pk=pk)] for pk in pending)
+    deferred = None
     for group in groups:
         attempt = group[0]
         leased = False
@@ -606,8 +607,10 @@ def _run_batch(batch_id, sync_guard=None):
                 if attempt.target.get("auth_id"):
                     from .direct import check_store
                     check_store(attempt, batch.platform)
-                execute_price_group(adapter, group)
-                continue
+                deferred = execute_price_group(adapter, group)
+                if not deferred:
+                    continue
+                break
             status, message = execute_target(adapter, attempt)
             if attempt.target.get("op") == "create" and status == "succeeded" and not attempt.target.get("verify_only"):
                 children = list(batch.attempts.filter(status="queued").exclude(pk__in=[a.pk for g in groups for a in g]).select_related("store"))
@@ -631,7 +634,7 @@ def _run_batch(batch_id, sync_guard=None):
                 adapter.sync_checkpoint = None
                 adapter.save_checkpoint = None
                 adapter.enrichment_cache = None
-            queued_ids = [a.pk for a in group]
+            queued_ids = [] if deferred else [a.pk for a in group]
             for current in Attempt.objects.filter(pk__in=queued_ids, status__in={"queued", "uncertain"}).only("pk", "status"):
                 price_group = attempt.target.get("op") == "price" and not attempt.target.get("verify_only")
                 final = ("uncertain" if current.status == "uncertain" else "failed") if price_group else status
@@ -641,6 +644,11 @@ def _run_batch(batch_id, sync_guard=None):
                 StoreLease.objects.filter(store=attempt.store, batch=batch).update(batch=None, claimed_at=None)
         if status == "queued" and batch.source in READ_SOURCES:
             break
+    if deferred:
+        delay, note = deferred
+        if Batch.objects.filter(pk=batch_id, status="running").update(status="queued", message=note):
+            transaction.on_commit(lambda: queue(batch, countdown=delay))
+        return
     counts = dict(batch.attempts.values_list("status").annotate(n=Count("id")))
     state = "queued" if counts.get("queued") and batch.source in READ_SOURCES else "uncertain" if counts.get("uncertain") else "partial" if any(counts.get(s) for s in ("failed", "changed")) else "succeeded"
     if not counts.get("succeeded") and any(counts.get(s) for s in ("failed", "changed")) and state not in {"uncertain", "queued"}:
@@ -677,8 +685,33 @@ def execute_price_group(adapter, attempts):
         if scoped:
             return adapter.detail_for_targets(attempts[0].target["external_id"], [a.target for a in attempts])
         return adapter.detail(attempts[0].target["external_id"])
+    @transaction.atomic
+    def throttled():
+        # Only called before sending a chunk. Never reschedule a write or its readback.
+        waiting = Attempt.objects.filter(pk__in=[a.pk for a in attempts], status="queued")
+        pending = list(waiting.select_for_update().order_by("pk"))
+        if not pending:
+            return None
+        if not scoped or adapter.platform != "tiktok" or pending[0].batch.source != "quick":
+            waiting.update(status="failed", message="写前核对失败，未提交。TikTok 读取限流（HTTP 429）。", finished_at=timezone.now())
+            return None
+        tries = max(row.target.get("tk_read_waits", 0) for row in pending)
+        if tries >= 2:
+            waiting.update(status="failed", message="写前核对失败，未提交。TikTok 接口限流（HTTP 429），两次等待后仍未恢复。", finished_at=timezone.now())
+            return None
+        delay = (60, 120)[tries]
+        note = f"TikTok 写前读取限流（HTTP 429），未提交项将在约{delay}秒后重新核对（{tries+1}/2）。"
+        # The first chunk can leave the queue before the next throttle.
+        for row in pending:
+            row.target["tk_read_waits"] = tries + 1
+            row.message = note
+        Attempt.objects.bulk_update(pending, ["target", "message"], batch_size=100)
+        return delay, note
+
     try:
         metadata, items = read()
+    except TikTokReadThrottled:
+        return throttled()
     except (PlatformFailure, ValidationError) as exc:
         Attempt.objects.filter(pk__in=[a.pk for a in attempts], status="queued").update(
             status="failed", message=("写前核对失败，未提交。" + safe_error(exc))[:240], finished_at=timezone.now())
@@ -726,7 +759,10 @@ def execute_price_group(adapter, attempts):
             if not chunk:
                 continue
         if scoped and adapter.platform == "tiktok":
-            chunk = _tiktok_recheck_chunk(adapter, chunk)
+            try:
+                chunk = _tiktok_recheck_chunk(adapter, chunk)
+            except TikTokReadThrottled:
+                return throttled()
             if not chunk:
                 continue
         Attempt.objects.filter(pk__in=[a.pk for a in chunk]).update(status="uncertain", message="正在提交，结果须回查")
