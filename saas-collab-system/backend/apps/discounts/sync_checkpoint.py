@@ -1,4 +1,4 @@
-"""Bounded read-only Shopee sync checkpoints, scoped to one existing attempt."""
+"""Bounded read-only discount sync checkpoints, scoped to one existing attempt."""
 import json
 import hashlib
 from datetime import timedelta
@@ -43,7 +43,24 @@ class SyncCheckpoint:
         in_transaction = connections[alias].in_atomic_block
         if not in_transaction and signature == self._saved_signature:
             return
-        type(self.attempt).objects.filter(pk=self.attempt.pk).update(target=self.attempt.target)
+        target = self.attempt.target
+        message = f"第{self.state['page']}页，已保存{target.get('activities', 0)}个活动、{target.get('items', 0)}个SKU"
+        if detail.get("items"):
+            message += f"，当前活动{len(detail['items'])}个SKU，已核对{detail.get('checked', 0)}个商品链接"
+        done = self.state.get("index", 0)
+        total = self.state.get("total")
+        if total is not None:
+            done = len(self.state["seen"])
+        elif "rows" in self.state and not self.state.get("more"):
+            total = len(self.state["rows"])
+            if "pending" not in self.state and "more" in self.state:
+                total += len(self.state["seen"]) - done
+                done = len(self.state["seen"])
+        if total and 0 < done < total:
+            elapsed = (timezone.now() - timezone.datetime.fromisoformat(self.state["created_at"])).total_seconds()
+            if elapsed >= 5:
+                message += f"，余{total-done}项，均速{done*60/elapsed:.1f}项/分，预计还需{max(1,round((total-done)*elapsed/done))}秒"
+        type(self.attempt).objects.filter(pk=self.attempt.pk).update(target=target, message=message)
         self._saved_signature = None if in_transaction else signature
 
     def activities(self, adapter):

@@ -45,3 +45,19 @@ def test_sp_expired(shop):
     cp.catalogue(DiscountAdapter(store,'shopee'),'100',rows)
     assert rows[0]['spec1']=='black'
     assert rows[0]['seller_sku']=='ABC-black-L'
+
+
+def test_checkpoint_preserves_worker_progress(shop):
+    from datetime import timedelta
+    from django.utils import timezone
+
+    user, store, _ = shop
+    _, attempt = batch_for(user, store)
+    cp = SyncCheckpoint(attempt)
+    cp.state.update(created_at=(timezone.now() - timedelta(seconds=10)).isoformat(),
+                    seen=["1"], total=3, detail={"items": [{}], "checked": 1})
+    cp.save()
+    attempt.refresh_from_db()
+    assert "当前活动1个SKU，已核对1个商品链接" in attempt.message
+    assert "余2项，均速" in attempt.message
+    assert "预计还需" in attempt.message
