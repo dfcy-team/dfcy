@@ -9,6 +9,8 @@
 
 ## 交付和验证
 
+12 月 21 日追加专项复核：test_failed_prefix_does_not_starve_tail 通过实际调度、单笔查仓和异常落库路径验证 201 单，模拟仓库客户端前 200 单持续超时，末单返回未查到。每片重复调度并重放旧预约，实际调用依次为 100、100、1。前 200 单写入 incomplete 和 review，末单写入 not_found。测试未手填 last_checked_at，已有异常路径可推进，无需另设游标。只更新测试和摘要，运行源码未变。隔离 SQLite 专项通过，临时 MySQL 运行售后与仓库订单 11 个测试文件共 258 项通过（按模型建表、模拟 Redis 和外部服务）。已验证补丁正反应用摘要。
+
 sha256.json 为 LF 原始及候选文件摘要。changes.patch 以服务源码根为基准，仅在核对后的隔离副本执行 git -c core.autocrlf=false apply，反向加 -R。tests/test_aftersales_r17.py 仅供隔离验证。已核对 API、控制、普通同步三服务两个文件的原始摘要，并在临时副本正反验证全部摘要。main 缺少前置源码，仓库 CI 不直接执行本补丁。
 
 12 月 21 日复验。原基线和候选均复现 13 项旧夹具失败。仅在隔离测试目录另行应用 warehouse-test-fixtures.patch，依赖 fakeredis[lua]==2.41.0。test-sha256.json 各数组按应用前、后排列，均为 LF。模拟已核验的只读仓库、Redis 和平台响应，保留禁写、撤权与不支持平台断言。该补丁不进入生产。

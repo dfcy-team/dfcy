@@ -134,7 +134,7 @@
 
 --- /dev/null
 +++ b/tests/test_aftersales_r17.py
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,169 @@
 +from datetime import timedelta
 +from types import SimpleNamespace as Obj
 +from unittest.mock import patch
@@ -265,3 +265,42 @@
 +    type(setting).objects.filter(pk=setting.pk).update(version=setting.version + 1)
 +    result = tasks.synchronize_aftersales.run(setting.pk, **queued.call_args.kwargs["kwargs"])
 +    assert result == {"status": "not_due", "called_provider": False}
++
++
++def test_failed_prefix_does_not_starve_tail(case_data):
++    user, warehouse, _, _ = case_data
++    setting = tasks.AftersalesSyncSettings.objects.create(tenant=user.tenant, authorization=authorize(user, warehouse),
++        requested_by=user, interval_minutes=60, is_enabled=True)
++    orders = tasks.AftersalesCase.objects
++    orders.bulk_create([tasks.AftersalesCase(tenant=user.tenant, store=case_data[3].store,
++        warehouse=warehouse, tracking_no=f'RET{i}', source_key=f'poll:{i}', requires_return=True)
++        for i in range(201)])
++    seen = []
++
++    def fetch(*, tracking_no):
++        seen.append(tracking_no)
++        if tracking_no != 'RET200':
++            raise TimeoutError()
++        raise ValidationError('No receipt', code='return_not_found')
++
++    with patch('apps.permissions.ui_p6_scopes.integration_values_allowed', return_value=True), patch(
++            'apps.sales_management.return_lookup.JifengWmsReadonlyClient') as client:
++        client.return_value.fetch_return_detail.side_effect = fetch
++        for index in range(3):
++            if index:
++                setting.refresh_from_db()
++                assert timezone.now() < setting.next_run_at < timezone.now() + timedelta(minutes=2)
++                # Move only the schedule forward, never write case timestamps in the test.
++                tasks.AftersalesSyncSettings.objects.filter(pk=setting.pk).update(next_run_at=timezone.now())
++            with patch.object(tasks.synchronize_aftersales, 'apply_async') as enqueue:
++                tasks.dispatch_aftersales_sync.run()
++                tasks.dispatch_aftersales_sync.run()
++            enqueue.assert_called_once()
++            args = enqueue.call_args.kwargs['kwargs']
++            result = tasks.synchronize_aftersales.run(setting.pk, **args)
++            assert result['failed'] == (100 if index < 2 else 0)
++            assert tasks.synchronize_aftersales.run(setting.pk, **args)['status'] == 'not_due'
++    assert seen == [f'RET{i}' for i in range(201)]
++    checked = orders.filter(tenant=user.tenant, warehouse=warehouse, last_checked_at__isnull=False)
++    assert checked.filter(lookup_state='incomplete', return_status='review').count() == 200
++    assert checked.get(tracking_no='RET200').lookup_state == 'not_found'
