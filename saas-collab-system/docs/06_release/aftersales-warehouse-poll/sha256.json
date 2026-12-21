@@ -5,10 +5,10 @@
   ],
   "apps/sales_management/tasks.py": [
     "2b32e968e26d14239b60a7f486f746c380d2edb66db0f181ed259ee9f5db0181",
-    "8550a63c827dfc487e9157c51684506a8af4a7526e4612349c07bc7f5d25fe65"
+    "8cc1de11c5b14d661d074f54333bc007dd35eb349c0a273d5f3738e644b4b0f3"
   ],
   "tests/test_aftersales_r17.py": [
     null,
-    "e3d1c2eecb5cadb319bb16779219392d07a71c4aa1beb11e3632fb7f54df8ecd"
+    "b95d35738bba4e4587a6ae3cf15543a588a1c5377c68a8683ef14cf638e08dd0"
   ]
 }

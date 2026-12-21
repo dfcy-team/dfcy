@@ -17,19 +17,59 @@
          from apps.integrations.best_glink import check_identity
 --- a/apps/sales_management/tasks.py
 +++ b/apps/sales_management/tasks.py
-@@ -151,6 +151,11 @@
+@@ -101,14 +101,17 @@
+     rows = AftersalesSyncSettings.objects.filter(is_enabled=True, authorization__isnull=False).filter(
+         next_run_at__isnull=True) | AftersalesSyncSettings.objects.filter(is_enabled=True, authorization__isnull=False, next_run_at__lte=now)
+     count = 0
+-    for pk in rows.order_by('pk').values_list('pk', flat=True)[:100]:
++    for pk, generation, binding in rows.order_by('pk').values_list('pk', 'version', 'authorization_id')[:100]:
+         # Reserve until the worker starts; recover a lost message after five minutes.
+         reserved = now + timedelta(minutes=5)
+-        if not rows.filter(pk=pk).filter(Q(running_until__isnull=True) | Q(running_until__lte=now)).update(next_run_at=reserved):
++        if not rows.filter(pk=pk, version=generation, authorization_id=binding).filter(Q(running_until__isnull=True) | Q(running_until__lte=now)).update(next_run_at=reserved):
+             continue
+         try:
+-            synchronize_aftersales.apply_async(args=[pk], kwargs={'scheduled': True, 'reservation': reserved.isoformat()},
+-                                               queue='sync', retry=False)
++            synchronize_aftersales.apply_async(
++                args=[pk], queue='sync', retry=False,
++                kwargs={'scheduled': True, 'reservation': reserved.isoformat(),
++                        'generation': generation, 'binding': binding},
++            )
+         except Exception:
+             AftersalesSyncSettings.objects.filter(pk=pk, next_run_at=reserved).update(next_run_at=now)
+             raise
+@@ -117,13 +120,15 @@
+
+
+ @shared_task(soft_time_limit=840, time_limit=900, acks_late=True)
+-def synchronize_aftersales(pk, *, scheduled=False, reservation=None):
++def synchronize_aftersales(pk, *, scheduled=False, reservation=None, generation=None, binding=None):
+     now = timezone.now()
+     with transaction.atomic():
+         row = AftersalesSyncSettings.objects.select_for_update().select_related(
+             'authorization__warehouse', 'authorization__integration_config', 'requested_by').get(pk=pk)
+         if not row.authorization_id:
+             return {'status': 'unbound', 'called_provider': False}
++        if generation is not None and (row.version != generation or row.authorization_id != binding):
++            return {'status': 'not_due', 'called_provider': False}
+         if reservation and (not row.next_run_at or row.next_run_at.isoformat() != reservation):
+             return {'status': 'not_due', 'called_provider': False}
+         if scheduled and (not row.is_enabled or (not reservation and row.next_run_at and row.next_run_at > now)):
+@@ -151,6 +156,12 @@
      queried, received, failed, no_lookup = 0, 0, 0, 0
      blocked = False
      budget_exceeded = False
 +    sliced = bool(scheduled and reservation and authorization.provider == 'jifeng_wms')
 +    continuing = False
 +    attempted = 0
++    run_version = row.version
 +    lease = row.running_until
 +    next_run = row.next_run_at
      started = monotonic()
      try:
          candidates = visible_cases(user, MANAGE).filter(warehouse=authorization.warehouse, requires_return=True)
-@@ -170,12 +175,19 @@
+@@ -170,18 +181,26 @@
              matched = OrderWarehouseLookup.objects.filter(warehouse=authorization.warehouse, status='matched').values('order_id')
              ready = candidates.filter(~Q(tracking_no='', warehouse_return_no='') | Q(order_id__in=matched))
          no_lookup = candidates.count() - ready.count()
@@ -50,7 +90,23 @@
                  break
              # Recheck before each external call: permissions or the binding may
              # have been revoked while the previous request was in flight.
-@@ -231,6 +243,7 @@
+             user.refresh_from_db()
+             row.refresh_from_db()
+             if (not user.is_active or user.tenant_id != row.tenant_id or not check_user_permission(user, MANAGE)
++                    or row.running_until != lease or row.version != run_version
+                     or row.authorization_id != authorization.pk or row.requested_by_id != user.pk
+                     or scheduled and not row.is_enabled):
+                 blocked = True
+@@ -196,7 +215,7 @@
+                 if authorization.tenant_id != row.tenant_id or authorization.warehouse.tenant_id != row.tenant_id:
+                     blocked = True
+                     break
+-                if authorization.status != 'active':
++                if authorization.revoked_at or authorization.status != 'active':
+                     blocked = True
+                     break
+                 if len(batch) > 1:
+@@ -231,6 +250,7 @@
                  if not case.tracking_no and not case.warehouse_return_no and not return_erp(case):
                      no_lookup += 1
                      continue
@@ -58,14 +114,14 @@
                  report = query_return(user, case, authorization_id=authorization.pk)
                  queried += 1
                  if report['status'] not in {'matched', 'not_found', 'evidence', 'unsupported', 'unverified'}:
-@@ -249,7 +262,16 @@
+@@ -249,7 +269,16 @@
          failed += 1
      finally:
          code = 'AFTERSALES_BINDING_OR_PERMISSION_INVALID' if blocked else 'AFTERSALES_QUERY_FAILED' if failed else 'AFTERSALES_POLL_TIME_BUDGET' if budget_exceeded else 'AFTERSALES_MISSING_RETURN_LOOKUP' if no_lookup else ''
 -        AftersalesSyncSettings.objects.filter(pk=pk).update(running_until=None, last_error_code=code)
 +        current = AftersalesSyncSettings.objects.filter(pk=pk, running_until=lease)
 +        if continuing:
-+            continuing = bool(current.filter(is_enabled=True, next_run_at=next_run,
++            continuing = bool(current.filter(is_enabled=True, next_run_at=next_run, version=run_version,
 +                authorization_id=authorization.pk, requested_by_id=user.pk).update(
 +                    running_until=None, last_error_code=code, next_run_at=timezone.now() + timedelta(minutes=1)))
 +        if not continuing:
@@ -78,7 +134,7 @@
 
 --- /dev/null
 +++ b/tests/test_aftersales_r17.py
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,130 @@
 +from datetime import timedelta
 +from types import SimpleNamespace as Obj
 +from unittest.mock import patch
@@ -174,3 +230,38 @@
 +            assert result['status'] == expected and result['queried'] == n and not result['failed']
 +            assert tasks.synchronize_aftersales.run(setting.pk, scheduled=True, reservation=token)['status']=='not_due'
 +    assert len(seen) == 101
++
++@pytest.mark.parametrize("change", ["version", "lease", "disabled", "revoked"])
++def test_slice_stops_after_control_change(case_data, change):
++    user, warehouse, _, case = case_data
++    auth = authorize(user, warehouse)
++    setting = tasks.AftersalesSyncSettings.objects.create(tenant=user.tenant, authorization=auth,
++        requested_by=user, interval_minutes=60, is_enabled=True)
++    tasks.AftersalesCase.objects.bulk_create([tasks.AftersalesCase(tenant=user.tenant, store=case.store,
++        warehouse=warehouse, tracking_no=f'RT{n}', source_key=f'control:{n}', requires_return=True) for n in range(2)])
++
++    def read(*args, **kwargs):
++        if change == "revoked":
++            type(auth).objects.filter(pk=auth.pk).update(revoked_at=timezone.now())
++        else:
++            changes = {"version": {"version": setting.version+1}, "disabled": {"is_enabled": False},
++                       "lease": {"running_until": timezone.now()+timedelta(minutes=20)}}
++            type(setting).objects.filter(pk=setting.pk).update(**changes[change])
++        return {"status": "not_found"}
++
++    with patch.object(tasks.synchronize_aftersales, "apply_async") as queued:
++        tasks.dispatch_aftersales_sync.run()
++    with patch("apps.sales_management.return_lookup.query_return", side_effect=read) as lookup:
++        result = tasks.synchronize_aftersales.run(setting.pk, **queued.call_args.kwargs["kwargs"])
++    assert lookup.call_count == 1
++    assert result["status"] == "blocked"
++
++def test_old_generation_cannot_claim_reservation(case_data):
++    user, warehouse, _, _ = case_data
++    setting = tasks.AftersalesSyncSettings.objects.create(tenant=user.tenant, authorization=authorize(user, warehouse),
++        requested_by=user, interval_minutes=60, is_enabled=True)
++    with patch.object(tasks.synchronize_aftersales, "apply_async") as queued:
++        tasks.dispatch_aftersales_sync.run()
++    type(setting).objects.filter(pk=setting.pk).update(version=setting.version + 1)
++    result = tasks.synchronize_aftersales.run(setting.pk, **queued.call_args.kwargs["kwargs"])
++    assert result == {"status": "not_due", "called_provider": False}
