@@ -125,13 +125,16 @@ class LazadaExecution(FlashView):
                     return success_response(dict(current, ticket=signing.dumps(
                         [operator.pk, store.pk, fingerprint(current)], salt="lazada-execution")))
                 queued = op == "enqueue"
+                ticket = data.get("ticket")
+                if not isinstance(ticket, str) or not ticket:
+                    raise ValidationError("请先预览并核对执行方案。")
+                try:
+                    approved = signing.loads(ticket, salt="lazada-execution", max_age=300)
+                except signing.BadSignature:
+                    raise ValidationError("预览已过期，请重新核对。")
+                if approved != [operator.pk, store.pk, fingerprint(current)]:
+                    raise ValidationError("预览已变化，请重新核对。")
                 if queued:
-                    try:
-                        approved = signing.loads(data["ticket"], salt="lazada-execution", max_age=300)
-                    except signing.BadSignature:
-                        raise ValidationError("预览已过期，请重新核对。")
-                    if approved != [operator.pk, store.pk, fingerprint(current)]:
-                        raise ValidationError("预览已变化，请重新核对。")
                     worker, shop = binding(store.tenant_id, store.pk)
                 if (data["store"] != store.code or data["action"] != slot["action"]
                         or data["targets"] != slot["activity_ids"] or data["count"] != len(current["rows"])

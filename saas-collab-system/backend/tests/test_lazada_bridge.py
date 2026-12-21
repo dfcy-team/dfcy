@@ -49,6 +49,7 @@ class BridgeTests(TestCase):
 
     @override_settings(FLASH_SALES_LIVE_ENABLED=True, LAZADA_FLASH_LIVE_ENABLED=True)
     def test_lock_guard_and_verify(self):
+        self.begin["ticket"] = self.post(**dict(self.begin, op="preview"))["ticket"]
         key = self.post(**self.begin)["task_id"]
         with self.assertRaises(ValidationError):
             self.post(**self.begin)
@@ -60,6 +61,7 @@ class BridgeTests(TestCase):
 
     @override_settings(FLASH_SALES_LIVE_ENABLED=True, LAZADA_FLASH_LIVE_ENABLED=True)
     def test_wrong_count_and_false_success(self):
+        self.begin["ticket"] = self.post(**dict(self.begin, op="preview"))["ticket"]
         with self.assertRaises(ValidationError):
             self.post(**dict(self.begin, count=298))
         key = self.post(**self.begin)["task_id"]
@@ -105,3 +107,17 @@ class BridgeTests(TestCase):
         self.assertEqual(post("guard", task_id=task["id"]).data["data"], self.slot)
         self.assertEqual(post("finish", task_id=task["id"], id="9", outcome="verified").data["data"]["outcome"],
                          "verified")
+
+    @override_settings(FLASH_SALES_LIVE_ENABLED=True, LAZADA_FLASH_LIVE_ENABLED=True)
+    def test_begin_rechecks_complete_preview(self):
+        ticket = self.post(**dict(self.begin, op="preview"))["ticket"]
+        for field, value in (("sku_id", "replacement"), ("price", "11.00")):
+            with self.subTest(field=field), patch.dict(self.rows[0], {field: value}):
+                with self.assertRaises(ValidationError):
+                    self.post(**self.begin, ticket=ticket)
+        for obj in (self.user, self.store):
+            with patch.object(obj, "pk", 99), self.assertRaises(ValidationError):
+                self.post(**self.begin, ticket=ticket)
+        with self.assertRaises(ValidationError):
+            self.post(**self.begin)
+        self.assertFalse(bridge.RPATask.objects.exists())

@@ -247,6 +247,8 @@ def main():
     args = parser.parse_args()
     if args.submit and not all((args.source, args.start, args.discount, args.stock, args.count)):
         parser.error("直接执行需指定来源、时间、优惠幅度、库存与数量")
+    if args.submit and not os.environ.get("SAAS_LAZADA_PREVIEW_TICKET"):
+        parser.error("直接执行需提供已核对方案的预览凭证")
     if args.confirm_resume and not args.target:
         parser.error("恢复必须指定目标活动")
     origin = os.environ["SAAS_ORIGIN"].rstrip("/")
@@ -285,7 +287,8 @@ def main():
                 args.confirm_resume = plan["slot"]["action"] == "review"
             else:
                 action = "review" if args.confirm_resume else "check" if args.target else "ready"
-                plan = call("begin", source=args.source, store=args.store, start=args.start, action=action,
+                plan = call("begin", ticket=os.environ["SAAS_LAZADA_PREVIEW_TICKET"],
+                            source=args.source, store=args.store, start=args.start, action=action,
                             targets=[args.target] if args.target else [], confirm_resume=args.confirm_resume,
                             count=args.count, discount=args.discount, stock=args.stock)
             task_id = plan["task_id"]
