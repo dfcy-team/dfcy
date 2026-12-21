@@ -74,7 +74,24 @@
      prefs.apply_tax(preferences, facts[ad_start:])
 --- a/saas-collab-system/backend/apps/finance/summary_jobs.py
 +++ b/saas-collab-system/backend/apps/finance/summary_jobs.py
-@@ -95,6 +95,14 @@
+@@ -68,9 +68,16 @@
+ @lru_cache(maxsize=4)
+ def rules_fingerprint(stamps):
+     digest = hashlib.sha256()
++    # Only exact reviewed reader changes may use their archived accounting inputs.
++    readers = {'summary_schedule.py': ['b0eb7309b207f8f86bfa18f7600f06cd2c5f0fecb8eeb0b2c6090792a496e3e9', '32ea0e8d3d5d86dae4f643a1393fdaf2b6795ed4b8449e8dc005cc734de5c441'], 'summary_read_query.py': ['3d91d97d7c3b55eba96bf54b9c6ff8c003bca3b4280d88f014c916891c428827', '3fe975a1157f81d59123b1c7cdfaf86f8c8e4722575cbaaf0231c8340d7364c2'], 'summary_order_ledger.cjs': ['1326b404ef1a569c2c244a1d279b55c55b774573609cfc6cf766e69530f44aa7', '5f31c41b2d122ae5bd94b4a6d2ac67deeacf2b240faa2da4aeb07a59943abaf8']}
+     for name, *_ in stamps:
+         path = Path(name)
+         data = path.read_bytes()
++        pair = readers.get(path.name)
++        if pair and hashlib.sha256(data).hexdigest() == pair[0]:
++            data = (path.parent / 'published_read_baseline' / 'finance186' / path.name).read_bytes()
++            if hashlib.sha256(data).hexdigest() != pair[1]:
++                raise ValidationError('财务读取基线校验失败。')
+         expected = _PUBLISHED_READ_BASELINES.get(path.name)
+         if expected and hashlib.sha256(data).hexdigest() == expected[0]:
+             data = (path.parent / 'published_read_baseline' / path.name).read_bytes()
+@@ -95,6 +102,14 @@
          stat = file.stat()
          stamps.append((str(file), stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size))
      rules = rules_fingerprint(tuple(stamps))
@@ -89,7 +106,7 @@
      # This exact build changes only VM lifetime and index batching, not accounting inputs.
      if rules == '83e5b0e81dada2066d7a9733a301c483cfb9311d9847282956bc7cc36297a6d5':
          rules = '589bee24db909e35d4afd545aa3c3cec8b6a9e5596c0ffb5cfcfa1b26d4564b4'
-@@ -157,6 +165,9 @@
+@@ -157,6 +172,9 @@
                  return next(k for k in old_keys if k in existing)
      if published_key is None:
          return key_for(rules)
@@ -99,7 +116,32 @@
      # Only the previously verified frozen November publication may use this historical key.
      if (rules == '589bee24db909e35d4afd545aa3c3cec8b6a9e5596c0ffb5cfcfa1b26d4564b4'
              and published_key == '90dcbafb8f07c82c30d0a4a014c70e9dc07bb24f74c148910ce4f72356aa4a43'
-@@ -525,8 +536,8 @@
+@@ -312,11 +330,14 @@
+         row.save(update_fields=['status', 'lease', 'running_until', 'error_code'])
+     status, error, result, result_dataset = 'ready', '', None, None
+     snapshot_build = bool(row.request.get('_snapshot_build'))
++    needs_lease = snapshot_build or (row.request.get('action') == 'table'
++        and row.request.get('view') in ('store', 'country', 'detail', 'sku', 'product_link', 'order')
++        and bool((row.request.get('_database_query') or {}).get('source_job')))
+     source_info = None
+     prepared_pages = []
+     memory_wait = None
+     try:
+-        if snapshot_build:
++        if needs_lease:
+             from .summary_schedule import acquire_build
+             if not acquire_build(row, lease):raise CalculationBusy()
+         user = row.actor
+@@ -410,7 +431,7 @@
+                        pk, type(exc).__name__, locations)
+         status, error = 'failed', 'CALCULATION_FAILED'
+     finally:
+-        if snapshot_build:
++        if needs_lease:
+             from .summary_schedule import release_build
+             release_build(row.pk, lease)
+     if error:
+@@ -525,8 +546,8 @@
          if (match and path.is_file() and path.stat().st_mtime < (now-timedelta(days=30)).timestamp()
                  and retired.filter(pk=int(match[1])).exists()):
              path.unlink(missing_ok=True)
@@ -483,23 +525,37 @@
 
 -def index_path(job_id):
 +def index_path(job_id, view='order'):
-+    if view in ('sku', 'product_link'):
++    if view in ('sku', 'product_link', 'store', 'country', 'detail'):
 +        return private_root() / f'scheduled-source-{int(job_id)}.{view}.sqlite3'
 +    if view != 'order':
 +        raise ValueError('Unexpected index view')
      return private_root() / f'scheduled-source-{int(job_id)}.orders.sqlite3'
 
 
-@@ -40,7 +44,7 @@
+@@ -39,8 +43,21 @@
+         pass
 
 
++def pack_display_page(page, dictionary):
++    # Display-only views preserve the full row, including drill-down evidence.
++    rows = page['rows']
++    blocks = []
++    for start in range(0, len(rows), BLOCK_SIZE):
++        raw = json.dumps(rows[start:start + BLOCK_SIZE], ensure_ascii=False, allow_nan=False,
++                         separators=(',', ':')).encode()
++        codec = zlib.compressobj(zdict=b64decode(dictionary, validate=True))
++        blocks.append(b64encode(codec.compress(raw) + codec.flush()).decode('ascii'))
++    return {'page': page['page'], 'total': page['total'], 'block_size': BLOCK_SIZE,
++            'rows': [('', '', '', '', '', 0)] * len(rows), 'blocks': blocks}
++
++
  def build_index(job_id, source_hash, header, read_page, *, staged=False):
 -    path = index_path(job_id)
 +    path = index_path(job_id, header.get('view', 'order'))
      try:
          with closing(open_index(path)) as db:
              if db.execute('SELECT source, count, format FROM meta').fetchone() == (source_hash, header['total'], FORMAT):
-@@ -97,6 +101,10 @@
+@@ -97,6 +114,10 @@
                      if headroom < 64:
                          raise MemoryBudgetExceeded('Not enough remaining memory for the next order batch')
                      size = 800 if staged and headroom >= 512 else 400 if headroom >= 192 else 200 if headroom >= 112 else 100
@@ -510,28 +566,28 @@
                      # Grow only on a numbered-page boundary so order and block
                      # positions stay stable through changes in batch size.
                      while offset % size:
-@@ -209,13 +217,17 @@
+@@ -209,13 +230,15 @@
      # Stream the same published rows in position order. Scope and query semantics
      # must match the on-screen index before bypassing the calculation process.
      from .summary_schedule import source_info
 -    if not indexed_order_request(parent, spec, request):
 +    view = request['view']
-+    if view in ('sku', 'product_link'):
++    if view in ('sku', 'product_link', 'store', 'country', 'detail'):
 +        if 'order' in request['filters'] or not indexed_order_request(parent, spec, {**request, 'view': 'order'}):
 +            return
 +    elif not indexed_order_request(parent, spec, request):
          return
      info = source_info(parent)
 -    if not info.get('order_index'):
-+    if view == 'order' and not info.get('order_index'):
-         return
-     try:
+-        return
+-    try:
 -        db = open_index(index_path(parent.pk))
++    try:
 +        db = open_index(index_path(parent.pk, view))
      except (OSError, sqlite3.Error):
          return
      with closing(db):
-@@ -225,6 +237,8 @@
+@@ -225,6 +248,8 @@
              if source != info['sha256'] or version not in READABLE_FORMATS:
                  return
              result = json.loads(header)
@@ -540,7 +596,7 @@
              keyword = request['filters'].get('order')
              if keyword and result.get('date_warning'):
                  return
-@@ -240,8 +254,10 @@
+@@ -240,8 +265,10 @@
          page = 1
          while True:
              batch = [position for (position,) in positions.fetchmany(page_size)]
@@ -553,23 +609,23 @@
              if page * page_size >= count or not batch:
                  break
              page += 1
-@@ -250,18 +266,24 @@
+@@ -250,18 +277,22 @@
  def read_index(parent, spec, request):
      from .summary_schedule import source_info
      filters = request['filters']
 -    if not indexed_order_request(parent, spec, request):
 +    view = request['view']
-+    if view in ('sku', 'product_link'):
++    if view in ('sku', 'product_link', 'store', 'country', 'detail'):
 +        if 'order' in filters or not indexed_order_request(parent, spec, {**request, 'view': 'order'}):
 +            return None
 +    elif not indexed_order_request(parent, spec, request):
          return None
      info = source_info(parent)
 -    if not info.get('order_index'):
-+    if view == 'order' and not info.get('order_index'):
-         return None
-     try:
+-        return None
+-    try:
 -        with closing(open_index(index_path(parent.pk))) as db:
++    try:
 +        with closing(open_index(index_path(parent.pk, view))) as db:
              source, total, version, header, dictionary = db.execute(
                  'SELECT source, count, format, response, dictionary FROM meta').fetchone()
@@ -675,16 +731,89 @@
              yield '{'
              for index, (key, item) in enumerate(value.items()):
                  if index:yield ','
-@@ -448,7 +458,7 @@
+@@ -346,6 +356,23 @@
+     return result
+
+
++def _display_index(derived, parent_id, source, header, request, *, staged):
++    from .summary_native import query
++    from .summary_order_index import build_index, pack_display_page
++
++    def read(number, size, dictionary):
++        if number == 1 and len(header['rows']) == header['total'] <= size:
++            return pack_display_page(header, dictionary)
++        page = query(derived, {**request, 'page': number, 'page_size': size},
++                     release=number * size >= header['total'])
++        return pack_display_page(page, dictionary)
++
++    built = build_index(parent_id, source, header, read, staged=staged)
++    if built is None:
++        raise ValueError('Display index exceeded the size limit')
++    return built
++
++
+ def execute(dataset, user, payload, *, snapshot_job_id=None, source_min_mb=None):
+     from django.conf import settings
+     from .summary_memory import MemoryBudgetExceeded, node_heap_mb, source_worker_budget_mb
+@@ -368,7 +395,33 @@
+                       'ledger_snapshot_id': parent.pk if spec.get('source_contract') == 'posted-v1' else None,
+                       'source_manifest_sha256': saved.get('source_manifest_sha256')},
+             accounting_state=state)
+-        result = query(derived, {k:v for k,v in payload.items() if k not in {'_database_query', '_snapshot_build'}})
++        request = {k:v for k,v in payload.items() if k not in {'_database_query', '_snapshot_build'}}
++        result = None
++        if request.get('action') == 'table' and request.get('view') in (
++                'store', 'country', 'detail', 'sku', 'product_link', 'order'):
++            from .summary_order_index import indexed_order_request, read_index
++            if ('order' not in request['filters']
++                    and indexed_order_request(parent, spec, {**request, 'view': 'order'})):
++                # This worker holds the build lease. A queued sibling may have repaired it.
++                result = read_index(parent, spec, request)
++                if result is None:
++                    first = {**request, 'page': 1, 'page_size': 20}
++                    header = query(derived, first)
++                    if request['view'] in ('store', 'country', 'detail'):
++                        built = _display_index(derived, parent.pk, saved['sha256'], header, first, staged=False)
++                    else:
++                        from .summary_order_index import build_index
++
++                        def read(number, size, dictionary):
++                            return query(derived, {**first, 'page': number, 'page_size': size,
++                                'order_index_rows': True, 'order_index_dictionary': dictionary},
++                                release=number * size >= header['total'])
++
++                        built = build_index(parent.pk, saved['sha256'], header, read)
++                    if built:
++                        result = read_index(parent, spec, request)
++        if result is None:
++            result = query(derived, request)
+         result.update(direct_query=True, scheduled_summary=True, source_read_at=saved['read_at'],
+                       summary_completed_at=parent.finished_at.isoformat(), source_cache_reused=True)
+         return result
+@@ -441,14 +494,20 @@
+         share = staged and bool(info.get('source_manifest_sha256')) and bool(previews)
+         result = snapshot_checkpoint(checkpoint.with_suffix('.store.gz'), info['sha256'],
+             lambda: run_stage('store', lambda: query(derived, calculation, release=not share, snapshot_stage='store')))
++        if previews:
++            run_stage('store_index', lambda: _display_index(
++                derived, snapshot_job_id, info['sha256'], result, calculation, staged=share))
+         for preview in previews:
+             view = preview['view']
+             page = snapshot_checkpoint(checkpoint.with_suffix(f'.{view}.gz'), info['sha256'],
+                 lambda: run_stage(view, lambda: query(
                      derived, {**preview, **({'order_index_preview': True} if view == 'order' else {})},
-                     release=(view == 'detail' if share else view != 'order'), snapshot_stage=view)))
+-                    release=(view == 'detail' if share else view != 'order'), snapshot_stage=view)))
++                    release=(not share and view != 'order'), snapshot_stage=view)))
              prepared_pages.append((preview, page))
 -            if view == 'order' and page['total'] > preview['page_size']:
++            if view in ('country', 'detail'):
++                run_stage(view + '_index', lambda: _display_index(
++                    derived, snapshot_job_id, info['sha256'], page, preview, staged=share))
 +            if view in ('order', 'sku', 'product_link') and page['total'] > preview['page_size']:
                  from .summary_order_index import build_index, published_order_totals
 
                  def read_page(number, size, dictionary):
-@@ -457,12 +467,17 @@
+@@ -457,12 +516,17 @@
                                   release=number * size >= page['total'])
 
                  try:
@@ -705,10 +834,125 @@
                          page = run_stage('order', lambda: query(derived, preview, release=True))
 --- a/saas-collab-system/backend/apps/finance/summary_schedule.py
 +++ b/saas-collab-system/backend/apps/finance/summary_schedule.py
-@@ -255,6 +255,27 @@
+@@ -51,7 +51,7 @@
+     return (accounting_source_scope(scope, state) if state is not None else scope), version
+
+
+-def request_build(user, scope, *, slot=None, display_filters=None):
++def request_build(user, scope, *, slot=None, display_filters=None, source_revision=None, expected_settings=None):
+     from apps.tenants.models import Tenant
+     from .summary_jobs import request_calculation
+     from .summary_read_query import seed_for
+@@ -68,6 +68,15 @@
+         record = register_scope(user, source_scope)
+         record = Snapshot.objects.select_for_update().select_related('pending_job').defer(
+             'pending_job__result').get(pk=record.pk)
++        if source_revision is not None and version != expected_settings:
++            raise ValidationError('账务设置已变化，请重新检查受影响期间。')
++        previous = (record.pending_job.request.get('_database_query', {}).get('source_revision')
++                    if record.pending_job else None)
++        if source_revision is not None and previous is not None:
++            from .summary_scopes import check_job_scope
++            check_job_scope(record.pending_job, user)
++            if source_revision < previous:
++                return record.pending_job
+         if slot and record.scheduled_slot == slot and record.pending_job:
+             from .summary_jobs import current_dataset
+             pending_spec = record.pending_job.request.get('_database_query', {})
+@@ -79,7 +88,9 @@
+         if slot:
+             record.scheduled_slot = slot
+             record.save(update_fields=['scheduled_slot'])
+-        if record.pending_job and record.pending_job.status in {'queued', 'running'}:
++        if (record.pending_job and (source_revision is None or previous == source_revision)
++                and (record.pending_job.status in {'queued', 'running'}
++                     or source_revision is not None and record.pending_job.status == 'ready')):
+             from .summary_scopes import check_job_scope
+             check_job_scope(record.pending_job, user)
+             from .summary_jobs import current_dataset
+@@ -97,12 +108,76 @@
+         spec = {'scope': source_scope, 'settings': version, 'accounting_history_version': 1,
+                 'generation': uuid.uuid4().hex, 'snapshot': True, 'refresh': True,
+                 'source_contract': source_contract()}
++        if source_revision is not None or previous is not None:
++            spec['source_revision'] = source_revision if source_revision is not None else previous
+         job = request_calculation(seed, user, {'action': 'table', 'view': 'store', 'mode': 'operations',
+             'scope': 'store', 'page': 1, 'page_size': 100, 'filters': filters,
+             '_database_query': spec, '_snapshot_build': record.pk})
+         record.actor, record.pending_job = user, job
+         record.save(update_fields=['actor', 'pending_job', 'updated_at'])
+     return job
++
++
++def request_changed_months(user, changes, *, revision):
++    """Collector completion hook. Revision is the tenant-wide committed watermark."""
++    from .summary_read_query import query_scope, query_accounting_state, settings_version
++    from .summary_service import unpack_values
++    require_access(user)
++    if type(revision) is not int or revision < 1:
++        raise ValidationError('来源版本无效。')
++    version = settings_version(user.tenant_id)
++    state = query_accounting_state(user, version)
++    books = json.loads(unpack_values(state.values).get('html2-profit-closed-periods-v1', '{}')) if state else {}
++    closed = {}
++    for key, book in books.items():
++        month = book.get('month') or str(key)[-7:]
++        target = book['adjustmentMonth']
++        if (not isinstance(book.get('rows'), list) or not isinstance(target, str)
++                or not isinstance(month, str) or target <= month):
++            raise ValidationError('关账调整期间无效。')
++        closed.setdefault(month, set()).add(target)
++    affected, frozen = {}, set()
++    for change in changes:
++        months = {change['month'], *change.get('original_months', ())}
++        if change.get('adjustment_month'):
++            months.add(change['adjustment_month'])
++        stores = set(map(str, change.get('stores', ())))
++        while months:
++            month = months.pop()
++            if not month or datetime.strptime(month, '%Y-%m').strftime('%Y-%m') != month:
++                raise ValidationError('来源期间无效。')
++            if month in closed:
++                frozen.add(month)
++                months.update(closed[month])
++                continue
++            # Unknown allocation dependencies invalidate the entire authorized month.
++            group = affected.setdefault(month, set())
++            if not stores or change.get('kind') not in ('order', 'refund') or not change.get('isolated'):
++                affected[month] = None
++            elif group is not None:
++                group.update(stores)
++    jobs = []
++    for month, stores in sorted(affected.items()):
++        scope = query_scope(user, {'month': month})
++        if not scope['stores'] or (stores is not None and not stores.intersection(map(str, scope['stores']))):
++            continue
++        # Rebuild only existing overlapping shop groups. If an all-shop snapshot
++        # exists it must be rebuilt in full, never replaced by a partial total.
++        allowed = set(map(str, scope['stores']))
++        groups = set()
++        records = Snapshot.objects.filter(tenant=user.tenant).values_list(
++            'scope', 'pending_job__request__filters__month', 'active_job__request__filters__month')
++        for candidate, pending, active in records.iterator(chunk_size=50):
++            ids = set(map(str, candidate['stores']))
++            if (month in (pending, active) and ids and ids <= allowed
++                    and (stores is None or stores.intersection(ids))):
++                groups.add(tuple(i for i in scope['stores'] if str(i) in ids))
++        if not groups:
++            groups.add(tuple(i for i in scope['stores'] if stores is None or str(i) in stores))
++        for group in sorted(groups):
++            jobs.append(request_build(user, {**scope, 'stores': list(group)}, source_revision=revision,
++                                      expected_settings=version).pk)
++    return {'jobs': jobs, 'closed': sorted(frozen)}
+
+
+ def acquire_build(job, token):
+@@ -253,6 +328,27 @@
+         return None
+     return {'action': 'table', 'view': view, 'mode': 'operations', 'scope': 'store',
              'page': 1, 'page_size': 20, 'filters': {**filters, '_stores': list(map(str, spec['scope']['stores']))}}
-
-
++
++
 +def _complete_preview_page(user, parent, scope, spec, preview, page, size):
 +    # Reuse only a complete, already published first page from this exact source.
 +    if (scope != parent.request['_database_query']['scope']
@@ -728,12 +972,10 @@
 +    reply['result'] = {**data, 'rows': data['rows'][(page-1)*size:page*size],
 +                       'page': page, 'page_size': size, 'summary_state': status_for(user, scope)}
 +    return reply
-+
-+
+
+
  def table_response(user, payload, *, refresh=False, context=None):
-     from .summary_read_query import query_scope
-     from .summary_jobs import request_calculation, job_data
-@@ -288,8 +309,12 @@
+@@ -288,8 +384,12 @@
          preview = first_page_preview(request['view'], request, spec)
          if preview and not set(filters) - {'month', 'period_type', 'attribution'}:
              request = {**preview, 'page': request['page'], 'page_size': request['page_size']}
@@ -743,7 +985,7 @@
 +                    return saved
      row = None
 -    if request['view'] == 'order':
-+    if request['view'] in ('order', 'sku', 'product_link'):
++    if request['view'] in (*MONTHLY_PREVIEW_VIEWS, 'store'):
          from .summary_order_index import read_index
 
          indexed = read_index(parent, spec, request)
