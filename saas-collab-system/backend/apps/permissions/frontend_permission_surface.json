@@ -1431,6 +1431,18 @@
       "permission_code": "marketing.discounts.sync"
     },
     {
+      "file": "src/views/marketing/LazadaFlashRules.vue",
+      "permission_code": "marketing.flash_sales.configure"
+    },
+    {
+      "file": "src/views/marketing/LazadaFlashRules.vue",
+      "permission_code": "marketing.flash_sales.execute"
+    },
+    {
+      "file": "src/views/marketing/LazadaFlashWorkspace.vue",
+      "permission_code": "marketing.flash_sales.execute"
+    },
+    {
       "file": "src/views/marketing/PlatformCampaigns.vue",
       "permission_code": "marketing.discounts.view"
     },
@@ -1927,5 +1939,5 @@
       "permission_code": "workflow.exceptions.view"
     }
   ],
-  "surface_hash": "d80593b8d56e5b7eacae2c12bd375df41409dde1a2e93c4600b50ce3e9df0437"
+  "surface_hash": "56b1d1e12aec68a128078310a2ff6625652d657548c3b77472daab41ec1fd366"
 }
