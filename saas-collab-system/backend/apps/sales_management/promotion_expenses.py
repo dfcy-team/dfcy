@@ -19,6 +19,8 @@ def promotion_expenses(user, data):
     rows, preview = data.get("orders"), data.get("preview")
     if type(preview) is not bool or not isinstance(rows, list) or not 1 <= len(rows) <= 500:
         raise ValidationError("请提供预览标识及 1 至 500 个订单。")
+    if not preview:
+        require(user, "promotion", "edit")
     numbers = []
     for item in rows:
         number = item.get("number") if isinstance(item, dict) else None
@@ -27,12 +29,12 @@ def promotion_expenses(user, data):
         numbers.append(number.strip())
     if len(set(numbers)) != len(numbers):
         raise ValidationError("本批次存在重复订单号。")
-    orders = filter_sales_queryset(user, "sales_management.promotion.create",
-        SalesOrder.objects.filter(tenant=user.tenant, external_order_id__in=numbers),
-        {"store_ids": "store_id", "platforms": "platform__platform_type", "regions": "store__country_code"})
-    orders = orders.select_related("store", "platform").order_by("pk")
+    fields = {"store_ids": "store_id", "platforms": "platform__platform_type", "regions": "store__country_code"}
+    orders = SalesOrder.objects.filter(tenant=user.tenant, external_order_id__in=numbers)
+    orders = filter_sales_queryset(user, "sales_management.promotion.create", orders, fields)
     if not preview:
-        orders = orders.select_for_update()
+        orders = filter_sales_queryset(user, "sales_management.promotion.edit", orders, fields).select_for_update()
+    orders = orders.select_related("store", "platform").order_by("pk")
     matches = defaultdict(list)
     ids = []
     for order in orders:

@@ -85,6 +85,10 @@ def test_batch_scope_amount_and_local_month_boundary():
     assert items[0]["expense_date"] == "2026-02-01"
     assert items[0]["order_amount"] == "375.25" and items[0]["cost_cny"] == "54.91"
     data.update(preview=False, orders=items)
+    assert post().status_code == 403
+    assert not OrderRegistration.objects.exists()
+    grant(user, "sales_management.promotion.edit")
+    api = client_for(type(user).objects.get(pk=user.pk))
     data["orders"][1]["order_amount"] = "1"
     assert post().status_code == 400
     assert not OrderRegistration.objects.exists()
@@ -104,7 +108,7 @@ def test_summary_uses_registered_yuan_and_finance_rate(native):
 
     tenant, _, store, _ = create_scope("promotion-fx")
     user = user_for(tenant, "operator")
-    for code in set(READ_PERMISSIONS) | {"sales_management.promotion.create"}:
+    for code in set(READ_PERMISSIONS) | {"sales_management.promotion.create", "sales_management.promotion.edit"}:
         grant(user, code)
     order = create_order(tenant, store, "rate", "915")
     api = client_for(user)
@@ -133,3 +137,18 @@ if (localFact(f).amount !== '-972') throw Error('Historical quote');
     response = api.get("/api/finance/summary/source-flows/", {"start": day, "end": day})
     entry, = response.json()["data"]["rows"]
     assert entry["original_currency"] == "CNY" and entry["original_amount"] == "-108.00"
+
+def test_register_requires_edit_scope_for_every_order():
+    from tests.test_sales_management import DataScope
+    tenant, _, store, _ = create_scope("expense-scope", "PHP", "PH")
+    order = create_order(tenant, store, "one", "915")
+    user = user_for(tenant, "restricted")
+    grant(user, "sales_management.promotion.create")
+    grant(user, "sales_management.promotion.edit", DataScope.ScopeType.CUSTOM,
+          {"store_ids": [str(store.pk + 1)]})
+    api = client_for(user)
+    data = {"orders": [{"number": order.external_order_id}], "exchange_rate": "10", "preview": True}
+    items = api.post(URL, data, format="json").json()["data"]["items"]
+    data.update(preview=False, orders=items)
+    assert api.post(URL, data, format="json").status_code in (400, 403)
+    assert not OrderRegistration.objects.exists()
