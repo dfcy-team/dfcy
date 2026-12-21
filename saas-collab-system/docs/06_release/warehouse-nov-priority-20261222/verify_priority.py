@@ -68,11 +68,13 @@ SyncSchedulerHeartbeat=MagicMock()
 SyncRun=MagicMock()
 SyncScheduleDispatch=MagicMock()
 job=Obj(pk=322,resource_type='warehouse_order_history_lookup',warehouse_authorization=Obj(warehouse=Obj(country_code='PH')),integration_config_id=21)
-def probe(runs,dispatches,failed=False,mem=3000):
- global _available_mib
+def probe(runs,dispatches,failed=False,mem=3000,clear=True,retrying=False):
+ global _available_mib, _database_clear
+ _database_clear=lambda:clear
  _available_mib=lambda:mem
  active=MagicMock()
  active.exists.return_value=bool(runs)
+ active.filter.return_value.exists.return_value=retrying
  active.values_list.return_value=runs
  queued=MagicMock()
  queued.exists.return_value=bool(dispatches)
@@ -80,7 +82,7 @@ def probe(runs,dispatches,failed=False,mem=3000):
  SyncScheduleDispatch.objects.filter.return_value=queued
  failure=MagicMock()
  failure.exists.return_value=failed
- SyncRun.objects.filter.side_effect=lambda **kw:failure if 'finished_at__gte' in kw else active
+ SyncRun.objects.filter.side_effect=lambda *args,**kw:failure if 'finished_at__gte' in kw else active
  return warehouse_slot_available(job,reservation_reentry=True)
 os.environ.pop('WAREHOUSE_CROSS_COUNTRY_SLOTS',None)
 assert probe([],[]) and not probe([('MY',30)],[])
@@ -122,3 +124,6 @@ assert missing()==[229]
 Lookup.objects.create(order_id=229,status='pending')
 assert not missing()
 print('missing cross-month discovery and replay passed')
+assert not probe([('MY',30)],[],clear=False)
+assert not probe([('MY',30)],[],retrying=True)
+print('lock pressure and retry backoff passed')

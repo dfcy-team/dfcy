@@ -1,6 +1,6 @@
 --- a/apps/integrations/warehouse_order_admission.py
 +++ b/apps/integrations/warehouse_order_admission.py
-@@ -1,8 +1,32 @@
+@@ -1,8 +1,42 @@
  from .models import SyncJob
 -"""Serialize scheduled and manual admission to the single warehouse consumer."""
 +"""Serialize slot reservations for scheduled and manual warehouse lookups."""
@@ -31,10 +31,20 @@
 +        return free // 1048576
 +    except (OSError, IndexError, ValueError):
 +        return 0
++
++
++def _database_clear():
++    from django.db import connection
++    if connection.vendor != 'mysql':
++        return False
++    with connection.cursor() as cursor:
++        cursor.execute("SHOW GLOBAL STATUS LIKE 'Innodb_row_lock_current_waits'")
++        row = cursor.fetchone()
++        return bool(row and row[0].lower() == 'innodb_row_lock_current_waits' and str(row[1]) == '0')
 
 
  def warehouse_slot_available(job, *, idempotency_key=None, dispatch_id=None, reservation_reentry=False):
-@@ -48,13 +72,27 @@
+@@ -48,13 +82,31 @@
                  parked.append(run.pk)
          if parked:
              active = active.exclude(pk__in=parked)
@@ -54,9 +64,13 @@
 +    if not busy:
 +        return True
 +    from datetime import timedelta
++    from django.db.models import Q
++    if active.filter(retry_count__gt=0).exists() or not _database_clear():
++        return False
 +    if SyncRun.objects.filter(
++            Q(status='failed') | Q(retry_count__gt=0),
 +            sync_job__resource_type__in=['warehouse_order_lookup', 'warehouse_order_history_lookup'],
-+            status='failed', finished_at__gte=timezone.now() - timedelta(minutes=15)).exists():
++            finished_at__gte=timezone.now() - timedelta(minutes=15)).exists():
 +        return False
 +    auth = job.warehouse_authorization
 +    if not auth:
