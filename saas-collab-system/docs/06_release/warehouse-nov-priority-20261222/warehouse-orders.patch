@@ -1,0 +1,234 @@
+--- a/apps/integrations/warehouse_order_admission.py
++++ b/apps/integrations/warehouse_order_admission.py
+@@ -1,8 +1,32 @@
+ from .models import SyncJob
+-"""Serialize scheduled and manual admission to the single warehouse consumer."""
++"""Serialize slot reservations for scheduled and manual warehouse lookups."""
+ from django.utils import timezone
+
+ from .models import SyncRun, SyncScheduleDispatch, SyncSchedulerHeartbeat
++
++
++def _second_slot(candidate, busy, available_mib):
++    if len(busy) != 1 or available_mib < 2048:
++        return False
++    country, config = candidate
++    other, other_config = busy[0]
++    allowed = {'PH', 'MY', 'TH'}
++    return (country in allowed and other in allowed and country != other
++            and bool(config and other_config) and config != other_config)
++
++
++def _available_mib():
++    from pathlib import Path
++    try:
++        mem = Path('/proc/meminfo').read_text().split('MemAvailable:')[1].split()[0]
++        free = int(mem) * 1024
++        root = Path('/sys/fs/cgroup')
++        limit = (root / 'memory.max').read_text().strip()
++        if limit != 'max':
++            free = min(free, int(limit) - int((root / 'memory.current').read_text()))
++        return free // 1048576
++    except (OSError, IndexError, ValueError):
++        return 0
+
+
+ def warehouse_slot_available(job, *, idempotency_key=None, dispatch_id=None, reservation_reentry=False):
+@@ -48,13 +72,27 @@
+                 parked.append(run.pk)
+         if parked:
+             active = active.exclude(pk__in=parked)
+-    if active.exists():
+-        return False
+     dispatches = SyncScheduleDispatch.objects.filter(sync_job__resource_type__in=['warehouse_order_lookup', 'warehouse_order_history_lookup'],
+         sync_job__is_enabled=True, status__in=['queued', 'running'], sync_run__isnull=True)
+     if dispatch_id:
+         dispatches = dispatches.exclude(pk=dispatch_id)
+-    return not dispatches.exists()
++    import os
++    if os.getenv('WAREHOUSE_CROSS_COUNTRY_SLOTS') != '2':
++        return not active.exists() and not dispatches.exists()
++    fields = ('sync_job__warehouse_authorization__warehouse__country_code',
++              'sync_job__integration_config_id')
++    busy = list(active.values_list(*fields)[:2]) + list(dispatches.values_list(*fields)[:2])
++    if not busy:
++        return True
++    from datetime import timedelta
++    if SyncRun.objects.filter(
++            sync_job__resource_type__in=['warehouse_order_lookup', 'warehouse_order_history_lookup'],
++            status='failed', finished_at__gte=timezone.now() - timedelta(minutes=15)).exists():
++        return False
++    auth = job.warehouse_authorization
++    if not auth:
++        return False
++    return _second_slot((auth.warehouse.country_code, job.integration_config_id), busy, _available_mib())
+
+
+
+--- a/apps/sales_management/warehouse_unified.py
++++ b/apps/sales_management/warehouse_unified.py
+@@ -144,2 +144,88 @@
+     return None
++
++
++def _booked_ids(db, store, discovery, limit, after):
++    # Start at the store/date index. The optimizer otherwise scans old orders
++    # in primary-key order to satisfy LIMIT, even for empty settlement ranges.
++    match = "l.id IS NULL AND o.created_at_utc < %s AND o.id > %s" if discovery else (
++        "o.created_at_utc < %s AND (l.status = 'pending' AND "
++        "(l.lease_until IS NULL OR l.lease_until <= UTC_TIMESTAMP()) OR "
++        "l.status = 'running' AND l.lease_until <= UTC_TIMESTAMP())")
++    key = "o.id" if discovery else "l.id"
++    params = [store, '2026-11-01', '2026-12-01',
++              '2026-10-31 16:00:00' if discovery else '2026-11-30 16:00:00']
++    if discovery:
++        params.append(after)
++    with db.cursor() as cursor:
++        cursor.execute(f"""SELECT {key} FROM finance_shopeesettlementposting s
++            STRAIGHT_JOIN masterdata_storemaster m ON m.id=s.store_id
++            STRAIGHT_JOIN sales_order o ON o.tenant_id=m.tenant_id AND o.platform_id=m.platform_id
++                AND o.store_id=m.id AND o.external_order_id=s.external_order_id
++            LEFT JOIN sales_order_warehouse_lookup l ON l.order_id=o.id
++            WHERE s.store_id=%s AND s.business_date >= %s AND s.business_date < %s AND {match}
++            AND NOT EXISTS (SELECT 1 FROM finance_warehousecostposting c
++                WHERE c.order_id=o.id AND c.event='outbound' AND c.void=0 AND c.amount<>0)
++            ORDER BY s.business_date,s.external_order_id,s.currency LIMIT %s""", [*params, limit])
++        return [row[0] for row in cursor.fetchall()]
++
++
++def _november_candidates(pool, stores, *, discovery=False, limit=100, after=0):
++    from apps.finance.models import ShopeeSettlementPosting, WarehouseCostPosting
++    from django.db.models import Exists, OuterRef
++
++    order = 'pk' if discovery else 'order_id'
++    prefix = '' if discovery else 'order__'
++    posted = WarehouseCostPosting.objects.filter(
++        order_id=OuterRef(order), event='outbound', void=False,
++        amount__isnull=False).exclude(amount=0)
++    pool = pool.filter(~Exists(posted))
++    if discovery:
++        pool = pool.filter(~Exists(OrderWarehouseLookup.objects.filter(order_id=OuterRef('pk'))))
++    booked = ShopeeSettlementPosting.objects.filter(
++        store_id__in=stores, business_date__gte='2026-11-01', business_date__lt='2026-12-01')
++    result = []
++    stores = sorted(booked.order_by().values_list('store_id', flat=True).distinct())
++    for i, store in enumerate(stores):
++        left = len(stores) - i
++        quota = (limit - len(result) + left - 1) // left
++        if quota <= 0:
++            break
++        db = connections[pool.db]
++        if db.vendor == 'mysql' and limit > 1:
++            ids = _booked_ids(db, store, discovery, quota, after)
++            result.extend(pool.filter(pk__in=ids, **{prefix + 'store_id': store})
++                          .order_by('pk').values_list('pk', flat=True))
++            continue
++        selected = pool.filter(**{
++            prefix + 'store_id': store,
++            prefix + 'external_order_id__in': booked.filter(store_id=store).values('external_order_id'),
++        })
++        result.extend(selected.order_by('pk').values_list('pk', flat=True)[:quota])
++    return result
++
++
++def _november_ids(eligible, stores):
++    pool = eligible.filter(status__in=['pending', 'running'])
++    return _november_candidates(pool, stores)
++
++
++def _priority_pool(scope, now, start, november):
++    # Only previously requested lookups. Never extend discovery or the normal poll window.
++    expired = Q(status='running', lease_until__lte=now)
++    pending = Q(status='pending') & (Q(lease_until__isnull=True) | Q(lease_until__lte=now))
++    if november:
++        return scope.filter(expired | pending)
++    return scope.filter(expired, order__created_at_utc__gte=start - timedelta(days=7),
++                        checked_at__isnull=True, snapshot_at__isnull=True)
++
++
++def _priority_ids(eligible, stores, november, start=None):
++    recovery = eligible.filter(status='running')
++    if november:
++        recovery = recovery.filter(order__created_at_utc__gte=start)
++    expired = list(recovery.order_by('lease_until', 'pk')
++                   .values_list('pk', flat=True)[:7])
++    if not november:
++        return expired
++    return list(dict.fromkeys(expired + _november_ids(eligible, stores)))
+
+@@ -172,7 +258,8 @@
+         return None
+-    scoped = OrderWarehouseLookup.objects.filter(
++    permitted = OrderWarehouseLookup.objects.filter(
+         order__tenant_id=job.tenant_id, order__store__country_code__iexact=country,
+-        order__created_at_utc__gte=window_start, order__created_at_utc__lt=window_end,
++        order__created_at_utc__lt=window_end,
+         order__store_id__in=(job.sync_scope or {}).get('warehouse_window', {}).get('store_ids', []),
+     )
++    scoped = permitted.filter(order__created_at_utc__gte=window_start)
+     # Preserve older pending states; this window only limits eligibility.
+@@ -205,5 +292,23 @@
+             layers.reverse()
++    window = job.sync_scope.get('warehouse_window', {})
++    november = (job.resource_type == 'warehouse_order_history_lookup'
++                and window.get('mode') == 'history_november_2026')
++    priority = []
++    if candidate_ids is not None and (daily or november):
++        priority_pool = _priority_pool(permitted, now, window_start, november)
++        if 'priority' not in candidate_ids:
++            candidate_ids['priority'] = _priority_ids(
++                priority_pool, window['store_ids'], november, window_start)
++        if daily_slot % 5 != 4:
++            priority = candidate_ids['priority']
+     with transaction.atomic():
+         lookup_pk = None
+-        if daily and adaptive and daily_slot in (9, 39, 69):
++        while priority and lookup_pk is None:
++            candidate = priority_pool.filter(pk=priority.pop(0))
++            chosen = candidate.select_for_update(skip_locked=True, of=('self',)).values_list(
++                'pk', 'order__created_at_utc').first()
++            if chosen:
++                lookup_pk, created = chosen
++                age_bucket = ('recent' if created >= edge else 'older') if daily else None
++        if lookup_pk is None and daily and adaptive and daily_slot in (9, 39, 69):
+             lookup_pk = _recover_first(job, window_start, candidate_ids)
+@@ -353,9 +458,15 @@
+         last = int(state.get('last_pk', 0))
+-        orders = SalesOrder.objects.filter(tenant_id=job.tenant_id,
+-            store__country_code__iexact=country, store_id__in=scope['store_ids'], created_at_utc__gte=start,
+-            created_at_utc__lt=end, pk__gt=last).order_by('pk')
+-        # No range locks on discovery scan. Lock scoped rows by primary key in consistent order.
++        scoped = SalesOrder.objects.filter(tenant_id=job.tenant_id,
++            store__country_code__iexact=country, store_id__in=scope['store_ids'], created_at_utc__lt=end)
++        orders = scoped.filter(created_at_utc__gte=start, pk__gt=last).order_by('pk')
+         page = list(orders.values_list('pk', flat=True)[:limit])
+-        batch = list(SalesOrder.objects.filter(pk__in=page, tenant_id=job.tenant_id, store_id__in=scope['store_ids'],
+-            store__country_code__iexact=country, created_at_utc__gte=start, created_at_utc__lt=end
++        cross = []
++        cross_last = int(state.get('november_cross_last', 0))
++        if mode == 'history_november_2026' and job.resource_type == 'warehouse_order_history_lookup':
++            missing = scoped.filter(created_at_utc__lt=start, pk__gt=cross_last)
++            cross = _november_candidates(missing, scope['store_ids'], discovery=True, limit=20, after=cross_last)
++            cross_last = min(cross) if cross else 0
++        # Lock the two pages together in key order, keeping their cursors separate.
++        batch = list(scoped.filter(Q(pk__in=page, created_at_utc__gte=start) |
++                                   Q(pk__in=cross, created_at_utc__lt=start)
+         ).select_for_update(of=('self',)).select_related('authorization__created_by', 'store').order_by('pk'))
+@@ -367,2 +478,5 @@
+             existing = OrderWarehouseLookup.objects.select_for_update().filter(order=order).first()
++            if order.pk in cross and (existing or not _november_candidates(
++                    missing.filter(pk=order.pk), [order.store_id], discovery=True, limit=1)):
++                continue
+             terminal = existing and (existing.status == 'cancelled' or existing.status == 'matched' and complete_shipment((existing.snapshot or {}).get('packages', [])))
+@@ -386,4 +500,4 @@
+                         existing.save(update_fields=['next_query_at', 'polling_until', 'requested_by'])
+-            last = order.pk
+-        exhausted = len(batch) < limit
++        last = page[-1] if page else 0
++        exhausted = len(page) < limit
+         # Repeat discovery passes: newly imported old-dated orders and permission
+@@ -394,2 +508,4 @@
+             'last_scanned_at': now.isoformat()}
++        if mode == 'history_november_2026':
++            cursor.detail_state['november_cross_last'] = cross_last
+         cursor.save(update_fields=['detail_state', 'updated_at'])

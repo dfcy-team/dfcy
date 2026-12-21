@@ -1,0 +1,64 @@
+--- a/apps/integrations/warehouse_order_admission.py
++++ b/apps/integrations/warehouse_order_admission.py
+@@ -1,8 +1,32 @@
+ from .models import SyncJob
+-"""Serialize scheduled and manual admission to the single warehouse consumer."""
++"""Serialize slot reservations for scheduled and manual warehouse lookups."""
+ from django.utils import timezone
+
+ from .models import SyncRun, SyncScheduleDispatch, SyncSchedulerHeartbeat
++
++
++def _second_slot(candidate, busy, available_mib):
++    if len(busy) != 1 or available_mib < 2048:
++        return False
++    country, config = candidate
++    other, other_config = busy[0]
++    allowed = {'PH', 'MY', 'TH'}
++    return (country in allowed and other in allowed and country != other
++            and bool(config and other_config) and config != other_config)
++
++
++def _available_mib():
++    from pathlib import Path
++    try:
++        mem = Path('/proc/meminfo').read_text().split('MemAvailable:')[1].split()[0]
++        free = int(mem) * 1024
++        root = Path('/sys/fs/cgroup')
++        limit = (root / 'memory.max').read_text().strip()
++        if limit != 'max':
++            free = min(free, int(limit) - int((root / 'memory.current').read_text()))
++        return free // 1048576
++    except (OSError, IndexError, ValueError):
++        return 0
+
+
+ def warehouse_slot_available(job, *, idempotency_key=None, dispatch_id=None, reservation_reentry=False):
+@@ -48,10 +72,24 @@
+                 parked.append(run.pk)
+         if parked:
+             active = active.exclude(pk__in=parked)
+-    if active.exists():
+-        return False
+     dispatches = SyncScheduleDispatch.objects.filter(sync_job__resource_type__in=['warehouse_order_lookup', 'warehouse_order_history_lookup'],
+         sync_job__is_enabled=True, status__in=['queued', 'running'], sync_run__isnull=True)
+     if dispatch_id:
+         dispatches = dispatches.exclude(pk=dispatch_id)
+-    return not dispatches.exists()
++    import os
++    if os.getenv('WAREHOUSE_CROSS_COUNTRY_SLOTS') != '2':
++        return not active.exists() and not dispatches.exists()
++    fields = ('sync_job__warehouse_authorization__warehouse__country_code',
++              'sync_job__integration_config_id')
++    busy = list(active.values_list(*fields)[:2]) + list(dispatches.values_list(*fields)[:2])
++    if not busy:
++        return True
++    from datetime import timedelta
++    if SyncRun.objects.filter(
++            sync_job__resource_type__in=['warehouse_order_lookup', 'warehouse_order_history_lookup'],
++            status='failed', finished_at__gte=timezone.now() - timedelta(minutes=15)).exists():
++        return False
++    auth = job.warehouse_authorization
++    if not auth:
++        return False
++    return _second_slot((auth.warehouse.country_code, job.integration_config_id), busy, _available_mib())
