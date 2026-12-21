@@ -79,7 +79,7 @@
  def rules_fingerprint(stamps):
      digest = hashlib.sha256()
 +    # Only exact reviewed reader changes may use their archived accounting inputs.
-+    readers = {'summary_schedule.py': ['b0eb7309b207f8f86bfa18f7600f06cd2c5f0fecb8eeb0b2c6090792a496e3e9', '32ea0e8d3d5d86dae4f643a1393fdaf2b6795ed4b8449e8dc005cc734de5c441'], 'summary_read_query.py': ['3d91d97d7c3b55eba96bf54b9c6ff8c003bca3b4280d88f014c916891c428827', '3fe975a1157f81d59123b1c7cdfaf86f8c8e4722575cbaaf0231c8340d7364c2'], 'summary_order_ledger.cjs': ['1326b404ef1a569c2c244a1d279b55c55b774573609cfc6cf766e69530f44aa7', '5f31c41b2d122ae5bd94b4a6d2ac67deeacf2b240faa2da4aeb07a59943abaf8']}
++    readers = {'summary_schedule.py': ['b0eb7309b207f8f86bfa18f7600f06cd2c5f0fecb8eeb0b2c6090792a496e3e9', '32ea0e8d3d5d86dae4f643a1393fdaf2b6795ed4b8449e8dc005cc734de5c441'], 'summary_read_query.py': ['3d91d97d7c3b55eba96bf54b9c6ff8c003bca3b4280d88f014c916891c428827', '3fe975a1157f81d59123b1c7cdfaf86f8c8e4722575cbaaf0231c8340d7364c2'], 'summary_order_ledger.cjs': ['1326b404ef1a569c2c244a1d279b55c55b774573609cfc6cf766e69530f44aa7', '5f31c41b2d122ae5bd94b4a6d2ac67deeacf2b240faa2da4aeb07a59943abaf8'], 'summary_ledger_segments.cjs': ['f1fcfcee8a4b60631e8d52fe9c2d04de1e8cb769b35076d54686cf5f0dc35367', '7b0699af83d98dcca3282cfc61bbe13056144ef8a03bc2bffbea5e11d7077537'], 'summary_native.cjs': ['7e39826fcfbc587c1b0a325afeba1de1ff3630f1593a17c33a30a94f3ca89e56', 'c5ad7ce946c3395d0897b6601755194abd32f637cc87e9a0722f57f70ba6fa5e']}
      for name, *_ in stamps:
          path = Path(name)
          data = path.read_bytes()
@@ -163,7 +163,7 @@
 
  const BATCH=256, LIMIT=32*1024*1024, SERIES_LIMIT=1024*1024*1024;
  const checksum=bytes=>createHash('sha256').update(bytes).digest('hex');
-@@ -30,9 +30,47 @@
+@@ -30,9 +30,62 @@
   if(!Array.isArray(rows)||rows.length!==chunk.count||rows.length>BATCH)throw Error('Invalid ledger segment rows');
   return rows;
  }
@@ -175,7 +175,12 @@
 + try{
 +  fd=fs.openSync(file,'wx+',0o600);
 +  fs.unlinkSync(file);
-+ }finally{fs.rmdirSync(tmp);}
++  fs.rmdirSync(tmp);
++ }catch(error){
++  if(fd!==undefined)fs.closeSync(fd);
++  fs.rmSync(tmp,{recursive:true,force:true});
++  throw error;
++ }
 + function read(chunk,offset){
 +  if(!index[chunk]){
 +   const rows=loadChunk(directory,chunks[chunk]),positions=new Uint32Array(rows.length+1);
@@ -200,18 +205,28 @@
 +  const row=deserialize(inflateRawSync(b,{maxOutputLength:LIMIT}));
 +  return restore?restore(row):row;
 + }
-+ spools.register(read,fd);
++ spools.register(read,fd,read);
++ read.close=()=>{
++  if(fd===undefined)return;
++  spools.unregister(read);
++  const handle=fd;fd=undefined;
++  fs.closeSync(handle);
++ };
 + return read;
 +}
  function series(directory,chunks,restore){
 + let read;
   return {
    digest:checksum(JSON.stringify(chunks)),
-+  readPosition(chunk,offset){return (read||=randomReader(directory,chunks,restore))(chunk,offset);},
++  close(){const reader=read;read=undefined;reader?.close();},
++  readPosition(chunk,offset){
++   try{return (read||=randomReader(directory,chunks,restore))(chunk,offset);}
++   catch(error){this.close();throw error;}
++  },
    readChunk(index){const rows=loadChunk(directory,chunks[index]);return restore?rows.map(restore):rows;},
    *batches(){for(let index=0;index<chunks.length;index++)yield [index,this.readChunk(index)];},
    *[Symbol.iterator](){for(const [,rows] of this.batches())yield* rows;},
-@@ -52,7 +90,7 @@
+@@ -52,7 +105,7 @@
    const file=path.join(directory,hash+'.gz');
    if(!fs.existsSync(file))atomic(file,buffer);
    chunks.push({hash,count:pending.length,bytes:buffer.length});
@@ -222,7 +237,33 @@
   for(const row of input){
 --- a/saas-collab-system/backend/apps/finance/summary_native.cjs
 +++ b/saas-collab-system/backend/apps/finance/summary_native.cjs
-@@ -214,7 +214,7 @@
+@@ -16,8 +16,12 @@
+ const compositionKinds=[...feeKinds,'gross_margin','profit_operations','profit_finance','rate:product_cost'];
+ const profitKinds=feeKinds.filter(k=>!['operations','finance'].includes(k)).concat('advertising');
+ const flowDate=f=>Object.hasOwn(f,'period_date')?f.period_date:Object.hasOwn(f,'statistics_date')?f.statistics_date:f.date;
++function closeReaders(s){
++ for(const ledger of new Set(s.ledgers.values()))ledger.close?.();
++}
+ function open(request,timings,documentBuffer,frozenSource){
+  if(sessions.has(request.key))return sessions.get(request.key);
++ for(const previous of sessions.values())closeReaders(previous);
+  sessions.clear();
+  const lowHeap=!!frozenSource||getHeapStatistics().heap_size_limit<=350*1024*1024;
+  const s=createEngine(request.path,request.input,{memo:true,timings,retainSource:false,documentBuffer,lowHeap,packedFlows:true,frozenSource}),{c}=s,directoryStarted=performance.now();
+@@ -126,7 +130,11 @@
+ function prepareLedger(s,type,mode){
+  const key=type+'|'+mode,otherKey=type+'|'+(mode==='operations'?'finance':'operations');
+  if(!s.ledgers.has(key)){
+-  if(s.ledgers.size>=2)s.ledgers.delete(s.ledgers.keys().next().value);
++  if(s.ledgers.size>=2){
++   const oldest=s.ledgers.keys().next().value,ledger=s.ledgers.get(oldest);
++   s.ledgers.delete(oldest);
++   if(![...s.ledgers.values()].includes(ledger))ledger.close?.();
++  }
+   const rows=orderLedger(s,type,mode);
+   const other=s.ledgers.get(otherKey);
+   s.ledgers.set(key,rows.digest?(other?.digest===rows.digest?other:rows):
+@@ -214,7 +222,7 @@
   return {base:keys.map(key=>first.get(key)||second.get(key)),opMap,finMap};
  }
  function selectedItemFacts(ledger,select,project){
@@ -231,7 +272,7 @@
   const cache=new Map(),chunkStride=65536;
   let cachedChunk=-1,cachedRows;
   return {
-@@ -224,13 +224,19 @@
+@@ -224,13 +232,19 @@
       if(!select(row))continue;
       const fact=project(row);
       positions.set(fact,chunk*chunkStride+index);
@@ -251,7 +292,7 @@
     if(chunk!==cachedChunk){
      cachedRows=cache.get(chunk)||ledger.readChunk(chunk);
      cachedChunk=chunk;
-@@ -298,11 +304,12 @@
+@@ -298,11 +312,12 @@
     const project=filters.report_currency==='CNY'?f=>reportingFact(f,s.reportingRates):f=>f;
     const selected=selectedItemFacts(ledger,select,project),inputs=(s.segmentedItemInputs||=new WeakMap());
     const prior=s.queries.get(JSON.stringify(catalog?[view,filters,otherMode,scope,true]:[view,filters,otherMode,scope])),previous=prior&&inputs.get(prior);
@@ -265,7 +306,7 @@
      return groups;
     }
     let result;
-@@ -405,8 +412,10 @@
+@@ -405,8 +420,10 @@
  function fieldIssues(s,g,kind,sku){
   const aggregate=!sku&&g?.cells[kind]?.aggregate;
   const reasons=new Set(aggregate?.reasons||[]);
@@ -278,7 +319,7 @@
    for(const entry of entries){
     const f=sku?entry.fact:entry;
     if(!sku||f?.kind===kind)appendIssues(s,reasons,f);
-@@ -543,7 +552,7 @@
+@@ -543,7 +560,7 @@
     block.push(row);
    }
    // Export reads just this prefix from the same block and never decodes compositions.
@@ -287,7 +328,7 @@
    const exportBlock=deflateSync(JSON.stringify(exportRows),{level:1,windowBits:12,memLevel:4});
    const compressed=deflateSync(JSON.stringify(block),{
     level:5,windowBits:14,memLevel:6,dictionary,chunkSize:4096
-@@ -569,7 +578,7 @@
+@@ -569,7 +586,7 @@
   const {view,filters={},mode='operations',scope='store',page=1,page_size=20}=input,sku=['sku','product_link'].includes(view);
   const range=filters.period_type&&filters.period_type!=='month'&&filters.period&&filters.period!=='undated'?periodRange(filters.period_type,filters.period):null;
   const boundary=!!(range&&s.sourceScope&&(range.from<s.sourceScope.from||range.to>s.sourceScope.to));
@@ -296,7 +337,7 @@
    (!filters.period_type||filters.period_type==='month')&&Object.keys(filters).every(key=>absenceScopeFilters.has(key));
   const originalCurrencies=readAbsence&&filters.report_currency==='CNY'?
    new Map(s.options.stores.map(store=>[String(store.id),store.currency])):null;
-@@ -649,35 +658,98 @@
+@@ -649,35 +666,98 @@
   }
   const summary_totals=stats.summary_totals;
   const pageRows=paged?base:base.slice(begin,end);
@@ -402,7 +443,7 @@
       (confirmed_absences||={})[kind]=absence[kind];partial[kind]=false;field_issues[kind]=[];
       continue;
      }
-@@ -694,7 +766,7 @@
+@@ -694,7 +774,7 @@
       product_cost:'缺本期可核算的商品成本依据'};
      if(missing[kind])field_issues[kind]=[missing[kind],...field_issues[kind]];
     }
@@ -411,7 +452,7 @@
     if(review){
      if(values[kind]==null)field_issues[kind]=[review];
      else field_issues[kind]=[review,...field_issues[kind]];
-@@ -719,7 +791,8 @@
+@@ -719,7 +799,8 @@
    const compositions={};
    if(!input.export_rows_only&&!(g.streamed&&s.ledgerCheckpoint)){
     const visible=opMap?null:new Map([[key,g]]);
@@ -421,7 +462,7 @@
     const indexedValues=indexedCells&&{cells:indexedCells,profits};
     for(const kind of compositionKinds){
      const compositionMode=kind==='operations'||kind==='finance'?kind:kind.startsWith('profit_')?kind.slice(7):mode;
-@@ -751,14 +824,16 @@
+@@ -751,14 +832,16 @@
   if(input.export_rows_only)return{rows,total,page:current,summary_totals};
   return{view,mode,rows,total,page:current,page_size,summary_totals,...(deferredTotals?{order_index_deferred_totals:true}:{}),options:scopedOptions(s,filters),labels:s.labels,rate_fields:s.rates.fields,attribution,allocation_version:'order-ledger-v3',period_warning:boundary?`本周期超出已接入范围（${s.sourceScope.from} — ${s.sourceScope.to}），仅计算已载入部分，不认定完整周期；未自动补采数据。`:'',period_note:'正式汇总共用已归属订单明细。未关联／未分摊的仓库处理费及仓库其他费不参与本次汇总，也不进入待核对；原登记保留不动。无订单的订单调整、公共订单费用及店铺调整按同店同币种所选月／自然周／半月的有效结算销售额分摊，直接关联订单的调整不重摊。其他来源确实缺金额、日期或同期分母时才保留待核对；订单内缺商品依据仍明确标记。已关联仓库费用、成本及汇率规则不变。',date_warning:undated?`${undated}笔已关联出库处理费缺少唯一发货／揽收日期，金额保留在原账期及待归期，不混入未关联费用待核对区。已关联仓库其他费沿用对应订单归期。`:''};
  }
@@ -440,7 +481,7 @@
    if(!Object.hasOwn(member.amounts,kind))continue;
    const index=total++;
    if(compositionOnly)continue;
-@@ -817,11 +892,11 @@
+@@ -817,11 +900,11 @@
   if(k==='product_cost'&&!isRate){
    let entries=g.cells?.product_cost?.entries||[];
    if(sku){
@@ -455,7 +496,7 @@
       if(m.fact?.kind!=='product_cost')continue;
       const value=m.amounts.product_cost,pending=!!m.component?.reasons?.length||value==null;
       yield {...m.fact,amount:value==null?null:s.p.fixed(value),currency:g.currency,
-@@ -877,7 +952,8 @@
+@@ -877,7 +960,8 @@
     const offset=(recordsPage-1)*recordsSize;
     records=page.members.map((m,i)=>({key:'member:'+(offset+i),date:flowDate(m.fact)||'待归期',shop:m.shop,order:m.fact.external_order_id,source:m.fact.source,description:m.hierarchy_basis,amount:m.amounts[targetKind]==null?null:s.p.fixed(m.amounts[targetKind]),currency:m.currency}));
    }
@@ -465,6 +506,23 @@
   }
   else{
    const entries=g.cells[targetKind]?.entries||[];
+@@ -912,6 +996,7 @@
+  const aggregateCheckpoint=request.ledgerCheckpoint;
+  if(input.view!=='order')s.orderCatalogs=null;
+  if(s.ledgerCheckpoint!==aggregateCheckpoint){
++  closeReaders(s);
+   s.ledgers.clear();s.queries.clear();s.tableRows=null;s.orderCatalogs=null;s.tableStats?.clear();s.attributionReports?.clear();
+   s.frozenLedgerCodec=null;
+   s.ledgerCheckpoint=aggregateCheckpoint;
+@@ -922,7 +1007,7 @@
+  const calculateStarted=performance.now();
+  try{
+  if(input.action==='table')return table(s,input);if(input.action==='table_detail')return detail(s,input);if(input.action==='history'){const rows=plain(s.c.LEDGER_FEES.history().concat(s.c.RAW_PARTICIPATION.state().history)).filter(row=>{const ids=input.filters?._stores;if(!Array.isArray(ids))return true;const stores=[row.before?.store,row.after?.store].filter(v=>v!=null);return stores.length>0&&stores.every(id=>ids.includes(String(id)));}).sort((a,b)=>b.at.localeCompare(a.at)),size=20,page=input.page||1;return{rows:rows.slice((page-1)*size,page*size),total:rows.length,page};}throw Error('未知查询。');
+- }finally{timings.calculate_ms=performance.now()-calculateStarted;}
++ }catch(error){closeReaders(s);throw error;}finally{timings.calculate_ms=performance.now()-calculateStarted;}
+ }
+ module.exports={summaryRatio,fieldIssues,summaryTotals,scopeMatches,scopedOptions,directoryOptions,shareLedgerFacts,query,calculate,table,detail};
+ if(require.main===module){
 --- a/saas-collab-system/backend/apps/finance/summary_native.py
 +++ b/saas-collab-system/backend/apps/finance/summary_native.py
 @@ -108,6 +108,26 @@

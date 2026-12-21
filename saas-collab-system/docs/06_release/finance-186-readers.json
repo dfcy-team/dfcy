@@ -17,6 +17,14 @@
     "summary_order_ledger.cjs": [
       "1326b404ef1a569c2c244a1d279b55c55b774573609cfc6cf766e69530f44aa7",
       "5f31c41b2d122ae5bd94b4a6d2ac67deeacf2b240faa2da4aeb07a59943abaf8"
+    ],
+    "summary_ledger_segments.cjs": [
+      "f1fcfcee8a4b60631e8d52fe9c2d04de1e8cb769b35076d54686cf5f0dc35367",
+      "7b0699af83d98dcca3282cfc61bbe13056144ef8a03bc2bffbea5e11d7077537"
+    ],
+    "summary_native.cjs": [
+      "7e39826fcfbc587c1b0a325afeba1de1ff3630f1593a17c33a30a94f3ca89e56",
+      "c5ad7ce946c3395d0897b6601755194abd32f637cc87e9a0722f57f70ba6fa5e"
     ]
   }
 }

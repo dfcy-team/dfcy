@@ -80,7 +80,18 @@ with tempfile.TemporaryDirectory() as folder:
   print(view,total,'ok',round(time.monotonic()-start,3))
 
 
+  from concurrent.futures import ThreadPoolExecutor
   from statistics import quantiles
+  def concurrent_page(i):
+   size=(20,50,100)[i%3]
+   page=1+(i//3)%((total+size-1)//size)
+   first=(page-1)*size
+   result=(b,w)[i%2].read_index(parent,spec,dict(req,page=page,page_size=size))
+   assert [x['key'] for x in result['rows']]==[view+str(k) for k in range(first,min(total,first+size))]
+   assert all(x['values']['sales']==x['compositions']['sales'] for x in result['rows'])
+  with ThreadPoolExecutor(max_workers=8) as pool:
+   list(pool.map(concurrent_page,range(312)))
+  print(view,'312 concurrent page checks OK')
   for label,opts in [('first',{'page':1}),('next',{'page':2})]:
    samples=[]
    for _ in range(100):

@@ -51,5 +51,7 @@ for test in ('events.py', 'check186.py', 'test_preview.py'):
     path = output / test
     path.write_bytes((here / test).read_bytes())
     subprocess.run([sys.executable, '-X', 'utf8', str(path)], cwd=output, check=True)
+subprocess.run(['node', '--max-old-space-size=32', str(here / 'positions.cjs'),
+                str(output / 'worker' / 'summary_ledger_segments.cjs')], cwd=output, check=True)
 subprocess.run(['node', '--max-old-space-size=32', str(here / 'spool.cjs'),
                 str(output / 'worker' / 'summary_order_ledger.cjs')], cwd=output, check=True)
