@@ -39,7 +39,9 @@ def scope(role, path):
     require(all(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", part)
                 for part in leaf.split("/")), "unsafe path")
     require(leaf.endswith(".py" if tree == "backend/apps" else ".vue"), "file type")
-    require(not re.search(r"migration|permission|settings|finance|payment|credential|management|accounts|auth|config|celery|__init__|models", path, re.I), "independent risk review")
+    # Only the exact sales app name is exempt, never a management command or nested path.
+    risk_path = leaf if tree == "backend/apps" and module == "sales_management" else path
+    require(not re.search(r"migration|permission|settings|finance|payment|credential|management|accounts|auth|config|celery|__init__|models", risk_path, re.I), "independent risk review")
 
 
 def approval(n, head):

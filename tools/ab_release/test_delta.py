@@ -17,6 +17,19 @@ class Safety(unittest.TestCase):
             with self.assertRaises(ValueError):
                 delta.scope(role, prefix + name)
 
+    def test_sales_module_is_not_a_management_command(self):
+        root = "saas-collab-system/backend/apps/sales_management/"
+        for name in ("aftersales.py", "return_lookup.py", "tasks.py"):
+            delta.scope("A", root + name)
+            with self.assertRaises(ValueError):
+                delta.scope("B", root + name)
+        for name in ("management/commands/run.py", "migrations/0001.py", "models.py",
+                     "permissions.py", "payment.py", "config.py", "../views.py"):
+            with self.assertRaises(ValueError):
+                delta.scope("A", root + name)
+        with self.assertRaises(ValueError):
+            delta.scope("A", "saas-collab-system/docs/06_release/worker_patch.py")
+
     def test_approval(self):
         actor = delta.OWNERS.copy().popitem()[0]
         base, head = "1"*40, "2"*40
