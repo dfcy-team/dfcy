@@ -196,3 +196,35 @@ def test_history_command_waits_for_late_window_and_skips_completed_day(context):
         call_command(*args)
         call_command(*args)
         assert remote.call_count == 2
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("zero", [False, True])
+def test_pair_keeps_full_sample_metrics(context, zero):
+    from datetime import datetime
+    from types import SimpleNamespace
+    from apps.integrations.management.commands import sync_lazada_ads as cmd
+
+    actor, auth = context
+    day = date(2026, 12, 21)
+    overview = dict(spend=20, impressions=2000, clicks=80, storeOrders=4)
+    if zero:
+        overview.update(impressions=0, clicks=0, storeOrders=0)
+    live = dict(time="2026/12/21 00:05", hours=["0"], overview=overview, series={})
+    shop = dict(id=auth.store_id, order=dict(today=live), click=dict(today={}), sd=dict(today={}))
+    state = LazadaAdsState.objects.create(actor=actor, tenant=actor.tenant, authorization=auth,
+        store=auth.store, enabled=True, intraday=True, synced_day=day,
+        published=dict(today=day.isoformat(), stores=[shop]))
+    with patch.object(cmd, "scoped_authorizations") as scope, patch.object(cmd.LazadaApiSnapshot.objects, "filter") as snapshots:
+        scope.return_value.filter.return_value.exists.return_value = True
+        for hour in (1, 2):
+            def sample(value):
+                return SimpleNamespace(response={"result": {"metricList": [value], "hourList": ["0"]}})
+            snapshots.return_value.order_by.return_value.first.side_effect = [sample(30*hour), sample(90*hour)]
+            cmd.refresh_pair(state, datetime(2026, 12, 21, hour, 5, tzinfo=cmd.ZONE))
+            state.refresh_from_db()
+            current = state.published["stores"][0]["order"]["today"]
+            assert current["time"] == f"2026/12/21 {hour:02d}:05"
+            assert current["fullTime"] == "2026/12/21 00:05"
+            assert current["overview"]["spend"] == 30*hour
+            assert [current["overview"][k] for k in ("cpm", "storeCvr", "cpo")] == ([None] * 3 if zero else [10, 5, 5])

@@ -101,7 +101,17 @@ def refresh_pair(state, now):
         item = locked.published["stores"][0]
         live = item["order"]["today"]
         require(live["time"] == current["time"])
-        live.setdefault("fullTime", live["time"])
+        if "fullTime" not in live:
+            # Preserve the full sample before replacing spend with the newer pair.
+            overview = live["overview"]
+            if overview.get("storeOrders") is not None:
+                spend, orders = overview["spend"], overview["storeOrders"]
+                overview.update(
+                    cpm=1000 * spend / overview["impressions"] if overview["impressions"] else None,
+                    storeCvr=100 * orders / overview["clicks"] if overview["clicks"] else None,
+                    cpo=spend / orders if orders else None,
+                )
+            live["fullTime"] = live["time"]
         live["time"] = stamp
         live["hours"] = list(map(str, range(len(pair["spend"]))))
         live["series"].update(pair)
