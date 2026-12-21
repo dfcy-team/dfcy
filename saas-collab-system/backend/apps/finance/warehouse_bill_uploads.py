@@ -1,5 +1,6 @@
 """Private upload lifecycle and matching for original warehouse bills."""
 import hashlib
+import json
 import logging
 from collections import Counter, defaultdict
 from datetime import timedelta
@@ -77,6 +78,17 @@ def private_root():
 
 def source_path(job):
     return private_root() / f'{job.pk}.xlsx'
+
+
+def review_holds(user, file_hash):
+    # Private review decisions apply only to the exact original upload.
+    if len(file_hash) != 64 or any(c not in '0123456789abcdef' for c in file_hash):
+        return {}
+    path = private_root() / 'review' / str(user.tenant_id) / f'{file_hash}.json'
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return {}
 
 
 def enqueue(job, operation):
@@ -254,6 +266,7 @@ def request_operation(user, pk, data):
 def normalize_rows(user, facts, overrides, file_name, file_hash, settlement=None):
     cny_original = overrides.get('registration_mode') in {CNY_ORIGINAL, FILE_POLICY}
     file_policy = overrides.get('registration_mode') == FILE_POLICY
+    holds = review_holds(user, file_hash) if file_policy else {}
     countries = set(CountrySiteMaster.objects.filter(tenant=user.tenant).values_list('country_code', flat=True))
     stores = list(StoreMaster.objects.filter(tenant=user.tenant).select_related('platform'))
     warehouses = list(WarehouseMaster.objects.filter(tenant=user.tenant))
@@ -267,6 +280,8 @@ def normalize_rows(user, facts, overrides, file_name, file_hash, settlement=None
         for alias in {warehouse.code, warehouse.name, *(warehouse.legacy_codes or [])} - {''}:
             warehouse_aliases[warehouse.country_code, text(alias)].add(warehouse.pk)
     lookup = LocalOrderLookup(user, [(f, {**f, 'order_warehouse':bool(overrides.get('order_warehouse')), 'original_order_id': f['external_order_id'], 'lookup_numbers': cny_original}) for f in facts])
+    if file_policy and overrides.get('order_warehouse') and facts and facts[0].get('unlinked_documents'):
+        lookup.bind_documents(facts, file_hash)
     unresolved = {'stores': Counter(), 'warehouses': Counter()}
     seen = set()
 
@@ -293,6 +308,15 @@ def normalize_rows(user, facts, overrides, file_name, file_hash, settlement=None
 
     for number, fact in enumerate(facts, 1):
         errors = list(fact['issues'])
+        hold = holds.get(fact['sheet'], {}).get(str(fact['row'])) if fact['kind'] == 'order' else None
+        review = None
+        if isinstance(hold, dict):
+            if overrides.get('order_warehouse'):
+                review, hold = hold, None
+            else:
+                hold = '原查仓待核：请使用订单仓库归属复核运单和仓库。'
+        if hold:
+            errors.append(hold)
         invoice_controlled = bool(settlement and settlement.get('valid') and not file_policy)
         duplicate = any('原账单订单计费重复' in issue for issue in errors)
         if invoice_controlled:
@@ -328,6 +352,10 @@ def normalize_rows(user, facts, overrides, file_name, file_hash, settlement=None
         matching_source = {**fact, 'order_warehouse':bool(overrides.get('order_warehouse')), 'original_order_id': fact['external_order_id'], 'lookup_numbers': cny_original}
         if not evidence:
             matching_source.pop('billing_evidence', None)
+        if hold:
+            matching_source['review_hold'] = hold
+        if review:
+            matching_source['warehouse_review'] = review
         match_error = apply_match(lookup, data, matching_source)
         if not file_policy and fact['kind'] == 'order' and matching_source.get('order_unlinked') and not data['store_id']:
             platform = next((p for p in ['shopee', 'tiktok', 'lazada'] if p in fact.get('raw_platform', '').lower()), '')
@@ -346,6 +374,11 @@ def normalize_rows(user, facts, overrides, file_name, file_hash, settlement=None
         source = {'type': 'warehouse_original_xlsx', 'file_name': file_name, 'sha256': file_hash,
                   **{k: fact[k] for k in ['sheet', 'row', 'source_rows', 'raw_store', 'raw_stores', 'raw_warehouse', 'raw_warehouses', 'raw_platform', 'raw_amount']}}
         source.update(order_warehouse=bool(overrides.get('order_warehouse')), original_data=dict(data), parser_issues=list(fact['issues']))
+        if hold:
+            source['parser_issues'].append(hold)
+            source['review_hold'] = hold
+        if review:
+            source['warehouse_review'] = review
         if cny_original:
             source.update(registration_mode=overrides['registration_mode'], lookup_numbers=True, registration_original_amount=fact['amount'])
         if file_policy:
