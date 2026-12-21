@@ -10,6 +10,7 @@ from zipfile import BadZipFile, ZipFile
 from defusedxml import ElementTree as XML
 
 NS = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
+MAX_SHEET_BYTES = 512 * 1024**2
 SIX = Decimal('.000001')
 CNY_ORIGINAL = 'cny_original_v1'
 
@@ -66,7 +67,7 @@ class BillReader:
             names = [e.filename for e in entries]
             if len(entries) > 5000 or len(names) != len(set(names)) or sum(e.file_size for e in entries) > 2 * 1024**3:
                 raise BillError('账单解压内容过大或包含重复条目。')
-            if any(e.flag_bits & 1 or e.file_size > 512 * 1024**2 for e in entries):
+            if any(e.flag_bits & 1 or (e.file_size > 512 * 1024**2 and not e.filename.startswith("xl/worksheets/")) for e in entries):
                 raise BillError('不支持加密账单或超大工作表。')
             if any('vbaproject' in n.lower() for n in names):
                 raise BillError('不支持含宏的账单。')
@@ -86,6 +87,8 @@ class BillReader:
                     targets[rel.get('Id')] = target
             self.sheets = {s.get('name'): targets[s.get('{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id')]
                            for s in book.find(NS + 'sheets') if s.get('{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id') in targets}
+            self.oversized = {name for name, path in self.sheets.items()
+                              if self.archive.getinfo(path).file_size > MAX_SHEET_BYTES}
             self.strings = []
             if 'xl/sharedStrings.xml' in names:
                 if self.archive.getinfo('xl/sharedStrings.xml').file_size > 256 * 1024**2:
@@ -107,7 +110,13 @@ class BillReader:
     def close(self):
         self.archive.close()
 
-    def rows(self, sheet, columns=None, *, with_types=False, with_formulas=False):
+    def rows(self, sheet, columns=None, *, with_types=False, with_formulas=False, billing_evidence=False):
+        # Only the streamed Jifeng evidence projection may exceed the ordinary sheet limit.
+        if sheet in self.oversized and not (
+            billing_evidence and sheet == '极风订单' and
+            self.archive.getinfo(self.sheets[sheet]).file_size <= 1024**3
+        ):
+            raise BillError(f'工作表“{sheet}”超过512 MiB，无法读取，请拆分后再试。')
         if self.progress:
             self.progress(sheet, 0)
         with self.archive.open(self.sheets[sheet]) as stream:

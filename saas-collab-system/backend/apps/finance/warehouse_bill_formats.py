@@ -11,7 +11,7 @@ from rest_framework.exceptions import NotFound, ValidationError
 from apps.masterdata.models import WarehouseMaster
 from .models import FinanceAuditLog
 from .warehouse_bill_parser import BillError, BillReader, amount, decimal, text
-from .warehouse_bill_contract import POLICY, audit_file
+from .warehouse_bill_contract import POLICY, audit_file, settlement_facts
 from .warehouse_fee_models import WarehouseBillFormatRule
 from .warehouse_fee_services import scope_configs, values_allowed
 
@@ -74,9 +74,11 @@ def clean_config(config):
         raise BillError('请配置1至100张工作表。')
     names = set()
     for spec in specs:
-        if not isinstance(spec, dict) or set(spec) - {'name','kind','header','end','columns','expected','items','reason','start','total_source','filters','group_by','skip_zero','warehouse_column','warehouse_header','warehouse_values','month_name','settlement_auto','header_mode','optional_sheet','sheet_aliases','field_aliases','header_fields','stop_at_blank_number'}:
+        if not isinstance(spec, dict) or set(spec) - {'name','kind','header','end','columns','expected','items','reason','start','total_source','filters','group_by','skip_zero','warehouse_column','warehouse_header','warehouse_values','month_name','settlement_auto','header_mode','optional_sheet','sheet_aliases','field_aliases','header_fields','stop_at_blank_number','thai_breakdown'}:
             raise BillError('工作表配置包含不支持的字段。')
         name, kind = spec.get('name'), spec.get('kind')
+        if 'thai_breakdown' in spec and (kind != 'ignore' or type(spec['thai_breakdown']) is not bool):
+            raise BillError('泰国仓库费用拆分仅适用于辅助表。')
         if 'header_fields' in spec and (kind == 'ignore' or spec.get('header_mode') != 'fields'
                 or not isinstance(spec['header_fields'], list) or not 1 <= len(spec['header_fields']) <= 20
                 or any(not isinstance(v,str) or not v.strip() or len(v)>191 for v in spec['header_fields'])
@@ -240,7 +242,7 @@ def inspect_file(path, spec=None, *, progress=None, reader=None):
                 total_col, total_number = re.fullmatch(r'([A-Z]+)([0-9]+)',spec['total_source']).groups()
                 return {'total':amount(rows.get(int(total_number),{}).get(total_col)), 'items':settlement_items(reader,spec), 'range':{k:spec[k] for k in ('header','start','end','total_source','columns','expected')}}
             return {'items': settlement_items(reader, spec)}
-        return {'sheets': [{'name': name, 'sample': [{'row': n, 'cells': cells}
+        return {'sheets': [{'name': name, 'sample': [] if name in reader.oversized else [{'row': n, 'cells': cells}
             for n, cells in islice(reader.rows(name), 40)]} for name in reader.sheets]}
     finally:
         if owned: reader.close()
@@ -252,7 +254,7 @@ def resolution_samples(path, config, *, progress=None, reader=None):
     reader = reader or BillReader(path, progress=progress)
     try:
         settlements = [s for s in config['sheets'] if s['kind'] == 'settlement']
-        return [{'name':name,'sample':[{'row':n,'cells':cells} for n,cells in
+        return [{'name':name,'sample':[] if name in reader.oversized else [{'row':n,'cells':cells} for n,cells in
             (reader.rows(name) if any(any(month_name(name)==month_name(alias) if s.get('month_name') else name==alias
                 for alias in [s['name'],*s.get('sheet_aliases',[])]) for s in settlements)
              else islice(reader.rows(name),40))]} for name in reader.sheets]
@@ -308,6 +310,58 @@ def check_warehouse(spec, row, cells):
             raise BillError(f'工作表“{spec["name"]}”包含规则范围外的仓库，请核对混仓账单，不能整单归入同一仓库。')
 
 
+def warehouse_breakdown(name, rows, control):
+    header = rows.get(2, {})
+    if header.get('B') != '计费名称' or header.get('I') != '人民币':
+        raise BillError('仓库汇总表表头变化，请核对计费名称和人民币列。')
+    parts = []
+    for row, label in enumerate(('一件代发订单', '退货入库单', '仓租账单'), 3):
+        cells = rows.get(row, {})
+        value = decimal(cells.get('I'))
+        if text(cells.get('B')) != label or value is None or value < 0:
+            raise BillError('仓库汇总项目或金额发生变化，请人工核对。')
+        parts.append(dict(sheet=name, row=row, column='I', item=label, amount=amount(value),
+                          kind='order' if row == 3 else 'other', reason='仓库费用分项'))
+    total = decimal(rows.get(6, {}).get('I'))
+    if total is None or control is None or abs(total-control) >= Decimal('0.005') or abs(
+            sum(decimal(p['amount']) for p in parts)-total) >= Decimal('0.005'):
+        raise BillError('仓库费用分项、汇总与结算单不一致，请人工核对。')
+    return parts
+
+
+def classify_shipments(reader, facts):
+    from collections import Counter, defaultdict
+    counts = Counter(f['external_order_id'] for f in facts if f['kind'] == 'order')
+    repeated = {key for key, count in counts.items() if key and count > 1}
+    if not repeated:
+        for f in facts:
+            f.pop('_shipment', None)
+        return
+    # Join only billing evidence; never pass these numbers into order matching.
+    evidence = defaultdict(set)
+    for sheet, keys in [('极风订单', ('平台订单号','包裹号','运单号')),
+                        ('聚灵订单', ('平台订单号',None,'物流单号')),
+                        ('出库订单', ('参考号','WMS单号','面单号'))]:
+        if sheet not in reader.sheets or sheet in reader.oversized:
+            continue
+        head = next(reader.rows(sheet), (0, {}))[1]
+        if any(list(head.values()).count(k) != 1 for k in keys if k):
+            continue
+        cols = {v:k for k,v in head.items()}
+        order, package, tracking = [cols.get(k) for k in keys]
+        for _, cells in reader.rows(sheet, {order,package,tracking}):
+            number = text(cells.get(order))
+            if number in repeated:
+                evidence[sheet, number, text(cells.get(package))].add(text(cells.get(tracking)))
+    for f in facts:
+        number = f['external_order_id']
+        source = f.pop('_shipment', None)
+        if source and number in repeated:
+            matches = evidence[source[0], number, source[1]]
+            if len(matches) == 1:
+                f['billing_tracking'] = next(iter(matches))
+
+
 def parse_mapped(path, file_name, config, warehouse, month, *, progress=None, manual_context=False, reader=None):
     config = clean_config(config)
     if not re.fullmatch(r'20\d{2}-(0[1-9]|1[0-2])', month or ''):
@@ -328,6 +382,12 @@ def parse_mapped(path, file_name, config, warehouse, month, *, progress=None, ma
         for spec in config['sheets']:
             name, kind = spec['name'], spec['kind']
             if kind == 'ignore':
+                if spec.get('thai_breakdown') and warehouse.country_code == 'TH':
+                    continue
+                if name in reader.oversized and not spec.get('warehouse_column'):
+                    coverage.append(dict(sheet=name, kind=kind, count=0, skipped=None, outside=0,
+                                         reason=spec['reason'] + '（超大辅助表，未读取行数）'))
+                    continue
                 count = 0
                 for n, cells in reader.rows(name):
                     check_warehouse(spec,n,cells)
@@ -399,6 +459,12 @@ def parse_mapped(path, file_name, config, warehouse, month, *, progress=None, ma
                     amount=amount(raw), currency='CNY', occurred_on=None, raw_store='', raw_warehouse=warehouse.code,
                     raw_platform='', raw_stores=[], raw_warehouses=[warehouse.code], sheet=name, row=n,
                     source_rows=[n], raw_amount=text(raw), tracking_numbers=[], issues=issues)
+                if kind == 'order':
+                    if name == '代发费' and head.get('O') == '包裹号' and not spec.get('group_by'):
+                        parcel = text(cells.get('O'))
+                        fact['_shipment'] = ('极风订单' if parcel else '聚灵订单', parcel)
+                    elif name == '库内操作费' and head.get('E') == '交易单号' and spec.get('group_by') in (None, 'E'):
+                        fact['_shipment'] = ('出库订单', text(cells.get('E')))
                 key = text(cells.get(spec.get('group_by'))) if spec.get('group_by') else ''
                 if spec.get('group_by') and not key:
                     fact['issues'].append('合并依据缺失，需核对原账单')
@@ -422,6 +488,25 @@ def parse_mapped(path, file_name, config, warehouse, month, *, progress=None, ma
             coverage.append(dict(sheet=name,kind=kind,count=count,skipped=skipped,outside=outside,reason=spec.get('reason','')))
         if len(totals) != 1:
             raise BillError('结算总额必须且只能指定一项。')
+        classify_shipments(reader, facts)
+        for spec in config['sheets']:
+            if not spec.get('thai_breakdown') or warehouse.country_code != 'TH':
+                continue
+            name = spec['name']
+            parents = [line for line in lines if line['kind'] == 'order' and line['item'] == '仓库费用']
+            if len(parents) != 1 or len(controls) != 1:
+                raise BillError('请核对业务结算单的仓库费用项目。')
+            parts = warehouse_breakdown(name, dict(islice(reader.rows(name), 7)), controls[0])
+            parents[0]['kind'] = 'subtotal'
+            controls = [decimal(parts[0]['amount'])]
+            lines.extend(parts)
+            additions = settlement_facts([], {'country':warehouse.country_code, 'bill_month':month,
+                'bill_number':bill, 'settlement':{'lines':parts}})
+            for addition in additions:
+                addition.update(raw_warehouse=warehouse.code, raw_warehouses=[warehouse.code])
+            facts.extend(additions)
+            coverage.append(dict(sheet=name, kind='settlement', count=len(additions), skipped=0,
+                                 outside=0, reason='仓库费用拆分，代发费仅核对，退货入库和仓租分别登记'))
         order = sum(controls, Decimal(0)) if controls and all(x is not None for x in controls) else None
         included = [decimal(l['amount']) for l in lines if l['kind'] in {'order','other','ignore'}]
         line_total = sum(included, Decimal(0)) if all(v is not None for v in included) else None
@@ -432,9 +517,28 @@ def parse_mapped(path, file_name, config, warehouse, month, *, progress=None, ma
             settlement=dict(policy=POLICY,valid=total is not None and order is not None, total=amount(total),
                 order_total=amount(order), lines=lines, currency='CNY',
                 line_difference=amount(total-line_total) if total is not None and line_total is not None else None))
+        if manual_context:
+            from .warehouse_billing_evidence import attach_billing_evidence
+            attach_billing_evidence(reader, facts)
         return audit_file(facts, summary)
     finally:
         if owned: reader.close()
+
+
+@transaction.atomic
+def archive_rule(user, supplied):
+    from rest_framework.serializers import IntegerField
+    pk = IntegerField(min_value=1).run_validation(supplied.get('id'))
+    rule = rules_for(user).select_related(None).select_for_update().filter(pk=pk).first()
+    if not rule:
+        raise NotFound('规则不存在、已停用或不在授权范围。')
+    if type(supplied.get('version')) is not int or supplied['version'] != rule.version:
+        raise ValidationError('规则已更新，请刷新后再停用。')
+    rule.is_active = False
+    rule.version += 1
+    rule.save(update_fields=['is_active', 'version'])
+    FinanceAuditLog.objects.create(tenant=user.tenant, actor=user, object_type='warehouse_bill_format',
+        object_id=str(rule.pk), action='archive', masked_detail={'name':rule.name, 'version':rule.version})
 
 
 def save_rule(user, supplied):
@@ -512,7 +616,10 @@ def _parse_new_bill(user, path, file_name, options, *, progress=None, reader):
         for rule in available:
             specs = rule.config.get('sheets', []) if isinstance(rule.config, dict) else []
             from .warehouse_bill_rule_resolution import month_name
-            if not any(s.get('kind') != 'ignore' and (s.get('name') in actual or s.get('month_name') and month_name(s.get('name','')) in {month_name(n) for n in actual}) for s in specs): continue
+            if not any(alias in actual or spec.get('month_name') and any(month_name(alias) == month_name(n) for n in actual)
+                       for spec in specs if spec.get('kind') != 'ignore'
+                       for alias in [spec.get('name', ''), *spec.get('sheet_aliases', [])]):
+                continue
             relevant.append(rule)
             if rule.config.get('schema_version') != SCHEMA: continue
             from .warehouse_bill_rule_resolution import resolve_config

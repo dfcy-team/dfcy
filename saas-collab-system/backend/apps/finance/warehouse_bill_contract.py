@@ -1,5 +1,5 @@
 """Immutable file reconciliation for new warehouse uploads; legacy policies stay intact."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from decimal import Decimal
 import re
 
@@ -17,7 +17,7 @@ def difference_state(value):
     number = decimal(value)
     if number is None:
         return 'unavailable'
-    if number < 0:
+    if number <= -HALF_CENT:
         return 'manual_review'
     return 'confirmation_required' if number >= HALF_CENT else 'no_fee'
 
@@ -36,7 +36,7 @@ def processing_difference(summary, detail, other=None):
     validation = summary.setdefault('validation', {})
     items = [i for i in validation.get('items', []) if i['code'] not in {
         'order_total_mismatch', 'negative_processing_difference', 'negative_difference', 'uncovered_difference'}]
-    if value is not None and value < 0:
+    if summary['difference_state'] == 'manual_review':
         items.append(dict(code='negative_processing_difference', level='batch', sheet='', row=None, field='',
                           message='订单明细与其他费用合计超过结算总额，负处理费差额须人工核对。'))
     validation.update(items=items, count=len(items), blocking=any(i['level'] == 'batch' for i in items),
@@ -79,13 +79,13 @@ def settlement_facts(facts, summary):
 def audit_file(facts, summary):
     findings, duplicates = [], defaultdict(list)
 
-    def issue(code, level, message, fact=None, field=''):
+    def issue(code, level, message, fact=None, field='', *, advisory=False):
         entry = dict(code=code, level=level, message=message, sheet=(fact or {}).get('sheet', ''),
                      row=(fact or {}).get('row'), field=field)
         findings.append(entry)
         if fact is not None:
             fact.setdefault('validation', []).append(entry)
-            if message not in fact['issues']:
+            if not advisory and message not in fact['issues']:
                 fact['issues'].append(message)
 
     for fact in facts:
@@ -101,12 +101,34 @@ def audit_file(facts, summary):
                 issue('invalid_number', 'row', '单号缺失或为科学计数法，不能可靠关联订单', fact, 'external_order_id')
             else:
                 duplicates[(fact.get('raw_warehouse', ''), number)].append(fact)
+    shipment_counts = Counter()
     for group in duplicates.values():
         if len(group) > 1:
-            for fact in group:
-                issue('duplicate_number', 'row', '同仓库单号有多行费用，需核对分项或重复；未自动合并', fact, 'external_order_id')
-                fact['possible_duplicate'] = True
+            tracks = [f.pop('billing_tracking', '') for f in group]
+            complete = all(tracks)
+            counts = Counter(tracks)
+            repeated_tracks = {key for key, count in counts.items() if key and count > 1}
+            if complete and not repeated_tracks:
+                shipment_counts['split'] += 1
+            pairs = Counter((t, f.get('fee_item')) for f,t in zip(group, tracks))
+            shipment_counts['suspect'] += sum(1 for (t, _), n in pairs.items() if t and n > 1)
+            for fact, track in zip(group, tracks):
+                if track and pairs[track, fact.get('fee_item')] > 1:
+                    issue('duplicate_tracking', 'row', '同订单同运单重复计费嫌疑，请核对仓库出库依据。',
+                          fact, 'external_order_id')
+                    fact['possible_duplicate'] = True
+                elif track in repeated_tracks:
+                    issue('tracking_items', 'row', '同运单不同费用项目，请核对分项收费依据。', fact, 'external_order_id')
+                    fact['possible_duplicate'] = True
+                elif complete:
+                    issue('split_shipment', 'row', '同订单不同运单，疑似分包，保留各笔费用。',
+                          fact, 'external_order_id', advisory=True)
+                else:
+                    issue('duplicate_number', 'row', '同仓库单号有多行费用，需核对分项或重复；未自动合并', fact, 'external_order_id')
+                    fact['possible_duplicate'] = True
                 fact['reference'] += f':ROW:{fact["row"]}'
+    if shipment_counts:
+        summary['shipment_counts'] = dict(shipment_counts)
     plan = summary.get('settlement') or {}
     total, control = decimal(plan.get('total')), decimal(plan.get('order_total'))
     orders = [decimal(f['amount']) for f in facts if f['kind'] == 'order']
@@ -121,6 +143,12 @@ def audit_file(facts, summary):
     line_difference = decimal(plan.get('line_difference'))
     if line_difference is not None and abs(line_difference) > HALF_CENT:
         issue('settlement_mismatch', 'warning', '原表项目小计与结算总额不一致，请核对；处理费差额按实际明细计算。')
+    returns = [decimal(f['amount']) for f in facts if f.get('fee_item') == '退件费' and f['kind'] == 'other']
+    if returns and orders and control is not None and total is not None and other is not None and None not in returns + orders:
+        fee, detail = sum(returns), sum(orders)
+        if fee > 0 and abs(control-detail-fee) < HALF_CENT and abs(total-detail-other-fee) < HALF_CENT:
+            issue('possible_return_overlap', 'warning',
+                  f'出库汇总与明细的差额和退件费均为{fee:.2f}元，疑似重复汇总，确认补差前请核对。')
     summary.update(registration_mode=POLICY, other_fee_source='settlement_sheet',
         file_total=amount(total), file_order_total=amount(control), file_other_total=amount(other),
         validation={'blocking': any(i['level'] == 'batch' for i in findings), 'count': len(findings),
