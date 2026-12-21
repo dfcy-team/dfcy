@@ -154,10 +154,14 @@ def streams(user, stores, query):
     registrations = OrderRegistration.objects.filter(**common, kind__in=['gcash', 'promotion'], deleted_at__isnull=True,
         status__in=['registered', 'historical_recorded', 'completed', 'applied'])
     registrations = registrations.filter(Q(order__isnull=True) | Q(order__tenant_id=user.tenant_id, order__store_id=F('store_id')))
-    paid = Case(When(kind='gcash', then=text_json('payload', 'paid_at')), default=text_json('payload', 'rate_date'), output_field=CharField())
-    value = Case(When(kind='gcash', then=text_json('payload', 'amount')), default=text_json('payload', 'cost'), output_field=CharField())
+    paid = Case(When(kind='gcash', then=text_json('payload', 'paid_at')), default=Coalesce(text_json('payload', 'expense_date'), text_json('payload', 'rate_date')), output_field=CharField())
+    registrations = registrations.annotate(promotion_cny=text_json('payload', 'cost_cny'))
+    value = Case(When(kind='gcash', then=text_json('payload', 'amount')),
+        default=Coalesce(F('promotion_cny'), text_json('payload', 'cost')), output_field=CharField())
+    currency = Case(When(kind='promotion', promotion_cny__isnull=False, then=Value('CNY')),
+        default=Coalesce(text_json('payload', 'currency'), Value('')), output_field=CharField())
     add('registration', registrations, day=parsed_day(paid), kind=F('kind'), amount=value,
-        currency=Coalesce(text_json('payload', 'currency'), Value('')), order=Coalesce(F('order__external_order_id'), Value('')),
+        currency=currency, order=Coalesce(F('order__external_order_id'), Value('')),
         description=Case(When(kind='gcash',then=Value('GCash退款登记')),default=Value('订单推广登记'),output_field=CharField()), sign=-1, label='SaaS费用登记')
 
     adjustments = FinanceSummaryInput.objects.filter(**common, kind='adjustment')

@@ -15,7 +15,7 @@
         <el-table-column label="当前记录" min-width="130"><template #default="{ row }">{{ row.deleted ? '已删除，可查看详情恢复' : row.id ? '记录保留' : '未生成登记' }}</template></el-table-column>
         <el-table-column label="Excel行号" width="100"><template #default="{ row }">{{ row.rows.join(', ') }}</template></el-table-column><el-table-column prop="group" label="分组" min-width="100" /><el-table-column prop="store_code" label="店铺" min-width="110" /><el-table-column prop="order_number" label="订单号" min-width="160" /><el-table-column label="结果" min-width="120"><template #default="{ row }">{{ labels[row.status] || row.status }}</template></el-table-column><el-table-column prop="error" label="错误原因" min-width="230" /><el-table-column label="登记" width="90"><template #default="{ row }"><el-button v-if="row.id && canView" link type="primary" @click="emit('open-record', row.id)">#{{ row.id }}</el-button></template></el-table-column>
       </el-table>
-      <div v-if="selected.results.some(row => !row.valid)"><el-button @click="downloadErrors">下载错误清单</el-button><el-button class="retry" @click="emit('retry')">重新选择原文件并校验失败项</el-button></div>
+      <div v-if="selected.results.some(row => !row.valid)"><el-button @click="downloadErrors">下载错误清单</el-button><el-button v-if="kind !== 'promotion'" class="retry" @click="emit('retry')">重新选择原文件并校验失败项</el-button></div>
     </template>
   </section>
 </template>

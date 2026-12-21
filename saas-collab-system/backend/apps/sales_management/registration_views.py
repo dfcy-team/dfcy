@@ -71,6 +71,8 @@ def deleted_view(request):
 class RegistrationView(APIView):
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
+        if self.kind == "promotion" and self.operation in {"import-preview", "import-confirm"}:
+            raise ValidationError("推广登记已改为批量粘贴订单号，请刷新页面后登记。")
         if self.kind == 'exchange' and request.method not in {'GET', 'HEAD', 'OPTIONS'}:
             raise ValidationError('换货登记已停用，历史记录仅供查询；成本以仓库实际出库为依据。')
 
@@ -119,7 +121,7 @@ class RegistrationView(APIView):
             response.write("\ufeff")
             writer = csv.writer(response)
             extra_headers = {"exchange": ["变化类型", "原SKU", "减少数量", "新SKU", "增加数量", "原因", "备注"],
-                             "promotion": ["推广服务费", "服务费币种", "兑换汇率", "汇率日期", "汇率来源", "备注"],
+                             "promotion": ["费用归属日", "单价（元）", "空包费（元）", "总支出（元）", "推广服务费", "服务费币种", "兑换汇率", "汇率日期", "汇率来源", "备注"],
                              "gcash": ["登记类型", "付款日期", "备注"]}[self.kind]
             writer.writerow(["登记编号", "店铺编码", "订单号", "状态", "币种", "登记金额", "登记成本", "创建时间", "删除时间", "删除人", "删除原因", *extra_headers])
             sku_ids = set()
@@ -142,7 +144,7 @@ class RegistrationView(APIView):
                                sku_codes.get(change.get("new_sku_id"), ""), change.get("add_quantity", ""), payload.get("reason", ""), payload.get("note", "")]
                               for change in payload.get("changes", [])]
                 else:
-                    keys = ("fee_amount", "fee_currency", "exchange_rate", "rate_date", "rate_source", "note") if self.kind == "promotion" else ("type", "paid_at", "note")
+                    keys = ("expense_date", "unit_price", "empty_fee", "cost_cny", "fee_amount", "fee_currency", "exchange_rate", "rate_date", "rate_source", "note") if self.kind == "promotion" else ("type", "paid_at", "note")
                     extras = [[payload.get(key, "") for key in keys]]
                 for extra in extras or [[""] * len(extra_headers)]:
                     writer.writerow(["'" + value if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")) else value for value in [*values, *extra]])
@@ -211,6 +213,10 @@ class RegistrationView(APIView):
         return success_response({"count": sum(summary.values()), "summary": summary, "results": [representation(row, request.user) for row in qs.order_by("-id")[(page - 1) * size:page * size]]})
 
     def post(self, request, pk=None):
+        if self.kind == "promotion" and not pk and not self.operation:
+            from .promotion_expenses import promotion_expenses
+            result = promotion_expenses(request.user, request.data)
+            return success_response(result, status=200 if request.data["preview"] else 201)
         if self.operation in {"import-preview", "import-confirm"}:
             return success_response(run_import(request.user, self.kind, request.FILES.get("file"), request.FILES.get("attachments"),
                                                confirm=self.operation == "import-confirm", expected_hash=request.data.get("file_hash", ""),

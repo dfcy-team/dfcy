@@ -183,6 +183,7 @@ class SalesReturnSerializer(serializers.ModelSerializer):
 
 
 class SalesOrderSerializer(serializers.ModelSerializer):
+    is_promotion = serializers.BooleanField(read_only=True)
     raw_status = serializers.CharField(allow_null=True, read_only=True)
     platform = serializers.CharField(source="platform.platform_type")
     store = serializers.SerializerMethodField()
@@ -204,6 +205,7 @@ class SalesOrderSerializer(serializers.ModelSerializer):
             "platform",
             "store",
             "source_alias",
+            "is_promotion",
             "raw_status",
             "normalized_status",
             "created_at_utc",

@@ -20,7 +20,7 @@ from apps.workflows.models import ApprovalRequest, WorkflowAuditEvent
 from apps.workflows.services import write_workflow_audit
 
 from .registration_models import OrderRegistration, PendingOrderDetail, RegistrationEvidence
-from .registration_rules import adjusted_lines, gcash_payment_date, gcash_remark, money, promotion_cost
+from .registration_rules import adjusted_lines, expense_payload, gcash_payment_date, gcash_remark, money, promotion_cost
 from .scopes import filter_sales_queryset
 
 
@@ -281,7 +281,12 @@ def edit_registration(user, kind, pk, payload, version, reason=""):
     current = {k: v for k, v in row.payload.items() if k in FIELDS[kind]}
     if kind == "gcash":
         current["note"] = gcash_remark(current.pop("reason", ""), current.get("note", ""))
-    data = validated_payload(kind, {**current, **payload}, row.store, row.order)
+    if kind == "promotion" and row.payload.get("expense_date"):
+        data = expense_payload(row.order, {**row.payload, **payload}, row.payload["exchange_rate"])
+        if any(data[k] != row.payload[k] for k in ("order_amount", "currency", "expense_date")):
+            raise StateConflict("订单信息已变更，请核对后作废并重新登记。")
+    else:
+        data = validated_payload(kind, {**current, **payload}, row.store, row.order)
     if kind == "exchange":
         detail = pending_detail(row.order)
         exchange_ready(row.order, detail)
@@ -380,6 +385,10 @@ def _registration_decision(user, kind, pk, action, note="", *, expected_version=
         else:
             if row.status not in EDITABLE | {"approved"}:
                 raise StateConflict("只能确认草稿、驳回、撤回或旧审批已通过的推广登记；旧待审批记录需先撤回。")
+            SalesOrder.objects.select_for_update().get(pk=row.order_id)
+            if OrderRegistration.objects.select_for_update().filter(tenant=row.tenant, kind="promotion",
+                    order_id=row.order_id, status="registered", deleted_at__isnull=True).exists():
+                raise StateConflict("该订单已有生效的推广登记。")
             row.payload = validated_payload(kind, {k: v for k, v in row.payload.items() if k in FIELDS[kind]}, row.store, row.order)
             row.snapshot.update(copy.deepcopy(row.payload))
         row.status = "registered"

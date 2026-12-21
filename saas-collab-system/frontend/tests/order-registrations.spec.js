@@ -54,7 +54,7 @@ describe('local order registration pages', () => {
     expect(action.label).toBe('确认已付款并登记');
     wrapper.vm.requestAction(action);
     await flushPromises();
-    expect(wrapper.text()).toContain('草稿尚未确认付款');
+    expect(wrapper.text()).toContain(kind === 'promotion' ? '确认登记后直接生效' : '草稿尚未确认付款');
     expect(wrapper.text()).not.toContain('（不付款）');
     expect(state.requestApi.mock.calls.every(([config]) => config.method !== 'post')).toBe(true);
     state.requestApi.mockImplementation(async config => ({ success: true, data: config.method === 'post' ? { ...wrapper.vm.selected, status: 'registered', version: 2 } : { results: [], count: 0 } }));
@@ -139,7 +139,7 @@ describe('local order registration pages', () => {
     await flushPromises();
     expect(wrapper.findComponent(AppPage).exists()).toBe(true);
     expect(wrapper.findAll('h1')).toHaveLength(1);
-    expect(wrapper.find('.app-page__actions').text()).toContain('新建登记');
+    expect(wrapper.find('.app-page__actions').text()).toContain(kind === 'promotion' ? '批量登记' : '新建登记');
     expect(wrapper.find('form[aria-label="登记筛选"]').exists()).toBe(true);
     expect(wrapper.find('section[aria-label="登记列表"]').exists()).toBe(true);
     wrapper.vm.filters.status = 'draft';
@@ -165,19 +165,21 @@ describe('local order registration pages', () => {
     expect(state.requestApi.mock.calls.every(([config]) => config.method !== 'post')).toBe(true);
   });
 
-  it('keeps an unsuccessful draft save visible inside the dialog', async () => {
+  it('keeps an unsuccessful promotion lookup visible without registering', async () => {
     state.permissions.add('sales_management.promotion.create');
     const wrapper = mount(OrderRegistrations, { global: { stubs } });
-    await flushPromises(); wrapper.vm.newRecord();
-    Object.assign(wrapper.vm.form, { store_id: 1, order_id: 2, payload: { order_amount: '100', fee_amount: '10', fee_currency: 'CNY', exchange_rate: '8', rate_date: '2026-10-15', rate_source: '人工' } });
-    state.requestApi.mockRejectedValue(new Error('登记校验未通过'));
-    await wrapper.vm.save();
+    await flushPromises(); wrapper.vm.newRecord(); await flushPromises();
+    const panel = wrapper.findComponent({ name: 'PromotionExpenses' });
+    state.requestApi.mockRejectedValueOnce(new Error('登记校验未通过'));
+    panel.vm.numbers = 'A';
+    panel.vm.rate = '8';
+    await panel.vm.submit();
     expect(wrapper.find('[role="dialog"]').text()).toContain('登记校验未通过');
     expect(wrapper.vm.selected).toBeNull();
-    expect(wrapper.vm.editing).toBe(true);
   });
 
   it('opens existing registration details in a drawer, not an inline editor', async () => {
+    state.route.meta.registrationKind = 'gcash';
     const wrapper = mount(OrderRegistrations, { global: { stubs } });
     await flushPromises(); wrapper.vm.newRecord();
     const row = { id: 2, status: 'draft', version: 1, store_id: 1, payload: {}, snapshot: {}, audit: [], evidence: [], evidence_count: 0 };
@@ -187,18 +189,23 @@ describe('local order registration pages', () => {
     expect(wrapper.find('aside.registration-editor').exists()).toBe(true);
   });
 
-  it('submits manual promotion amounts, never a client-calculated cost', async () => {
+  it('matches pasted orders and registers the reviewed batch directly', async () => {
     state.permissions.add('sales_management.promotion.create');
     const wrapper = mount(OrderRegistrations, { global: { stubs } });
-    await flushPromises(); wrapper.vm.newRecord();
-    Object.assign(wrapper.vm.form, { store_id: 1, order_id: 2, payload: { order_amount: '100', fee_amount: '10', fee_currency: 'CNY', exchange_rate: '8', rate_date: '2026-10-13', rate_source: '人工', note: '' } });
-    state.requestApi.mockImplementation(async config => ({ success: true, data: config.method === 'post' ? { id: 1, kind: 'promotion', status: 'draft', version: 1, payload: { cost: '180.00', currency: 'PHP' }, snapshot: {}, audit: [], evidence: [], evidence_count: 0 } : { results: [], count: 0 } }));
-    await wrapper.vm.save();
-    expect(state.requestApi).toHaveBeenCalledWith(expect.objectContaining({ method: 'post', data: expect.objectContaining({ payload: expect.objectContaining({ order_amount: '100', exchange_rate: '8' }) }) }));
-    const payload = state.requestApi.mock.calls.find(([config]) => config.method === 'post')[0].data.payload;
-    expect(payload).not.toHaveProperty('cost');
-    expect(wrapper.text()).toContain('180.00 PHP');
-    expect(wrapper.find('[role="dialog"]').exists()).toBe(true);
+    await flushPromises(); wrapper.vm.newRecord(); await flushPromises();
+    const panel = wrapper.findComponent({ name: 'PromotionExpenses' });
+    panel.vm.numbers = 'A\nB';
+    panel.vm.rate = '8';
+    const items = ['A', 'B'].map(number => ({ number, cost: '164.00', unit_price: '7', empty_fee: '1' }));
+    state.requestApi.mockResolvedValueOnce({ success: true, data: { items } });
+    await panel.vm.submit();
+    expect(state.requestApi.mock.calls.at(-1)[0].data).toEqual({ orders: [{ number: 'A' }, { number: 'B' }], preview: true, exchange_rate: '8' });
+    state.requestApi.mockResolvedValueOnce({ success: true, data: { items } });
+    await panel.vm.submit(); await flushPromises();
+    const writes = state.requestApi.mock.calls.filter(([config]) => config.method === 'post' && !config.data.preview);
+    expect(writes).toHaveLength(1);
+    expect(writes[0][0].data.orders[0]).not.toHaveProperty('cost');
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
   });
 
   it('confirms promotion registration without approval and allows audited correction', async () => {
@@ -481,6 +488,7 @@ describe('registration workspace safeguards', () => {
   });
 
   it('lets users cancel discarding unsaved changes', async () => {
+    state.route.meta.registrationKind = 'gcash';
     const wrapper = mount(OrderRegistrations, { global: { stubs } });
     await flushPromises(); wrapper.vm.newRecord(); wrapper.vm.form.payload.note = '未保存';
     const confirm = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValueOnce('cancel');
@@ -501,6 +509,7 @@ describe('registration workspace safeguards', () => {
   });
 
   it('validates fields without submitting an incomplete registration', async () => {
+    state.route.meta.registrationKind = 'gcash';
     const wrapper = mount(OrderRegistrations, { global: { stubs } });
     await flushPromises(); wrapper.vm.newRecord(); state.requestApi.mockClear();
     await wrapper.vm.save();
@@ -509,6 +518,7 @@ describe('registration workspace safeguards', () => {
   });
 
   it('tracks unsaved changes and leaves saved server cost out of outgoing fields', async () => {
+    state.route.meta.registrationKind = 'gcash';
     const wrapper = mount(OrderRegistrations, { global: { stubs } });
     await flushPromises(); wrapper.vm.newRecord();
     expect(wrapper.vm.dirty).toBe(false);
@@ -517,9 +527,10 @@ describe('registration workspace safeguards', () => {
   });
 
   it('checks uncertain creation results by the original key rather than creating another registration', async () => {
+    state.route.meta.registrationKind = 'gcash';
     const wrapper = mount(OrderRegistrations, { global: { stubs } });
     await flushPromises(); wrapper.vm.newRecord();
-    Object.assign(wrapper.vm.form, { store_id: 1, order_id: 2, payload: { order_amount: '100', fee_amount: '10', fee_currency: 'CNY', exchange_rate: '8', rate_date: '2026-10-15', rate_source: '人工' } });
+    Object.assign(wrapper.vm.form, { store_id: 1, order_id: 2, payload: { type: 'refund', amount: '100', currency: 'PHP', paid_at: '2026-10-15', note: '测试' } });
     const key = wrapper.vm.form.idempotency_key;
     state.requestApi.mockResolvedValueOnce({ success: false, code: 'HTTP_NETWORK_ERROR', message: 'timeout', http_status: null });
     await wrapper.vm.save();
@@ -532,9 +543,10 @@ describe('registration workspace safeguards', () => {
   });
 
   it('retains successful save feedback when only the list refresh fails', async () => {
+    state.route.meta.registrationKind = 'gcash';
     const wrapper = mount(OrderRegistrations, { global: { stubs } });
     await flushPromises(); wrapper.vm.newRecord();
-    Object.assign(wrapper.vm.form, { store_id: 1, order_id: 2, payload: { order_amount: '100', fee_amount: '10', fee_currency: 'CNY', exchange_rate: '8', rate_date: '2026-10-15', rate_source: '人工' } });
+    Object.assign(wrapper.vm.form, { store_id: 1, order_id: 2, payload: { type: 'refund', amount: '100', currency: 'PHP', paid_at: '2026-10-15', note: '测试' } });
     state.requestApi.mockImplementation(async config => config.method === 'post' ? { success: true, data: { id: 8, store_id: 1, status: 'draft', version: 1, order_number: '', payload: {}, evidence: [], evidence_count: 0, audit: [] } } : { success: false, message: '列表超时', http_status: 504 });
     await wrapper.vm.save();
     expect(wrapper.vm.selected.id).toBe(8); expect(wrapper.vm.feedback).toContain('草稿已保存');
