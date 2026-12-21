@@ -90,7 +90,20 @@
              keyword = request['filters'].get('order')
              if keyword and result.get('date_warning'):
                  return
-@@ -239,18 +249,24 @@
+@@ -229,8 +239,10 @@
+         page = 1
+         while True:
+             batch = [position for (position,) in positions.fetchmany(page_size)]
+-            yield {'page': page, 'total': count, 'summary_totals': totals,
+-                   'rows': read_bodies(db, batch, dictionary, version, total, export=True)}
++            rows = read_bodies(db, batch, dictionary, version, total, export=True)
++            if len(rows) != min(page_size, count - (page - 1) * page_size):
++                raise ValueError('Incomplete published export page')
++            yield {'page': page, 'total': count, 'summary_totals': totals, 'rows': rows}
+             if page * page_size >= count or not batch:
+                 break
+             page += 1
+@@ -239,18 +251,24 @@
  def read_index(parent, spec, request):
      from .summary_schedule import source_info
      filters = request['filters']
@@ -120,9 +133,42 @@
              if keyword and result.get('date_warning'):
 --- a/saas-collab-system/backend/apps/finance/summary_schedule.py
 +++ b/saas-collab-system/backend/apps/finance/summary_schedule.py
-@@ -335,7 +335,7 @@
+@@ -255,6 +255,27 @@
+             'page': 1, 'page_size': 20, 'filters': {**filters, '_stores': list(map(str, spec['scope']['stores']))}}
+
+
++def _complete_preview_page(user, parent, scope, spec, preview, page, size):
++    # Reuse only a complete, already published first page from this exact source.
++    if (scope != parent.request['_database_query']['scope']
++            or preview['filters']['month'] != parent.request['filters'].get('month')):
++        return None
++    from .summary_jobs import calculation_key, job_data
++    key = calculation_key(parent.dataset, 'query', {**preview, '_database_query': spec})
++    cached = Calculation.objects.filter(tenant_id=user.tenant_id, dataset_id=parent.dataset_id,
++                                        cache_key=key, kind='query', status='ready').first()
++    if cached is None:
++        return None
++    reply = job_data(cached, user)
++    data = reply['result']
++    if data is None or len(data['rows']) != data['total']:
++        return None
++    page = min(page, max(1, (data['total'] + size - 1) // size))
++    reply['result'] = {**data, 'rows': data['rows'][(page-1)*size:page*size],
++                       'page': page, 'page_size': size, 'summary_state': status_for(user, scope)}
++    return reply
++
++
+ def table_response(user, payload, *, refresh=False, context=None):
+     from .summary_read_query import query_scope
+     from .summary_jobs import job_data
+@@ -334,8 +355,12 @@
+         preview = first_page_preview(request['view'], request, spec)
          if preview and not set(filters) - {'month', 'period_type', 'attribution'}:
              request = {**preview, 'page': request['page'], 'page_size': request['page_size']}
++            if request['page_size'] != preview['page_size']:
++                saved = _complete_preview_page(user, parent, scope, spec, preview, request['page'], request['page_size'])
++                if saved is not None:
++                    return saved
      row = None
 -    if request['view'] == 'order':
 +    if request['view'] in ('order', 'sku', 'product_link'):

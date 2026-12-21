@@ -540,7 +540,20 @@
              keyword = request['filters'].get('order')
              if keyword and result.get('date_warning'):
                  return
-@@ -250,18 +264,24 @@
+@@ -240,8 +254,10 @@
+         page = 1
+         while True:
+             batch = [position for (position,) in positions.fetchmany(page_size)]
+-            yield {'page': page, 'total': count, 'summary_totals': totals,
+-                   'rows': read_bodies(db, batch, dictionary, version, total, export=True)}
++            rows = read_bodies(db, batch, dictionary, version, total, export=True)
++            if len(rows) != min(page_size, count - (page - 1) * page_size):
++                raise ValueError('Incomplete published export page')
++            yield {'page': page, 'total': count, 'summary_totals': totals, 'rows': rows}
+             if page * page_size >= count or not batch:
+                 break
+             page += 1
+@@ -250,18 +266,24 @@
  def read_index(parent, spec, request):
      from .summary_schedule import source_info
      filters = request['filters']
@@ -570,20 +583,32 @@
              if keyword and result.get('date_warning'):
 --- a/saas-collab-system/backend/apps/finance/summary_order_ledger.cjs
 +++ b/saas-collab-system/backend/apps/finance/summary_order_ledger.cjs
-@@ -60,8 +60,10 @@
+@@ -39,7 +39,10 @@
+   size+=written;
+   return [offset,written];
+  }
+- function read(offset,length){
++ function read(offset,encodedLength){
++  const length=encodedLength&0x7fffffff;
++  if(!Number.isSafeInteger(offset)||offset<0||!length||offset>size-length||offset>fs.fstatSync(fd).size-length)
++   throw Error('Invalid SKU group range');
+   const buffer=Buffer.allocUnsafe(length);
+   if(fs.readSync(fd,buffer,0,length,offset)!==length)throw Error('Incomplete SKU group read');
+   return deserialize(buffer);
+@@ -60,8 +63,10 @@
   function members(offsets){
    const index=offsets instanceof Uint32Array?offsets:Uint32Array.from(offsets);
    return {
 -   get 0(){return lifetime&&index.length?restoreMember(index[0],index[1]):undefined;},
 -   *[Symbol.iterator](){if(lifetime)for(let i=0;i<index.length;i+=2)yield restoreMember(index[i],index[i+1]);}
-+   at(i){return restoreMember(index[2*i],index[2*i+1]&0x7fffffff);},
++   at(i){return restoreMember(index[2*i],index[2*i+1]);},
 +   get 0(){return lifetime&&index.length?this.at(0):undefined;},
 +   *[Symbol.iterator](){if(lifetime)for(let i=0;i<index.length;i+=2)yield this.at(i/2);},
 +   *alternatePositions(){for(let i=1;i<index.length;i+=2)if(index[i]&0x80000000)yield (i-1)/2;}
    };
   }
   return {
-@@ -69,7 +71,10 @@
+@@ -69,7 +74,10 @@
     const position=member._evidence===facts?member._fact:facts.locate(member._fact);
     if(!Number.isSafeInteger(position))throw Error('SKU source member has no ledger location');
     const link=member instanceof NativeLinkedItem?[member.link,member.basis,member.linkAmounts,member.linkPending]:undefined;
@@ -595,7 +620,7 @@
    },
    members,
    catalog(groups){
-@@ -322,10 +327,16 @@
+@@ -322,10 +330,16 @@
   const cached=s.itemCostIndexes?.get(facts);if(cached)return cached;
   const lookup=new Map(),stride=65536;
   const eligible=f=>f.external_order_id&&f.kind==='product_cost'&&f.cost_event!=='return'&&f.cost_calculation?.components?.length;
@@ -613,7 +638,7 @@
   };
   let index=lookup;
   if(s.lowHeap&&s.ledgerCheckpoint&&facts.locate&&facts.restore){
-@@ -336,6 +347,7 @@
+@@ -336,6 +350,7 @@
    }
    index={get(key){
     const location=lookup.get(key);
@@ -621,7 +646,7 @@
     return location===undefined?undefined:facts.restore(location).cost_calculation.components;
    }};
   }else if(s.lowHeap&&s.ledgerCheckpoint&&facts.batches&&facts.readChunk){
-@@ -344,6 +356,7 @@
+@@ -344,6 +359,7 @@
    index={get(key){
     const location=lookup.get(key);
     if(location===undefined)return;
@@ -680,9 +705,42 @@
                          page = run_stage('order', lambda: query(derived, preview, release=True))
 --- a/saas-collab-system/backend/apps/finance/summary_schedule.py
 +++ b/saas-collab-system/backend/apps/finance/summary_schedule.py
-@@ -289,7 +289,7 @@
+@@ -255,6 +255,27 @@
+             'page': 1, 'page_size': 20, 'filters': {**filters, '_stores': list(map(str, spec['scope']['stores']))}}
+
+
++def _complete_preview_page(user, parent, scope, spec, preview, page, size):
++    # Reuse only a complete, already published first page from this exact source.
++    if (scope != parent.request['_database_query']['scope']
++            or preview['filters']['month'] != parent.request['filters'].get('month')):
++        return None
++    from .summary_jobs import calculation_key, job_data
++    key = calculation_key(parent.dataset, 'query', {**preview, '_database_query': spec})
++    cached = Calculation.objects.filter(tenant_id=user.tenant_id, dataset_id=parent.dataset_id,
++                                        cache_key=key, kind='query', status='ready').first()
++    if cached is None:
++        return None
++    reply = job_data(cached, user)
++    data = reply['result']
++    if data is None or len(data['rows']) != data['total']:
++        return None
++    page = min(page, max(1, (data['total'] + size - 1) // size))
++    reply['result'] = {**data, 'rows': data['rows'][(page-1)*size:page*size],
++                       'page': page, 'page_size': size, 'summary_state': status_for(user, scope)}
++    return reply
++
++
+ def table_response(user, payload, *, refresh=False, context=None):
+     from .summary_read_query import query_scope
+     from .summary_jobs import request_calculation, job_data
+@@ -288,8 +309,12 @@
+         preview = first_page_preview(request['view'], request, spec)
          if preview and not set(filters) - {'month', 'period_type', 'attribution'}:
              request = {**preview, 'page': request['page'], 'page_size': request['page_size']}
++            if request['page_size'] != preview['page_size']:
++                saved = _complete_preview_page(user, parent, scope, spec, preview, request['page'], request['page_size'])
++                if saved is not None:
++                    return saved
      row = None
 -    if request['view'] == 'order':
 +    if request['view'] in ('order', 'sku', 'product_link'):
