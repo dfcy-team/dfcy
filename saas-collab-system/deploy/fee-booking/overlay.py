@@ -7,6 +7,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 HERE = Path(__file__).resolve().parent
 FINANCE = Path('apps/finance')
 FILES = (
+    'warehouse_file_registration.py', 'warehouse_review_manifest.py',
     'warehouse_bill_parser.py', 'warehouse_bill_formats.py', 'warehouse_bill_matching.py',
     'warehouse_bill_uploads.py', 'warehouse_billing_evidence.py', 'warehouse_fee_models.py',
     'management/commands/index_fee_bookings.py', 'migrations/0031_warehouse_booking_reference.py',

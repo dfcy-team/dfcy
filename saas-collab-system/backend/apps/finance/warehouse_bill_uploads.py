@@ -16,7 +16,8 @@ from rest_framework import serializers
 from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 
 from apps.masterdata.models import CountrySiteMaster, StoreMaster, WarehouseMaster
-from .warehouse_bill_parser import CNY_ORIGINAL, parse_bill, text
+from .warehouse_bill_parser import BillError, CNY_ORIGINAL, parse_bill, text
+from .warehouse_review_manifest import REQUIRED_REVIEWS
 from .warehouse_bill_contract import POLICY as FILE_POLICY
 from .warehouse_fee_models import WarehouseBillRow, WarehouseBillUpload
 from .warehouse_fee_services import CURRENCIES, FeeInput, create_fee, scope_configs
@@ -80,15 +81,41 @@ def source_path(job):
     return private_root() / f'{job.pk}.xlsx'
 
 
-def review_holds(user, file_hash):
+def review_digest(user, file_hash):
+    selector = hashlib.sha256(f'{user.tenant_id}:{file_hash}'.encode()).hexdigest()
+    return REQUIRED_REVIEWS.get(selector)
+
+
+def review_bytes(user, file_hash):
     # Private review decisions apply only to the exact original upload.
     if len(file_hash) != 64 or any(c not in '0123456789abcdef' for c in file_hash):
-        return {}
+        return b'{}'
     path = private_root() / 'review' / str(user.tenant_id) / f'{file_hash}.json'
+    expected = review_digest(user, file_hash)
     try:
-        return json.loads(path.read_text(encoding='utf-8'))
-    except FileNotFoundError:
-        return {}
+        raw = path.read_bytes()
+    except OSError as exc:
+        if isinstance(exc, FileNotFoundError) and not expected:
+            return b'{}'
+        raise BillError('私有复核资料缺失或无法读取，已暂停处理。') from exc
+    if expected and hashlib.sha256(raw).hexdigest() != expected:
+        raise BillError('私有复核资料与核准版本不符，已暂停处理。')
+    return raw
+
+
+def review_holds(user, file_hash):
+    return json.loads(review_bytes(user, file_hash))
+
+
+def check_review_version(user, job):
+    expected = review_digest(user, job.file_hash)
+    if expected:
+        try:
+            review_bytes(user, job.file_hash)
+        except BillError as exc:
+            raise ValidationError(str(exc)) from exc
+        if job.summary.get('review_digest') != expected:
+            raise ValidationError('复核版本已变化，请重新解析原始账单。')
 
 
 def enqueue(job, operation):
@@ -423,6 +450,9 @@ def process_job(pk, version, operation):
             if job.overrides.get('registration_mode') == FILE_POLICY:
                 from .warehouse_bill_formats import parse_new_bill
                 facts, summary = parse_new_bill(job.uploaded_by, source_path(job), job.file_name, job.overrides, progress=report_progress)
+                digest = review_digest(job.uploaded_by, job.file_hash)
+                if digest:
+                    summary['review_digest'] = digest
             else:
                 facts, summary = parse_bill(source_path(job), job.file_name, job.overrides, progress=report_progress)
             with source_path(job).open('rb') as stream:
@@ -497,6 +527,8 @@ def process_job(pk, version, operation):
                         masked_detail={'file_name':current.file_name, 'job_id':str(current.pk),
                             'rule_version':applied.get('record_version')})
         else:
+            if job.overrides.get('registration_mode') == FILE_POLICY:
+                check_review_version(job.uploaded_by, job)
             effective_rows = list(job.rows.filter(status='valid').only('data', 'source'))
             import_lookup = LocalOrderLookup(job.uploaded_by, [(r.data, r.source) for r in effective_rows])
             # Importers of the same retained file share one lock even when a

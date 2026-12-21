@@ -14,7 +14,9 @@ def test_aliyun_overlay(tmp_path):
     tool['build'](archive)
     with ZipFile(archive) as package:
         names = set(package.namelist())
-        assert len(names) == 9
+        assert len(names) == 11
+        assert 'apps/finance/warehouse_review_manifest.py' in names
+        assert 'apps/finance/warehouse_file_registration.py' in names
         assert all(name.startswith('apps/finance/') and name.endswith('.py') for name in names)
         assert 'apps/finance/management/commands/index_fee_bookings.py' in names
         assert 'apps/finance/warehouse_billing_evidence.py' in names

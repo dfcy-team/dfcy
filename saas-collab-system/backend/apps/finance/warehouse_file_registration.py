@@ -21,6 +21,8 @@ def registration_guard(user, fee):
     job = WarehouseBillUpload.objects.filter(tenant=user.tenant, pk=fee.source.get('job_id')).first()
     if not job or job.summary.get('validation', {}).get('blocking'):
         raise ValidationError('原文件批次存在阻断项，只能保留草稿，不能确认登记。')
+    from .warehouse_bill_uploads import check_review_version
+    check_review_version(user, job)
     if not job.summary.get('file_confirmation', {}).get('coverage'):
         raise ValidationError('请在原文件工作台核对工作表覆盖后确认登记。')
     if job.summary.get('difference_state') == 'confirmation_required' and not job.summary['file_confirmation'].get('difference'):
@@ -60,6 +62,8 @@ def confirm_rows(user, job, payload, *, register=True):
     require(user, 'register' if register else 'import')
     Tenant.objects.select_for_update().get(pk=user.tenant_id)
     job = WarehouseBillUpload.objects.select_for_update().get(pk=job.pk)
+    from .warehouse_bill_uploads import check_review_version
+    check_review_version(user, job)
     refresh_processing_difference(job.summary)
     if type(payload.get('version')) is not int or job.version != payload['version'] or job.status not in {'ready','completed'}:
         raise ValidationError('任务版本或状态已变化，请刷新后核对。')
@@ -118,6 +122,8 @@ def allocate_difference(user, job, payload):
     require(user, 'register')
     Tenant.objects.select_for_update().get(pk=user.tenant_id)
     job = WarehouseBillUpload.objects.select_for_update().get(pk=job.pk, tenant=user.tenant)
+    from .warehouse_bill_uploads import check_review_version
+    check_review_version(user, job)
     refresh_processing_difference(job.summary)
     summary = job.summary
     if type(payload.get('version')) is not int or payload['version'] != job.version or job.status not in {'ready', 'completed'}:
