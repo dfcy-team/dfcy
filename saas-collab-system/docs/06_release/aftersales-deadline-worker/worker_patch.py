@@ -26,12 +26,14 @@ def candidate(source, queue):
     new = """        if case.pending_since is None and not case.refund_id:
             case.pending_since = now
             case.due_at = calendar_deadline(now)
-        if complete and case.allocations.filter(line__receipt__received_at__isnull=True).exists():
+        # Legacy workers cannot distinguish a manual decision from a lookup result.
+        # Keep existing decisions for the full reconciler, even on a full receipt.
+        if previous in ('failed', 'waived', 'review'):
+            state = previous
+        elif complete and case.allocations.filter(line__receipt__received_at__isnull=True).exists():
             state = 'arrived'
         elif complete:
             state = 'received'
-        elif previous in ('failed', 'waived', 'review'):
-            state = previous
         elif not case.pending_since or not case.due_at or now >= case.due_at:
             # Only the full R15 reconciler can verify post-deadline warehouse evidence.
             state = 'review'"""

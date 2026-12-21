@@ -24,6 +24,10 @@ def check(source):
         (False, 'pending', True, 14, 0, 'review'),
         (False, 'failed', True, 16, 0, 'failed'),
         (True, 'review', True, 1, 0, 'review'),
+        # Both signed (day 15) and unsigned (day 16) full receipts.
+        *((refund, state, True, day, 2, state)
+          for state in ('failed', 'waived', 'review')
+          for refund in (False, True) for day in (15, 16)),
     ]:
         c = NS(refund_id=int(refund), refund=NS(normalized_status='processing'), return_status=previous,
                expected_skus={'sku': 2}, received={'sku': got}, requires_return=True, timed_out_at=None,
@@ -31,7 +35,7 @@ def check(source):
                allocations=NS(filter=lambda **kw: NS(exists=lambda: days == 16)),
                save=lambda **kw: None)
         ns['refresh_case'](c, now=start+timedelta(days=days))
-        assert c.return_status == expected and c.timed_out_at is None
+        assert c.return_status == expected and c.timed_out_at is None, (previous, days, c.return_status)
         if not known and refund:
             assert c.pending_since is None and c.due_at is None
         else:
