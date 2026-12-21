@@ -436,6 +436,10 @@ def execute_target(adapter, attempt):
             attempt.target["headers"] = sorted(headers)
             Attempt.objects.filter(pk=attempt.pk).update(target=attempt.target)
             return "succeeded", "进行中活动目录已读取；目标SKU将在预览时实时读取，非整店同步。"
+        # Reject legacy resumes before constructing or interpreting their checkpoint.
+        if (adapter.platform == "shopee" and not attempt.target.get("sp_binding_v1")
+                and any(k in attempt.target for k in ("checkpoint", "sync_generation", "sync_slices"))):
+            raise ValidationError("旧同步断点缺少店铺授权信息，请重新同步。")
         generation = uuid.UUID(attempt.target["sync_generation"]) if attempt.target.get("sync_generation") else uuid.uuid4()
         attempt.target["sync_generation"] = str(generation)
         from .sync_checkpoint import SyncCheckpoint
