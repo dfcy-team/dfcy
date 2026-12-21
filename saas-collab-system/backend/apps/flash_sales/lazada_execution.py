@@ -1,0 +1,243 @@
+from datetime import datetime, timedelta
+from hashlib import sha256
+import json
+
+from django.contrib.auth import get_user_model
+from django.core import signing
+from decimal import Decimal, InvalidOperation
+from zoneinfo import ZoneInfo
+
+from django.conf import settings
+from django.db import transaction
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from rest_framework.exceptions import PermissionDenied, ValidationError
+
+from apps.common.responses import success_response
+from apps.integrations.readonly_clients import LazadaReadonlyClient
+from apps.rpa.models import RPATask, RPAAgent, RPATool
+from apps.permissions.api_permissions import IsRPAAgent
+from .lazada_preview import preview
+from .lazada_views import authorization, lazada_store, preview_slots, rule_for, scheduled_activities
+from .permissions import visible_stores
+from .services import audit
+from .views import FlashView
+
+
+def plan(client, store, data):
+    rule = rule_for(store)
+    start = datetime.strptime(data["start"], "%Y-%m-%d %H:%M:%S")
+    now = timezone.now().astimezone(ZoneInfo(store.timezone))
+    slots = preview_slots(now.replace(tzinfo=None), start.date(), rule.hours, list(scheduled_activities(client)))
+    slot = next((s for s in slots if s["start"] == data["start"]), None)
+    if not slot or slot["action"] not in ("ready", "check", "review"):
+        raise ValidationError("时段不可执行。")
+    source = data["source"]
+    if not source.isdecimal() or not source.isascii() or len(source) > 24:
+        raise ValidationError("来源活动无效。")
+    result = preview(client, source, rule, now)
+    rows = [dict(item_id=r["item_id"], sku_id=r["sku_id"], seller_sku=r["seller_sku"],
+                 promotion=r["promotion"], price=r["price"], sku_quantity=r["quantity"])
+            for r in result["rows"] if not r["reason"]]
+    if not rows or len({(r["item_id"], r["seller_sku"]) for r in rows}) != len(rows):
+        raise ValidationError("SKU 为空或无法唯一匹配。")
+    return dict(slot=slot, source=source, rows=rows, discount=rule.discount_percent,
+                stock=rule.stock, version=rule.version, store=store.code)
+
+
+def verified_outcome(client, saved, key, outcome):
+    if outcome == "manual_required":
+        return outcome
+    slot = saved["slot"]
+    if not key.isdecimal() or len(key) > 24 or (slot["activity_ids"] and key not in slot["activity_ids"]):
+        return "manual_required"
+    response = client._request("/rest/promotion/storeflashsale/get", {"id": key})
+    item = response["data"]
+    if (str(response["success"]).lower() != "true" or str(item["id"]) != key
+            or item["period_start_time"] != slot["start"] or item["period_end_time"] != slot["end"]):
+        return "manual_required"
+    states = [state for _, _, state, activity in scheduled_activities(client) if activity == key]
+    if outcome == "failed_suspended" and item["status"] == "SUSPEND" and states == ["SUSPEND"]:
+        return outcome
+    if outcome == "verified" and item["status"] == "NOT_START" and states == ["NOT_START"]:
+        def values(rows):
+            return sorted((str(r["item_id"]), str(r["sku_id"]), Decimal(str(r["price"])),
+                           Decimal(str(r["sku_quantity"]))) for r in rows)
+        if values(item["sku_model_list"]) == values(saved["rows"]):
+            return outcome
+    return "manual_required"
+
+
+
+
+def binding(tenant_id, store_id):
+    tool = get_object_or_404(RPATool, tenant_id=tenant_id, code=f"lazada-flash-{store_id}", status="active")
+    agent = get_object_or_404(RPAAgent, pk=tool.config.get("agent_id"), tenant_id=tenant_id,
+                              status="active", execution_mode="production", user__is_active=True)
+    shop = tool.config.get("shop")
+    if not isinstance(shop, str) or not shop.strip():
+        raise PermissionDenied
+    return agent, shop
+
+
+def fingerprint(current):
+    return sha256(json.dumps(current, sort_keys=True).encode()).hexdigest()
+
+
+def history(task):
+    expired = task.status == "pending" and task.created_at < timezone.now() - timedelta(minutes=5)
+    return {"id": task.pk, "status": "cancelled" if expired else task.status, "start": task.payload["slot"]["start"],
+            "activity_id": task.result.get("activity_id"), "created_at": task.created_at}
+
+
+def executions(tenant_id, store_id):
+    return RPATask.objects.filter(tenant_id=tenant_id, task_type="lazada_flash_execute",
+                                  business_type="lazada_store", business_id=str(store_id),
+                                  execution_mode="production")
+
+
+class LazadaExecution(FlashView):
+    def get(self, request, store_id):
+        store = lazada_store(request.user, store_id)
+        return success_response({"rows": [history(t) for t in executions(store.tenant_id, store.pk).order_by("-id")[:10]]})
+
+    def post(self, request, store_id):
+        return self.process(request, store_id, request.user)
+
+    def process(self, request, store_id, operator, agent=None):
+        store = lazada_store(operator, store_id)
+        scoped = visible_stores(operator, "execute").filter(platform__platform_type="lazada", status="active")
+        get_object_or_404(scoped, pk=store.pk)
+        auth = authorization(request, store)
+        if auth.region.upper() != "PH":
+            raise PermissionDenied
+        client = LazadaReadonlyClient(auth.integration_config, authorization=auth)
+        data = request.data
+        op = data.get("op")
+        tasks = executions(store.tenant_id, store.pk)
+        if op in ("begin", "enqueue", "guard") and not (settings.FLASH_SALES_LIVE_ENABLED and settings.LAZADA_FLASH_LIVE_ENABLED):
+            raise PermissionDenied("正式执行未启用。")
+        try:
+            if op in ("begin", "preview", "enqueue"):
+                current = plan(client, store, data)
+                slot = current["slot"]
+                if op == "preview":
+                    return success_response(dict(current, ticket=signing.dumps(
+                        [operator.pk, store.pk, fingerprint(current)], salt="lazada-execution")))
+                queued = op == "enqueue"
+                if queued:
+                    try:
+                        approved = signing.loads(data["ticket"], salt="lazada-execution", max_age=300)
+                    except signing.BadSignature:
+                        raise ValidationError("预览已过期，请重新核对。")
+                    if approved != [operator.pk, store.pk, fingerprint(current)]:
+                        raise ValidationError("预览已变化，请重新核对。")
+                    worker, shop = binding(store.tenant_id, store.pk)
+                if (data["store"] != store.code or data["action"] != slot["action"]
+                        or data["targets"] != slot["activity_ids"] or data["count"] != len(current["rows"])
+                        or data["discount"] != current["discount"] or data["stock"] != current["stock"]
+                        or (slot["action"] == "review" and data.get("confirm_resume") is not True)):
+                    raise ValidationError("时段、目标、规则或数量已变化，请重新核对。")
+                with transaction.atomic():
+                    get_object_or_404(scoped.select_for_update(), pk=store.pk)
+                    now = timezone.now()
+                    tasks.filter(status="pending", created_at__lt=now - timedelta(minutes=5)).update(
+                        status="cancelled", finished_at=now)
+                    if tasks.filter(status__in=["pending", "running", "manual_required"]).exists():
+                        raise ValidationError("店铺有未完成任务，请先核对。")
+                    task = tasks.create(tenant_id=store.tenant_id, task_type="lazada_flash_execute",
+                                        business_type="lazada_store", business_id=str(store.pk),
+                                        execution_mode="production", status="pending" if queued else "running",
+                                        max_retry_count=0, started_at=None if queued else timezone.now(),
+                                        payload=dict(current, operator=operator.pk))
+                    if queued:
+                        task.payload["binding"] = {"agent": worker.pk, "shop": shop}
+                        task.save(update_fields=["payload"])
+                    audit(request.user, "lazada_flash_begin", task, {"store_id": store.pk, "slot": slot})
+                return success_response(history(task) if queued else dict(current, task_id=task.pk))
+            task = get_object_or_404(tasks, pk=int(data["task_id"]), status="running",
+                                     payload__operator=operator.pk, claimed_by=agent)
+            saved = task.payload
+            slot = saved["slot"]
+            if op == "guard":
+                current = plan(client, store, dict(start=slot["start"], source=saved["source"]))
+                expected = dict(saved)
+                expected.pop("operator")
+                expected.pop("binding", None)
+                if data.get("activated") is True and slot["action"] == "review":
+                    expected["slot"] = dict(slot, action="check")
+                if current != expected:
+                    raise ValidationError("活动或商品已变化，停止执行。")
+                return success_response(current["slot"])
+            if op == "lookup":
+                hits = [{"id": key, "status": state} for a, b, state, key in scheduled_activities(client)
+                        if str(a) == slot["start"] and str(b) == slot["end"]]
+                return success_response({"hits": hits})
+            if op == "detail":
+                key = str(data["id"])
+                if not key.isdecimal() or (slot["activity_ids"] and key not in slot["activity_ids"]):
+                    raise ValidationError("目标不匹配。")
+                result = client._request("/rest/promotion/storeflashsale/get", {"id": key})
+                item = result["data"]
+                if str(result["success"]).lower() != "true" or str(item["id"]) != key:
+                    raise ValueError
+                return success_response({k: item[k] for k in (
+                    "id", "status", "period_start_time", "period_end_time", "sku_model_list")})
+            if op == "finish":
+                try:
+                    outcome = verified_outcome(client, saved, str(data.get("id", "")), data["outcome"])
+                except (KeyError, ValueError, TypeError, InvalidOperation, OSError, ValidationError):
+                    outcome = "manual_required"
+                status = {"verified": "success", "failed_suspended": "failed",
+                          "manual_required": "manual_required"}[outcome]
+                with transaction.atomic():
+                    task = get_object_or_404(tasks.select_for_update(), pk=task.pk, status="running")
+                    task.status = status
+                    task.result = {"outcome": outcome, "activity_id": str(data.get("id", ""))[:24]}
+                    task.finished_at = timezone.now()
+                    task.save()
+                    audit(request.user, "lazada_flash_finish", task, task.result)
+                return success_response(task.result)
+        except (KeyError, ValueError, TypeError, AttributeError, OSError):
+            raise ValidationError("无法核实执行参数或平台数据。") from None
+        raise ValidationError("无效的执行步骤。")
+
+
+class LazadaWorker(LazadaExecution):
+    permission_classes = [IsRPAAgent]
+    http_method_names = ["post"]
+
+    def post(self, request, store_id):
+        agent, shop = binding(request.user.tenant_id, store_id)
+        data = request.data
+        if agent.user_id != request.user.pk or data.get("shop") != shop:
+            raise PermissionDenied
+        tasks = executions(agent.tenant_id, store_id).filter(
+            payload__binding__agent=agent.pk, payload__binding__shop=shop, payload__store=data.get("store"))
+        op = data.get("op")
+        if op == "claim":
+            if not (settings.FLASH_SALES_LIVE_ENABLED and settings.LAZADA_FLASH_LIVE_ENABLED):
+                raise PermissionDenied
+            with transaction.atomic():
+                task = tasks.select_for_update().filter(status="pending").first()
+                if not task:
+                    return success_response({"status": "empty"})
+                now = timezone.now()
+                if task.created_at < now - timedelta(minutes=5):
+                    task.status, task.finished_at = "cancelled", now
+                    task.save()
+                    return success_response({"status": "expired"})
+                task.claimed_by = agent
+                task.started_at = task.claimed_at = now
+                task.status = "running"
+                task.save()
+                audit(request.user, "lazada_flash_claim", task, {"store_id": store_id})
+                result = dict(task.payload, task_id=task.pk)
+                result.pop("operator")
+                result.pop("binding")
+                return success_response(result)
+        if op not in ("guard", "lookup", "detail", "finish"):
+            raise PermissionDenied
+        task = get_object_or_404(tasks, pk=data.get("task_id"), claimed_by=agent, status="running")
+        operator = get_object_or_404(get_user_model(), pk=task.payload["operator"], tenant_id=agent.tenant_id)
+        return self.process(request, store_id, operator, agent)
