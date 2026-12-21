@@ -1045,7 +1045,7 @@ class DiscountAdapter:
                     if not isinstance(products, list) or {str(p.get("item_id")) for p in products} != set(requested):
                         raise ValidationError("活动商品基础信息不完整；未保存部分来源。")
                     bases = {str(p["item_id"]): p for p in products}
-                for index, pid in enumerate(group, 1):
+                for product_pos, pid in enumerate(group, 1):
                     product = bases.get(pid, {})
                     selected = grouped[pid]
                     models, tiers = {}, []
@@ -1072,11 +1072,11 @@ class DiscountAdapter:
                         item["_catalogue_verified"] = True
                         for n in range(min(2, len(tier_index), len(tiers))):
                             options = tiers[n].get("option_list") or []
-                            index = tier_index[n]
-                            if type(index) is int and 0 <= index < len(options):
-                                option = options[index]
+                            tier_pos = tier_index[n]
+                            if type(tier_pos) is int and 0 <= tier_pos < len(options):
+                                option = options[tier_pos]
                                 item[f"spec{n+1}"] = str(option.get("option") or "") if isinstance(option, dict) else str(option)
-                    if (self.read_rules is not None or self.sync_checkpoint is not None) and self.save_checkpoint and index % 10 == 0:
+                    if (self.read_rules is not None or self.sync_checkpoint is not None) and self.save_checkpoint and (product_pos % 10 == 0 or product_pos == len(group)):
                         self.save_checkpoint()
         elif self.platform == "tiktok":
             if self.sync_checkpoint is not None and self.detail_checkpoint is not None:
