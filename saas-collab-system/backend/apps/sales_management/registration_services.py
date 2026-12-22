@@ -1,4 +1,5 @@
 import copy
+import re
 import hashlib
 import io
 import json
@@ -21,7 +22,7 @@ from apps.workflows.services import write_workflow_audit
 
 from .registration_models import OrderRegistration, PendingOrderDetail, RegistrationEvidence
 from .registration_rules import adjusted_lines, gcash_payment_date, gcash_remark, money, promotion_cost
-from .scopes import filter_sales_queryset
+from .scopes import _custom_scope_configs, filter_sales_queryset
 
 
 PREFIX = {"exchange": "sales_management.exchange", "promotion": "sales_management.promotion", "gcash": "finance.gcash"}
@@ -61,6 +62,23 @@ def store_for(user, kind, action, store_id):
         return qs.get(pk=store_id)
     except (StoreMaster.DoesNotExist, ValueError, TypeError):
         raise PermissionDenied("店铺不在当前授权范围。") from None
+
+
+BRAND_PREFIX = "品牌公共费用/"
+
+
+def brand_access(user, action, cache=None):
+    require(user, "gcash", action)
+    if _custom_scope_configs(user, f"finance.gcash.{action}", cache, "finance.gcash") is not None:
+        raise PermissionDenied("品牌公共费用需要全部店铺权限。")
+
+
+def registration_store(row):
+    return row.store.code if row.store_id else BRAND_PREFIX + row.snapshot["brand"]
+
+
+def registration_number(row):
+    return row.order.external_order_id if row.order_id else row.snapshot.get("pending_order_number", "")
 
 
 def masked(payload):
@@ -135,7 +153,9 @@ def validated_payload(kind, data, store, order, *, backfill=False):
         if Decimal(data["amount"]) <= 0:
             raise ValidationError("付款金额必须大于零。")
         data["paid_at"] = gcash_payment_date(data.get("paid_at", ""))
-        if data.get("phone") and (not isinstance(data["phone"], str) or not data["phone"].replace("+", "", 1).isdigit()):
+        if isinstance(data.get("phone"), str):
+            data["phone"] = re.sub(r"[\s\-\u2068\u2069]", "", data["phone"])
+        if data.get("phone") and (not isinstance(data["phone"], str) or not data["phone"].removeprefix("+").isdigit()):
             raise ValidationError("手机号必须为文本数字，可包含开头的加号。")
     elif not str(data.get("reason", "")).strip():
         raise ValidationError("请填写换货原因。")
@@ -146,12 +166,16 @@ def validated_payload(kind, data, store, order, *, backfill=False):
 def create_registration(user, kind, store_id, order_id, data, key, batch_key="", permission_action="create", *, historical=False, preview=False, source_data=None, evidence_hashes=None, backfill=False):
     if type(historical) is not bool or (historical and kind != "exchange"):
         raise ValidationError("历史补录仅适用于换货登记，模式必须为布尔值。")
-    store = store_for(user, kind, permission_action, store_id)
-    if not preview or kind == "exchange":
+    if kind == "gcash" and backfill and permission_action == "import" and store_id is None and data.get("type") == "commission" and not order_id:
+        brand_access(user, "import")
+        store = None
+    else:
+        store = store_for(user, kind, permission_action, store_id)
+    if store and (not preview or kind == "exchange"):
         StoreMaster.objects.select_for_update().get(pk=store.pk)
     if not isinstance(key, str) or not 1 <= len(key) <= 100:
         raise ValidationError("登记标识必须为1至100字符。")
-    request_hash = digest([kind, store.id, order_id, data if source_data is None else source_data])
+    request_hash = digest([kind, store.id if store else None, order_id, data if source_data is None else source_data])
     if evidence_hashes is not None:
         if (kind != "gcash" or not isinstance(evidence_hashes, list) or not 1 <= len(evidence_hashes) <= 10
                 or not all(isinstance(h, str) and len(h) == 64 and all(c in "0123456789abcdef" for c in h) for h in evidence_hashes)
@@ -166,13 +190,19 @@ def create_registration(user, kind, store_id, order_id, data, key, batch_key="",
             raise StateConflict("登记标识已被使用。")
         if existing.deleted_at:
             raise StateConflict("原登记已删除，请到已删除记录中核对并恢复，不能重复创建。")
+        if (kind == "gcash" and backfill and existing.snapshot.get("pending_order_number") and order_id
+                and existing.request_hash == digest([kind, store_id, None, source_data])):
+            return existing, False
         if existing.request_hash != request_hash:
             raise StateConflict("登记标识已被不同内容使用。")
         return existing, False
     order = None
     if order_id:
         try:
-            order = SalesOrder.objects.select_for_update().get(pk=order_id, tenant=user.tenant, store=store)
+            orders = SalesOrder.objects
+            if not preview or kind == "exchange":
+                orders = orders.select_for_update()
+            order = orders.get(pk=order_id, tenant=user.tenant, store=store)
         except (SalesOrder.DoesNotExist, ValueError, TypeError):
             raise ValidationError("订单不属于当前店铺。") from None
     if kind != "gcash" and not order:
@@ -239,7 +269,8 @@ def locked_registration(user, kind, pk, action, *, include_deleted=False):
     row = scoped(user, kind, action, include_deleted=include_deleted).filter(pk=pk).first()
     if not row:
         raise PermissionDenied("登记不在当前授权范围。")
-    StoreMaster.objects.select_for_update().get(pk=row.store_id)
+    if row.store_id:
+        StoreMaster.objects.select_for_update().get(pk=row.store_id)
     if row.order_id:
         SalesOrder.objects.select_for_update().get(pk=row.order_id)
     row = OrderRegistration.objects.select_for_update().select_related("order", "store", "approval").get(pk=row.pk)
@@ -296,7 +327,10 @@ def edit_registration(user, kind, pk, payload, version, reason=""):
     current = {k: v for k, v in row.payload.items() if k in FIELDS[kind]}
     if kind == "gcash":
         current["note"] = gcash_remark(current.pop("reason", ""), current.get("note", ""))
-    data = validated_payload(kind, {**current, **payload}, row.store, row.order)
+    if kind == "gcash" and (row.snapshot.get("brand") or row.snapshot.get("pending_order_number")) and payload.get("type", current["type"]) != current["type"]:
+        raise ValidationError("待关联退款及品牌费用不能更改付款类型。")
+    data = validated_payload(kind, {**current, **payload}, row.store, row.order,
+                             backfill=kind == "gcash" and bool(row.snapshot.get("historical_backfill")))
     if kind == "exchange":
         detail = pending_detail(row.order)
         exchange_ready(row.order, detail)
@@ -328,6 +362,8 @@ def bind_gcash_order(user, pk, number, version):
         raise StateConflict("仅可为缺少订单的退款补充订单，请刷新核对。")
     if not isinstance(number, str) or not number.strip():
         raise ValidationError("请输入完整订单号。")
+    if row.snapshot.get("pending_order_number") and row.snapshot["pending_order_number"] != number.strip():
+        raise ValidationError("请核对原始订单号，不能改绑其他订单。")
     order = SalesOrder.objects.filter(tenant=user.tenant, store=row.store, external_order_id=number.strip()).first()
     if not order:
         raise ValidationError("当前店铺不存在此订单。")
@@ -335,6 +371,22 @@ def bind_gcash_order(user, pk, number, version):
     row.version += 1
     row.save(update_fields=["order", "version", "updated_at"])
     audit(row, user, "bind_order", reason=f"补充关联订单 #{order.pk}")
+    return row
+
+
+@transaction.atomic
+def allocate_brand(user, pk, store_id, version):
+    brand_access(user, "edit")
+    store = store_for(user, "gcash", "edit", store_id)
+    row = locked_registration(user, "gcash", pk, "edit")
+    if type(version) is not int or row.store_id or not row.snapshot.get("brand") or row.version != version or row.status not in {"draft", "registered"}:
+        raise StateConflict("仅可分配未归属的品牌费用，请刷新后核对。")
+    if row.payload["currency"] != store.currency:
+        raise ValidationError("分配店铺币种必须与付款币种一致。")
+    row.store = store
+    row.version += 1
+    row.save(update_fields=["store", "version", "updated_at"])
+    audit(row, user, "allocate_brand", reason=f"品牌费用整笔归属 {store.code}")
     return row
 
 
@@ -573,7 +625,8 @@ def representation(row, user):
     return {"id": row.pk, "kind": row.kind, "status": row.status, "version": row.version, "store_id": row.store_id,
             "deleted_at": row.deleted_at.isoformat() if row.deleted_at else None, "deleted_by_name": row.deleted_by.username if row.deleted_by_id else "", "delete_reason": row.delete_reason,
             "approval_status": row.approval.status if row.approval_id else None, "detail_updated": row.status == "completed" if row.kind == "exchange" else None,
-            "store": row.store.name, "store_code": row.store.code, "order_id": row.order_id, "order_number": row.order.external_order_id if row.order_id else "",
+            "store": row.store.name if row.store_id else row.snapshot["brand"], "store_code": registration_store(row),
+            "order_id": row.order_id, "order_number": registration_number(row),
             "payload": data, "snapshot": {k: v for k, v in row.snapshot.items() if k != "expected_images"}, "sku_details": sku_details, "requested_by": row.requested_by_id,
             "requested_by_name": row.requested_by.username, "can_view_evidence": row.kind != "gcash" or sensitive,
             "created_at": row.created_at.isoformat(), "evidence_count": row.evidence.count(), "evidence": [{"id": e.id, "name": e.name} for e in row.evidence.all()] if row.kind != "gcash" or sensitive else [],
