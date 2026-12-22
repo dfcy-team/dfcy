@@ -1,6 +1,7 @@
 import sys
 import time
 import unittest
+from functools import partial
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -97,7 +98,7 @@ class Delivery(unittest.TestCase):
             self.host.fingerprint.side_effect = [self.seal["before"], self.seal["after"]]
             self.host.switch.return_value = self.host.healthy.return_value = True
             with patch.multiple(tx, STATE=Path(tmp), LOCK=lock, OWNER=os.getuid()), patch.object(
-                    delivery, "github_snapshot", side_effect=lambda *_: self.snapshot()):
+                    delivery, "github_snapshot", new=partial(delivery.github_snapshot, read=self.api.__getitem__)):
                 self.assertEqual(delivery.on_sealed(999, 12, self.host)["action"], "deploy")
                 with self.assertRaises(ValueError):
                     delivery.on_sealed(999, 12, self.host)
