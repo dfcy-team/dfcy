@@ -226,5 +226,6 @@ def test_pair_keeps_full_sample_metrics(context, zero):
             current = state.published["stores"][0]["order"]["today"]
             assert current["time"] == f"2026/12/21 {hour:02d}:05"
             assert current["fullTime"] == "2026/12/21 00:05"
+            assert current["fullSpend"] == 20
             assert current["overview"]["spend"] == 30*hour
             assert [current["overview"][k] for k in ("cpm", "storeCvr", "cpo")] == ([None] * 3 if zero else [10, 5, 5])

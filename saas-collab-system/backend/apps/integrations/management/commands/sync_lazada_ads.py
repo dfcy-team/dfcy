@@ -104,6 +104,7 @@ def refresh_pair(state, now):
         if "fullTime" not in live:
             # Preserve the full sample before replacing spend with the newer pair.
             overview = live["overview"]
+            live["fullSpend"] = overview["spend"]
             if overview.get("storeOrders") is not None:
                 spend, orders = overview["spend"], overview["storeOrders"]
                 overview.update(

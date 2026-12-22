@@ -1,3 +1,16 @@
+export function dailyCosts(series, sums, today) {
+  const spend = series.spend.slice();
+  if (today?.fullTime) spend[spend.length - 1] = today.fullSpend;
+  const total = spend.some(n => n == null) ? null : spend.reduce((sum, n) => sum + Math.round(n * 100), 0) / 100;
+  const costs = {};
+  for (const [key, field, scale] of [['cpm', 'impressions', 1000], ['cpo', 'storeOrders', 1], ['cpc', 'clicks', 1]]) {
+    const cost = (n, count) => n == null || !count ? null : scale * n / count;
+    series[key] = spend.map((n, i) => cost(n, series[field]?.[i]));
+    costs[key] = cost(total, sums[field]);
+  }
+  return costs;
+}
+
 export function mountReport(document, ADS_DATA, selection = {}) {
   const $ = id => document.getElementById(id);
   const colors = ['#2875e7', '#30bfc0', '#6a639e', '#cf5b29'];
@@ -37,13 +50,14 @@ export function mountReport(document, ADS_DATA, selection = {}) {
     const data=source(s),start=dates[first],finish=dates[end];
     const series=Object.fromEntries(Object.entries(data.series).map(([k,arr])=>[k,arr.slice(first,end+1)]));
     if(end===last)for(const k in series)series[k].push(Number(data.today.overview[k]));
-    for(const key of (state.tab==='sd'?[]:['cpm','storeCvr','cpo'])) series[key]=series.spend.map((spend,i)=>calc({spend,impressions:series.impressions[i],storeOrders:series.storeOrders[i],clicks:series.clicks[i]})[key]);
+    for(const key of (state.tab==='sd'?[]:['storeCvr'])) series[key]=series.spend.map((spend,i)=>calc({spend,impressions:series.impressions[i],storeOrders:series.storeOrders[i],clicks:series.clicks[i]})[key]);
     const native=state.tab==='sd'?data.summaries[start+'/'+finish]:undefined, sums={};
     for(const key of ['spend','revenue','clicks','impressions','storeOrders','unitsSold','storeA2c'])if(series[key])sums[key]=series[key].reduce((t,n)=>t+Math.round(n*100),0)/100;
+    const costs=state.tab==='sd'?{}:dailyCosts(series,sums,end===last?data.today:null);
     // Preserve the reported ratios for a single date or a verified all-zero period.
     const zero=data.zeroRanges?.includes(start+'/'+finish);
     const reported=first===end||zero?Object.fromEntries(Object.entries(series).map(([k,v])=>[k,v[0]])):{};
-    const overview={...sums,ctr:ratio(sums.clicks,sums.impressions,100),roi:ratio(sums.revenue,sums.spend),cpc:ratio(sums.spend,sums.clicks),...calc(sums),...reported,...native};
+    const overview={...sums,ctr:ratio(sums.clicks,sums.impressions,100),roi:ratio(sums.revenue,sums.spend),cpc:ratio(sums.spend,sums.clicks),...calc(sums),...costs,...reported,...native};
     // Match the platform's precision before comparing periods. CPM uses the raw totals.
     if(state.tab==='smax'&&end<last){
       for(const k of ['ctr','roi','cpc','storeCvr','cpo']){
