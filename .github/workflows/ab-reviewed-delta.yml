@@ -2,6 +2,10 @@ name: AB reviewed source delta
 on:
   workflow_dispatch:
     inputs:
+      application_bundle:
+        description: Package added and modified application files (schema 2)
+        type: boolean
+        default: false
       pr:
         required: true
         type: string
@@ -24,6 +28,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - run: python3 -I tools/ab_release/test_delta.py
+      - run: python3 -I tools/ab_release/test_application_paths.py
       - run: python3 -I tools/ab_release/test_verify_run.py
       - run: python3 -I tools/ab_release/test_transaction.py
       - run: python3 -I tools/ab_release/delta.py
@@ -31,6 +36,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ inputs.pr }}
           HEAD_SHA: ${{ inputs.head }}
+          APPLICATION_BUNDLE: ${{ inputs.application_bundle }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: reviewed-delta-${{ github.run_id }}
