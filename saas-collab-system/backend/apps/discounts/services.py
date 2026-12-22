@@ -734,25 +734,27 @@ def execute_price_group(adapter, attempts):
                 targets = [t for t in targets if t["product_id"] in links]
             return adapter.detail_for_targets(attempts[0].target["external_id"], targets)
         return adapter.detail(attempts[0].target["external_id"])
+    @transaction.atomic
     def throttled():
         # Only called before sending a chunk. Never reschedule a write or its readback.
         waiting = Attempt.objects.filter(pk__in=[a.pk for a in attempts], status="queued")
-        first = waiting.order_by("pk").first()
-        if not first:
+        pending = list(waiting.select_for_update().order_by("pk"))
+        if not pending:
             return None
-        if not scoped or adapter.platform != "tiktok" or first.batch.source != "quick":
+        if not scoped or adapter.platform != "tiktok" or pending[0].batch.source != "quick":
             waiting.update(status="failed", message="写前核对失败，未提交。TikTok 读取限流（HTTP 429）。", finished_at=timezone.now())
             return None
-        tries = first.target.get("tk_read_waits", 0)
+        tries = max(row.target.get("tk_read_waits", 0) for row in pending)
         if tries >= 2:
             waiting.update(status="failed", message="写前核对失败，未提交。TikTok 接口限流（HTTP 429），两次等待后仍未恢复。", finished_at=timezone.now())
             return None
         delay = (60, 120)[tries]
         note = f"TikTok 写前读取限流（HTTP 429），未提交项将在约{delay}秒后重新核对（{tries+1}/2）。"
-        first.target["tk_read_waits"] = tries + 1
-        with transaction.atomic():
-            waiting.filter(pk=first.pk).update(target=first.target)
-            waiting.update(message=note)
+        # The first chunk can leave the queue before the next throttle.
+        for row in pending:
+            row.target["tk_read_waits"] = tries + 1
+            row.message = note
+        Attempt.objects.bulk_update(pending, ["target", "message"], batch_size=100)
         return delay, note
 
     try:
