@@ -1,6 +1,6 @@
 --- a/apps/integrations/warehouse_order_admission.py
 +++ b/apps/integrations/warehouse_order_admission.py
-@@ -1,8 +1,42 @@
+@@ -1,8 +1,46 @@
  from .models import SyncJob
 -"""Serialize scheduled and manual admission to the single warehouse consumer."""
 +"""Serialize slot reservations for scheduled and manual warehouse lookups."""
@@ -37,14 +37,18 @@
 +    from django.db import connection
 +    if connection.vendor != 'mysql':
 +        return False
-+    with connection.cursor() as cursor:
-+        cursor.execute("SHOW GLOBAL STATUS LIKE 'Innodb_row_lock_current_waits'")
-+        row = cursor.fetchone()
-+        return bool(row and row[0].lower() == 'innodb_row_lock_current_waits' and str(row[1]) == '0')
++    from django.db import DatabaseError
++    try:
++        with connection.cursor() as cursor:
++            cursor.execute("SHOW GLOBAL STATUS LIKE 'Innodb_row_lock_current_waits'")
++            row = cursor.fetchone()
++            return bool(row and row[0].lower() == 'innodb_row_lock_current_waits' and str(row[1]) == '0')
++    except DatabaseError:
++        return False
 
 
  def warehouse_slot_available(job, *, idempotency_key=None, dispatch_id=None, reservation_reentry=False):
-@@ -48,13 +82,31 @@
+@@ -48,13 +86,31 @@
                  parked.append(run.pk)
          if parked:
              active = active.exclude(pk__in=parked)
@@ -98,7 +102,7 @@
 +    if discovery:
 +        params.append(after)
 +    with db.cursor() as cursor:
-+        cursor.execute(f"""SELECT {key} FROM finance_shopeesettlementposting s
++        cursor.execute(f"""SELECT DISTINCT {key} FROM finance_shopeesettlementposting s
 +            STRAIGHT_JOIN masterdata_storemaster m ON m.id=s.store_id
 +            STRAIGHT_JOIN sales_order o ON o.tenant_id=m.tenant_id AND o.platform_id=m.platform_id
 +                AND o.store_id=m.id AND o.external_order_id=s.external_order_id
@@ -106,7 +110,7 @@
 +            WHERE s.store_id=%s AND s.business_date >= %s AND s.business_date < %s AND {match}
 +            AND NOT EXISTS (SELECT 1 FROM finance_warehousecostposting c
 +                WHERE c.order_id=o.id AND c.event='outbound' AND c.void=0 AND c.amount<>0)
-+            ORDER BY s.business_date,s.external_order_id,s.currency LIMIT %s""", [*params, limit])
++            ORDER BY {key} LIMIT %s""", [*params, limit])
 +        return [row[0] for row in cursor.fetchall()]
 +
 +

@@ -127,3 +127,11 @@ print('missing cross-month discovery and replay passed')
 assert not probe([('MY',30)],[],clear=False)
 assert not probe([('MY',30)],[],retrying=True)
 print('lock pressure and retry backoff passed')
+from unittest.mock import patch
+from django.db import OperationalError
+for fn in tree.body:
+ if isinstance(fn,ast.FunctionDef) and fn.name=='_database_clear':
+  exec(ast.unparse(fn),globals())
+with patch.object(connection,'vendor','mysql'),patch.object(connection,'cursor',side_effect=OperationalError('probe')):
+ assert not _database_clear()
+print('database probe fail-closed passed')

@@ -1,6 +1,6 @@
 --- a/apps/integrations/warehouse_order_admission.py
 +++ b/apps/integrations/warehouse_order_admission.py
-@@ -1,8 +1,42 @@
+@@ -1,8 +1,46 @@
  from .models import SyncJob
 -"""Serialize scheduled and manual admission to the single warehouse consumer."""
 +"""Serialize slot reservations for scheduled and manual warehouse lookups."""
@@ -37,14 +37,18 @@
 +    from django.db import connection
 +    if connection.vendor != 'mysql':
 +        return False
-+    with connection.cursor() as cursor:
-+        cursor.execute("SHOW GLOBAL STATUS LIKE 'Innodb_row_lock_current_waits'")
-+        row = cursor.fetchone()
-+        return bool(row and row[0].lower() == 'innodb_row_lock_current_waits' and str(row[1]) == '0')
++    from django.db import DatabaseError
++    try:
++        with connection.cursor() as cursor:
++            cursor.execute("SHOW GLOBAL STATUS LIKE 'Innodb_row_lock_current_waits'")
++            row = cursor.fetchone()
++            return bool(row and row[0].lower() == 'innodb_row_lock_current_waits' and str(row[1]) == '0')
++    except DatabaseError:
++        return False
 
 
  def warehouse_slot_available(job, *, idempotency_key=None, dispatch_id=None, reservation_reentry=False):
-@@ -48,10 +82,28 @@
+@@ -48,10 +86,28 @@
                  parked.append(run.pk)
          if parked:
              active = active.exclude(pk__in=parked)

@@ -2,17 +2,17 @@
   "control": {
     "apps/integrations/warehouse_order_admission.py": [
       "3f56c693fbd28a71c1a1084437ac2099a139544310213586f07822875a075a7b",
-      "5f888744ef1498f806800583329c31fdd04d775cf7cfd64da7f60fe24c6ee125"
+      "662b3a53fb520e71625944ade324f29e24bef8a14aa8d721791b6e0330e97ac8"
     ]
   },
   "warehouse-orders": {
     "apps/integrations/warehouse_order_admission.py": [
       "b15d47742366972a73621c1dc5417288a582b35b1d370b3beb5df7cbdc321bf0",
-      "8dc5c7c30a5115136fdbb89b2cd1a9ef862e0fb4f544785bf140d0ccb5ce306d"
+      "6df35cd89a6decb91a7b264f82c2417ba504170eb8d8ef899517ec124608e3ce"
     ],
     "apps/sales_management/warehouse_unified.py": [
       "cf2457663c2a20efeb0a2c01a32c51340c6f634d9de89b9236320f52fcf662e4",
-      "b3bb1d8283828b271fa1aa5a3c4475bc25bac39ded3bd81e1774fb0d6f8a9269"
+      "580fcbe762042d676f53243014864234f9b5e0f8681d2078516418a596a981e1"
     ]
   }
 }
