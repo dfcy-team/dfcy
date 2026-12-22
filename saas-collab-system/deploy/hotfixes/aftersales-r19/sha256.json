@@ -1,0 +1,22 @@
+{
+  "backend/apps/sales_management/aftersales.py": {
+    "before": "96deed51352a008897b92213c6cbf9d0848b83cf7730c9cca182fa3746ff16b6",
+    "after": "f603d660ba3f677337741a7ddff46fcf51fd028cb94166823f7ad1840637a263"
+  },
+  "backend/apps/sales_management/aftersales_api.py": {
+    "before": "c1481e7af6946988d5caf9326cda5d17ebfa35ac11c8c9868c13301352dddf80",
+    "after": "3b25117e510dfa004c2ca004c02cd263868f4ae45aa8cb28134ae9708f053aee"
+  },
+  "backend/apps/sales_management/return_lookup.py": {
+    "before": "f2586558edaba11fc00b376ce3fb707568b125253dce0942eeb1d492090a6949",
+    "after": "afc843bd823b75f78c824781270e2df84e45443c547c6d663ca638edf099429c"
+  },
+  "backend/apps/sales_management/tasks.py": {
+    "before": "8cc1de11c5b14d661d074f54333bc007dd35eb349c0a273d5f3738e644b4b0f3",
+    "after": "5db24f03eceee922eaa55d8ed6ad603d87ae034e08da8f4e663ac6096b9384ab"
+  },
+  "frontend/src/views/sales-management/OrderAftersales.vue": {
+    "before": "8ba1a52567c7ce4075cd7c1f4493e9ba072a5b6046f013c70de5ffdc5077bf02",
+    "after": "9d4c2b388c4834a49602535a4e6335ee442ea03131fac4b4042dd3c8421c07c5"
+  }
+}
