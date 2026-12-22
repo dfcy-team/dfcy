@@ -8,7 +8,7 @@ from apps.discounts.services import run_batch
 from apps.discounts.provider import TikTokReadThrottled, PlatformFailure
 from apps.discounts.models import StoreLease
 
-@pytest.mark.parametrize("mode",["initial","chunk","exhausted","readback","write","changed_after_wait","auth_change","partial"])
+@pytest.mark.parametrize("mode",["initial","chunk","exhausted","readback","write","changed_after_wait","auth_change","partial","cross_chunk"])
 def test_limit(shop,mode,django_capture_on_commit_callbacks):
     platform="tiktok"
 
@@ -44,6 +44,25 @@ def test_limit(shop,mode,django_capture_on_commit_callbacks):
         result=(meta,[target.target["after"]])
         fake.write_prices.return_value=set()
         queue.reset_mock()
+        if mode=="cross_chunk":
+            from apps.discounts.services import execute_price_group
+            before, after = [row], [target.target["after"]]
+            for i in range(3, 23):
+                before.append(dict(row, sku_id=str(i)))
+                after.append(dict(target.target["after"], sku_id=str(i)))
+                batch.attempts.create(store=store, status="queued", target=dict(
+                    target.target, sku_id=str(i), before=before[-1], after=after[-1]))
+            normal, result = (meta, before), (meta, after[:20] + before[20:])
+            def run(*reads):
+                fake.detail_for_targets.side_effect = reads
+                return execute_price_group(fake, list(batch.attempts.filter(status="queued").order_by("pk")))
+            assert run(throttle)[0] == 60
+            assert run(normal, normal, result, throttle)[0] == 120
+            assert batch.attempts.filter(status="succeeded").count() == 20
+            assert run(throttle) is None
+            assert batch.attempts.filter(status="failed").count() == 1
+            assert fake.write_prices.call_count == 1
+            return
         if mode=="partial":
             saved=batch.attempts.create(store=store,status="succeeded",target=target.target)
             uncertain=batch.attempts.create(store=store,status="uncertain",target=target.target)

@@ -436,6 +436,14 @@ def execute_target(adapter, attempt):
             attempt.target["headers"] = sorted(headers)
             Attempt.objects.filter(pk=attempt.pk).update(target=attempt.target)
             return "succeeded", "进行中活动目录已读取；目标SKU将在预览时实时读取，非整店同步。"
+        # Reject legacy resumes before constructing or interpreting their checkpoint.
+        binding_key = "sp_binding_v1" if adapter.platform == "shopee" else "sync_binding_v1"
+        if (not attempt.target.get(binding_key)
+                and any(k in attempt.target for k in ("checkpoint", "sync_generation", "sync_slices"))):
+            raise ValidationError("旧同步断点缺少店铺授权信息，请重新同步。")
+        from . import provider
+        if binding_key not in attempt.target:
+            attempt.target[binding_key] = provider.sp_binding(provider.authorization(attempt.store, adapter.platform))
         generation = uuid.UUID(attempt.target["sync_generation"]) if attempt.target.get("sync_generation") else uuid.uuid4()
         attempt.target["sync_generation"] = str(generation)
         from .sync_checkpoint import SyncCheckpoint
@@ -445,6 +453,7 @@ def execute_target(adapter, attempt):
         for metadata, items in adapter.activities():
             if adapter.guard:
                 adapter.guard()
+            provider.check_sync_binding(attempt.target, adapter.platform, provider.authorization(attempt.store, adapter.platform))
             save_activity(attempt.store, adapter.platform, metadata, items, generation, full_sync=True)
             attempt.target["activities"] = attempt.target.get("activities", 0) + 1
             attempt.target["items"] = attempt.target.get("items", 0) + len(items)
@@ -452,6 +461,7 @@ def execute_target(adapter, attempt):
                 attempt.target["unavailable_activities"] = attempt.target.get("unavailable_activities", 0) + 1
             if adapter.platform == "lazada":
                 Attempt.objects.filter(pk=attempt.pk).update(message=f"已保存{attempt.target['activities']}个促销商品、{attempt.target['items']}个SKU")
+        provider.check_sync_binding(attempt.target, adapter.platform, provider.authorization(attempt.store, adapter.platform))
         Activity.objects.filter(store=attempt.store, platform=adapter.platform).exclude(generation=generation).delete()
         attempt.target.pop("checkpoint", None)
         Attempt.objects.filter(pk=attempt.pk).update(target=attempt.target)
@@ -730,25 +740,27 @@ def execute_price_group(adapter, attempts):
                 targets = [t for t in targets if t["product_id"] in links]
             return adapter.detail_for_targets(attempts[0].target["external_id"], targets)
         return adapter.detail(attempts[0].target["external_id"])
+    @transaction.atomic
     def throttled():
         # Only called before sending a chunk. Never reschedule a write or its readback.
         waiting = Attempt.objects.filter(pk__in=[a.pk for a in attempts], status="queued")
-        first = waiting.order_by("pk").first()
-        if not first:
+        pending = list(waiting.select_for_update().order_by("pk"))
+        if not pending:
             return None
-        if not scoped or adapter.platform != "tiktok" or first.batch.source != "quick":
+        if not scoped or adapter.platform != "tiktok" or pending[0].batch.source != "quick":
             waiting.update(status="failed", message="写前核对失败，未提交。TikTok 读取限流（HTTP 429）。", finished_at=timezone.now())
             return None
-        tries = first.target.get("tk_read_waits", 0)
+        tries = max(row.target.get("tk_read_waits", 0) for row in pending)
         if tries >= 2:
             waiting.update(status="failed", message="写前核对失败，未提交。TikTok 接口限流（HTTP 429），两次等待后仍未恢复。", finished_at=timezone.now())
             return None
         delay = (60, 120)[tries]
         note = f"TikTok 写前读取限流（HTTP 429），未提交项将在约{delay}秒后重新核对（{tries+1}/2）。"
-        first.target["tk_read_waits"] = tries + 1
-        with transaction.atomic():
-            waiting.filter(pk=first.pk).update(target=first.target)
-            waiting.update(message=note)
+        # The first chunk can leave the queue before the next throttle.
+        for row in pending:
+            row.target["tk_read_waits"] = tries + 1
+            row.message = note
+        Attempt.objects.bulk_update(pending, ["target", "message"], batch_size=100)
         return delay, note
 
     try:
