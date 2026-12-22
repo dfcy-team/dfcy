@@ -163,12 +163,30 @@
 
  const BATCH=256, LIMIT=32*1024*1024, SERIES_LIMIT=1024*1024*1024;
  const checksum=bytes=>createHash('sha256').update(bytes).digest('hex');
-@@ -30,9 +30,62 @@
+@@ -20,20 +20,101 @@
+ }
+ function saveDocument(file,value){atomic(file,JSON.stringify(value));}
+
+-function loadChunk(directory,chunk){
++function loadChunk(directory,chunk,cache){
+  if(!/^[0-9a-f]{64}$/.test(chunk.hash)||!(chunk.bytes>0&&chunk.bytes<=LIMIT))throw Error('Invalid ledger segment manifest');
+  const file=path.join(directory,chunk.hash+'.gz');
+- if(fs.statSync(file).size!==chunk.bytes)throw Error('Invalid ledger segment length');
+- const buffer=fs.readFileSync(file);
++ const stat=fs.statSync(file);
++ if(stat.size!==chunk.bytes)throw Error('Invalid ledger segment length');
++ const hit=cache?.get(chunk.hash);
++ const unchanged=hit&&hit.ino===stat.ino&&hit.mtimeMs===stat.mtimeMs&&hit.ctimeMs===stat.ctimeMs;
++ const buffer=unchanged?hit.buffer:fs.readFileSync(file);
+  if(checksum(buffer)!==chunk.hash)throw Error('Invalid ledger segment checksum');
++ if(cache&&!unchanged)cache.set(chunk.hash,{buffer,ino:stat.ino,mtimeMs:stat.mtimeMs,ctimeMs:stat.ctimeMs});
+  const rows=deserialize(gunzipSync(buffer,{maxOutputLength:LIMIT}));
   if(!Array.isArray(rows)||rows.length!==chunk.count||rows.length>BATCH)throw Error('Invalid ledger segment rows');
   return rows;
  }
+-function series(directory,chunks,restore){
 +const spools=new FinalizationRegistry(fd=>fs.closeSync(fd));
-+function randomReader(directory,chunks,restore){
++function randomReader(directory,chunks,restore,cache){
 + const tmp=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'finance-positions-'));
 + const file=path.join(tmp,'rows'),index=[];
 + let fd,size=0;
@@ -183,9 +201,25 @@
 + }
 + function read(chunk,offset){
 +  if(!index[chunk]){
-+   const rows=loadChunk(directory,chunks[chunk]),positions=new Uint32Array(rows.length+1);
++   const rows=loadChunk(directory,chunks[chunk],cache),positions=new Uint32Array(rows.length+1);
++   // The frozen chunk shares advertising evidence by object identity.
++   // Store each such object once and decode a fresh copy on every lookup.
++   const evidence=new Map(),refs=[],prefix=[],begin=size;
++   for(const [i,row] of rows.entries()){
++    const value=row?.advertising_evidence;
++    if(!value||typeof value!=='object')continue;
++    if(!evidence.has(value)){
++     const raw=serialize(value);
++     if(raw.length>LIMIT)throw Error('Ledger evidence exceeds decode budget');
++     evidence.set(value,[size,raw.length]);
++     prefix.push(raw);
++     size+=raw.length;
++     if(size>SERIES_LIMIT)throw Error('Ledger position file exceeds limit');
++    }
++    refs[i]=evidence.get(value);
++   }
 +   const parts=rows.map((row,i)=>{
-+    const raw=serialize(row);
++    const raw=serialize(refs[i]?{...row,advertising_evidence:null}:row);
 +    if(raw.length>LIMIT)throw Error('Ledger position exceeds decode budget');
 +    const b=deflateRawSync(raw,{level:1,memLevel:4,windowBits:13});
 +    positions[i]=size;
@@ -194,15 +228,20 @@
 +    return b;
 +   });
 +   positions[rows.length]=size;
-+   const block=Buffer.concat(parts);
-+   if(fs.writeSync(fd,block,0,block.length,positions[0])!==block.length)throw Error('Incomplete ledger position write');
-+   index[chunk]=positions;
++   const block=Buffer.concat([...prefix,...parts]);
++   if(fs.writeSync(fd,block,0,block.length,begin)!==block.length)throw Error('Incomplete ledger position write');
++   index[chunk]={positions,refs};
 +  }
-+  const positions=index[chunk],start=positions[offset],length=positions[offset+1]-start;
++  const {positions,refs}=index[chunk],start=positions[offset],length=positions[offset+1]-start;
 +  if(!(length>0&&length<=LIMIT))throw Error('Invalid ledger position');
 +  const b=Buffer.allocUnsafe(length);
 +  if(fs.readSync(fd,b,0,length,start)!==length)throw Error('Incomplete ledger position read');
 +  const row=deserialize(inflateRawSync(b,{maxOutputLength:LIMIT}));
++  if(refs[offset]){
++   const [at,bytes]=refs[offset],raw=Buffer.allocUnsafe(bytes);
++   if(fs.readSync(fd,raw,0,bytes,at)!==bytes)throw Error('Incomplete ledger evidence read');
++   row.advertising_evidence=deserialize(raw);
++  }
 +  return restore?restore(row):row;
 + }
 + spools.register(read,fd,read);
@@ -214,19 +253,24 @@
 + };
 + return read;
 +}
- function series(directory,chunks,restore){
++function series(directory,chunks,restore,frozen=false){
++ // Only the two immutable final ledgers are scanned repeatedly. Never retain
++ // decoded objects or cache a partial set that would thrash on sequential scans.
++ const cache=frozen&&chunks.reduce((n,c)=>n+c.bytes,0)<=24*1024*1024?new Map():null;
 + let read;
   return {
    digest:checksum(JSON.stringify(chunks)),
-+  close(){const reader=read;read=undefined;reader?.close();},
+-  readChunk(index){const rows=loadChunk(directory,chunks[index]);return restore?rows.map(restore):rows;},
++  close(){cache?.clear();const reader=read;read=undefined;reader?.close();},
 +  readPosition(chunk,offset){
-+   try{return (read||=randomReader(directory,chunks,restore))(chunk,offset);}
++   try{return (read||=randomReader(directory,chunks,restore,cache))(chunk,offset);}
 +   catch(error){this.close();throw error;}
 +  },
-   readChunk(index){const rows=loadChunk(directory,chunks[index]);return restore?rows.map(restore):rows;},
++  readChunk(index){const rows=loadChunk(directory,chunks[index],cache);return restore?rows.map(restore):rows;},
    *batches(){for(let index=0;index<chunks.length;index++)yield [index,this.readChunk(index)];},
    *[Symbol.iterator](){for(const [,rows] of this.batches())yield* rows;},
-@@ -52,7 +105,7 @@
+   filter(predicate){const rows=[];for(const row of this)if(predicate(row))rows.push(row);return rows;},
+@@ -52,7 +133,7 @@
    const file=path.join(directory,hash+'.gz');
    if(!fs.existsSync(file))atomic(file,buffer);
    chunks.push({hash,count:pending.length,bytes:buffer.length});
@@ -235,6 +279,24 @@
    pending=[];
   }
   for(const row of input){
+@@ -84,7 +165,7 @@
+  fs.mkdirSync(directory,{recursive:true,mode:0o700});
+  const finished=path.join(directory,'ledger.json'),frozen=path.join(directory,'base.json'),progress=path.join(directory,'progress.json');
+  let chunks=document(finished);
+- if(chunks)return series(directory,chunks,restore);
++ if(chunks)return series(directory,chunks,restore,true);
+  let base=document(frozen);
+  if(!base){
+   base=freezeBase(directory,buildBase(),type,settlementWeights,pack);
+@@ -100,7 +181,7 @@
+  }};
+  chunks=writeSeries(directory,calculateRows(input,weights),progress,pack);
+  saveDocument(finished,chunks);
+- return series(directory,chunks,restore);
++ return series(directory,chunks,restore,true);
+ }
+
+ module.exports={materializeLedger};
 --- a/saas-collab-system/backend/apps/finance/summary_native.cjs
 +++ b/saas-collab-system/backend/apps/finance/summary_native.cjs
 @@ -16,8 +16,12 @@

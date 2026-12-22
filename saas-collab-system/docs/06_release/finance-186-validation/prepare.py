@@ -55,3 +55,5 @@ subprocess.run(['node', '--max-old-space-size=32', str(here / 'positions.cjs'),
                 str(output / 'worker' / 'summary_ledger_segments.cjs')], cwd=output, check=True)
 subprocess.run(['node', '--max-old-space-size=32', str(here / 'spool.cjs'),
                 str(output / 'worker' / 'summary_order_ledger.cjs')], cwd=output, check=True)
+subprocess.run(['node', '--max-old-space-size=32', str(here / 'cache.cjs'),
+                str(output / 'worker' / 'summary_ledger_segments.cjs')], cwd=output, check=True)
