@@ -36804,7 +36804,7 @@
         "IsAuthenticated"
       ],
       "owner": "flash_sales",
-      "guard_source_sha256": "5d2a793526479d152b6fc5adec4fad203169d4df973312cb9eb03ac081880247"
+      "guard_source_sha256": "99383a342147af3bfa3099522be631e33a7d05531f01f69b14608aa3a5b20469"
     },
     {
       "route": "api/internal/marketing/flash-sales/batches/<uuid:pk>/",
@@ -57327,5 +57327,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "13846df9a491882d6ed7dc74ed76f375be1fb054296bd2d76bf7d9ee5a1db22f"
+  "catalog_hash": "51ccb600f812536ff08033258bffccbd6ef4db236a13e54f5d5dcb4f12d83525"
 }
