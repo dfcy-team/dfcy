@@ -7,7 +7,7 @@ def classify(path):
     name=path.split('/',1)[1]
     if any(not re.fullmatch('[A-Za-z0-9_][A-Za-z0-9_.-]*',part) for part in name.split('/')):
         raise ValueError('unsafe path')
-    if re.fullmatch(r'(?:backend/tests/.+\.py|frontend/tests/.+\.(?:js|ts|mjs)|docs/.+\.md)',name):
+    if re.fullmatch(r'(?:backend/tests/.+\.py|backend/apps/[a-z][a-z0-9_]*/(?:tests/.+|tests|test_\w+)\.py|frontend/tests/.+\.(?:js|ts|mjs)|docs/.+\.md)',name):
         return 'evidence'
     if re.fullmatch(r'backend/apps/[a-z][a-z0-9_]*/(?:[a-zA-Z0-9_]+/)*[a-zA-Z0-9_]+\.(?:py|json)',name) and '/migrations/' not in name:
         return 'backend'

@@ -29,6 +29,8 @@ class Packaging(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'approval'): delta.approval('1',head,application=True)
 
     def test_paths(self):
+        for path in ('tests/test_rules.py','tests.py','test_rules.py'):
+            self.assertEqual(classify('saas-collab-system/backend/apps/influencers/'+path),'evidence')
         for key in ('backend/apps/x/../x.py','backend/apps/x/migrations/0001.py',
                     'frontend/vite.config.js','frontend/src/components/.hidden.js',
                     'deploy/run.py','backend/apps/x/a.py/../x.py'):
