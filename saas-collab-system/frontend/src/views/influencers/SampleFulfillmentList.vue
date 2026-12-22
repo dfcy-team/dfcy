@@ -823,6 +823,7 @@ async function submit() {
   const payload = {
     ...(form.outreach_task ? { outreach_task: form.outreach_task } : {}),
     influencer: form.influencer,
+    ...(selectedInfluencer.value?.sample_link ? { sample_link: selectedInfluencer.value.sample_link } : {}),
     store: form.store,
     product_name_snapshot: form.product_name_snapshot.trim() || form.external_product_id.trim(),
     external_product_id: form.external_product_id.trim(),
