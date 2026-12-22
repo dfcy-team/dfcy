@@ -88,6 +88,8 @@ def test_archive_migrations_cannot_reuse_registered_release():
         "apps/integrations/migrations/0056_merge_lazada_ads_warehouse.py",
         "apps/integrations/migrations/0058_merge_local_increment_vm370.py",
         "apps/integrations/migrations/0059_shopee_advertising_order_index.py",
+        "apps/lazada_flash/migrations/__init__.py",
+        "apps/lazada_flash/migrations/0001_initial.py",
         "apps/integrations/migrations/0060_gmv_max_audit_lookup_index.py",
         "apps/listings/migrations/0006_platformproductdetail_platform_image_source.py",
         "apps/listings/migrations/0005_platformproductdetail_platform_image_url.py",
