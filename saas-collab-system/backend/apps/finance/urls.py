@@ -23,7 +23,7 @@ from .views import (
 )
 from .import_views import finance_imports
 from .warehouse_fee_views import fee_endpoint
-from .warehouse_bill_views import bill_endpoint
+from .warehouse_bill_views import bill_endpoint, WarehouseFormatRuleView
 from .ledger_views import finance_ledger
 from .platform_wallet_api import WalletOverview, WalletWithdrawals, WalletSchedule, WalletManualSync
 
@@ -97,4 +97,9 @@ urlpatterns = [
         resolve_reconciliation_exception,
         name="finance-reconciliation-exception-resolve",
     ),
+]
+
+urlpatterns += [
+    path('warehouse-fees/format-rules/', WarehouseFormatRuleView.as_view()),
+    path('warehouse-fees/original-bills/<uuid:pk>/format-preview/', bill_endpoint('format-preview')),
 ]
