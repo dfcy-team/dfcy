@@ -107,7 +107,10 @@ def collect_records(user, query):
     unavailable = []
     for kind in ([] if warehouse_only else ['gcash', 'promotion']):
         try:
-            qs = registrations(user, kind).filter(store__tenant=user.tenant).select_related('store__platform', 'order').exclude(
+            scope = Q(store__tenant=user.tenant)
+            if kind == 'gcash':
+                scope |= Q(store__isnull=True, snapshot__has_key='brand') & ~Q(snapshot__brand__in=['', None])
+            qs = registrations(user, kind).filter(scope).select_related('store__platform', 'order').exclude(
                 status__in=['void', 'cancelled', 'withdrawn', 'rejected'])
         except PermissionDenied:
             unavailable.append(KINDS[kind])
@@ -130,6 +133,8 @@ def collect_records(user, query):
                 source='GCash登记' if kind == 'gcash' else '订单推广登记',
                 description=('GCash退款' if data.get('type') == 'refund' else 'GCash其他用途') if kind == 'gcash'
                     else '刷单总费用＝整单金额＋服务费×登记汇率（不重复累加服务费）'))
+            if not row.store_id:
+                facts[-1].update(scope='tenant', description='品牌公共费用')
             if kind == 'gcash' and not row.order_id and row.snapshot.get('pending_order_number'):
                 facts[-1]['pending_order'] = True
     try:
@@ -196,6 +201,9 @@ def allocate(facts, orders, view, *, complete=True):
     for source in facts:
         if source['scope'] == 'order' or view == 'store' and source['scope'] == 'store':
             entries.append(source)
+            continue
+        if source['scope'] == 'tenant':
+            missing.append({**source, 'reason': '品牌公共费用待分配，仅计租户支出'})
             continue
         if source.get('pending_order'):
             missing.append({**source, 'reason': '历史退款待关联订单，仅计店铺支出'})
