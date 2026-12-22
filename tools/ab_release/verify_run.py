@@ -59,7 +59,10 @@ def verify(run, role, pr, head):
     previous = os.environ.copy()
     try:
         os.environ.update(env)
-        expected = delta.package(pr, head)
+        if json.loads(received).get('schema') == 2:
+            expected = delta.package(pr, head, application=True)
+        else:
+            expected = delta.package(pr, head)
     finally:
         for key in env:
             if key in previous:
