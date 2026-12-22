@@ -38,26 +38,31 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
-def require(user, kind, action):
-    if getattr(user, "user_type", None) != "internal" or kind not in PREFIX or not check_user_permission(user, f"{PREFIX[kind]}.{action}"):
+def require(user, kind, action, *, cache=None):
+    if getattr(user, "user_type", None) != "internal" or kind not in PREFIX or not check_user_permission(user, f"{PREFIX[kind]}.{action}", cache=cache):
         raise PermissionDenied("没有当前登记操作权限。")
 
 
-def scoped(user, kind, action="view", *, include_deleted=False):
-    require(user, kind, action)
+def scoped(user, kind, action="view", *, include_deleted=False, permission_cache=None):
+    require(user, kind, action, cache=permission_cache)
     rows = OrderRegistration.objects.filter(tenant=user.tenant, kind=kind)
     if not include_deleted:
         rows = rows.filter(deleted_at__isnull=True)
-    return filter_sales_queryset(user, f"{PREFIX[kind]}.{action}", rows,
+    visible = filter_sales_queryset(user, f"{PREFIX[kind]}.{action}", rows,
                                  {"store_ids": "store_id", "platforms": "store__platform__platform_type", "regions": "store__country_code"},
-                                 resource_code="finance.gcash" if kind == "gcash" else "sales_management.sales")
+                                 permission_cache=permission_cache, resource_code="finance.gcash" if kind == "gcash" else "sales_management.sales")
+
+    if kind == "gcash":
+        private = rows.filter(store__isnull=True, snapshot__has_key="incomplete")
+        return visible.exclude(pk__in=private) | private.filter(requested_by=user)
+    return visible
 
 
-def store_for(user, kind, action, store_id):
-    require(user, kind, action)
+def store_for(user, kind, action, store_id, *, permission_cache=None):
+    require(user, kind, action, cache=permission_cache)
     qs = filter_sales_queryset(user, f"{PREFIX[kind]}.{action}", StoreMaster.objects.filter(tenant=user.tenant),
                                {"store_ids": "id", "platforms": "platform__platform_type", "regions": "country_code"},
-                               resource_code="finance.gcash" if kind == "gcash" else "sales_management.sales")
+                               permission_cache=permission_cache, resource_code="finance.gcash" if kind == "gcash" else "sales_management.sales")
     try:
         return qs.get(pk=store_id)
     except (StoreMaster.DoesNotExist, ValueError, TypeError):
@@ -67,18 +72,27 @@ def store_for(user, kind, action, store_id):
 BRAND_PREFIX = "品牌公共费用/"
 
 
+def gcash_brands(user):
+    from apps.products.models import ProductSPU
+    brand_access(user, "create")
+    products = ProductSPU.objects.filter(tenant=user.tenant).exclude(brand="").values_list("brand", flat=True).distinct()
+    previous = OrderRegistration.objects.filter(tenant=user.tenant, kind="gcash", deleted_at__isnull=True,
+                                                snapshot__has_key="brand").values_list("snapshot__brand", flat=True).distinct()
+    return sorted({name.strip() for name in [*products, *previous] if isinstance(name, str) and name.strip()})
+
+
 def brand_access(user, action, cache=None):
-    require(user, "gcash", action)
+    require(user, "gcash", action, cache=cache)
     if _custom_scope_configs(user, f"finance.gcash.{action}", cache, "finance.gcash") is not None:
         raise PermissionDenied("品牌公共费用需要全部店铺权限。")
 
 
 def registration_store(row):
-    return row.store.code if row.store_id else BRAND_PREFIX + row.snapshot["brand"]
+    return row.store.code if row.store_id else (BRAND_PREFIX + row.snapshot["brand"] if row.snapshot.get("brand") else "待补店铺")
 
 
 def registration_number(row):
-    return row.order.external_order_id if row.order_id else row.snapshot.get("pending_order_number", "")
+    return row.order.external_order_id if row.order_id else row.snapshot.get("pending_order_number", row.snapshot.get("draft_number", ""))
 
 
 def masked(payload):
@@ -163,19 +177,40 @@ def validated_payload(kind, data, store, order, *, backfill=False):
 
 
 @transaction.atomic
-def create_registration(user, kind, store_id, order_id, data, key, batch_key="", permission_action="create", *, historical=False, preview=False, source_data=None, evidence_hashes=None, backfill=False):
+def create_registration(user, kind, store_id, order_id, data, key, batch_key="", permission_action="create", *, historical=False, preview=False, source_data=None, permission_cache=None, evidence_hashes=None, backfill=False, entry=None):
     if type(historical) is not bool or (historical and kind != "exchange"):
         raise ValidationError("历史补录仅适用于换货登记，模式必须为布尔值。")
-    if kind == "gcash" and backfill and permission_action == "import" and store_id is None and data.get("type") == "commission" and not order_id:
-        brand_access(user, "import")
+    daily = {}
+    if entry is not None:
+        if kind != "gcash" or permission_action != "create" or order_id is not None or not isinstance(entry, dict) or not isinstance(data, dict):
+            raise ValidationError("登记归属无效。")
+        if set(entry) == {"brand", "purpose"} and store_id is None and data.get("type") == "commission":
+            if entry["brand"] not in gcash_brands(user) or entry["purpose"] not in ("达人合作", "社媒推广", "样品费用", "品牌营销", "其他费用"):
+                raise ValidationError("请选择有效品牌和费用用途。")
+            daily = dict(entry)
+        elif set(entry) == {"order_number"} and store_id and data.get("type") == "refund":
+            number = entry["order_number"]
+            if not isinstance(number, str) or not re.fullmatch(r"[A-Za-z0-9_-]{0,191}", number):
+                raise ValidationError("请核实订单号格式。")
+            daily["daily_refund"] = True
+            if number:
+                daily["pending_order_number"] = number
+        else:
+            raise ValidationError("请核对费用项目和归属。")
+    if "brand" in daily:
+        store = None
+    elif kind == "gcash" and backfill and permission_action == "import" and store_id is None and data.get("type") == "commission" and not order_id:
+        brand_access(user, "import", permission_cache)
         store = None
     else:
-        store = store_for(user, kind, permission_action, store_id)
+        store = store_for(user, kind, permission_action, store_id, permission_cache=permission_cache)
     if store and (not preview or kind == "exchange"):
         StoreMaster.objects.select_for_update().get(pk=store.pk)
     if not isinstance(key, str) or not 1 <= len(key) <= 100:
         raise ValidationError("登记标识必须为1至100字符。")
     request_hash = digest([kind, store.id if store else None, order_id, data if source_data is None else source_data])
+    if daily:
+        request_hash = digest([request_hash, daily])
     if evidence_hashes is not None:
         if (kind != "gcash" or not isinstance(evidence_hashes, list) or not 1 <= len(evidence_hashes) <= 10
                 or not all(isinstance(h, str) and len(h) == 64 and all(c in "0123456789abcdef" for c in h) for h in evidence_hashes)
@@ -207,8 +242,11 @@ def create_registration(user, kind, store_id, order_id, data, key, batch_key="",
             raise ValidationError("订单不属于当前店铺。") from None
     if kind != "gcash" and not order:
         raise ValidationError("必须关联订单。")
-    payload = validated_payload(kind, data, store, order, backfill=backfill and permission_action == "import")
-    active_order, snapshot = None, {}
+    if daily.get("pending_order_number") and SalesOrder.objects.filter(
+            tenant=user.tenant, store=store, external_order_id=daily["pending_order_number"]).exists():
+        raise ValidationError("订单已存在，请重新匹配后登记。")
+    payload = validated_payload(kind, data, store, order, backfill=bool(daily.get("daily_refund")) or (backfill and permission_action == "import"))
+    active_order, snapshot = None, daily
     if kind == "exchange" and historical:
         lines = {}
         facts = []
@@ -265,8 +303,8 @@ def validate_adjustment(order, detail, payload):
     return after
 
 
-def locked_registration(user, kind, pk, action, *, include_deleted=False):
-    row = scoped(user, kind, action, include_deleted=include_deleted).filter(pk=pk).first()
+def locked_registration(user, kind, pk, action, *, include_deleted=False, permission_cache=None):
+    row = scoped(user, kind, action, include_deleted=include_deleted, permission_cache=permission_cache).filter(pk=pk).first()
     if not row:
         raise PermissionDenied("登记不在当前授权范围。")
     if row.store_id:
@@ -274,6 +312,8 @@ def locked_registration(user, kind, pk, action, *, include_deleted=False):
     if row.order_id:
         SalesOrder.objects.select_for_update().get(pk=row.order_id)
     row = OrderRegistration.objects.select_for_update().select_related("order", "store", "approval").get(pk=row.pk)
+    if kind == "gcash" and not scoped(user, kind, action, include_deleted=include_deleted, permission_cache=permission_cache).filter(pk=pk).exists():
+        raise PermissionDenied("登记范围已变化，请刷新。")
     if row.deleted_at and not include_deleted:
         raise PermissionDenied("登记已删除，请到已删除记录恢复后再操作。")
     return row
@@ -322,15 +362,17 @@ def edit_registration(user, kind, pk, payload, version, reason=""):
         raise StateConflict("登记版本已变化，请刷新后重试。")
     if row.status not in EDITABLE and not (kind in {"gcash", "promotion"} and row.status == "registered" and str(reason).strip()):
         raise StateConflict("待审批内容已锁定；已登记更正必须提供原因。")
+    if row.snapshot.get("incomplete"):
+        raise StateConflict("请从草稿列表补齐登记信息。")
     before = copy.deepcopy(row.payload)
     # Accept only user fields; calculated/source fields never round-trip as inputs.
     current = {k: v for k, v in row.payload.items() if k in FIELDS[kind]}
     if kind == "gcash":
         current["note"] = gcash_remark(current.pop("reason", ""), current.get("note", ""))
-    if kind == "gcash" and (row.snapshot.get("brand") or row.snapshot.get("pending_order_number")) and payload.get("type", current["type"]) != current["type"]:
+    if kind == "gcash" and (row.snapshot.get("brand") or row.snapshot.get("pending_order_number") or row.snapshot.get("daily_refund")) and payload.get("type", current["type"]) != current["type"]:
         raise ValidationError("待关联退款及品牌费用不能更改付款类型。")
     data = validated_payload(kind, {**current, **payload}, row.store, row.order,
-                             backfill=kind == "gcash" and bool(row.snapshot.get("historical_backfill")))
+                             backfill=kind == "gcash" and bool(row.snapshot.get("historical_backfill") or row.snapshot.get("daily_refund")))
     if kind == "exchange":
         detail = pending_detail(row.order)
         exchange_ready(row.order, detail)
@@ -349,8 +391,10 @@ def edit_registration(user, kind, pk, payload, version, reason=""):
 
 
 def check_registered_images(user, hashes):
-    if RegistrationEvidence.objects.filter(registration__tenant=user.tenant, registration__kind="gcash",
-                                           registration__status="registered", sha256__in=hashes).exists():
+    matches = RegistrationEvidence.objects.filter(registration__tenant=user.tenant, registration__kind="gcash",
+                                                  registration__status="registered", sha256__in=hashes)
+    if any(pk not in snap.get("note_media", [])
+           for pk, snap in matches.values_list("pk", "registration__snapshot")):
         raise StateConflict("付款截图已登记，请核对，勿重复付款登记。")
 
 
@@ -466,8 +510,10 @@ def _registration_decision(user, kind, pk, action, note="", *, expected_version=
         if kind == "gcash":
             if row.status != "draft":
                 raise StateConflict("只能登记草稿。")
-            hashes = set(row.evidence.values_list("sha256", flat=True))
-            if not hashes and row.payload["type"] != "other":
+            if row.snapshot.get("incomplete"):
+                raise ValidationError("请先补齐草稿信息。")
+            hashes = {item.sha256 for item in active_media(row)}
+            if not hashes:
                 raise ValidationError("请至少上传一张付款截图。")
             if row.snapshot.get("expected_images") and hashes != set(row.snapshot["expected_images"]):
                 raise StateConflict("截图尚未传齐，请补齐原截图后再登记。")
@@ -565,18 +611,18 @@ def validate_evidence(content):
         raise ValidationError("每张截图不超过5MB。")
     try:
         with Image.open(io.BytesIO(content)) as image:
-            if image.format not in {"PNG", "JPEG"} or image.width * image.height > 20000000:
+            if image.format not in {"PNG", "JPEG", "WEBP"} or image.width * image.height > 20000000:
                 raise ValueError()
-            media = "image/png" if image.format == "PNG" else "image/jpeg"
+            media = Image.MIME[image.format]
             image.verify()
     except (ValueError, UnidentifiedImageError, OSError, Image.DecompressionBombError):
-        raise ValidationError("只允许完整的PNG／JPEG截图。") from None
+        raise ValidationError("只允许完整的PNG／JPEG／WebP截图。") from None
     return media
 
 
 @transaction.atomic
-def upload_evidence(user, kind, pk, uploaded, permission_action="edit"):
-    row = locked_registration(user, kind, pk, permission_action)
+def upload_evidence(user, kind, pk, uploaded, permission_action="edit", *, permission_cache=None):
+    row = locked_registration(user, kind, pk, permission_action, permission_cache=permission_cache)
     if row.status not in EDITABLE:
         raise StateConflict("仅草稿／驳回／撤回状态可上传凭证。")
     if not uploaded or uploaded.size > 5 * 1024 * 1024:
@@ -586,8 +632,10 @@ def upload_evidence(user, kind, pk, uploaded, permission_action="edit"):
     checksum = hashlib.sha256(content).hexdigest()
     existing = row.evidence.filter(sha256=checksum).first()
     if existing:
+        if existing not in active_media(row):
+            raise StateConflict("请在图片管理中恢复或更换图片。")
         return existing
-    if row.evidence.count() >= 10:
+    if len(active_media(row)) >= 10:
         raise ValidationError("最多10张截图。")
     if row.snapshot.get("expected_images") and checksum not in row.snapshot["expected_images"]:
         raise StateConflict("请上传本次登记原选的截图。")
@@ -595,6 +643,132 @@ def upload_evidence(user, kind, pk, uploaded, permission_action="edit"):
                                                              defaults={"name": uploaded.name[:180], "media_type": media, "content": content, "uploaded_by": user})
     audit(row, user, "evidence_upload")
     return evidence
+
+
+def active_media(row, notes=False):
+    removed = row.snapshot.get("removed_media", [])
+    group = row.snapshot.get("note_media", [])
+    return [e for e in row.evidence.defer("content") if e.pk not in removed and (e.pk in group) == notes]
+
+
+@transaction.atomic
+def change_media(user, pk, data, uploaded=None):
+    row = locked_registration(user, "gcash", pk, "edit")
+    if row.status not in {"draft", "registered"} or str(row.version) != str(data.get("version")):
+        raise StateConflict("状态或版本已变化，请刷新后重试。")
+    action = data["media_action"]
+    notes = data.get("group") == "note"
+    if action not in ("add", "remove", "replace") or data.get("group") not in ("note", "payment"):
+        raise ValidationError("图片操作无效。")
+    if action != "add" or row.status == "registered" or row.requested_by_id != user.pk:
+        if not scoped(user, "gcash", "sensitive").filter(pk=pk).exists():
+            raise PermissionDenied("没有该登记的图片管理权限。")
+    items = active_media(row, notes)
+    removed = row.snapshot.setdefault("removed_media", [])
+    group = row.snapshot.setdefault("note_media", [])
+    old = None
+    if action != "add":
+        old = next((e for e in items if str(e.pk) == str(data.get("image_id"))), None)
+        if not old:
+            raise StateConflict("图片已变化，请刷新。")
+        if action == "remove" and not notes and row.status == "registered" and len(items) <= 1:
+            raise ValidationError("已付款须保留至少一张付款截图，请使用替换。")
+        removed.append(old.pk)
+    elif len(items) >= 10:
+        raise ValidationError("每组最多10张图片。")
+    new = None
+    if action != "remove":
+        if not uploaded or uploaded.size > 5242880:
+            raise ValidationError("请选择5MB以内的图片。")
+        content = uploaded.read()
+        media = validate_evidence(content)
+        checksum = hashlib.sha256(content).hexdigest()
+        existing = row.evidence.filter(sha256=checksum).first()
+        if existing and (existing.pk not in removed or existing == old or (existing.pk in group) != notes):
+            raise StateConflict("该图片已使用，请核对图片分组。")
+        if not notes:
+            type(user.tenant).objects.select_for_update().get(pk=row.tenant_id)
+            check_registered_images(user, [checksum])
+        if existing:
+            removed.remove(existing.pk)
+            new = existing
+        else:
+            new = RegistrationEvidence.objects.create(registration=row, sha256=checksum, name=uploaded.name[:180],
+                                                      media_type=media, content=content, uploaded_by=user)
+            if notes:
+                group.append(new.pk)
+    if not notes and row.snapshot.get("expected_images"):
+        expected = set(row.snapshot["expected_images"])
+        if old:
+            expected.discard(old.sha256)
+        if new:
+            expected.add(new.sha256)
+        row.snapshot["expected_images"] = sorted(expected)
+    row.version += 1
+    row.save()
+    label = {"add": "添加", "remove": "删除", "replace": "替换"}[action] + ("备注图片" if notes else "付款截图")
+    audit(row, user, "evidence_upload", reason=f"{label} {old.pk if old else '-'} → {new.pk if new else '-'}")
+    return row
+
+
+@transaction.atomic
+def partial_draft(user, data):
+    require(user, "gcash", "create")
+    key, payload = data.get("idempotency_key"), data.get("payload")
+    if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z0-9-]{1,100}", key):
+        raise ValidationError("登记标识无效。")
+    if not isinstance(payload, dict) or set(payload) - FIELDS["gcash"] or payload.get("type") not in ("refund", "commission", "other"):
+        raise ValidationError("草稿内容无效。")
+    if any(not isinstance(v, str) or len(v) > 500 for v in payload.values()):
+        raise ValidationError("草稿字段格式无效。")
+    row = None
+    if data.get("resume"):
+        row = locked_registration(user, "gcash", data["resume"], "edit")
+        if not row.snapshot.get("incomplete") or row.status != "draft" or row.version != data.get("version"):
+            raise StateConflict("草稿已变更，请刷新。")
+    store_id, order_id = data.get("store_id"), data.get("order_id")
+    store = store_for(user, "gcash", "create", store_id) if store_id else None
+    if row and not store and row.requested_by_id != user.pk:
+        raise PermissionDenied("不可移除他人草稿的店铺。")
+    number = data.get("number", "")
+    if not isinstance(number, str) or not re.fullmatch(r"[A-Za-z0-9_-]{0,191}", number):
+        raise ValidationError("请核实订单号。")
+    snapshot = {"incomplete": True, "draft_number": number}
+    order = None
+    if data.get("finish") is True:
+        if not row or (data.get("entry") is not None and (not isinstance(data["entry"], dict) or "brand" in data["entry"])):
+            raise ValidationError("请核对草稿。")
+        valid, _ = create_registration(user, "gcash", store_id, order_id, payload, key, preview=True, entry=data.get("entry"))
+        if valid.pk or not valid.store_id:
+            raise StateConflict("请重新打开草稿。")
+        snapshot, payload, order = valid.snapshot, valid.payload, valid.order
+    else:
+        if payload.get("amount"):
+            payload["amount"] = str(money(payload["amount"], payload.get("currency"), "amount"))
+            if Decimal(payload["amount"]) <= 0:
+                raise ValidationError("金额须为正数。")
+        if payload.get("paid_at"):
+            payload["paid_at"] = gcash_payment_date(payload["paid_at"])
+        if not (number or store or any(v.strip() for k,v in payload.items() if k not in ("type","currency","paid_at")) or data.get("has_images") or row and row.evidence.exists()):
+            raise ValidationError("请先填写资料或选择图片。")
+    if row:
+        for field in ("note_media", "removed_media"):
+            if field in row.snapshot:
+                snapshot[field] = row.snapshot[field]
+        row.store, row.order, row.payload, row.snapshot = store, order, payload, snapshot
+        row.version += 1
+        row.save()
+        audit(row, user, "edit", reason="补充草稿")
+        return row
+    fingerprint = digest([store_id, payload, snapshot])
+    row, created = OrderRegistration.objects.get_or_create(tenant=user.tenant, idempotency_key=key,
+        defaults=dict(kind="gcash", requested_by=user, request_hash=fingerprint, store=store, payload=payload, snapshot=snapshot))
+    if row.requested_by_id != user.pk or row.request_hash != fingerprint or row.deleted_at or row.kind != "gcash":
+        raise StateConflict("请重新核对登记。")
+    if created:
+        audit(row, user, "create")
+    return row
+
 
 
 def representation(row, user):
@@ -625,11 +799,13 @@ def representation(row, user):
     return {"id": row.pk, "kind": row.kind, "status": row.status, "version": row.version, "store_id": row.store_id,
             "deleted_at": row.deleted_at.isoformat() if row.deleted_at else None, "deleted_by_name": row.deleted_by.username if row.deleted_by_id else "", "delete_reason": row.delete_reason,
             "approval_status": row.approval.status if row.approval_id else None, "detail_updated": row.status == "completed" if row.kind == "exchange" else None,
-            "store": row.store.name if row.store_id else row.snapshot["brand"], "store_code": registration_store(row),
+            "store": row.store.name if row.store_id else row.snapshot.get("brand", "待补店铺"), "store_code": registration_store(row),
             "order_id": row.order_id, "order_number": registration_number(row),
-            "payload": data, "snapshot": {k: v for k, v in row.snapshot.items() if k != "expected_images"}, "sku_details": sku_details, "requested_by": row.requested_by_id,
+            "payload": data, "snapshot": {k: v for k, v in row.snapshot.items() if k not in {"expected_images", "removed_media", "note_media"}}, "sku_details": sku_details, "requested_by": row.requested_by_id,
             "requested_by_name": row.requested_by.username, "can_view_evidence": row.kind != "gcash" or sensitive,
-            "created_at": row.created_at.isoformat(), "evidence_count": row.evidence.count(), "evidence": [{"id": e.id, "name": e.name} for e in row.evidence.all()] if row.kind != "gcash" or sensitive else [],
+            "created_at": row.created_at.isoformat(), "evidence_count": len(active_media(row)),
+            "note_images": [{"id": e.id, "name": e.name} for e in active_media(row, True)] if sensitive else [],
+            "evidence": [{"id": e.id, "name": e.name} for e in active_media(row)] if row.kind != "gcash" or sensitive else [],
             "duplicate_order_count": OrderRegistration.objects.filter(tenant=row.tenant, kind=row.kind, order=row.order, deleted_at__isnull=True).exclude(pk=row.pk).count() if row.order_id else 0,
             "gcash_registered_refunds": {currency: str(total) for currency, total in gcash_totals.items()}, "platform_completed_refunds": platform_totals,
             "audit": list(WorkflowAuditEvent.objects.filter(tenant=row.tenant, resource_type="order_registration", resource_id=str(row.pk)).order_by("created_at", "id").values("action", "actor_id", "actor__username", "to_status", "masked_detail", "created_at"))}
