@@ -16,12 +16,14 @@ permissions:
 jobs:
   plan:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
           sparse-checkout: tools/pr_delivery
       - name: Classify metadata only with the default branch planner
         env:
@@ -35,3 +37,23 @@ jobs:
             exit 0
           fi
           python3 -I tools/pr_delivery/report.py "$PR_NUMBER" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check source delta against main and reverse in a temporary index
+        id: candidate
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'main' && !github.event.pull_request.draft
+        env:
+          NUMBER: ${{ github.event.pull_request.number }}
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ ! -f tools/pr_delivery/candidate.py ]; then exit 0; fi
+          git fetch --no-tags --no-recurse-submodules origin "refs/pull/$NUMBER/head"
+          test "$(git rev-parse FETCH_HEAD)" = "$EXPECTED"
+          python3 -I tools/pr_delivery/candidate.py "$(git rev-parse HEAD)" "$RUNNER_TEMP/review-only" "$NUMBER:$EXPECTED"
+          echo "prepared=yes" >> "$GITHUB_OUTPUT"
+          echo "Source-only candidate, reversible on main. Not a production approval or rollback." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: steps.candidate.outputs.prepared == 'yes'
+        with:
+          name: review-only-${{ github.run_id }}
+          path: ${{ runner.temp }}/review-only/
+          retention-days: 3
+          if-no-files-found: error
