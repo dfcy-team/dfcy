@@ -68,7 +68,11 @@ def approval(n, head):
     return actor, pr["changed_files"], r["id"]
 
 
-def package(n, head):
+def package(n, head, application=False):
+    if application:
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from application_paths import classify
     require(re.fullmatch("[1-9][0-9]{0,7}", n) and re.fullmatch("[0-9a-f]{40}", head), "input")
     actor, count, review = approval(n, head)
     base = os.environ["GITHUB_SHA"]
@@ -80,23 +84,36 @@ def package(n, head):
     size = 0
     for i in range(0, count * 2, 2):
         path = changes[i+1].decode()
-        scope(OWNERS[actor], path)
+        if application:
+            kind = classify(path)
+        else:
+            scope(OWNERS[actor], path)
         before, after, old, new, action = changes[i].decode().split()
-        require((before, after, action) == (":100644", "100644", "M"), "only regular replacements")
+        addition = application and (before,after,action,old)==(":000000","100644","A","0"*40)
+        require(addition or (before, after, action) == (":100644", "100644", "M"), "regular files only")
         blobs = []
         for oid in (old, new):
-            size += int(git("cat-file", "-s", oid))
+            if addition and oid==old:
+                blobs.append(None)
+                continue
+            length=int(git("cat-file", "-s", oid))
+            require(not application or length<=2097152, "file size")
+            size += length
             require(size <= 8388608, "size")
             raw = git("cat-file", "blob", oid)
             require(b"\0" not in raw, "binary")
             blobs.append(hashlib.sha256(raw).hexdigest())
         files[path] = dict(before=blobs[0], after=blobs[1], content=base64.b64encode(raw).decode())
+        if application:
+            files[path].update(kind=kind,action=action)
+    if application:
+        require(any(row['kind']!='evidence' for row in files.values()), "no runtime changes")
     require(approval(n, head) == (actor, count, review), "approval drift")
-    return dict(schema=1, repo=REPO, pr=int(n), head=head, base=base, author=actor,
+    return dict(schema=2 if application else 1, repo=REPO, pr=int(n), head=head, base=base, author=actor,
                 review=review, run=os.environ["GITHUB_RUN_ID"], files=files)
 
 
 if __name__ == "__main__":
-    record = package(os.environ["PR"], os.environ["HEAD_SHA"])
+    record = package(os.environ["PR"], os.environ["HEAD_SHA"], os.environ.get("APPLICATION_BUNDLE")=="true")
     with Path("reviewed-delta.json").open("x", encoding="utf8") as out:
         json.dump(record, out, sort_keys=True)
