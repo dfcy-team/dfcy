@@ -1,0 +1,37 @@
+name: PR delivery plan (read only)
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, edited]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Open PR number
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: tools/pr_delivery
+      - name: Classify metadata only with the default branch planner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          PYTHONUTF8: '1'
+        run: |
+          if [ ! -f tools/pr_delivery/report.py ]; then
+            echo "Planner absent from default branch; no plan generated." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python3 -I tools/pr_delivery/report.py "$PR_NUMBER" >> "$GITHUB_STEP_SUMMARY"
