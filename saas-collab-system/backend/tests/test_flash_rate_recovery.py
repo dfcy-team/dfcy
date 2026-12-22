@@ -128,11 +128,17 @@ def test_attention_delivery_does_not_suppress_final_delivery(shop):
     sender.send.return_value = 'synthetic-message'
     assert deliver(row.pk, sender) == 'accepted'
     assert deliver(row.pk, sender) == 'accepted'
+    from datetime import timedelta
+    from django.utils import timezone
+    type(row).objects.filter(pk=row.pk).update(created_at=timezone.now() - timedelta(minutes=46))
     task.status = 'succeeded'
     task.save()
     prepare_notifications(task.batch_id)
+    sender.send.side_effect = [TimeoutError(), 'synthetic-final']
+    assert deliver(row.pk, sender) == 'failed_or_unknown'
     assert deliver(row.pk, sender) == 'accepted'
     assert deliver(row.pk, sender) == 'accepted'
-    assert sender.send.call_count == 2
+    assert sender.send.call_count == 3
     keys = [call.args[4] for call in sender.send.call_args_list]
+    assert keys[1] == keys[2]
     assert keys[0].endswith(':attention') and keys[1] == keys[0][:-10]

@@ -159,7 +159,9 @@ def deliver(pk, service=None):
             row.status, row.message, row.lease_until = "skipped", "启用推送前的历史批次，不补发", None
             row.save(update_fields=["status", "message", "lease_until", "updated_at"])
             return row.status
-        if (row.message or row.status == "sending") and now - row.created_at > DELIVERY_IDEMPOTENCY_WINDOW:
+        start = row.snapshot.get("final_started_at")
+        window_start = datetime.fromisoformat(start) if start else row.created_at
+        if (row.message or row.status == "sending") and now - window_start > DELIVERY_IDEMPOTENCY_WINDOW:
             row.status, row.message, row.lease_until = "uncertain_expired", "原发送结果未确认且已超过去重窗口，请核对飞书记录；未重复发送", None
             row.save(update_fields=["status", "message", "lease_until", "updated_at"])
             return row.status
@@ -170,7 +172,9 @@ def deliver(pk, service=None):
         if service is None and not getattr(settings, "FLASH_SALES_NOTIFICATIONS_ENABLED", False):
             return "pending"
         row.status, row.lease_until = "sending", now + timedelta(minutes=2)
-        row.save(update_fields=["status", "lease_until", "updated_at"])
+        if "attention_receipt" in row.snapshot and not start and not row.message:
+            row.snapshot["final_started_at"] = now.isoformat()
+        row.save(update_fields=["status", "lease_until", "snapshot", "updated_at"])
     try:
         connection = FeishuConnection.objects.filter(tenant_id=row.tenant_id, enabled=True).first()
         if not connection:
