@@ -69,7 +69,22 @@ def test_brand_allocation_once_and_access(context):
     with patch("apps.sales_management.registration_services._custom_scope_configs", return_value=[]):
         assert not process(user, data)["valid"]
     result = process(user, data, True)
+    from apps.finance.ledger import collect_records, allocate
+
+    from tests.test_sales_management import grant
+    grant(user, "finance.view")
+
+    def expense():
+        facts, _ = collect_records(user, {})
+        matches = [f for f in facts if f["source_id"] == f"gcash:{result['id']}"]
+        assert len(matches) == 1 and matches[0]["amount"] == -10
+        return matches[0]
+
+    initial = expense()
+    assert initial["scope"] == "tenant" and initial["store_id"] is None
+    assert not allocate([initial], [], "store")[0]
     row = allocate_brand(user, result["id"], store.pk, 1)
+    assert expense()["store_id"] == store.pk
     assert row.store_id == store.pk and row.snapshot["brand"] == "NAHARA"
     with pytest.raises(StateConflict):
         allocate_brand(user, row.pk, store.pk, row.version)
