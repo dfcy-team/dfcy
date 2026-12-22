@@ -50,6 +50,11 @@ def summary(pr, files):
         f"### PR #{int(pr['number'])} · {pr['head']['sha'][:12]}",
         "仅用于规划，不代表批准、发布或验收。所有开发者及管理员使用同一分类规则。",
     ]
+    if any(f["filename"].lower().endswith((".patch", ".diff")) for f in files):
+        lines.append("- 源码补丁包：在目标版本副本验证正向应用和反向恢复，不直接执行附件。")
+    if any(f["filename"].startswith(ROOT + "backend/apps/") and f["filename"].endswith(".py")
+           and "/tests/" not in f["filename"] for f in files):
+        lines.append("- 共享后端：核对 API 和各后台队列实际加载版本，不能只验网页。")
     if pr["draft"] or pr["base"]["ref"] != "main" or pr["head"]["repo"] is None or (
             pr["head"]["repo"]["id"] != pr["base"]["repo"]["id"]):
         lines.append("- 草稿、非 main 基线或外部来源：需复核。")
@@ -88,4 +93,5 @@ def inspect(repo, number, expected=None, read=request):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     print(inspect(os.environ["GITHUB_REPOSITORY"], sys.argv[1], os.getenv("EXPECTED_HEAD")))

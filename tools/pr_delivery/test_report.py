@@ -14,6 +14,11 @@ def pr():
 
 
 class TestReport(unittest.TestCase):
+    def test_external_patch_and_shared_service(self):
+        patch = {"filename": "docs/release/changes.patch", "status": "added"}
+        self.assertIn("反向恢复", summary(pr(), [patch]))
+        self.assertIn("后台队列", summary(pr(), [change("backend/apps/sales_management/aftersales.py")]))
+
     def test_module_independent(self):
         for module in ("influencers", "inventory", "new_module"):
             self.assertEqual(classify(change(f"backend/apps/{module}/views.py")), "api")
