@@ -135,6 +135,12 @@ class CatalogueShapeMismatch(ValidationError):
     """Historical item-level data cannot be mapped onto today's SKU structure."""
 
 
+def check_sync_binding(target, platform, auth):
+    key = "sp_binding_v1" if platform == "shopee" else "sync_binding_v1"
+    if target.get(key) != sp_binding(auth):
+        raise ValidationError("同步期间店铺授权已变化，请重新同步。")
+
+
 def sp_binding(auth):
     # Never include rotating credentials or their refresh timestamps.
     identity = [auth.pk, auth.tenant_id, auth.store_id, auth.platform, auth.region,
@@ -447,9 +453,10 @@ class DiscountAdapter:
             row.save(update_fields=[field])
         time.sleep(max(0, (scheduled - timezone.now()).total_seconds()))
 
-    def _check_sp_binding(self, auth):
-        if self.sync_checkpoint.attempt.target.get("sp_binding_v1") != sp_binding(auth):
-            raise ValidationError("同步期间店铺授权已变化，请重新同步。")
+    def check_sync_binding(self, auth=None):
+        if auth is None:
+            auth = authorization(self.store, self.platform)
+        check_sync_binding(self.sync_checkpoint.attempt.target, self.platform, auth)
 
     def call(self, path, method="GET", *, query=None, body=None, write=False):
         # Quick reads save completed pages, enrichment progress and the slice boundary.
@@ -464,8 +471,8 @@ class DiscountAdapter:
         if not self.allowed(path, method, write):
             raise ValidationError("折扣接口不在允许范围。")
         auth = authorization(self.store, self.platform)
-        if self.platform == "shopee" and self.sync_checkpoint is not None:
-            self._check_sp_binding(auth)
+        if self.sync_checkpoint is not None:
+            self.check_sync_binding(auth)
         if not getattr(settings, "DISCOUNTS_LIVE_ENABLED", False):
             raise ValidationError("折扣真实接口尚未启用；未调用平台。")
         require_live_mode("discount operations")
@@ -759,15 +766,9 @@ class DiscountAdapter:
 
     def activities(self):
         if self.sync_checkpoint is not None:
-            if self.platform == "shopee":
-                target = self.sync_checkpoint.attempt.target
-                auth = authorization(self.store, "shopee")
-                if "sp_binding_v1" not in target:
-                    target["sp_binding_v1"] = sp_binding(auth)
-                self._check_sp_binding(auth)
+            self.check_sync_binding()
             yield from self.sync_checkpoint.activities(self)
-            if self.platform == "shopee":
-                self._check_sp_binding(authorization(self.store, "shopee"))
+            self.check_sync_binding()
             return
         seen = set()
         cursor = ""

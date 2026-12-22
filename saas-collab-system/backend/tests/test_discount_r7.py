@@ -133,3 +133,49 @@ def test_shopee_binding_changes_between_pages(shop):
     with patch("apps.discounts.provider.authorization", return_value=auth), \
             pytest.raises(ValidationError, match="授权已变化"):
         adapter.call("/api/v2/discount/get_discount_list", query={"page_no": 2})
+
+@pytest.mark.parametrize("platform", ["tiktok", "lazada"])
+@pytest.mark.parametrize("stage", ["missing", "rebind", "page", "persist", "cleanup", "renew"])
+def test_platform_resume_identity(shop, platform, stage):
+    from apps.discounts.services import execute_target
+    from apps.discounts.sync_checkpoint import SyncCheckpoint
+    from apps.discounts.provider import sp_binding, TK_BASE
+    from rest_framework.exceptions import ValidationError
+    from tests.test_discount_sync_checkpoint import batch_for
+
+    user, store, _ = shop
+    auth = authorize(user, store)
+    auth.platform = platform
+    _, attempt = batch_for(user, store)
+    adapter = DiscountAdapter(store, platform)
+    attempt.target["sync_generation"] = str(uuid.uuid4())
+    if stage != "missing":
+        attempt.target["sync_binding_v1"] = sp_binding(auth)
+    if stage == "rebind":
+        auth.platform_store_id = "another-store"
+    if stage == "renew":
+        auth.expires_at += timedelta(hours=1)
+        auth.token_id = "synthetic-renewal"
+
+    def pages(cp, current):
+        if stage in ("page", "persist", "cleanup"):
+            auth.authorized_at = timezone.now() + timedelta(minutes=1)
+        if stage == "page":
+            if platform == "tiktok":
+                current.call(TK_BASE + "/search", "POST", body={"page_size": 100})
+            else:
+                current.call("/products/get", query={"offset": 20, "limit": 20})
+        if stage == "persist":
+            yield {}, []
+
+    with patch("apps.discounts.provider.authorization", return_value=auth), \
+            patch.object(SyncCheckpoint, "activities", pages), \
+            patch("apps.discounts.services.save_activity") as save, \
+            patch("apps.discounts.services.Activity.objects.filter") as cleanup:
+        if stage == "renew":
+            assert execute_target(adapter, attempt)[0] == "succeeded"
+        else:
+            with pytest.raises(ValidationError, match="授权"):
+                execute_target(adapter, attempt)
+            save.assert_not_called()
+            cleanup.assert_not_called()

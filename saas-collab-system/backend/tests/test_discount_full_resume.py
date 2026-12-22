@@ -5,7 +5,8 @@ import pytest
 @pytest.mark.parametrize("platform", ["tiktok","lazada"])
 def test_resume(shop,platform):
     user,store,_=shop
-    authorize(user,store)
+    auth=authorize(user,store)
+    auth.platform=platform
     batch,attempt=batch_for(user,store)
     batch.platform=platform
     batch.save()
@@ -26,7 +27,7 @@ def test_resume(shop,platform):
         if path.endswith("/2") and len(calls)==4:
             raise SyncSliceExpired("slice")
         return {"id":path[-1],"skus":[{"id":"22","seller_sku":"sku","price":{"amount":"7"}}]}
-    with patch.object(DiscountAdapter,"call",call),patch("apps.discounts.services.require_stores"):
+    with patch("apps.discounts.provider.authorization",return_value=auth),patch.object(DiscountAdapter,"call",call),patch("apps.discounts.services.require_stores"):
         run_batch(batch.pk)
         attempt.refresh_from_db()
         assert attempt.status=="queued",attempt.message
@@ -67,10 +68,14 @@ def test_tk_history_mismatch(shop,state):
     user,store,_=shop
     _,a=batch_for(user,store)
     adapter=DiscountAdapter(store,'tiktok')
+    from apps.discounts.provider import sp_binding
+    auth=authorize(user,store)
+    auth.platform="tiktok"
+    a.target["sync_binding_v1"]=sp_binding(auth)
     adapter.sync_checkpoint=SyncCheckpoint(a)
     adapter.save_checkpoint=adapter.sync_checkpoint.save
     pages=[{"activities":[{"id":"9"}]}, {"id":"9","status":state,"activity_type":"FIXED_PRICE","products":[{"id":"8","skus":[{"id":"2","activity_price_amount":"9"}]}]}, {"id":"8","skus":[{"id":"3"}]}]
-    with patch.object(adapter,'call',side_effect=pages):
+    with patch('apps.discounts.provider.authorization',return_value=auth),patch.object(adapter,'call',side_effect=pages):
         if state in ["EXPIRED","DEACTIVATED"]:
             [(m,items)]=list(adapter.activities())
             assert m["items_available"] is False and not items

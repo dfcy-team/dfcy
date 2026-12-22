@@ -125,7 +125,9 @@ def test_store_failure_does_not_stop_next_store(shop):
             if self.current.pk==store.pk:raise ValidationError('Synthetic first failure')
             self.read_observer(True,'读取验证通过')
             return iter([])
-    with patch('apps.discounts.services.DiscountAdapter',Reader):run_batch(batch.pk)
+    auth=authorize(user,store)
+    with patch('apps.discounts.provider.authorization',return_value=auth),patch('apps.discounts.services.DiscountAdapter',Reader):
+        run_batch(batch.pk)
     assert seen==[store.pk,other.pk]
     assert list(batch.attempts.order_by('store_id').values_list('status',flat=True))==['failed','succeeded']
 

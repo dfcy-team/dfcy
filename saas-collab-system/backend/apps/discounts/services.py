@@ -437,9 +437,13 @@ def execute_target(adapter, attempt):
             Attempt.objects.filter(pk=attempt.pk).update(target=attempt.target)
             return "succeeded", "进行中活动目录已读取；目标SKU将在预览时实时读取，非整店同步。"
         # Reject legacy resumes before constructing or interpreting their checkpoint.
-        if (adapter.platform == "shopee" and not attempt.target.get("sp_binding_v1")
+        binding_key = "sp_binding_v1" if adapter.platform == "shopee" else "sync_binding_v1"
+        if (not attempt.target.get(binding_key)
                 and any(k in attempt.target for k in ("checkpoint", "sync_generation", "sync_slices"))):
             raise ValidationError("旧同步断点缺少店铺授权信息，请重新同步。")
+        from . import provider
+        if binding_key not in attempt.target:
+            attempt.target[binding_key] = provider.sp_binding(provider.authorization(attempt.store, adapter.platform))
         generation = uuid.UUID(attempt.target["sync_generation"]) if attempt.target.get("sync_generation") else uuid.uuid4()
         attempt.target["sync_generation"] = str(generation)
         from .sync_checkpoint import SyncCheckpoint
@@ -449,6 +453,7 @@ def execute_target(adapter, attempt):
         for metadata, items in adapter.activities():
             if adapter.guard:
                 adapter.guard()
+            provider.check_sync_binding(attempt.target, adapter.platform, provider.authorization(attempt.store, adapter.platform))
             save_activity(attempt.store, adapter.platform, metadata, items, generation, full_sync=True)
             attempt.target["activities"] = attempt.target.get("activities", 0) + 1
             attempt.target["items"] = attempt.target.get("items", 0) + len(items)
@@ -456,6 +461,7 @@ def execute_target(adapter, attempt):
                 attempt.target["unavailable_activities"] = attempt.target.get("unavailable_activities", 0) + 1
             if adapter.platform == "lazada":
                 Attempt.objects.filter(pk=attempt.pk).update(message=f"已保存{attempt.target['activities']}个促销商品、{attempt.target['items']}个SKU")
+        provider.check_sync_binding(attempt.target, adapter.platform, provider.authorization(attempt.store, adapter.platform))
         Activity.objects.filter(store=attempt.store, platform=adapter.platform).exclude(generation=generation).delete()
         attempt.target.pop("checkpoint", None)
         Attempt.objects.filter(pk=attempt.pk).update(target=attempt.target)
