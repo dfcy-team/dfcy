@@ -25,6 +25,7 @@
     "html2canvas": "^1.4.1",
     "pinia": "^2.3.0",
     "read-excel-file": "^5.8.8",
+    "read-promotion-xlsx": "npm:read-excel-file@9.3.31",
     "vite": "^6.0.5",
     "vue": "^3.5.44",
     "vue-router": "^4.5.0"

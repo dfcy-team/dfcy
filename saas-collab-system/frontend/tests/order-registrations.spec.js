@@ -196,7 +196,7 @@ describe('local order registration pages', () => {
     const panel = wrapper.findComponent({ name: 'PromotionExpenses' });
     panel.vm.numbers = 'A\nB';
     panel.vm.rate = '8';
-    const items = ['A', 'B'].map(number => ({ number, cost: '164.00', unit_price: '7', empty_fee: '1' }));
+    const items = ['A', 'B'].map(number => ({ number, order_id: 1, source_order_amount: '100.00', order_amount: '100.00', currency: 'PHP', cost_cny: '20.50', cost: '164.00', unit_price: '7', empty_fee: '1' }));
     state.requestApi.mockResolvedValueOnce({ success: true, data: { items } });
     await panel.vm.submit();
     expect(state.requestApi.mock.calls.at(-1)[0].data).toEqual({ orders: [{ number: 'A' }, { number: 'B' }], preview: true, exchange_rate: '8' });

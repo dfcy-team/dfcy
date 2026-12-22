@@ -282,8 +282,9 @@ def edit_registration(user, kind, pk, payload, version, reason=""):
     if kind == "gcash":
         current["note"] = gcash_remark(current.pop("reason", ""), current.get("note", ""))
     if kind == "promotion" and row.payload.get("expense_date"):
-        data = expense_payload(row.order, {**row.payload, **payload}, row.payload["exchange_rate"])
-        if any(data[k] != row.payload[k] for k in ("order_amount", "currency", "expense_date")):
+        data = expense_payload(row.order, {**row.payload, **payload}, row.payload["exchange_rate"],
+                               rate_source=row.payload["rate_source"])
+        if any(data[k] != row.payload[k] for k in ("source_order_amount", "currency", "expense_date")):
             raise StateConflict("订单信息已变更，请核对后作废并重新登记。")
     else:
         data = validated_payload(kind, {**current, **payload}, row.store, row.order)

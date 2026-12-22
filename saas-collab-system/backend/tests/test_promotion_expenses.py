@@ -46,11 +46,11 @@ def test_expense(country, currency, unit, cost):
     day = row.payload["expense_date"]
     ledger = api.get("/api/finance/ledger/", {"period_start": day, "period_end": day, "view": "country"})
     assert ledger.json()["data"]["items"][0]["cells"]["promotion"]["amount"] == "-1030.00"
-    result = api.patch(f"{URL}{row.pk}/", {"payload": {"unit_price": "8.00", "order_amount": "1"},
+    result = api.patch(f"{URL}{row.pk}/", {"payload": {"unit_price": "8.00", "order_amount": "925"},
                        "version": row.version, "reason": "更正单价"}, format="json")
     assert result.status_code == 200
     row.refresh_from_db()
-    assert row.payload["cost"] == "1015.00"
+    assert row.payload["cost"] == "1025.00" and row.payload["source_order_amount"] == "915.00"
     assert api.post(f"{URL}{row.pk}/void/", {"version": row.version, "note": "作废"}, format="json").status_code == 200
     assert api.get(detail).json()["data"]["is_promotion"] is False
 
@@ -89,10 +89,10 @@ def test_batch_scope_amount_and_local_month_boundary():
     assert not OrderRegistration.objects.exists()
     grant(user, "sales_management.promotion.edit")
     api = client_for(type(user).objects.get(pk=user.pk))
-    data["orders"][1]["order_amount"] = "1"
+    data["orders"][1]["source_order_amount"] = "1"
     assert post().status_code == 400
     assert not OrderRegistration.objects.exists()
-    data["orders"][1]["order_amount"] = "100.00"
+    data["orders"][1]["source_order_amount"] = "100.00"
     assert post().status_code == 201
     assert OrderRegistration.objects.filter(status="registered").count() == 2
     assert OrderRegistration.objects.values("batch_key").distinct().count() == 1
@@ -151,4 +151,60 @@ def test_register_requires_edit_scope_for_every_order():
     items = api.post(URL, data, format="json").json()["data"]["items"]
     data.update(preview=False, orders=items)
     assert api.post(URL, data, format="json").status_code in (400, 403)
+    assert not OrderRegistration.objects.exists()
+
+
+def test_import_template_row_rates_overrides_and_history():
+    import io
+    from openpyxl import load_workbook
+
+    tenant, _, store, _ = create_scope("expense-import")
+    user = user_for(tenant, "expense-import")
+    for action in ("create", "edit", "import", "view"):
+        grant(user, "sales_management.promotion." + action)
+    api = client_for(user)
+    template = api.get(URL + "template/")
+    book = load_workbook(io.BytesIO(b"".join(template.streaming_content)))
+    assert list(book["汇总"].values)[3] == ("订单号", "实付金额（当地币）", "汇率", "单价（元）", "空包费（元）")
+    first = create_order(tenant, store, "file-a", "1000")
+    second = create_order(tenant, store, "file-b", "900")
+    data = {"country": "PH", "file_name": "orders.xlsx", "orders": [
+        {"number": first.external_order_id, "line": 5, "order_amount": "915", "exchange_rate": "9.15"},
+        {"number": second.external_order_id, "line": 6, "exchange_rate": "9"}]}
+
+    def post(action):
+        return api.post(URL + "import-" + action + "/", data, format="json")
+
+    items = post("preview").json()["data"]["items"]
+    assert [r["cost_cny"] for r in items] == ["108.00", "108.00"]
+    assert items[0]["source_order_amount"] == "1000.00"
+    assert not OrderRegistration.objects.exists()
+    data["orders"] = items
+    data["orders"][1]["exchange_rate"] = "0"
+    assert post("confirm").status_code == 400
+    assert not OrderRegistration.objects.exists()
+    data["orders"][1]["exchange_rate"] = "9"
+    data["country"] = "TH"
+    assert post("confirm").status_code == 400
+    data["country"] = "PH"
+    assert post("confirm").status_code == 201
+    assert post("confirm").status_code == 400
+    assert OrderRegistration.objects.count() == 2
+    first.refresh_from_db()
+    assert first.order_total_amount == 1000
+    batch = api.get(URL + "imports/").json()["data"]["results"][0]
+    assert [r["rows"] for r in batch["results"]] == [[5], [6]]
+
+
+def test_import_cannot_bypass_edit_or_import_permission():
+    tenant, _, store, _ = create_scope("expense-file-scope")
+    user = user_for(tenant, "file-user")
+    order = create_order(tenant, store, "scope")
+    grant(user, "sales_management.promotion.create")
+    data = {"country": "PH", "orders": [{"number": order.external_order_id, "line": 2, "exchange_rate": "9"}]}
+    assert client_for(user).post(URL + "import-preview/", data, format="json").status_code == 403
+    grant(user, "sales_management.promotion.import")
+    api = client_for(type(user).objects.get(pk=user.pk))
+    data["orders"] = api.post(URL + "import-preview/", data, format="json").json()["data"]["items"]
+    assert api.post(URL + "import-confirm/", data, format="json").status_code == 403
     assert not OrderRegistration.objects.exists()

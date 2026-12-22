@@ -76,7 +76,7 @@ def promotion_cost(data, currency):
             "rate_date": data.get("rate_date", ""), "rate_source": data.get("rate_source", "")}
 
 
-def expense_payload(order, item, rate):
+def expense_payload(order, item, rate, *, rate_source="批次手填"):
     defaults = {"PH": ("PHP", "7"), "TH": ("THB", "8")}
     currency, price = defaults.get(order.store.country_code, (None, None))
     if not currency or currency != order.currency or currency != order.store.currency:
@@ -88,14 +88,17 @@ def expense_payload(order, item, rate):
     if source == "order_total_amount" and order.platform.platform_type not in ("shopee", "tiktok"):
         raise ValidationError(f"{order.external_order_id} 暂无可核实的买家实付金额。")
     paid = order.order_total_amount if source == "order_total_amount" else order.source_details[source]
-    amount = money(paid, currency, "order_amount")
-    if not amount or order.normalized_status == "cancelled":
+    original = money(paid, currency, "order_amount")
+    amount = money(item.get("order_amount", original), currency, "order_amount")
+    if not amount:
+        raise ValidationError({"order_amount": "登记实付须大于零。"})
+    if not original or order.normalized_status == "cancelled":
         raise ValidationError(f"{order.external_order_id} 已取消或缺少有效实付金额。")
     data = promotion_cost({"order_amount": amount, "fee_currency": "CNY", "fee_amount": unit + empty,
-                           "exchange_rate": rate, "rate_date": day, "rate_source": "批次手填"}, currency)
+                           "exchange_rate": rate, "rate_date": day, "rate_source": rate_source}, currency)
     cny = (amount / Decimal(data["exchange_rate"]) + unit + empty).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     return {**data, "expense_date": day, "unit_price": str(unit), "empty_fee": str(empty),
-            "cost_cny": str(cny), "source_amount_field": source, "source_order_amount": str(amount)}
+            "cost_cny": str(cny), "source_amount_field": source, "source_order_amount": str(original)}
 
 
 def adjusted_lines(before, changes):
