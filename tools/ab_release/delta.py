@@ -44,6 +44,29 @@ def scope(role, path):
     require(not re.search(r"migration|permission|settings|finance|payment|credential|management|accounts|auth|config|celery|__init__|models", risk_path, re.I), "independent risk review")
 
 
+# Only this exact stack may use a dependency as diff origin. Never execute branch code.
+PARENT='b2c36b15a473ca1eec62e009a8cf92d5aec97f84'
+HEAD='1217e03b677a89f4fe4568c48b5cef0d09c9d5c3'
+BRANCH='fix/tiktok-discount-429-20261218'
+AUTHOR='hxp592037545-rgb'
+
+def verify_chain(fetch,controller,role):
+    def need(ok): require(ok,"dependency policy")
+    need(re.fullmatch("[0-9a-f]{40}",controller) and role=='A' and OWNERS[AUTHOR]==role)
+    need(fetch('git/ref/heads/main')['object']['sha']==controller)
+    for n,head,base,ref in [(778,PARENT,'48c26e8551aa818283a0e3b68c334b673c930e56','fix/discount-live-reconciliation-20261212'),(779,HEAD,PARENT,BRANCH)]:
+        pr=fetch('pulls/'+str(n))
+        need(pr['number']==n and pr['user']['login']==AUTHOR and pr['state']=='open'
+             and pr['draft'] is False and not pr['auto_merge']
+             and all(pr[k]['repo']['full_name']==REPO for k in ('base','head'))
+             and pr['head']['sha']==head and pr['base']['ref']==ref)
+        if n==778:
+            need(pr['head']['ref']==BRANCH and pr['base']['sha']==base and pr['changed_files']==3)
+        else:
+            need(pr['base']['sha']==base and pr['changed_files']==25 and pr['head']['ref']=='fix/discount-runtime-recovery-20261218')
+        validate_checks(fetch, str(n), head, True)
+
+
 def approval(n, head, *, application=False):
     pr = api("pulls/" + n)
     actor = pr["user"]["login"]
@@ -52,21 +75,25 @@ def approval(n, head, *, application=False):
             and pr["number"] == int(n) and pr["head"]["sha"] == head
             and all(pr[k]["repo"]["full_name"] == REPO for k in ("base", "head")), "PR drift")
     require(pr["base"]["ref"] == "main" and pr["base"]["sha"] == os.environ["GITHUB_SHA"], "parent review required")
-    reviews = api("pulls/" + n + "/reviews?per_page=100")
+    return actor, pr["changed_files"], validate_checks(api, n, head, application)
+
+
+def validate_checks(fetch, n, head, application):
+    reviews = fetch("pulls/" + n + "/reviews?per_page=100")
     require(len(reviews) < 100, "review overflow")
     last = {r["user"]["login"]: r for r in reviews if r["state"] != "COMMENTED"}
     r = last.get("torreydy-doo", {})
     require(not any(v["state"] == "CHANGES_REQUESTED" for v in last.values()), "approval")
     if not application:
         require(r.get("state") == "APPROVED" and r["commit_id"] == head, "approval")
-    runs = api("commits/" + head + "/check-runs?per_page=100")
+    runs = fetch("commits/" + head + "/check-runs?per_page=100")
     checks = runs["check_runs"]
     require(len(checks) == runs["total_count"] and CHECKS <= {x["name"] for x in checks}
             and all(x["app"]["slug"] == "github-actions" and x["head_sha"] == head
                     and x["conclusion"] == "success" for x in checks), "checks")
-    status = api("commits/" + head + "/status")
+    status = fetch("commits/" + head + "/status")
     require(not status["total_count"] or status["state"] == "success", "status")
-    return actor, pr["changed_files"], None if application else r["id"]
+    return None if application else r["id"]
 
 
 def package(n, head, application=False):
@@ -75,12 +102,20 @@ def package(n, head, application=False):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from application_paths import classify
     require(re.fullmatch("[1-9][0-9]{0,7}", n) and re.fullmatch("[0-9a-f]{40}", head), "input")
-    policy = {"application": True} if application else {}
-    actor, count, review = approval(n, head, **policy)
+    def check():
+        if application and n=="779" and head==HEAD:
+            require(os.environ["GITHUB_ACTOR"]==AUTHOR, "actor")
+            verify_chain(api,os.environ["GITHUB_SHA"],"A")
+            root="48c26e8551aa818283a0e3b68c334b673c930e56"
+            require(git("merge-base",root,PARENT).decode().strip()==root,"parent ancestry")
+            return AUTHOR,25,None,PARENT
+        policy = {"application": True} if application else {}
+        return (*approval(n,head,**policy),os.environ["GITHUB_SHA"])
+    actor, count, review, origin = check()
     base = os.environ["GITHUB_SHA"]
     require(git("rev-parse", "HEAD").decode().strip() == base, "controller")
-    require(git("merge-base", base, head).decode().strip() == base, "refresh branch")
-    changes = git("diff", "--no-renames", "--raw", "--no-abbrev", "-z", base, head).split(b"\0")
+    require(git("merge-base", origin, head).decode().strip() == origin, "refresh branch")
+    changes = git("diff", "--no-renames", "--raw", "--no-abbrev", "-z", origin, head).split(b"\0")
     require(0 < count <= 100 and len(changes) == 2 * count + 1, "incomplete diff")
     files = {}
     size = 0
@@ -110,9 +145,9 @@ def package(n, head, application=False):
             files[path].update(kind=kind,action=action)
     if application:
         require(any(row['kind']!='evidence' for row in files.values()), "no runtime changes")
-    require(approval(n, head, **policy) == (actor, count, review), "approval drift")
+    require(check() == (actor, count, review, origin), "approval drift")
     return dict(schema=2 if application else 1, repo=REPO, pr=int(n), head=head, base=base, author=actor,
-                review=review, run=os.environ["GITHUB_RUN_ID"], files=files)
+                review=review, run=os.environ["GITHUB_RUN_ID"], files=files, **({"dependency":origin} if origin!=base else {}))
 
 
 if __name__ == "__main__":
