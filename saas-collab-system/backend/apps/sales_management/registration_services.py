@@ -393,7 +393,7 @@ def edit_registration(user, kind, pk, payload, version, reason=""):
 def check_registered_images(user, hashes):
     matches = RegistrationEvidence.objects.filter(registration__tenant=user.tenant, registration__kind="gcash",
                                                   registration__status="registered", sha256__in=hashes)
-    if any(pk not in snap.get("removed_media", []) and pk not in snap.get("note_media", [])
+    if any(pk not in snap.get("note_media", [])
            for pk, snap in matches.values_list("pk", "registration__snapshot")):
         raise StateConflict("付款截图已登记，请核对，勿重复付款登记。")
 

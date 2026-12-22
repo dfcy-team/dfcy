@@ -28,6 +28,10 @@ def test_media(context):
     with pytest.raises(ValidationError):
         media(row,'remove','payment',image_id=pk)
     row=media(row,'replace','payment','green',pk)
+    from apps.sales_management.registration_services import check_registered_images
+    with pytest.raises(StateConflict):
+        check_registered_images(user, [row.evidence.get(pk=pk).sha256])
+    check_registered_images(user, [row.evidence.order_by('pk').first().sha256])
     assert row.status=='registered' and row.evidence.count()==3 and representation(row,user)['evidence_count']==1
 
 
