@@ -77,6 +77,26 @@ def test_operational_records_keep_platform_store_and_warehouse_limits(scoped):
     assert [row['fulfillment_no'] for row in r.data['data']['results']] == ['f0']
 
 
+def test_send_counts_only_after_task_scope_check(scoped, monkeypatch):
+    d = scoped
+    d['platform'].platform_type = 'tiktok'
+    d['platform'].save()
+    seen = []
+
+    def counts(task):
+        seen.append(task.pk)
+        return {'invite': 0, 'message': 8, 'total': 8}
+
+    monkeypatch.setattr('apps.influencers.outreach_sends.send_counts', counts)
+    for key, expected in [('outside_store', 404), ('store', 200)]:
+        task = OutreachTask.objects.create(tenant=d['tenant'], task_no=key, store=d[key],
+                                           owner=d['user'], dispatcher=d['user'], external_product_id='123456')
+        response = d['client'].get(f'{ROOT}outreach-tasks/{task.pk}/')
+        assert response.status_code == expected
+    assert seen == [task.pk]
+    assert response.data['data']['send_counts'] == {'invite': 0, 'message': 8, 'total': 8}
+
+
 def test_profile_write_requires_authorized_market_and_cannot_reassign(scoped):
     d = scoped
     for market in ('', 'TH', 'PH、TH'):
