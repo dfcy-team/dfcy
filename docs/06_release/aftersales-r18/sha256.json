@@ -1,0 +1,4 @@
+{
+  "apps/sales_management/return_lookup.py": ["f2586558edaba11fc00b376ce3fb707568b125253dce0942eeb1d492090a6949", "718dc85befc44e608bc301e955fbad11b1b3c2a8af02174f43a7621703645bde"],
+  "tests/test_aftersales_r18.py": [null, "ffe1cc307399a5b0d42c4a34c2721ece851ed1003921e4f323ec408f8b1ad9cc"]
+}

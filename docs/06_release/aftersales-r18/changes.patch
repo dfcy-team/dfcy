@@ -1,0 +1,134 @@
+--- a/apps/sales_management/return_lookup.py
++++ b/apps/sales_management/return_lookup.py
+@@ -128,6 +128,14 @@
+             current.version += 1
+             current.save(update_fields=['warehouse', 'version', 'updated_at'])
+             if any(row['received_quantity'] > 0 for row in result['lines']):
++                if auth.provider == 'jifeng_wms' and result.get('provider_status') == '4' and not result.get('received_at'):
++                    # Positive receipt with no graded units yet. Leave quality pending.
++                    for line in result['lines']:
++                        grades = line.get('quality')
++                        if (line['received_quantity'] > 0 and isinstance(grades, dict)
++                                and set(grades) == {'good', 'bad', 'destroyed'}
++                                and all(type(v) is int and v == 0 for v in grades.values())):
++                            del line['quality']
+                 ingest_receipt(user, auth.warehouse, result, source='api')
+         record_lookup(current.pk, status)
+         report = {'status': status, 'checks': checks}
+@@ -175,10 +183,27 @@
+     return ids.pop() if len(ids) == 1 else ''
+
+
++def _read_asn(*, actor, authorization, name, payload):
++    from apps.integrations.warehouse_api_service import execute_operation
++    if name not in {'GLINK_QUERY_ASN_NOTIFY', 'GLINK_BATCH_QUERY_ASN_NOTIFY'}:
++        raise ValidationError('仅允许查询百世退货入库单。')
++    try:
++        return execute_operation(actor=actor, authorization=authorization, name=name, payload=payload)
++    except ValidationError as exc:
++        # GLINK and the service mask transport errors. Never infer a timeout from text.
++        cause = exc.__context__
++        for _ in range(2):
++            if getattr(cause, 'category', None) == 'timeout_uncertain':
++                break
++            cause = getattr(cause, '__context__', None)
++        else:
++            raise
++    return execute_operation(actor=actor, authorization=authorization, name=name, payload=payload)
++
++
+ def glink_returns(user, auth, cases):
+     """One bounded read of reviewed ASNs, or a single reverse-tracking lookup."""
+     from apps.integrations.best_glink_business import request_payload, return_receipt, list_value, count
+-    from apps.integrations.warehouse_api_service import execute_operation
+     from apps.permissions.ui_p6_scopes import integration_values_allowed
+     if not integration_values_allowed(user, 'integrations.warehouse.view', platform=auth.provider,
+             environment=auth.integration_config.environment, regions=[auth.external_warehouse_region],
+@@ -189,14 +214,14 @@
+     keys = {c.warehouse_return_no: c for c in cases if c.expectation_reviewed and c.warehouse_return_no}
+     if len(cases) == 1 and not keys and cases[0].tracking_no:
+         tracking = cases[0].tracking_no
+-        result = execute_operation(actor=user, authorization=auth, name='GLINK_QUERY_ASN_NOTIFY',
++        result = _read_asn(actor=user, authorization=auth, name='GLINK_QUERY_ASN_NOTIFY',
+             payload=request_payload(auth, trackingNumbers=[tracking]))
+         records = list_value(result['data'], 'asnInfoList')
+         # The tracking endpoint returns [] with a null total on a miss.
+         # Require an explicit zero from the return-only endpoint as well.
+         if not records and 'total' in result['data'] and (
+                 result['data']['total'] is None or count(result['data']['total']) == 0):
+-            confirmation = execute_operation(actor=user, authorization=auth, name='GLINK_BATCH_QUERY_ASN_NOTIFY',
++            confirmation = _read_asn(actor=user, authorization=auth, name='GLINK_BATCH_QUERY_ASN_NOTIFY',
+                 payload=request_payload(auth, trackingNumbers=[tracking], asnType='RETURN', page=1, pageSize=100))['data']
+             if confirmation.get('asnInfoList', False) in (None, []) and count(confirmation.get('total')) == 0:
+                 raise ValidationError('未查到退货单。', code='return_not_found')
+@@ -207,7 +232,7 @@
+         keys = {records[0]['asnNumber']: cases[0]}
+     if len(keys) != len(cases):
+         raise ValidationError('百世退货单号缺失或重复。')
+-    response = execute_operation(actor=user, authorization=auth, name='GLINK_BATCH_QUERY_ASN_NOTIFY',
++    response = _read_asn(actor=user, authorization=auth, name='GLINK_BATCH_QUERY_ASN_NOTIFY',
+         payload=request_payload(auth, asnNumbers=list(keys), asnType='RETURN', page=1, pageSize=100))['data']
+     records = list_value(response, 'asnInfoList')
+     if count(response.get('total')) != len(records) or len(records) > len(keys):
+--- /dev/null
++++ b/tests/test_aftersales_r18.py
+@@ -0,0 +1,59 @@
++from unittest.mock import patch
++import pytest
++from rest_framework.exceptions import ValidationError
++from apps.sales_management import return_lookup as lookup
++from apps.sales_management.aftersales_models import WarehouseReturnLine
++from tests.test_order_aftersales import case_data, receipt
++from tests.test_aftersales_return_lookup import authorize
++
++
++@pytest.mark.django_db
++@pytest.mark.parametrize('status,good,valid', [('4', 0, True), ('1', 0, False), ('4', 1, False), ('4', False, False)])
++def test_partial_grading(case_data, status, good, valid):
++    user, warehouse, order, case = case_data
++    auth = authorize(user, warehouse)
++    case.warehouse = warehouse
++    case.tracking_no = 'RT'
++    case.save()
++    data = receipt(order, warehouse, 2)
++    data.update(provider_status=status, received_at=None, tracking_no='RT')
++    data['lines'][0]['quality'] = dict(good=good, bad=0, destroyed=0)
++    with patch('apps.permissions.ui_p6_scopes.integration_values_allowed', return_value=True), patch.object(
++            lookup, 'JifengWmsReadonlyClient') as client:
++        client.return_value.fetch_return_detail.return_value = data
++        if valid:
++            assert lookup.query_return(user, case, authorization_id=auth.pk)['status'] == 'matched'
++            row = WarehouseReturnLine.objects.get(receipt__warehouse=warehouse)
++            assert row.received_quantity == 2 and row.quality == {} and not row.receipt.received_at
++        else:
++            with pytest.raises(ValidationError):
++                lookup.query_return(user, case, authorization_id=auth.pk)
++            assert not WarehouseReturnLine.objects.filter(receipt__warehouse=warehouse).exists()
++
++
++@pytest.mark.parametrize('category,expected', [('timeout_uncertain', 2), ('tls_failure', 1), ('', 1)])
++def test_read_retry(category, expected):
++    cause = RuntimeError()
++    cause.category = category
++    error = ValidationError('unconfirmed')
++    error.__context__ = cause
++    with patch('apps.integrations.warehouse_api_service.execute_operation', side_effect=error) as call:
++        with pytest.raises(ValidationError):
++            lookup._read_asn(actor=None, authorization=None, name='GLINK_QUERY_ASN_NOTIFY', payload={})
++        assert call.call_count == expected
++
++
++def test_batch_timeout_rechecks_once_but_never_replays_writes():
++    transport = RuntimeError()
++    transport.category = 'timeout_uncertain'
++    masked = ValidationError('masked')
++    masked.__context__ = transport
++    error = ValidationError('unconfirmed')
++    error.__context__ = masked
++    with patch('apps.integrations.warehouse_api_service.execute_operation',
++               side_effect=[error, {'data': {}}]) as call:
++        assert lookup._read_asn(actor=None, authorization=None, name='GLINK_BATCH_QUERY_ASN_NOTIFY',
++                                payload={}) == {'data': {}}
++        with pytest.raises(ValidationError):
++            lookup._read_asn(actor=None, authorization=None, name='WRITE', payload={})
++        assert call.call_count == 2
