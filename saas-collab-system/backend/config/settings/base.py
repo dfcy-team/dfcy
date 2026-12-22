@@ -297,6 +297,7 @@ INSTALLED_APPS = [
     "apps.accounts",
     "apps.permissions",
     "apps.rpa",
+    "apps.lazada_flash",
     "apps.integrations",
     "apps.demo_sync",
     "apps.audit",
@@ -633,3 +634,6 @@ if SALES_NINE_SNAPSHOT_ENABLED:
     CELERY_BEAT_SCHEDULE["capture-due-sales-nine"] = {
         "task": "apps.sales_management.tasks.capture_due_sales_nine", "schedule": 60.0,
     }
+
+FLASH_SALES_LIVE_ENABLED = os.getenv("FLASH_SALES_LIVE_ENABLED", "false").lower() == "true"
+LAZADA_FLASH_LIVE_ENABLED = os.getenv("LAZADA_FLASH_LIVE_ENABLED", "false").lower() == "true"
