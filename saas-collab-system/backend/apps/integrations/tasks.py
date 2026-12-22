@@ -162,8 +162,12 @@ def run_readonly_sync_job(self, sync_job_id, idempotency_key=None, resume_sequen
 
 def _flash_history_hold(now):
     from datetime import timedelta
+    from django.apps import apps
     from django.db.models import Q
-    from apps.flash_sales.models import Plan
+
+    if not apps.is_installed("apps.flash_sales"):
+        return False
+    Plan = apps.get_model("flash_sales", "Plan")
 
     window = timedelta(minutes=15)
     tomorrow = now + timedelta(days=1)
