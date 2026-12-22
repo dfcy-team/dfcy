@@ -6,6 +6,28 @@ import delta
 from application_paths import classify
 
 class Packaging(unittest.TestCase):
+    def test_self_service(self):
+        head, base = 'a'*40, 'b'*40
+        repo = dict(full_name=delta.REPO)
+        for actor in delta.OWNERS:
+            pr = dict(user=dict(login=actor), number=1, state='open', draft=False,
+                      auto_merge=None, changed_files=2, head=dict(sha=head,repo=repo),
+                      base=dict(ref='main',sha=base,repo=repo))
+            runs = [dict(name=name,app=dict(slug='github-actions'),head_sha=head,
+                         conclusion='success') for name in delta.CHECKS]
+            reviews = []
+            responses = {'pulls/1':pr, 'pulls/1/reviews?per_page=100':reviews,
+                         f'commits/{head}/check-runs?per_page=100':dict(check_runs=runs,total_count=len(runs)),
+                         f'commits/{head}/status':dict(total_count=0)}
+            with patch.object(delta,'api',side_effect=responses.__getitem__),patch.dict(os.environ,GITHUB_SHA=base,GITHUB_ACTOR=actor):
+                self.assertEqual(delta.approval('1',head,application=True),(actor,2,None))
+                with self.assertRaisesRegex(ValueError,'approval'): delta.approval('1',head)
+                runs[0]['conclusion']='failure'
+                with self.assertRaisesRegex(ValueError,'checks'): delta.approval('1',head,application=True)
+                runs[0]['conclusion']='success'
+                reviews.append(dict(state='CHANGES_REQUESTED',user=dict(login='reviewer')))
+                with self.assertRaisesRegex(ValueError,'approval'): delta.approval('1',head,application=True)
+
     def test_paths(self):
         for key in ('backend/apps/x/../x.py','backend/apps/x/migrations/0001.py',
                     'frontend/vite.config.js','frontend/src/components/.hidden.js',
