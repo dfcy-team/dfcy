@@ -827,8 +827,18 @@ def run_sync_job(sync_job, adapter=None, idempotency_key=None, retry_wait=None, 
                         upsert_sync_failure_alert(locked_job, sync_run=run)
                         return run, True
                     retry_after, first_seen_at = wait_state
+                    source = getattr(exc, "creator_wait_source", "unknown")
+                    route = getattr(exc, "creator_route", "unknown")
+                    summary = dict((run.masked_log or {}).get("creator_wait_summary") or {})
+                    if source in ("provider", "shared_cooldown", "local_pacing") and route in ("search", "detail"):
+                        key = f"{route}_{source}"
+                        summary[key] = int(summary.get(key, 0)) + 1
+                        if source == "provider":
+                            summary[f"{route}_scope"] = getattr(exc, "creator_limit_scope", "unknown")
+                            summary[f"{route}_code"] = getattr(exc, "creator_limit_code", "rate_limited")
                     run.masked_log = sanitize_payload({
                         **(run.masked_log or {}),
+                        "creator_wait_summary": summary,
                         "creator_shared_cooldown": {"retry_after_seconds": retry_after, "max_wait_seconds": 86400},
                     })
                     _yield_sync_slice(locked_job, run, retry_after=retry_after, creator_rate_first_seen_at=first_seen_at)

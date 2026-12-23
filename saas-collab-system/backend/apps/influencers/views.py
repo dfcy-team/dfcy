@@ -387,7 +387,7 @@ class InfluencerCollectionView(ScopedInfluencerView):
         cooperation_status = request.query_params.get("cooperation_status", "").strip()
         if cooperation_status:
             queryset = queryset.filter(cooperation_status=cooperation_status)
-        queryset = with_verified_market(queryset)
+        queryset = with_verified_market(queryset, viewer=request.user if include_nickname_id else None)
         market = request.query_params.get("market", "").strip()
         if market:
             queryset = filter_display_market(queryset, market, request.user.tenant_id)
@@ -557,14 +557,14 @@ class InfluencerDetailView(ScopedInfluencerView):
             self.read_permission_code = self.write_permission_code
         return super().get_permissions()
 
-    def get_object(self, request, pk, *, include_relations=True, verified_market=False):
+    def get_object(self, request, pk, *, include_relations=True, verified_market=False, display_counts=False):
         queryset = Influencer.objects.select_related("profile").prefetch_related(
             platform_account_prefetch(request.user.tenant_id, active_only=True, summaries_only=True),
         )
         if include_relations:
             queryset = queryset.prefetch_related("contacts", "restrict_events__actor")
         if verified_market:
-            queryset = with_verified_market(queryset)
+            queryset = with_verified_market(queryset, viewer=request.user if display_counts else None)
         return self.scoped_object(request, queryset, pk=pk, tenant=request.user.tenant)
 
     def get(self, request, pk):
@@ -577,7 +577,8 @@ class InfluencerDetailView(ScopedInfluencerView):
             request.query_params.get("include_relations", "true"),
             field="include_relations",
         )
-        instance = self.get_object(request, pk, include_relations=include_relations, verified_market=True)
+        instance = self.get_object(request, pk, include_relations=include_relations, verified_market=True,
+                                   display_counts=include_nickname_id)
         serializer_class = InfluencerNicknameSerializer if include_nickname_id else InfluencerPublicSerializer
         return success_response(serializer_class(
             instance,

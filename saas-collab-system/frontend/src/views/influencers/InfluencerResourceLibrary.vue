@@ -32,7 +32,19 @@
       <el-alert v-if="listError" type="error" :title="listError" show-icon :closable="false" class="list-error" />
       <el-alert v-if="incompleteIdentityCount" type="warning" :title="`当前页有 ${incompleteIdentityCount} 条档案缺少昵称 ID 和平台数字 ID。启用不代表身份已补全，请核实后使用；历史名称仅供辨认。`" show-icon :closable="false" class="list-error" />
       <el-table v-loading="loading" :data="rows" :empty-text="listError ? '达人档案加载失败，请重试' : '暂无达人档案'" @row-click="openDetail">
-        <el-table-column label="昵称 ID / 账号昵称" min-width="200" fixed="left"><template #default="{ row }"><b>{{ influencerDisplayName(row) }}</b><small>账号昵称：{{ accountNickname(row) }}</small><small v-if="!hasPlatformIdentity(row) && row.name">历史名称：{{ row.name }}</small><small v-if="!hasPlatformIdentity(row)">档案编码：{{ displayValue(row.code) }}</small><small v-if="sameNicknameFields(row)" class="muted">与昵称 ID 相同，待核实</small><small>{{ profileValue(row, 'external_influencer_id') }}</small><div class="platform-tags"><el-tag v-for="platform in registeredPlatforms(row)" :key="platform" size="small" effect="plain">{{ platformLabel(platform) }}</el-tag></div></template></el-table-column>
+        <el-table-column label="昵称 ID / 账号昵称" min-width="246" fixed="left">
+          <template #default="{ row }">
+            <div style="display:flex;align-items:flex-start;gap:10px">
+              <span v-if="String(row.platform || '').toLowerCase() === 'tiktok'" :style="creatorAvatarFrameStyle" aria-label="达人头像">
+                <span aria-hidden="true">{{ creatorAvatarInitial(row) }}</span>
+                <img v-if="creatorAvatarUrl(row)" :key="creatorAvatarUrl(row)" :src="creatorAvatarUrl(row)" :style="creatorAvatarImageStyle" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" @error="hideCreatorAvatar">
+              </span>
+              <div style="min-width:0;flex:1">
+                <b>{{ influencerDisplayName(row) }}</b><small>账号昵称：{{ accountNickname(row) }}</small><small v-if="!hasPlatformIdentity(row) && row.name">历史名称：{{ row.name }}</small><small v-if="!hasPlatformIdentity(row)">档案编码：{{ displayValue(row.code) }}</small><small v-if="sameNicknameFields(row)" class="muted">与昵称 ID 相同，待核实</small><small>{{ profileValue(row, 'external_influencer_id') }}</small><div class="platform-tags"><el-tag v-for="platform in registeredPlatforms(row)" :key="platform" size="small" effect="plain">{{ platformLabel(platform) }}</el-tag></div>
+              </div>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column label="等级 / 粉丝" min-width="120"><template #default="{ row }"><b>{{ profileValue(row, 'level') }}</b><small>{{ formatCount(row.follower_count) }} 粉丝 · {{ profileValue(row, 'tier') }}</small></template></el-table-column>
         <el-table-column label="平均播放" min-width="105"><template #default="{ row }">{{ formatCount(row.profile?.average_video_views) }}</template></el-table-column>
         <el-table-column label="市场 / 赛道" min-width="145"><template #default="{ row }"><b>{{ profileValue(row, 'market') }}</b><small>{{ displayValue(row.category) }}</small></template></el-table-column>
@@ -124,12 +136,22 @@
           </div>
           <el-alert v-if="creatorError" type="warning" :title="creatorError" :closable="false" show-icon />
           <p v-if="detailSections.creator.loading" class="muted">正在加载达人查询记录...</p>
-          <p v-if="!detail.profile?.external_influencer_id" class="muted">此档案缺少达人 ID，请人工核对并编辑档案后再查询，不按昵称自动匹配。</p>
+          <p v-if="!detail.profile?.external_influencer_id" class="muted">此档案缺少平台数字 ID，后台将按昵称 ID 核验补齐；手动查询仍需已核验数字 ID。</p>
+          <p v-if="!detailSections.creator.loading && !creatorSnapshots.length && !creatorError" class="muted">尚未取得 API 快照，头像、类目、播放量、直播观众数和 GMV 等待采集。</p>
           <p v-else-if="!detailSections.creator.loading && !creatorError && !creatorStores.length" class="muted">当前没有可用的受控试点店铺或查询权限。</p>
           <el-descriptions v-for="snapshot in creatorSnapshots" :key="snapshot.store_id" :column="2" border class="creator-snapshot">
             <el-descriptions-item label="店铺 ID">{{ snapshot.store_id }}</el-descriptions-item><el-descriptions-item label="核验结果">{{ creatorStatusLabel(snapshot.identity_status) }}</el-descriptions-item>
             <el-descriptions-item label="官方用户名">{{ displayValue(snapshot.username) }}</el-descriptions-item><el-descriptions-item label="官方昵称">{{ displayValue(snapshot.nickname) }}</el-descriptions-item>
-            <el-descriptions-item label="粉丝数">{{ formatCount(snapshot.follower_count) }}</el-descriptions-item><el-descriptions-item label="地区">{{ displayValue(snapshot.selection_region) }}</el-descriptions-item>
+            <el-descriptions-item label="粉丝数">{{ creatorMetricCount(snapshot.follower_count) }}</el-descriptions-item><el-descriptions-item label="地区">{{ displayValue(snapshot.selection_region) }}</el-descriptions-item>
+            <el-descriptions-item label="平台数字 ID" :span="2">{{ displayValue(snapshot.external_influencer_id) }}</el-descriptions-item>
+            <el-descriptions-item label="API 头像">
+              <span v-if="safeCreatorAvatar(snapshot.avatar_url)" :style="creatorAvatarFrameStyle"><span aria-hidden="true">?</span><img :key="snapshot.avatar_url" :src="safeCreatorAvatar(snapshot.avatar_url)" :style="creatorAvatarImageStyle" alt="达人头像" decoding="async" loading="lazy" referrerpolicy="no-referrer" @error="hideCreatorAvatar"></span>
+              <span v-else>未返回</span><small v-if="creatorMetricTime(snapshot, 'avatar_url')" class="muted" style="display:block">{{ creatorMetricTime(snapshot, 'avatar_url') }}</small>
+            </el-descriptions-item>
+            <el-descriptions-item label="API 类目 ID">{{ creatorCategoryIds(snapshot.category_ids) }}<small v-if="creatorMetricTime(snapshot, 'category_ids')" class="muted" style="display:block">{{ creatorMetricTime(snapshot, 'category_ids') }}</small></el-descriptions-item>
+            <el-descriptions-item label="平均电商视频播放量">{{ creatorMetricCount(snapshot.avg_ec_video_view_count) }}<small v-if="creatorMetricTime(snapshot, 'avg_ec_video_view_count')" class="muted" style="display:block">{{ creatorMetricTime(snapshot, 'avg_ec_video_view_count') }}</small></el-descriptions-item>
+            <el-descriptions-item label="平均电商直播独立观众数">{{ creatorMetricCount(snapshot.avg_ec_live_uv) }}<small v-if="creatorMetricTime(snapshot, 'avg_ec_live_uv')" class="muted" style="display:block">{{ creatorMetricTime(snapshot, 'avg_ec_live_uv') }}</small></el-descriptions-item>
+            <el-descriptions-item label="API GMV（金额 / 币种）" :span="2">{{ creatorGmv(snapshot.gmv) }}<small v-if="creatorMetricTime(snapshot, 'gmv')" class="muted" style="display:block">{{ creatorMetricTime(snapshot, 'gmv') }}</small></el-descriptions-item>
             <el-descriptions-item label="查询时间" :span="2">{{ formatTime(snapshot.fetched_at) }}</el-descriptions-item>
           </el-descriptions>
         </template>
@@ -157,6 +179,8 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { hasPlatformIdentity, archiveStateLabel } from './recordEvidence';
+import { safeCreatorAvatar, creatorAvatarUrl, creatorAvatarInitial, creatorAvatarFrameStyle, creatorAvatarImageStyle,
+  hideCreatorAvatar, creatorMetricCount, creatorCategoryIds, creatorGmv, creatorMetricTime } from './creatorApiPresentation';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { collectionRows, collectionTotal } from '../../utils/businessResponse';
 import { useAuthStore } from '../../stores/auth';
