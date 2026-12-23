@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -52,6 +53,76 @@ class Bindings(unittest.TestCase):
         with patch.object(m, "datetime", wraps=datetime) as clock:
             clock.now.return_value = self.now
             return m.prepare(self.stage, self.source, self.patch, self.db, "/opt/staging/review")
+
+    def prepare_sends(self):
+        with patch.object(m, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = self.now
+            return m.prepare_sends(self.stage, self.db, "/opt/staging/review")
+
+    def test_sends_only_does_not_require_an_import_candidate(self):
+        with patch.object(m, "materialize", side_effect=AssertionError):
+            result = self.prepare_sends()
+        self.assertEqual(result["reader_head"], m.READER_HEAD)
+        self.assertNotIn("import_head", result)
+        self.assertEqual(result["status"], "PREPARED_NOT_DEPLOYED")
+        raw = (self.stage / "sends-bindings.json").read_bytes()
+        self.assertEqual(m.digest(raw), result["overlay"])
+        expected = m.compose("/opt/staging/review")
+        expected["services"]["backend"]["volumes"].pop(0)
+        self.assertEqual(json.loads(raw), expected)
+        self.assertFalse((self.stage / "sample_import.py").exists())
+        self.assertFalse((self.stage / "backend-bindings.json").exists())
+        with self.assertRaises(FileExistsError):
+            self.prepare_sends()
+
+    def test_sends_only_refresh_rejects_drift_and_mixed_stages(self):
+        root = "/opt/staging/review"
+        self.prepare_sends()
+        before = self.dest.read_bytes()
+        self.assertFalse(m.refresh_sends(self.stage, self.db, root, self.now)["changed"])
+        with self.assertRaises(ValueError):
+            m.refresh_sends(self.stage, self.db, root + "2", self.now)
+        (self.stage / "sample_import.py").write_bytes(b"limit = 2\n")
+        with self.assertRaises(ValueError):
+            m.refresh(self.stage, self.db, self.now)
+        with self.assertRaises(ValueError):
+            m.refresh_sends(self.stage, self.db, root, self.now)
+        (self.stage / "sample_import.py").unlink()
+        (self.stage / "sends-bindings.json").write_bytes(b"{}")
+        with self.assertRaises(ValueError):
+            m.refresh_sends(self.stage, self.db, root, self.now)
+        self.assertEqual(before, self.dest.read_bytes())
+
+    def test_sends_only_rejects_combined_stage(self):
+        self.prepare()
+        with self.assertRaises(ValueError):
+            m.refresh_sends(self.stage, self.db, "/opt/staging/review", self.now)
+
+    def test_stale_sends_candidate_has_no_overlay(self):
+        self.now = datetime(2026, 12, 26, tzinfo=m.BJ)
+        with self.assertRaisesRegex(ValueError, "stale export"):
+            self.prepare_sends()
+        self.assertFalse(self.dest.exists())
+        self.assertFalse((self.stage / "sends-bindings.json").exists())
+
+    def test_sends_refresh_retains_previous_and_rejects_unsealed_export(self):
+        root = "/opt/staging/review"
+        self.prepare_sends()
+        before = self.dest.read_bytes()
+        self.sql(
+            "UPDATE sync SET captured='2026-12-23 08:00:00';"
+            "UPDATE windows SET captured=(SELECT captured FROM sync);"
+            "UPDATE totals SET finish='2026-12-23', message=8;"
+        )
+        for suffix in ("-wal", "-shm", "-journal"):
+            file = Path(str(self.db) + suffix)
+            file.touch()
+            with self.assertRaises(ValueError):
+                m.refresh_sends(self.stage, self.db, root, self.now)
+            file.unlink()
+            self.assertEqual(self.dest.read_bytes(), before)
+        self.assertTrue(m.refresh_sends(self.stage, self.db, root, self.now)["changed"])
+        self.assertEqual((self.stage / "previous-totals.sqlite3").read_bytes(), before)
 
     def test_only_backend_read_only_mounts(self):
         fragment = m.compose("/opt/staging/review")

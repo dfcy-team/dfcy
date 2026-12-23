@@ -168,7 +168,7 @@ def feed_lock(stage):
         lock.rmdir()
 
 
-def refresh(stage, source, now):
+def _publish_metrics(stage, source, now):
     folder = stage / "metrics"
     target = folder / NAME
     require(
@@ -178,9 +178,12 @@ def refresh(stage, source, now):
         and not target.is_symlink(),
         "unsafe feed",
     )
-    require(digest((stage / "sample_import.py").read_bytes()) == RESULT, "import candidate drift")
     require(
-        source.name == NAME and not source.is_symlink() and source.stat().st_size <= 16 * 1024 * 1024,
+        source.name == NAME
+        and source.is_file()
+        and not source.is_symlink()
+        and source.stat().st_size <= 16 * 1024 * 1024
+        and not any(os.path.lexists(str(source) + ext) for ext in ("-wal", "-shm", "-journal")),
         "only use the exported totals file",
     )
     with feed_lock(stage), tempfile.TemporaryDirectory(dir=stage) as work:
@@ -203,12 +206,28 @@ def refresh(stage, source, now):
         return dict(info, changed=True)
 
 
-def compose(root):
+def refresh(stage, source, now):
+    candidate = stage / "sample_import.py"
+    require(
+        not stage.is_symlink()
+        and not os.path.lexists(stage / "sends-bindings.json")
+        and candidate.is_file()
+        and not candidate.is_symlink()
+        and digest(candidate.read_bytes()) == RESULT,
+        "import candidate drift",
+    )
+    return _publish_metrics(stage, source, now)
+
+
+def compose(root, *, sends_only=False):
     require(
         re.fullmatch(r"/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_.-]+)+", root)
         and not set(root.split("/")) & {".", ".."},
         "invalid executor stage",
     )
+    mounts = [("metrics", FEED)]
+    if not sends_only:
+        mounts.insert(0, ("sample_import.py", TARGET))
     volumes = [
         dict(
             type="bind",
@@ -217,13 +236,46 @@ def compose(root):
             read_only=True,
             bind={"create_host_path": False},
         )
-        for name, target in (("sample_import.py", TARGET), ("metrics", FEED))
+        for name, target in mounts
     ]
     return {
         "services": {
             "backend": {"volumes": volumes, "environment": {"OUTREACH_SEND_DB": FEED + "/" + NAME}}
         }
     }
+
+
+def sends_overlay(mount_root):
+    return json.dumps(compose(mount_root, sends_only=True), sort_keys=True, indent=2).encode()
+
+
+def prepare_sends(stage, snapshot, mount_root):
+    raw = sends_overlay(mount_root)
+    stage.mkdir(mode=0o700, exist_ok=False)
+    (stage / "metrics").mkdir(mode=0o750)
+    data = _publish_metrics(stage, snapshot, datetime.now(BJ))
+    (stage / "sends-bindings.json").write_bytes(raw)
+    return dict(
+        status="PREPARED_NOT_DEPLOYED",
+        scope="outreach_sends_only",
+        reader_head=READER_HEAD,
+        overlay=digest(raw),
+        snapshot=data,
+    )
+
+
+def refresh_sends(stage, snapshot, mount_root, now):
+    overlay = stage / "sends-bindings.json"
+    require(
+        not stage.is_symlink()
+        and not os.path.lexists(stage / "sample_import.py")
+        and not os.path.lexists(stage / "backend-bindings.json")
+        and overlay.is_file()
+        and not overlay.is_symlink()
+        and overlay.read_bytes() == sends_overlay(mount_root),
+        "sends-only candidate drift",
+    )
+    return _publish_metrics(stage, snapshot, now)
 
 
 def prepare(stage, source, patch, snapshot, mount_root):
@@ -252,17 +304,22 @@ def prepare(stage, source, patch, snapshot, mount_root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="action", required=True)
-    for action in ("prepare", "refresh"):
+    for action in ("prepare", "refresh", "prepare-sends", "refresh-sends"):
         cmd = sub.add_parser(action)
         cmd.add_argument("stage", type=Path)
         cmd.add_argument("snapshot", type=Path)
         if action == "prepare":
             cmd.add_argument("source", type=Path)
             cmd.add_argument("patch", type=Path)
+        if action != "refresh":
             cmd.add_argument("mount_root")
     args = parser.parse_args()
     if args.action == "prepare":
         result = prepare(args.stage, args.source, args.patch, args.snapshot, args.mount_root)
+    elif args.action == "prepare-sends":
+        result = prepare_sends(args.stage, args.snapshot, args.mount_root)
+    elif args.action == "refresh-sends":
+        result = refresh_sends(args.stage, args.snapshot, args.mount_root, datetime.now(BJ))
     else:
         result = refresh(args.stage, args.snapshot, datetime.now(BJ))
     print(json.dumps(result, sort_keys=True))
