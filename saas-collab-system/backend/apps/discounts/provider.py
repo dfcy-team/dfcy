@@ -344,7 +344,7 @@ class DiscountAdapter:
         links = {}
         for row in items:
             links.setdefault(row["product_id"], []).append(row)
-        if not 4 <= len(links) <= 500 or not self.store or not self.read_rules:
+        if not 3 <= len(links) <= 500 or not self.store or not self.read_rules:
             return set()
         cutoff = timezone.now() - timedelta(hours=24)
         activity = Activity.objects.filter(store=self.store, tenant_id=self.store.tenant_id, platform="shopee",
@@ -443,9 +443,16 @@ class DiscountAdapter:
                 raise PlatformFailure("应用处于共享限流冷却期，未调用平台；请稍后手动重试。")
             if cooldown and cooldown.next_request_at > now - timedelta(seconds=120):
                 interval = 8
-        Model.objects.get_or_create(pk=key, defaults={field: now})
+        shared = self.platform in ("shopee", "tiktok")
+        if not shared:
+            Model.objects.get_or_create(pk=key, defaults={field: now})
         with transaction.atomic():
-            row = Model.objects.select_for_update().get(pk=key)
+            locked = Model.objects.select_for_update()
+            if shared:
+                row, _ = locked.get_or_create(pk=key, defaults={field: now})
+                now = timezone.now()
+            else:
+                row = locked.get(pk=key)
             scheduled = max(now, getattr(row, field))
             if (scheduled - now).total_seconds() > 30:
                 raise PlatformFailure("应用请求繁忙，请稍后手动重试。")
@@ -495,6 +502,16 @@ class DiscountAdapter:
         app_id = str((config.platform_config or {}).get("partner_id" if self.platform == "shopee" else "app_key") or runtime.get("app_id") or "")
         if not app_id:
             raise ValidationError("应用标识尚未配置。")
+        if self.platform == "shopee" and self.read_rules is not None:
+            binding = sp_binding(auth)
+            if getattr(self, "_sp_pass_binding", None) != binding:
+                self._sp_pass_binding = binding
+                self._sp_pass_labels = {}
+        elif self.platform == "tiktok" and self.strict_current_targets:
+            binding = sp_binding(auth)
+            if getattr(self, "_tk_pass_binding", None) != binding:
+                self._tk_pass_binding = binding
+                self._tk_labels.clear()
         pace_start = time.monotonic()
         self._pace(app_id)
         self.metrics["pace_ms"] += round((time.monotonic() - pace_start) * 1000)
@@ -944,6 +961,20 @@ class DiscountAdapter:
         skipped = []
         if self.read_rules is not None:
             if metadata["status"] == "ongoing":
+                # Same adapter and authorization only. Never carry prices or
+                # use pass labels in the final pre-write identity check.
+                labels = getattr(self, "_sp_pass_labels", {})
+                now = time.monotonic()
+                for pos, item in enumerate(all_items):
+                    key = (item["product_id"], item["sku_id"])
+                    if key in labels:
+                        expiry, label = labels[key]
+                        if expiry <= now or (item.get("seller_sku") and item["seller_sku"] != label):
+                            del labels[key]
+                        elif item["original_price"] is not None and self._matches_rule({"seller_sku": label}):
+                            if checkpoint is not None and all_items is checkpoint["items"]:
+                                all_items = list(all_items)
+                            all_items[pos] = dict(item, seller_sku=label)
                 unrelated = self._sp_unrelated(external_id, all_items)
                 if unrelated:
                     skipped = [i for i in all_items if i["product_id"] in unrelated]
@@ -974,9 +1005,13 @@ class DiscountAdapter:
         for item in items:
             cached = cache.get((item["product_id"], item["sku_id"]))
             if cached and getattr(self, "strict_current_targets", False):
-                if (time.monotonic() >= self._tk_until or not item.get("seller_sku")
-                        or cached["seller_sku"] != item["seller_sku"]):
+                label = item.get("seller_sku")
+                if (time.monotonic() >= self._tk_until or not cached.get("seller_sku")
+                        or (label and cached["seller_sku"] != label)
+                        or (not label and not cached.get("live_verified"))):
                     cached = None
+                elif cached.get("live_verified"):
+                    item["_tk_live_label"] = True
             if cached:
                 item["_catalogue_verified"] = True
                 for field in fields:
@@ -988,6 +1023,8 @@ class DiscountAdapter:
             key = (item["product_id"], item["sku_id"])
             cache.pop(key, None)
             cache[key] = {field: item.get(field) for field in fields}
+            if item.pop("_tk_live_label", False):
+                cache[key]["live_verified"] = True
             if len(cache) > 2000:
                 del cache[next(iter(cache))]
 
@@ -1071,6 +1108,12 @@ class DiscountAdapter:
                             raise CatalogueShapeMismatch("多规格商品必须指定平台规格ID。")
                         item["spu"] = str(product.get("item_sku") or item["spu"])
                         item["seller_sku"] = str(model.get("model_sku") or item["seller_sku"] or (product.get("item_sku") if item["sku_id"] == "0" else "") or "")
+                        if self.read_rules is not None and hasattr(self, "_sp_pass_labels"):
+                            key = (pid, item["sku_id"])
+                            self._sp_pass_labels.pop(key, None)
+                            label = model.get("model_sku")
+                            if isinstance(label, str) and label.strip() and len(label) <= 160 and len(self._sp_pass_labels) < 2000:
+                                self._sp_pass_labels[key] = (time.monotonic() + 30, label)
                         prices = model.get("price_info") or product.get("price_info") or []
                         if item["original_price"] is None and prices:
                             item["original_price"] = numeric(prices[0].get("original_price"))
@@ -1126,6 +1169,8 @@ class DiscountAdapter:
                                 changed.append(pid)
                             raise CatalogueShapeMismatch("历史活动SKU已不在当前商品中。")
                         raise ValidationError("活动SKU未在店铺商品中找到。")
+                    if self.strict_current_targets:
+                        item["_tk_live_label"] = bool(str(model.get("seller_sku") or "").strip())
                     item["seller_sku"] = str(model.get("seller_sku") or item["seller_sku"])
                     attrs = model.get("sales_attributes") or []
                     for n, attribute in enumerate(attrs[:2]):
