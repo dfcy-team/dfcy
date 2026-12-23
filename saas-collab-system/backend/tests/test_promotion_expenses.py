@@ -35,7 +35,7 @@ def test_expense(country, currency, unit, cost):
     row = OrderRegistration.objects.get()
     assert row.status == "registered"
     assert row.payload["expense_date"] == order.created_at_utc.astimezone(ZoneInfo(store.timezone)).date().isoformat()
-    assert row.payload["cost"] == "1030.00" and row.payload["cost_cny"] == "103.00"
+    assert row.payload["cost"] == "103.00" and row.payload["currency"] == "CNY" and row.payload["cost_cny"] == "103.00"
     assert post().status_code in (400, 409)
     assert OrderRegistration.objects.count() == 1
 
@@ -45,14 +45,20 @@ def test_expense(country, currency, unit, cost):
     assert api.get(detail).json()["data"]["is_promotion"] is True
     day = row.payload["expense_date"]
     ledger = api.get("/api/finance/ledger/", {"period_start": day, "period_end": day, "view": "country"})
-    assert ledger.json()["data"]["items"][0]["cells"]["promotion"]["amount"] == "-1030.00"
+    entry, = ledger.json()["data"]["items"]
+    assert entry["currency"] == "CNY" and entry["cells"]["promotion"]["amount"] == "-103.00"
     result = api.patch(f"{URL}{row.pk}/", {"payload": {"unit_price": "8.00", "order_amount": "925"},
                        "version": row.version, "reason": "更正单价"}, format="json")
     assert result.status_code == 200
     row.refresh_from_db()
-    assert row.payload["cost"] == "1025.00" and row.payload["source_order_amount"] == "915.00"
+    assert result.json()["data"]["payload"]["currency"] == currency
+    assert result.json()["data"]["payload"]["order_amount"] == "925.00"
+    entry, = api.get("/api/finance/ledger/", {"period_start": day, "period_end": day, "view": "country"}).json()["data"]["items"]
+    assert entry["currency"] == "CNY" and entry["cells"]["promotion"]["amount"] == "-102.50"
+    assert row.payload["cost"] == "102.50" and row.payload["source_order_amount"] == "915.00"
     assert api.post(f"{URL}{row.pk}/void/", {"version": row.version, "note": "作废"}, format="json").status_code == 200
     assert api.get(detail).json()["data"]["is_promotion"] is False
+    assert not api.get("/api/finance/ledger/", {"period_start": day, "period_end": day, "view": "country"}).json()["data"]["items"]
 
 
 def test_batch_scope_amount_and_local_month_boundary():
@@ -106,18 +112,35 @@ def test_summary_uses_registered_yuan_and_finance_rate(native):
     from apps.finance.summary_database_document import DATABASE_LOCAL_FACT
     from apps.finance.summary_service import READ_PERMISSIONS
 
-    tenant, _, store, _ = create_scope("promotion-fx")
-    user = user_for(tenant, "operator")
-    for code in set(READ_PERMISSIONS) | {"sales_management.promotion.create", "sales_management.promotion.edit"}:
+    from tests.test_finance_ledger import platform_context, add_transaction
+    context = platform_context("lazada")
+    user, store, _, _ = context
+    tenant = user.tenant
+    for code in (set(READ_PERMISSIONS) - {"finance.view"}) | {"sales_management.promotion.create", "sales_management.promotion.edit"}:
         grant(user, code)
-    order = create_order(tenant, store, "rate", "915")
+    from apps.commerce.models import SalesOrder
+    from tests.test_sales_management import NOW, create_run
+    run = create_run(tenant, "sales_order", "promo", platform="lazada")
+    order = SalesOrder.objects.create(tenant=tenant, platform=store.platform, store=store,
+        authorization=run.sync_job.integration_config, source_run=run, external_order_id="rate",
+        raw_status="COMPLETED", normalized_status="completed", status_mapping_version="test",
+        created_at_utc=NOW, updated_at_utc=NOW, business_date=NOW.date(), currency="PHP",
+        order_total_amount="915", payload_hash="c"*64, source_details={"buyer_paid_amount": "915"})
     api = client_for(user)
     data = {"preview": True, "orders": [{"number": order.external_order_id}], "exchange_rate": "9.15"}
     data.update(orders=api.post(URL, data, format="json").json()["data"]["items"], preview=False)
     assert api.post(URL, data, format="json").status_code == 201
     row = OrderRegistration.objects.get()
     day = row.payload["expense_date"]
-    assert row.payload["cost"] == "988.20" and row.payload["cost_cny"] == "108.00"
+    assert row.payload["currency"] == "CNY" and row.payload["cost"] == "108.00"
+    assert row.payload["order_currency"] == "PHP" and row.payload["paid_at"] == day
+    response = api.get("/api/finance/summary/source-flows/", {"start": day, "end": day})
+    entry, = response.json()["data"]["rows"]
+    assert entry["original_currency"] == "CNY" and entry["original_amount"] == "-108.00"
+    settlement = add_transaction(context, "Item Price Credit", "900", "income")
+    settlement.external_order_id = order.external_order_id
+    settlement.business_date = day
+    settlement.save(update_fields=["external_order_id", "business_date"])
     result = collect(user, {"stores": [store.pk], "from": day, "to": day}, native=native)
     for key in ("facts", "raw_flows"):
         fact, = [f for f in result[key] if f.get("kind") == "promotion"]
@@ -134,9 +157,7 @@ historical[f.date+'|CNY|PHP']={rate:'9'};
 if (localFact(f).amount !== '-972') throw Error('Historical quote');
 """
     subprocess.run(["node", "-e", script, json.dumps(fact)], check=True, timeout=10)
-    response = api.get("/api/finance/summary/source-flows/", {"start": day, "end": day})
-    entry, = response.json()["data"]["rows"]
-    assert entry["original_currency"] == "CNY" and entry["original_amount"] == "-108.00"
+
 
 def test_register_requires_edit_scope_for_every_order():
     from tests.test_sales_management import DataScope
@@ -190,6 +211,7 @@ def test_import_template_row_rates_overrides_and_history():
     assert post("confirm").status_code == 201
     assert post("confirm").status_code == 400
     assert OrderRegistration.objects.count() == 2
+    assert all(r.payload["currency"] == "CNY" and r.payload["cost"] == "108.00" for r in OrderRegistration.objects.all())
     first.refresh_from_db()
     assert first.order_total_amount == 1000
     batch = api.get(URL + "imports/").json()["data"]["results"][0]

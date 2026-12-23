@@ -538,7 +538,7 @@ def _collect(user, scope, *, allow_legacy_zero, native, escrow):
                 'order__id', 'order__external_order_id').order_by('version', 'pk'))
         for registration in registrations:
             payload = registration.payload
-            day = str(payload.get('paid_at') if registration.kind == 'gcash' else payload.get('expense_date') or payload.get('rate_date'))[:10]
+            day = str(payload.get('paid_at') if registration.kind == 'gcash' else payload.get('rate_date'))[:10]
             if registration.kind in ('gcash', 'promotion') and str(start) <= day <= str(end) and registration.order_id:
                 related_ids.add(registration.order_id)
         before = date.fromordinal(max(date.min.toordinal(), start.toordinal()-2))
@@ -831,18 +831,16 @@ def _collect(user, scope, *, allow_legacy_zero, native, escrow):
                 'currency': r.currency, 'country': r.country, 'date': r.bill_month, 'scope': 'country',
                 'status': 'reference' if r.source.get('type') == 'warehouse_settlement_adjustment' else 'confirmed',
                 'store_id': None, 'external_order_id': '', 'source': 'SaaS国家仓库其他费登记', 'source_bill_month': r.bill_month})
-    from .summary_raw_flows import registration_money, source_flows
     for r in registrations:
         if r.kind not in ('gcash', 'promotion'):continue
         store = stores[r.store_id];p = r.payload
-        day = str(p.get('paid_at') if r.kind == 'gcash' else p.get('expense_date') or p.get('rate_date'))[:10]
-        amount, currency = registration_money(r)
+        day = str(p.get('paid_at') if r.kind == 'gcash' else p.get('rate_date'))[:10]
+        amount = p.get('amount') if r.kind == 'gcash' else p.get('cost')
         order = next((o for o in orders if o.pk == r.order_id), None)
-        if not str(start) <= day <= str(end) or amount is None or not currency:continue
-        by_order_date = r.kind == 'promotion' and p.get('expense_date')
-        if not by_order_date and order and (r.store_id, order.external_order_id) not in first:continue
+        if not str(start) <= day <= str(end) or amount is None or not p.get('currency'):continue
+        if order and (r.store_id, order.external_order_id) not in first:continue
         add(store, r.kind, -Decimal(str(amount)), day, order.external_order_id if order else '',
-            'registration:'+str(r.pk), currency=currency, source='SaaS费用登记', source_proof={'registration_id': r.pk, 'version': r.version})
+            'registration:'+str(r.pk), currency=p['currency'], source='SaaS费用登记', source_proof={'registration_id': r.pk, 'version': r.version})
 
     from .summary_return_costs import return_costs
     returns = return_costs(user, stores, outbound_components, aliases, start, end)
@@ -883,6 +881,7 @@ def _collect(user, scope, *, allow_legacy_zero, native, escrow):
         if p.get('country') and p.get('bill_month') and p.get('order_detail_sum') is not None:
             key = '|'.join([p['country'], p['bill_month'], p.get('currency') or 'CNY'])
             basis[key] = {'total': str(p['order_detail_sum']), 'file': r.file_name, 'sha256': r.file_hash}
+    from .summary_raw_flows import source_flows
     raw_flows = [{'native_fact_index': index} for index in range(financial_fact_count)]
     raw_flows.extend(source_flows(stores, financial_rows, fees, registrations,
         FinanceSummaryInput.objects.filter(tenant=user.tenant, kind='adjustment', store_id__in=stores),

@@ -116,7 +116,7 @@ def collect_records(user, query):
             platform_field='store__platform__platform_type', currency_field='payload__currency')
         for row in bounded(qs).iterator(chunk_size=1000):
             data = row.payload
-            occurred = data.get('paid_at') if kind == 'gcash' else data.get('expense_date') or data.get('rate_date')
+            occurred = data.get('paid_at') if kind == 'gcash' else data.get('rate_date')
             if not in_period(occurred, query):
                 continue
             amount = data.get('amount') if kind == 'gcash' else data.get('cost')

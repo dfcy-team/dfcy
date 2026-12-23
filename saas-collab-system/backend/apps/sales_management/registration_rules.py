@@ -101,6 +101,18 @@ def expense_payload(order, item, rate, *, rate_source="批次手填"):
             "cost_cny": str(cny), "source_amount_field": source, "source_order_amount": str(original)}
 
 
+def expense_record(data):
+    # Finance reads cost/currency directly. Keep local values for order screens.
+    return {**data, "order_currency": data["currency"], "local_cost": data["cost"],
+            "currency": "CNY", "cost": data["cost_cny"], "paid_at": data["expense_date"]}
+
+
+def expense_display(data):
+    if data.get("expense_date") and data.get("order_currency"):
+        return {**data, "currency": data["order_currency"], "cost": data["local_cost"]}
+    return data
+
+
 def adjusted_lines(before, changes):
     """Apply only changed SKU quantities; keep the rest of the internal order."""
     quantities = {row["sku_id"]: row["quantity"] for row in before}

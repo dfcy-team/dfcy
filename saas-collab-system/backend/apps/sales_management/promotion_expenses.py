@@ -6,7 +6,7 @@ from rest_framework.exceptions import ValidationError
 
 from apps.commerce.models import SalesOrder
 from .registration_models import OrderRegistration, RegistrationImportBatch
-from .registration_rules import expense_payload
+from .registration_rules import expense_payload, expense_record
 from .registration_services import audit, digest, require
 from .scopes import filter_sales_queryset
 
@@ -88,6 +88,7 @@ def promotion_expenses(user, data, *, operation=""):
         if not preview:
             if any(item.get(key) != result[-1][key] for key in ("order_id", "source_order_amount", "currency", "expense_date")):
                 raise ValidationError(f"{number} 订单信息已变更，请重新匹配。")
+            payload = expense_record(payload)
             row = OrderRegistration.objects.create(tenant=user.tenant, store=order.store, order=order,
                 requested_by=user, kind="promotion", status="registered", batch_key=batch,
                 idempotency_key=f"{batch}-{order.pk}", request_hash=digest(payload), payload=payload, snapshot=payload)

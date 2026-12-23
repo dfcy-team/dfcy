@@ -20,7 +20,7 @@ from apps.workflows.models import ApprovalRequest, WorkflowAuditEvent
 from apps.workflows.services import write_workflow_audit
 
 from .registration_models import OrderRegistration, PendingOrderDetail, RegistrationEvidence
-from .registration_rules import adjusted_lines, expense_payload, gcash_payment_date, gcash_remark, money, promotion_cost
+from .registration_rules import adjusted_lines, expense_display, expense_payload, expense_record, gcash_payment_date, gcash_remark, money, promotion_cost
 from .scopes import filter_sales_queryset
 
 
@@ -284,7 +284,8 @@ def edit_registration(user, kind, pk, payload, version, reason=""):
     if kind == "promotion" and row.payload.get("expense_date"):
         data = expense_payload(row.order, {**row.payload, **payload}, row.payload["exchange_rate"],
                                rate_source=row.payload["rate_source"])
-        if any(data[k] != row.payload[k] for k in ("source_order_amount", "currency", "expense_date")):
+        data = expense_record(data)
+        if any(data[k] != row.payload[k] for k in ("source_order_amount", "order_currency", "expense_date")):
             raise StateConflict("订单信息已变更，请核对后作废并重新登记。")
     else:
         data = validated_payload(kind, {**current, **payload}, row.store, row.order)
@@ -501,6 +502,8 @@ def upload_evidence(user, kind, pk, uploaded, permission_action="edit", *, permi
 
 def representation(row, user):
     data = copy.deepcopy(row.payload)
+    if row.kind == "promotion":
+        data = expense_display(data)
     if row.kind == "gcash":
         data["note"] = gcash_remark(data.pop("reason", ""), data.get("note", ""))
     if row.kind == "gcash" and data.get("paid_at"):

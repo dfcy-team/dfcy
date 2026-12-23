@@ -2,16 +2,6 @@
 from decimal import Decimal
 
 
-def registration_money(row):
-    payload = row.payload
-    if row.kind == 'gcash':
-        return payload.get('amount'), payload.get('currency')
-    # Let the summary engine convert the registered CNY outlay once.
-    if payload.get('cost_cny') is not None:
-        return payload['cost_cny'], 'CNY'
-    return payload.get('cost'), payload.get('currency')
-
-
 def source_flows(stores, transactions, fees, registrations, inputs, facts, start, end):
     rows = []
     def append(store, kind, amount, day, key, **extra):
@@ -47,11 +37,11 @@ def source_flows(stores, transactions, fees, registrations, inputs, facts, start
             source_proof={'warehouse_fee_id': r.pk, 'version': r.version})
     for r in registrations:
         if r.kind not in {'gcash', 'promotion'}:continue
-        p=r.payload; day=str(p.get('paid_at') if r.kind=='gcash' else p.get('expense_date') or p.get('rate_date'))[:10]
-        value, currency = registration_money(r)
-        if value is None or not currency:continue
+        p=r.payload; day=str(p.get('paid_at') if r.kind=='gcash' else p.get('rate_date'))[:10]
+        value=p.get('amount') if r.kind=='gcash' else p.get('cost')
+        if value is None or not p.get('currency'):continue
         append(stores[r.store_id], r.kind, -Decimal(str(value)), day, f'registration:{r.pk}',
-            currency=currency, external_order_id=r.order.external_order_id if r.order_id else '',
+            currency=p['currency'], external_order_id=r.order.external_order_id if r.order_id else '',
             source='SaaS费用登记', source_proof={'registration_id':r.pk,'version':r.version})
     for r in inputs:
         p=r.payload

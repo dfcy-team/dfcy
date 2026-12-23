@@ -24,7 +24,7 @@ from .views import _pagination
 from .scopes import filter_sales_queryset
 from .registration_models import PendingOrderDetail
 from .registration_import import run_import, registration_template
-from .registration_rules import gcash_payment_date, gcash_remark
+from .registration_rules import expense_display, gcash_payment_date, gcash_remark
 
 
 def filtered_registrations(qs, request, kind):
@@ -135,6 +135,8 @@ class RegistrationView(APIView):
             sku_codes = dict(ProductSKU.objects.filter(tenant=request.user.tenant, pk__in=sku_ids).values_list("id", "sku_code"))
             for row in qs.order_by("id"):
                 payload = dict(row.payload)
+                if self.kind == "promotion":
+                    payload = expense_display(payload)
                 if self.kind == "gcash":
                     payload["paid_at"] = gcash_payment_date(payload["paid_at"])
                     payload["note"] = gcash_remark(payload.pop("reason", ""), payload.get("note", ""))
