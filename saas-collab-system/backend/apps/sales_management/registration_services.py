@@ -20,7 +20,7 @@ from apps.workflows.models import ApprovalRequest, WorkflowAuditEvent
 from apps.workflows.services import write_workflow_audit
 
 from .registration_models import OrderRegistration, PendingOrderDetail, RegistrationEvidence
-from .registration_rules import adjusted_lines, expense_display, expense_payload, expense_record, gcash_payment_date, gcash_remark, money, promotion_cost
+from .registration_rules import adjusted_lines, expense_display, expense_payload, unlinked_expense, expense_record, gcash_payment_date, gcash_remark, money, promotion_cost
 from .scopes import filter_sales_queryset
 
 
@@ -282,8 +282,12 @@ def edit_registration(user, kind, pk, payload, version, reason=""):
     if kind == "gcash":
         current["note"] = gcash_remark(current.pop("reason", ""), current.get("note", ""))
     if kind == "promotion" and row.payload.get("expense_date"):
-        data = expense_payload(row.order, {**row.payload, **payload}, row.payload["exchange_rate"],
-                               rate_source=row.payload["rate_source"])
+        if row.payload.get("unlinked_number"):
+            values = {**row.payload, **payload, "expense_date": row.payload["expense_date"]}
+            data = unlinked_expense(row.store, values, row.payload["exchange_rate"], row.payload["unlinked_number"])
+        else:
+            data = expense_payload(row.order, {**row.payload, **payload}, row.payload["exchange_rate"],
+                                   rate_source=row.payload["rate_source"])
         data = expense_record(data)
         if any(data[k] != row.payload[k] for k in ("source_order_amount", "order_currency", "expense_date")):
             raise StateConflict("订单信息已变更，请核对后作废并重新登记。")
@@ -397,6 +401,8 @@ def _registration_decision(user, kind, pk, action, note="", *, expected_version=
     elif action == "void":
         if row.status != "registered" or not str(note).strip():
             raise StateConflict("仅可作废已登记记录，且必须说明原因；不会撤销实际交易。")
+        if kind == "promotion":
+            row.transaction_key = None
         row.status = "void"
     elif action == "submit":
         if row.status not in EDITABLE:
@@ -530,7 +536,7 @@ def representation(row, user):
     return {"id": row.pk, "kind": row.kind, "status": row.status, "version": row.version, "store_id": row.store_id,
             "deleted_at": row.deleted_at.isoformat() if row.deleted_at else None, "deleted_by_name": row.deleted_by.username if row.deleted_by_id else "", "delete_reason": row.delete_reason,
             "approval_status": row.approval.status if row.approval_id else None, "detail_updated": row.status == "completed" if row.kind == "exchange" else None,
-            "store": row.store.name, "store_code": row.store.code, "order_id": row.order_id, "order_number": row.order.external_order_id if row.order_id else "",
+            "store": row.store.name, "store_code": row.store.code, "order_id": row.order_id, "order_number": row.order.external_order_id if row.order_id else row.payload.get("unlinked_number", ""),
             "payload": data, "snapshot": row.snapshot, "sku_details": sku_details, "requested_by": row.requested_by_id,
             "requested_by_name": row.requested_by.username, "can_view_evidence": row.kind != "gcash" or sensitive,
             "created_at": row.created_at.isoformat(), "evidence_count": row.evidence.count(), "evidence": [{"id": e.id, "name": e.name} for e in row.evidence.all()] if row.kind != "gcash" or sensitive else [],

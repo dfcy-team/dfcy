@@ -2,13 +2,60 @@ from collections import defaultdict
 from uuid import uuid4
 
 from django.db import transaction
+from django.db.models.signals import post_save
+from django.dispatch import receiver
 from rest_framework.exceptions import ValidationError
 
 from apps.commerce.models import SalesOrder
+from apps.masterdata.models import StoreMaster
 from .registration_models import OrderRegistration, RegistrationImportBatch
-from .registration_rules import expense_payload, expense_record
-from .registration_services import audit, digest, require
+from .registration_rules import expense_payload, expense_record, unlinked_expense
+from .registration_services import audit, digest, require, store_for
 from .scopes import filter_sales_queryset
+
+
+def pending_key(tenant_id, store_id, number):
+    return digest(["promotion", tenant_id, store_id, number.casefold()])
+
+
+@receiver(post_save, sender=SalesOrder)
+def link_expense(sender, instance, created, raw=False, **kwargs):
+    if created and not raw and instance.normalized_status != "cancelled":
+        key = pending_key(instance.tenant_id, instance.store_id, instance.external_order_id)
+        OrderRegistration.objects.filter(transaction_key=key, kind="promotion", order=None,
+                                         status="registered", deleted_at=None).update(order=instance, transaction_key=None)
+
+
+def unmatched_store(user, item, number, operation, preview, checked_stores):
+    code = item.get("store_code") or item.get("store_hint")
+    if not isinstance(code, str) or not code.strip():
+        raise ValidationError("未匹配订单，请填写店铺编码、登记日期和实付。")
+    code = code.strip()
+    if code not in checked_stores:
+        stores = StoreMaster.objects.filter(tenant=user.tenant, code=code).select_related("platform")
+        if not preview:
+            stores = stores.select_for_update()
+        store = stores.first()
+        if not store:
+            raise ValidationError("店铺编码无效。")
+        actions = ["create"]
+        if operation:
+            actions.append("import")
+        if not preview:
+            actions.append("edit")
+        for action in actions:
+            store_for(user, "promotion", action, store.pk)
+        checked_stores[code] = store
+    store = checked_stores[code]
+    orders = SalesOrder.objects.filter(tenant=user.tenant, external_order_id=number)
+    if not preview:
+        orders = orders.select_for_update()
+    if orders.exists():
+        raise ValidationError("订单匹配存在冲突，请重新核对。")
+    key = pending_key(user.tenant_id, store.pk, number)
+    if OrderRegistration.objects.filter(transaction_key=key).exists():
+        raise ValidationError("已登记，请勿重复登记。")
+    return store, key
 
 
 @transaction.atomic
@@ -32,7 +79,7 @@ def promotion_expenses(user, data, *, operation=""):
         if not isinstance(number, str) or not number.strip() or len(number) > 191:
             raise ValidationError("订单号无效。")
         numbers.append(number.strip())
-    if len(set(numbers)) != len(numbers):
+    if len({n.casefold() for n in numbers}) != len(numbers):
         raise ValidationError("本批次存在重复订单号。")
     fields = {"store_ids": "store_id", "platforms": "platform__platform_type", "regions": "store__country_code"}
     orders = SalesOrder.objects.filter(tenant=user.tenant, external_order_id__in=numbers)
@@ -53,29 +100,32 @@ def promotion_expenses(user, data, *, operation=""):
         existing = existing.select_for_update()
     registered = set(existing.values_list("order_id", flat=True))
     batch = uuid4().hex
+    checked_stores = {}
     result, entries = [], []
     for number, item in zip(numbers, rows):
         line = item.get("line")
         if operation and (type(line) is not int or line < 1 or line > 1048576):
             raise ValidationError("Excel 行号无效。")
         order = matches[number][0] if len(matches[number]) == 1 else None
-        problem = ""
-        if not order:
-            problem = "未匹配到唯一的授权订单，请核对订单号。"
-        elif order.pk in registered:
-            problem = "已登记，请勿重复登记。"
-        elif operation and order.store.country_code != data["country"]:
-            problem = "订单与所选国家不一致。"
-        if problem:
-            if operation and preview:
-                result.append({"number": number, "line": line, "error": problem})
-                continue
-            raise ValidationError(f"{number} {problem}")
-        if not operation and result and result[0]["currency"] != order.currency:
-            raise ValidationError("同一批次只能使用一种货币，请按币种分批登记。")
+        key = None
         rate = item.get("exchange_rate") if operation else data.get("exchange_rate")
         try:
-            payload = expense_payload(order, item, rate, rate_source="Excel 逐行登记" if operation else "批次手填")
+            if not order:
+                store, key = unmatched_store(user, item, number, operation, preview, checked_stores)
+                if operation and store.country_code != data["country"]:
+                    raise ValidationError("店铺与所选国家不一致。")
+                payload = unlinked_expense(store, item, rate, number)
+            else:
+                store = order.store
+                if order.pk in registered:
+                    raise ValidationError("已登记，请勿重复登记。")
+                if operation and store.country_code != data["country"]:
+                    raise ValidationError("订单与所选国家不一致。")
+                if item.get("store_code") and item["store_code"] != store.code:
+                    raise ValidationError("店铺编码与订单不一致。")
+                payload = expense_payload(order, item, rate, rate_source="Excel 逐行登记" if operation else "批次手填")
+            if not operation and result and result[0]["currency"] != payload["currency"]:
+                raise ValidationError("同一批次只能使用一种货币，请按币种分批登记。")
         except ValidationError as exc:
             if not (operation and preview):
                 raise
@@ -83,18 +133,18 @@ def promotion_expenses(user, data, *, operation=""):
             message = next(iter(detail.values())) if isinstance(detail, dict) else detail
             result.append({"number": number, "line": line, "error": str(message[0] if isinstance(message, list) else message)})
             continue
-        result.append(dict(payload, number=number, line=line, order_id=order.pk, store=order.store.name,
-                           country=order.store.country_code, platform=order.platform.platform_type))
+        result.append(dict(payload, number=number, line=line, order_id=order.pk if order else None, store=store.name, store_code=store.code,
+                           country=store.country_code, platform=store.platform.platform_type))
         if not preview:
             if any(item.get(key) != result[-1][key] for key in ("order_id", "source_order_amount", "currency", "expense_date")):
                 raise ValidationError(f"{number} 订单信息已变更，请重新匹配。")
             payload = expense_record(payload)
-            row = OrderRegistration.objects.create(tenant=user.tenant, store=order.store, order=order,
+            row = OrderRegistration.objects.create(tenant=user.tenant, store=store, order=order, transaction_key=key,
                 requested_by=user, kind="promotion", status="registered", batch_key=batch,
-                idempotency_key=f"{batch}-{order.pk}", request_hash=digest(payload), payload=payload, snapshot=payload)
+                idempotency_key=f"{batch}-{len(result)}", request_hash=digest(payload), payload=payload, snapshot=payload)
             audit(row, user, "register")
             if operation:
-                entries.append({"id": row.pk, "store_id": order.store_id, "store_code": order.store.code,
+                entries.append({"id": row.pk, "store_id": store.pk, "store_code": store.code,
                                 "order_number": number, "rows": [line], "valid": True, "status": "created", "direct": True})
     if entries:
         file_name = data.get("file_name")

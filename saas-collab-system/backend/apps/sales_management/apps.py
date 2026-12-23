@@ -7,4 +7,4 @@ class SalesManagementConfig(AppConfig):
     verbose_name = "Sales management"
 
     def ready(self):
-        from . import warehouse_order_signals  # noqa: F401
+        from . import promotion_expenses, warehouse_order_signals  # noqa: F401

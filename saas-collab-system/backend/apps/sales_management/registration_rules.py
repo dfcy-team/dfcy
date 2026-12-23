@@ -94,11 +94,32 @@ def expense_payload(order, item, rate, *, rate_source="批次手填"):
         raise ValidationError({"order_amount": "登记实付须大于零。"})
     if not original or order.normalized_status == "cancelled":
         raise ValidationError(f"{order.external_order_id} 已取消或缺少有效实付金额。")
+    return _expense_amounts(currency, amount, unit, empty, rate, day, rate_source, source, str(original))
+
+
+def unlinked_expense(store, item, rate, number):
+    currency, price = {"PH": ("PHP", "7"), "TH": ("THB", "8")}.get(store.country_code, (None, None))
+    if not currency or store.currency != currency:
+        raise ValidationError("请核对店铺国家及币种。")
+    try:
+        day = date.fromisoformat(item.get("expense_date") or "")
+    except (ValueError, TypeError):
+        raise ValidationError("未匹配订单须填写登记日期 YYYY-MM-DD。") from None
+    amount = money(item.get("order_amount"), currency, "order_amount")
+    if not amount:
+        raise ValidationError("请填写大于零的登记实付。")
+    unit = money(item.get("unit_price", price), "CNY", "unit_price")
+    empty = money(item.get("empty_fee", "1"), "CNY", "empty_fee")
+    data = _expense_amounts(currency, amount, unit, empty, rate, day.isoformat(), "登记汇率", "manual", None)
+    return {**data, "unlinked_number": number}
+
+
+def _expense_amounts(currency, amount, unit, empty, rate, day, rate_source, source, original):
     data = promotion_cost({"order_amount": amount, "fee_currency": "CNY", "fee_amount": unit + empty,
                            "exchange_rate": rate, "rate_date": day, "rate_source": rate_source}, currency)
     cny = (amount / Decimal(data["exchange_rate"]) + unit + empty).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     return {**data, "expense_date": day, "unit_price": str(unit), "empty_fee": str(empty),
-            "cost_cny": str(cny), "source_amount_field": source, "source_order_amount": str(original)}
+            "cost_cny": str(cny), "source_amount_field": source, "source_order_amount": original}
 
 
 def expense_record(data):

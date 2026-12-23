@@ -2,6 +2,11 @@ import { describe, it, expect } from 'vitest';
 import { promotionRows } from '../src/components/promotionImport';
 
 describe('推广支出导入', () => {
+  it('reads store and date for expenses without platform orders', () => {
+    const [row] = promotionRows([['订单号', '店铺编码', '登记日期', '实付金额', '汇率'],
+      ['001', 'SP5TH', new Date('2026-04-11T00:00:00Z'), 443, 4.82]]);
+    expect(row).toMatchObject({ store_code: 'SP5TH', expense_date: '2026-04-11', order_amount: '443' });
+  });
   it('reads the shared template without rounding rates or losing leading zeroes', () => {
     const rows = promotionRows([['通用模板'], [], [], ['订单号', '实付金额（当地币）', '汇率', '单价（元）', '空包费（元）'],
       ['00123', 915, 9.1512345678, null, 0], ['00124', null, 9, 7, 1]]);

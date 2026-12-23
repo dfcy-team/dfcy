@@ -9,12 +9,18 @@ export function promotionRows(data) {
   const amount = column('实付金额', '登记实付', '货款', '实付');
   const rate = column('汇率', '登记汇率');
   const unit = column('单价'), empty = column('空包费', '空包');
+  const store = column('店铺编码', '店铺代码');
+  const legacyStore = column('店铺简写', '店铺');
+  const day = column('登记日期', '日期');
   const counts = new Map(), rows = [];
   data.slice(header + 1).forEach((row, i) => {
     const id = text(row[number]);
     if (!id || ['合计', '总计', '订单号'].includes(id)) return;
     counts.set(id, (counts.get(id) || 0) + 1);
-    rows.push({ number: id, line: header + i + 2, order_amount: text(row[amount]),
+    const date = row[day];
+    rows.push({ store_code: text(row[store]), store_hint: text(row[legacyStore]),
+      expense_date: date instanceof Date ? date.toISOString().slice(0, 10) : text(date),
+      number: id, line: header + i + 2, order_amount: text(row[amount]),
       exchange_rate: text(row[rate]), unit_price: text(row[unit]), empty_fee: text(row[empty]),
       blocked: typeof row[number] === 'number' && !Number.isSafeInteger(row[number]) ? '请将原始订单号按文本填写' : '' });
   });

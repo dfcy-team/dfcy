@@ -34,7 +34,11 @@ def filtered_registrations(qs, request, kind):
         if request.query_params.get(param):
             if param == "store_id" and (not request.query_params[param].isdigit() or int(request.query_params[param]) <= 0):
                 raise ValidationError("店铺编号无效。")
-            qs = qs.filter(**{field: request.query_params[param]})
+            if param == "order_number" and kind == "promotion":
+                qs = qs.filter(Q(order__external_order_id=request.query_params[param]) |
+                               Q(payload__unlinked_number=request.query_params[param]))
+            else:
+                qs = qs.filter(**{field: request.query_params[param]})
     if kind == "gcash" and request.query_params.get("type"):
         qs = qs.filter(payload__type=request.query_params["type"])
     dates = {}
@@ -140,7 +144,7 @@ class RegistrationView(APIView):
                 if self.kind == "gcash":
                     payload["paid_at"] = gcash_payment_date(payload["paid_at"])
                     payload["note"] = gcash_remark(payload.pop("reason", ""), payload.get("note", ""))
-                values = [row.pk, row.store.code, row.order.external_order_id if row.order_id else "", row.status,
+                values = [row.pk, row.store.code, row.order.external_order_id if row.order_id else row.payload.get("unlinked_number", ""), row.status,
                           payload.get("currency", ""), payload.get("amount", payload.get("order_amount", "")), payload.get("cost", ""), row.created_at.astimezone(ZoneInfo("Asia/Shanghai")).isoformat(),
                           row.deleted_at.isoformat() if row.deleted_at else "", row.deleted_by.username if row.deleted_by_id else "", row.delete_reason]
                 if self.kind == "exchange":

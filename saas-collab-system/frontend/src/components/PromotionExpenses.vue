@@ -7,7 +7,7 @@
           <input type="file" accept=".xlsx" aria-label="选择 Excel 工作簿" :disabled="busy" @change="chooseFile">
           <el-button @click="download">下载通用模板</el-button>
         </div>
-        <p>每次导入一个国家，逐行读取汇率（1 元人民币兑换当地币）。实付留空时取平台金额。</p>
+        <p>每次导入一个国家，逐行读取汇率（1 元人民币兑换当地币）。已匹配订单默认取平台实付。未匹配时请填写店铺编码、登记日期和实付。</p>
         <div v-if="sheets.length" class="batch-inputs">
           <el-form-item label="工作表"><el-select v-model="sheet" @change="readSheet">
             <el-option v-for="name in sheets" :key="name" :label="name" :value="name" />
@@ -29,6 +29,14 @@
           <el-input v-model="rate" inputmode="decimal" placeholder="例如 9.15" @input="changed = true" />
         </el-form-item>
       </div>
+      <details v-if="!importing && !items.length">
+        <summary>未匹配订单 · 单笔补录</summary>
+        <div class="batch-inputs">
+          <el-form-item label="店铺编码"><el-input v-model.trim="manual.store_code" /></el-form-item>
+          <el-form-item label="登记日期"><el-input v-model="manual.expense_date" type="date" /></el-form-item>
+          <el-form-item label="登记实付（当地币）"><el-input v-model.trim="manual.order_amount" /></el-form-item>
+        </div>
+      </details>
       <p>菲律宾默认单价 7 元，泰国 8 元，空包费 1 元。登记实付可修改，平台原值不变。费用按店铺当地下单日归属。</p>
       <el-alert v-if="error" :title="error" type="error" :closable="false" />
       <div v-if="importing && items.length" class="selection">
@@ -44,10 +52,21 @@
         <el-table-column label="订单号 / 店铺" min-width="190">
           <template #default="{ row }"><strong>{{ row.number }}</strong><br>
             <span v-if="row.store">{{ row.platform }} · {{ row.store }} · {{ row.country }}</span>
+            <span v-if="row.unlinked_number && !changed"> · 仅登记支出，待关联</span>
             <span v-if="issue(row)" class="issue">{{ issue(row) }}</span>
           </template>
         </el-table-column>
-        <el-table-column prop="expense_date" label="下单日" width="112" />
+        <el-table-column v-if="importing" label="店铺编码" width="134">
+          <template #default="{ row }">
+            <el-input v-model.trim="row.store_code" :placeholder="row.store_hint || '自动匹配'" @input="row.error = ''; changed = true" />
+          </template>
+        </el-table-column>
+        <el-table-column label="登记日期" width="170">
+          <template #default="{ row }">
+            <el-input v-if="importing && !row.order_id" v-model="row.expense_date" type="date" @input="row.error = ''; changed = true" />
+            <span v-else>{{ row.expense_date }}</span>
+          </template>
+        </el-table-column>
         <el-table-column v-for="field in fields" :key="field.key" :label="field.label" :width="field.width || 106">
           <template #default="{ row }">
             <el-input v-model="row[field.key]" :aria-label="row.number + ' ' + field.label" inputmode="decimal"
@@ -60,10 +79,10 @@
         </el-table-column>
       </el-table>
       <div class="batch-actions">
-        <span v-if="items.length">共 {{ selected.length }} 单 <b v-if="!changed && !invalid">· 总支出 ¥ {{ total }}</b> · 确认后立即生效并标记原订单</span>
+        <span v-if="items.length">共 {{ selected.length }} 单 <b v-if="!changed && !invalid">· 总支出 ¥ {{ total }}</b> · 确认后立即生效，已匹配订单自动标记</span>
         <el-button :disabled="busy" @click="emit('close')">取消</el-button>
         <el-button type="primary" :loading="busy" :disabled="disabled" @click="submit">
-          {{ !items.length || !items.some(r => r.order_id) ? '匹配订单' : changed ? '重新核算' : '确认登记' }}
+          {{ !items.length || !items.some(r => r.cost_cny) ? '匹配订单' : changed ? '重新核算' : '确认登记' }}
         </el-button>
       </div>
     </el-form>
@@ -79,6 +98,7 @@ import { promotionRows } from './promotionImport';
 const props = defineProps({ importing: Boolean, initialNumber: String, request: { type: Function, required: true } });
 const emit = defineEmits(['close', 'saved']);
 const base = '/api/internal/commerce/registrations/promotion/';
+const manual = ref({ store_code: '', expense_date: '', order_amount: '' });
 const numbers = ref(props.initialNumber || ''), rate = ref(''), items = ref([]);
 const busy = ref(false), changed = ref(false), error = ref('');
 let workbook = [];
@@ -159,11 +179,15 @@ async function submit() {
   const preview = !items.value.length || changed.value;
   const orders = items.value.length ? selected.value.map(row => {
     const { number, order_id, source_order_amount, currency, expense_date } = row;
-    const entry = { number, order_id, source_order_amount, currency, expense_date };
+    const entry = { number, order_id, source_order_amount, currency, expense_date, store_code: row.store_code, store_hint: row.store_hint };
     for (const { key } of fields.value) if (row[key] !== '') entry[key] = row[key];
     if (props.importing) entry.line = row.line;
     return entry;
   }) : numbers.value.trim().split(/[\s,，]+/).filter(Boolean).map(number => ({ number }));
+  if (!items.value.length && !props.importing && Object.values(manual.value).some(Boolean)) {
+    if (orders.length !== 1) { error.value = '多笔未匹配订单请使用导入登记。'; return; }
+    Object.assign(orders[0], Object.fromEntries(Object.entries(manual.value).filter(([, v]) => v)));
+  }
   busy.value = true;
   error.value = '';
   try {
