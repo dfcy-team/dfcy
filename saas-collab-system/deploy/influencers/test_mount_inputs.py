@@ -1,0 +1,142 @@
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import patch
+
+import mount_inputs as m
+
+
+class Bindings(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.stage = root / "stage"
+        self.source = root / "sample_import.py"
+        self.source.write_bytes(b"limit = 1\n")
+        self.patch = root / "import.patch"
+        self.patch.write_bytes(
+            b"--- a/influencers/sample_import.py\n+++ b/influencers/sample_import.py\n"
+            b"@@ -1 +1 @@\n-limit = 1\n+limit = 2\n"
+        )
+        ids = patch.multiple(
+            m,
+            BASE=m.digest(self.source.read_bytes()),
+            RESULT=m.digest(b"limit = 2\n"),
+            PATCH=m.digest(self.patch.read_bytes()),
+        )
+        ids.start()
+        self.addCleanup(ids.stop)
+        self.db = root / m.NAME
+        self.dest = self.stage / "metrics" / m.NAME
+        self.now = datetime(2026, 12, 23, 9, 0, tzinfo=m.BJ)
+        self.sql("""
+            PRAGMA user_version=2;
+            CREATE TABLE sync(tenant,captured);
+            INSERT INTO sync VALUES(1,'2026-12-22 23:30:00');
+            CREATE TABLE totals(tenant,task,store,number,product,start,finish,invite,message,pending,running);
+            CREATE UNIQUE INDEX task_key ON totals(tenant,task);
+            INSERT INTO totals VALUES(1,17,2,'T17','1111111111111111111','2026-11-01','2026-12-22',NULL,7,2,0);
+            CREATE TABLE windows(tenant,task,state,task_start,task_finish,captured,PRIMARY KEY(tenant,task));
+            INSERT INTO windows VALUES(1,17,'in_progress','2026-10-30','','2026-12-22 23:30:00');
+        """)
+
+    def sql(self, statement):
+        with closing(sqlite3.connect(self.db)) as db:
+            db.executescript(statement)
+
+    def prepare(self):
+        with patch.object(m, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = self.now
+            return m.prepare(self.stage, self.source, self.patch, self.db, "/opt/staging/review")
+
+    def test_only_backend_read_only_mounts(self):
+        fragment = m.compose("/opt/staging/review")
+        self.assertEqual(set(fragment["services"]), {"backend"})
+        service = fragment["services"]["backend"]
+        self.assertEqual(service["environment"], {"OUTREACH_SEND_DB": m.FEED + "/" + m.NAME})
+        self.assertEqual([v["target"] for v in service["volumes"]], [m.TARGET, m.FEED])
+        for v in service["volumes"]:
+            self.assertTrue(v["read_only"])
+            self.assertFalse(v["bind"]["create_host_path"])
+        for bad in ("relative", "/a/../b", "/a//b", "/a/$x"):
+            with self.assertRaises(ValueError):
+                m.compose(bad)
+
+    def test_pinned_source_and_patch(self):
+        for source, change in (
+            (b"drift", self.patch.read_bytes()),
+            (self.source.read_bytes(), b"drift"),
+        ):
+            with self.assertRaises(ValueError):
+                m.materialize(source, change)
+        self.assertEqual(self.prepare()["status"], "PREPARED_NOT_DEPLOYED")
+        self.assertEqual(self.source.read_bytes(), b"limit = 1\n")
+        self.assertEqual((self.stage / "sample_import.py").read_bytes(), b"limit = 2\n")
+        with self.assertRaises(FileExistsError):
+            self.prepare()
+
+    def test_atomic_refresh_and_retained_previous(self):
+        self.prepare()
+        original = self.dest.read_bytes()
+        self.assertFalse(m.refresh(self.stage, self.db, self.now)["changed"])
+        self.sql(
+            "UPDATE sync SET captured='2026-12-23 08:00:00';"
+            "UPDATE windows SET captured=(SELECT captured FROM sync);"
+            "UPDATE totals SET finish='2026-12-23', message=8;"
+        )
+        self.assertTrue(m.refresh(self.stage, self.db, self.now)["changed"])
+        self.assertEqual((self.stage / "previous-totals.sqlite3").read_bytes(), original)
+        self.assertEqual(self.dest.read_bytes(), self.db.read_bytes())
+        self.db.write_bytes(original)
+        with self.assertRaises(ValueError):
+            m.refresh(self.stage, self.db, self.now)
+        self.assertNotEqual(self.dest.read_bytes(), original)
+
+    def test_invalid_exports_cannot_replace_last_good(self):
+        self.prepare()
+        good = self.dest.read_bytes()
+        for sql in (
+            "UPDATE totals SET message=8",
+            "CREATE TABLE source(payload)",
+            "UPDATE windows SET tenant=2",
+            "DELETE FROM windows",
+            "UPDATE totals SET invite=-1",
+            "UPDATE totals SET start='2026-10-30'",
+            "UPDATE windows SET state='pending'",
+            "UPDATE windows SET state='cancelled'",
+            "UPDATE sync SET captured='2026-12-24 12:00:00'",
+            "PRAGMA user_version=0",
+        ):
+            with self.subTest(sql=sql):
+                self.db.write_bytes(good)
+                self.sql(sql)
+                with self.assertRaises(ValueError):
+                    m.refresh(self.stage, self.db, self.now)
+                self.assertEqual(self.dest.read_bytes(), good)
+
+    def test_stale_or_busy(self):
+        self.prepare()
+        with m.feed_lock(self.stage), self.assertRaises(FileExistsError):
+            m.refresh(self.stage, self.db, self.now)
+        with self.assertRaises(ValueError):
+            m.refresh(self.stage, self.db, datetime(2026, 12, 26, tzinfo=m.BJ))
+
+    def test_frozen_paused_and_finished_rows(self):
+        self.sql(
+            "UPDATE windows SET state='paused',captured='2026-12-21 09:00:00';"
+            "UPDATE totals SET finish='2026-12-20';"
+        )
+        self.assertEqual(m.check_snapshot(self.db, self.now)[1], 1)
+        self.sql("UPDATE windows SET state='completed',task_finish='2026-12-20';")
+        self.assertEqual(m.check_snapshot(self.db, self.now)[1], 1)
+        self.sql("UPDATE windows SET state='cancelled',task_finish='2026-12-19';")
+        with self.assertRaises(ValueError):
+            m.check_snapshot(self.db, self.now)
+
+
+if __name__ == "__main__":
+    unittest.main()
