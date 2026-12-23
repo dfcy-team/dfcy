@@ -110,3 +110,33 @@ def test_pending_reconciliation_and_deleted(context):
     call_command("link_gcash_refunds")
     row.refresh_from_db()
     assert row.order_id == order.pk and row.version == 2
+
+
+@pytest.mark.parametrize("bulk_sync", [False, True])
+def test_daily_refund_rejects_other_store_and_links_later(context, bulk_sync):
+    from django.core.management import call_command
+    from apps.sales_management.gcash_links import link_refund
+    from apps.masterdata.models import StoreMaster
+    user, _, store, _, _ = context
+    data = dict(store_code=store.code, group="daily", type="退款", amount="18", currency="PHP",
+                paid_at="2026-01-05", order_number="ORDER-late")
+    row = OrderRegistration.objects.get(pk=process(user, data, True)["id"])
+    row.snapshot = {"daily_refund": True, "pending_order_number": "ORDER-late"}
+    row.save()
+    other = StoreMaster.objects.create(tenant=user.tenant, platform=store.platform, name="Other",
+                                       code="OTHER", currency="PHP", country_code="PH")
+    wrong = create_order(user.tenant, other, "wrong")
+    wrong.external_order_id = "ORDER-late"
+    wrong.save()
+    assert not link_refund(row.pk, wrong)
+    if bulk_sync:
+        order = create_order(user.tenant, store, "before-sync")
+        type(order).objects.filter(pk=order.pk).update(external_order_id="ORDER-late")
+        order.refresh_from_db()
+        call_command("link_gcash_refunds")
+        call_command("link_gcash_refunds")
+    else:
+        order = create_order(user.tenant, store, "late")
+    row.refresh_from_db()
+    assert row.order_id == order.pk and row.version == 2
+    assert not link_refund(row.pk, order)

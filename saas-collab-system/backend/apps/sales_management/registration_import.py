@@ -136,7 +136,7 @@ def read_inputs(kind, excel, attachment_zip):
     return groups, attachments, file_hash
 
 
-def group_payload(user, kind, identity, group, *, backfill=False):
+def group_payload(user, kind, identity, group, *, permission_cache=None, backfill=False):
     if group["errors"]:
         raise ValidationError("；".join(group["errors"]))
     first = group["data"][0]
@@ -144,7 +144,7 @@ def group_payload(user, kind, identity, group, *, backfill=False):
     if kind == "gcash" and "店铺待核实" in str(first.get("note", "")):
         raise ValidationError("店铺待核实，暂不导入。")
     if history and identity[0].startswith(BRAND_PREFIX):
-        brand_access(user, "import")
+        brand_access(user, "import", permission_cache)
         name = identity[0][len(BRAND_PREFIX):]
         if not name.strip() or name != name.strip() or len(name) > 80 or identity[1] or first["type"] != "达人佣金":
             raise ValidationError("品牌公共费用仅用于无订单的达人佣金，请填写品牌名称。")
@@ -154,7 +154,7 @@ def group_payload(user, kind, identity, group, *, backfill=False):
         if len(stores) != 1:
             raise ValidationError("店铺编码／全称不存在或匹配不唯一，请填写明确的店铺编码。")
         store = stores[0]
-        store_for(user, kind, "import", store.pk)
+        store_for(user, kind, "import", store.pk, permission_cache=permission_cache)
     order = None
     if identity[1]:
         matches = SalesOrder.objects.filter(tenant=user.tenant, external_order_id=identity[1])
@@ -206,7 +206,8 @@ def group_payload(user, kind, identity, group, *, backfill=False):
 
 def process_group(user, kind, identity, group, attachments, file_hash, preview, *, historical=False, backfill=False):
     with transaction.atomic():
-        store, order, payload, filenames = group_payload(user, kind, identity, group, backfill=backfill)
+        permission_cache = {}
+        store, order, payload, filenames = group_payload(user, kind, identity, group, permission_cache=permission_cache, backfill=backfill)
         if filenames - set(attachments):
             raise ValidationError("指定附件在ZIP中缺失。")
         if historical and filenames:
@@ -233,7 +234,7 @@ def process_group(user, kind, identity, group, attachments, file_hash, preview, 
         store_id = store.pk if store else None
         canonical_identity = (code, identity[1], identity[2])
         row, created = create_registration(user, kind, store_id, order.pk if order else None, payload,
-                                           "import:" + digest([kind, canonical_identity]), batch_key=file_hash, permission_action="import", historical=historical, preview=preview, source_data=original_payload, backfill=backfill)
+                                           "import:" + digest([kind, canonical_identity]), batch_key=file_hash, permission_action="import", historical=historical, preview=preview, source_data=original_payload, permission_cache=permission_cache, backfill=backfill)
         if created and backfill:
             if not store:
                 row.snapshot["brand"] = code[len(BRAND_PREFIX):]
@@ -245,10 +246,11 @@ def process_group(user, kind, identity, group, attachments, file_hash, preview, 
         if created and historical:
             row.snapshot["import_source"] = {"file_hash": file_hash, "group": identity[2], "rows": group["rows"],
                                              "original_changes": group["data"]}
-            row.save(update_fields=["snapshot"])
+            if not preview:
+                row.save(update_fields=["snapshot"])
         if created and not preview:
             for name in sorted(filenames):
-                upload_evidence(user, kind, row.pk, SimpleUploadedFile(name, attachments[name]), permission_action="import")
+                upload_evidence(user, kind, row.pk, SimpleUploadedFile(name, attachments[name]), permission_action="import", permission_cache=permission_cache)
         result = {"rows": group["rows"], "group": identity[2], "store_id": store_id, "store_code": code,
                   "order_number": identity[1], "attachment_count": len(filenames), "valid": True,
                   "status": "existing" if not created else "preview" if preview else "created",
