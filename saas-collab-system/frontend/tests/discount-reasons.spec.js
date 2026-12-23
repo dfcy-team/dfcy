@@ -38,7 +38,8 @@ it.each([
       try {
         URL.createObjectURL = b=>{blob=b;return 'blob:fixture'};
         URL.revokeObjectURL = ()=>{};
-        w.vm.$.setupState.exportRecord();await flushPromises();
+        w.vm.$.setupState.exportRecord(true);await flushPromises();
+        expect(request.mock.calls.at(-1)[0].params.result).toBe('reason:all');
         const text=await new Promise(resolve=>{const file=new FileReader();file.onload=()=>resolve(file.result);file.readAsText(blob);});
         expect(text).toContain('E0501');
         expect(text).toContain('活动锁价');

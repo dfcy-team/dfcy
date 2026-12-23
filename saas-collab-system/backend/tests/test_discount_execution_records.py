@@ -165,3 +165,16 @@ def test_restore_requires_confirmed_scope(shop, current, sku, status):
         assert fake.write_prices.call_count == int(status == 'succeeded')
         if status == 'succeeded':
             assert result.target['readback_price'] == '20'
+
+
+def test_failure_filters_overlap_and_keep_original_lines(shop):
+    from apps.discounts.records import detail_filter
+    user, store, _ = shop
+    batch = make_batch(user, store, "failed")
+    batch.attempts.update(message="平台逐项拒绝", target={"rows": [5], "after": {"price": "239"}, "readback_price": "495"})
+    Attempt.objects.create(batch=batch, store=store, status="failed", message="写前核对失败，未提交。HTTP 429", target={"rows": [2]})
+    Attempt.objects.create(batch=batch, store=store, status="conflict", message="配置冲突", target={"rows": [2, 4]})
+    Attempt.objects.create(batch=batch, store=store, status="noop", target={"rows": [1]})
+    for key, line in [("difference", 5), ("rejected", 5), ("limit", 2), ("conflict", 4)]:
+        assert detail_filter(batch.attempts.all(), {"result": "reason:" + key, "line": str(line)}).count() == 1
+    assert detail_filter(batch.attempts.all(), {"result": "reason:all"}).count() == 3

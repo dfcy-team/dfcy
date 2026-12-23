@@ -3,7 +3,7 @@ from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
-from .domain import MAX_TARGETS, digest, matches, money, quick_targets
+from .domain import MAX_TARGETS, digest, matches, money, quick_targets, observe
 from .models import Attempt, Batch
 from .permissions import require_stores
 from .provider import authorization
@@ -75,8 +75,14 @@ def read(adapter, attempt):
     collected = state.setdefault("collected", [])
     metadata = state.setdefault("metadata", {})
 
+    evidence = state.setdefault("evidence", {"gap": bool(state["seen"])}) if platform == "lazada" else None
+
     def collect(key, meta, items):
+        if platform == "lazada" and not items:
+            evidence["gap"] = True
         for item in items:
+            if platform == "lazada":
+                observe(evidence, configs, item, platform)
             if any(matches(rule, item, platform) for rule in configs):
                 metadata[key] = {**meta, "store_id": attempt.store_id, "id": key}
                 collected.append({**item, "activity_id": key})
@@ -119,9 +125,10 @@ def read(adapter, attempt):
             if not rows:
                 raise ValidationError("商品分页未完成。")
             checkpoint.save()
+        evidence["catalogue"] = True
     # The checkpoint JSON uses string keys. Match local activity IDs as integers.
     activities = {k: {**m, "id": int(k)} for k, m in metadata.items()}
-    targets = quick_targets(configs, activities, collected, {attempt.store_id: attempt.store}, platform)
+    targets = quick_targets(configs, activities, collected, {attempt.store_id: attempt.store}, platform, state.get("evidence"))
     for target in targets:
         target["source_scope"] = "quick"
         target["rows"] = [configs[n-1]["_row"] for n in target["rows"]]

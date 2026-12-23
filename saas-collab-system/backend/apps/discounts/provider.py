@@ -262,6 +262,14 @@ class DiscountAdapter:
         self.read_rules = rules
         try:
             metadata, items = self.detail(external_id)
+            evidence = getattr(self, "match_evidence", None)
+            if isinstance(evidence, dict):
+                from .domain import observe
+                if metadata.get("items_available") is False:
+                    evidence["gap"] = True
+                for item in items:
+                    prefix = text(item.get("seller_sku")).partition("-")[0]
+                    observe(evidence, self.rule_index.get(prefix, ()), item, self.platform)
             return metadata, [i for i in items if self._matches_rule(i)]
         finally:
             self.read_rules = None

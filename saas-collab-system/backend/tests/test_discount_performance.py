@@ -161,7 +161,9 @@ def test_rule_index_preserves_hyphenated_spu_and_case(shop):
         {"model_id": i, "model_sku": sku, "model_original_price": 100}
         for i, sku in enumerate(["AB-CD-01-80", "AB-CD-1-80", "OTHER-01-80"], 1)]}]}
     with patch.object(adapter, "call", return_value=page):
-        _, items = adapter.detail_for_rules("1", [{"spu": " ab-cd ", "spec1": "01", "spec2": "80"}])
+        _, wrong_case = adapter.detail_for_rules("1", [{"spu": " ab-cd ", "spec1": "01", "spec2": "80"}])
+        assert not wrong_case
+        _, items = adapter.detail_for_rules("1", [{"spu": " AB-CD ", "spec1": "01", "spec2": "80"}])
     assert [i["seller_sku"] for i in items] == ["AB-CD-01-80"]
 
 

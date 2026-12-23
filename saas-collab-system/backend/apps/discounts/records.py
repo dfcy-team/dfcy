@@ -67,7 +67,7 @@ def lines(batch, attempts):
                 continue
             if matches(rule, {"seller_sku":sku}, batch.platform):
                 rule["covered"] += 1
-            elif sku.casefold().startswith(rule["spu"].casefold() + "-"):
+            elif sku.startswith(rule["spu"] + "-"):
                 rule.setdefault("hint",sku)
     return list(configs.values())
 
@@ -87,6 +87,37 @@ def result_counts(attempts):
 
 
 def detail_filter(attempts, params):
+    result = params.get("result") or ""
+    if result.startswith("reason:"):
+        reason = result[7:]
+        attempts = attempts.filter(status__in=ERROR_STATES + ["skipped", "uncertain", "dispatch_failed"]).exclude(SUBMITTING)
+        categories = {
+            "missing": Q(message__contains="查无商品"),
+            "spec": Q(message__contains="规格不符") | Q(message__contains="指定颜色"),
+            "activity": Q(message__contains="未参加所选活动"),
+            "incomplete": Q(message__contains="不完整") | Q(message__contains="分页未完成"),
+            "limit": Q(message__contains="限流") | Q(message__contains="HTTP 429"),
+            "interrupted": Q(message__contains="前序"),
+            "conflict": Q(status="conflict"),
+            "rejected": Q(message__contains="拒绝"),
+        }
+        if reason == "difference":
+            from decimal import Decimal, InvalidOperation
+            ids = []
+            for pk, actual, expected in attempts.values_list("pk", "target__readback_price", "target__after__price").iterator(chunk_size=100):
+                try:
+                    if actual is not None and expected is not None and Decimal(str(actual)) != Decimal(str(expected)):
+                        ids.append(pk)
+                except InvalidOperation:
+                    continue
+            attempts = attempts.filter(pk__in=ids)
+        elif reason == "other":
+            for condition in categories.values():
+                attempts = attempts.exclude(condition)
+        elif reason in categories:
+            attempts = attempts.filter(categories[reason])
+        elif reason != "all":
+            raise ValidationError("失败类型无效")
     if params.get("result") == "not_submitted":
         attempts = attempts.filter(NOT_SUBMITTED)
     elif params.get("result") == "errors":

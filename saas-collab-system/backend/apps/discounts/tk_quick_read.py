@@ -5,7 +5,7 @@ import uuid
 from django.db import transaction
 from rest_framework.exceptions import ValidationError
 
-from .domain import matches, text
+from .domain import matches, text, observe
 from .models import Activity
 from .provider import MAX_ITEMS, TK_BASE, normalized_activity
 
@@ -62,6 +62,7 @@ def catalogue(adapter, rules, state, save):
     for rule in rules:
         by_prefix.setdefault(text(rule.get("spu")).partition("-")[0], []).append(rule)
     index = state.setdefault("tk_catalogue", {"cursor": "", "seen": [], "targets": [], "pages": 0, "complete": False})
+    evidence = state.setdefault("evidence", {"gap": bool(index["pages"])})
     while not index["complete"]:
         if index["pages"] >= 100:
             raise ValidationError("商品索引超过10000项安全上限。")
@@ -80,6 +81,8 @@ def catalogue(adapter, rules, state, save):
             seen.add(pid)
             if len(seen) > MAX_ITEMS:
                 raise ValidationError("商品索引超过10000项安全上限。")
+            if not skus:
+                evidence["gap"] = True
             sku_ids = set()
             for sku in skus:
                 sid = str(sku.get("id") or "")
@@ -87,6 +90,7 @@ def catalogue(adapter, rules, state, save):
                     raise ValidationError("商品索引缺少唯一SKU及Seller SKU字段。")
                 sku_ids.add(sid)
                 prefix = text(sku["seller_sku"]).partition("-")[0]
+                observe(evidence, by_prefix.get(prefix, ()), sku, "tiktok")
                 if any(matches(rule, sku, "tiktok") for rule in by_prefix.get(prefix, ())):
                     targets.append({"product_id": pid, "sku_id": sid, "seller_sku": sku["seller_sku"]})
                     if len(targets) > 2000:
@@ -98,11 +102,12 @@ def catalogue(adapter, rules, state, save):
             raise ValidationError("商品索引总数与分页不一致。")
         index.update(cursor=cursor, seen=sorted(seen), targets=targets, pages=index["pages"] + 1, complete=not cursor)
         save()
+    evidence["catalogue"] = True
     return index["targets"]
 
 
 def detail(adapter, external_id, identities):
-    expected = {(x["product_id"], x["sku_id"]): x["seller_sku"].strip().casefold() for x in identities}
+    expected = {(x["product_id"], x["sku_id"]): x["seller_sku"].strip() for x in identities}
     # One quick-read pass may select several activities containing the same SKU.
     # Keep only labels, scoped to the exact live catalogue and adapter.
     previous = getattr(adapter, "enrichment_cache", None)
@@ -116,7 +121,7 @@ def detail(adapter, external_id, identities):
     try:
         metadata, items = adapter.detail_for_targets(external_id, identities)
         for item in items:
-            if item["seller_sku"].strip().casefold() != expected[(item["product_id"], item["sku_id"])]:
+            if item["seller_sku"].strip() != expected[(item["product_id"], item["sku_id"])]:
                 raise ValidationError("商品索引与当前Seller SKU身份已变化，请重新预览。")
         return metadata, items
     finally:

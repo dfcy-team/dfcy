@@ -167,7 +167,7 @@
         </details>
         <div class="toolbar record-actions">
           <div v-if="isPriceRecord && record.configs?.length" class="record-views" role="group" aria-label="明细视图">
-            <button :aria-pressed="showLines" @click="showLines=true">原始配置</button>
+            <button :aria-pressed="showLines" @click="focusedLine=null;showLines=true">原始配置</button>
             <button :aria-pressed="!showLines" @click="showLines=false">SKU 明细</button>
           </div>
           <b v-else>{{ isPriceRecord ? 'SKU 明细' : '执行明细' }}</b>
@@ -176,7 +176,8 @@
           <el-button v-if="canExecute && record.status==='uncertain'" :disabled="busy" @click="verifyBatch(record)">只读回查待核对项</el-button>
           <el-button v-if="canExecute && record.status==='running'" :disabled="busy" @click="recoverBatch(record)">核对并接管中断任务</el-button>
           <template v-if="isPriceRecord">
-            <el-button :disabled="busy || active(record)" @click="exportRecord">导出 Excel</el-button>
+            <el-button :disabled="busy || active(record)" @click="exportRecord(false)">导出 Excel</el-button>
+            <el-button :disabled="busy || active(record)" @click="exportRecord(true)">导出失败明细</el-button>
             <template v-if="record.source==='quick' && !active(record) && canExecute">
               <el-button :disabled="busy||!chosen.length" @click="prepareRestore(false)">恢复选中（{{ chosen.length }}）</el-button>
               <el-button :disabled="busy" @click="prepareRestore(true)">恢复整批成功项</el-button>
@@ -184,7 +185,7 @@
           </template>
         </div>
         <p v-if="record.source==='quick' && !record.configs">此记录未保存原始配置，仅显示已记录的执行明细。</p>
-        <el-table v-if="showLines && record.configs?.length" :data="record.configs" max-height="500" @row-click="showLine" class="config-trace">
+        <el-table v-if="showLines && record.configs?.length" :data="focusedLine ? record.configs.filter(r=>r.line===focusedLine) : record.configs" max-height="500" @row-click="showLine" class="config-trace">
           <el-table-column prop="line" label="原行" width="62" fixed="left"/>
           <el-table-column label="店铺 / 活动" min-width="155"><template #default="{row}">{{ row.store }}<small>{{ row.activities.join('、') }}</small></template></el-table-column>
           <el-table-column prop="spu" label="SPU" min-width="104"/>
@@ -203,14 +204,30 @@
         <template v-else>
           <div v-if="isPriceRecord" class="toolbar record-filter">
             <el-button v-if="lineFilter" link @click="lineFilter='';openRecord(record)">原始配置 · 第 {{ lineFilter }} 行 ×</el-button>
-            <select v-model="resultFilter" aria-label="明细筛选" @change="openRecord(record)"><option value="">全部明细</option><option value="changed">改价成功</option><option value="errors">失败</option><option value="uncertain">待核对</option><option value="not_submitted">未提交</option><option value="unmatched">未匹配</option><option value="noop">无需修改</option></select>
+            <select v-model="resultFilter" aria-label="明细筛选" @change="openRecord(record)"><option value="">全部明细</option><option value="changed">改价成功</option><option value="errors">失败</option><option value="uncertain">待核对</option><option value="not_submitted">未提交</option><option value="unmatched">未匹配</option><option value="noop">无需修改</option>
+              <optgroup label="失败类型">
+                <option value="reason:all">全部异常（含未匹配）</option>
+                <option value="reason:missing">查无商品</option>
+                <option value="reason:spec">规格不符或有歧义</option>
+                <option value="reason:activity">未参加所选活动</option>
+                <option value="reason:incomplete">来源不完整</option>
+                <option value="reason:limit">接口限流</option>
+                <option value="reason:interrupted">前序中断</option>
+                <option value="reason:conflict">配置冲突</option>
+                <option value="reason:rejected">平台拒绝</option>
+                <option value="reason:difference">回读价差异</option>
+                <option value="reason:other">其他或未知</option>
+              </optgroup>
+            </select>
           </div>
           <el-table :data="resultRows" class="execution-items" max-height="560">
             <el-table-column v-if="record.source==='quick' && canExecute" width="44"><template #default="{row}"><input type="checkbox" v-if="row.reversible" aria-label="选择恢复项" v-model="chosen" :value="row.id"></template></el-table-column>
             <el-table-column :label="hasPrices?'Seller SKU / 原行':'店铺 / 操作'" min-width="170" fixed="left">
               <template #default="{row}">
                 <b>{{ hasPrices ? row.target.seller_sku || row.target.spu || '—' : row.store__code }}</b>
-                <small v-if="hasPrices">{{ row.store__code }} · {{ row.target.currency || store(row.store_id)?.currency || '—' }}<span v-if="row.target.rows?.length"> · 第 {{ row.target.rows.join('、') }} 行</span></small>
+                <small v-if="hasPrices">实际规格 {{ actualSpecs(row.target) }}</small>
+                <small v-if="row.target.warning" class="el-text--warning">{{ row.target.warning }}</small>
+                <small v-if="hasPrices">{{ row.store__code }} · {{ row.target.currency || store(row.store_id)?.currency || '—' }}<span v-if="!record.configs?.length && row.target.rows?.length"> · 第 {{ row.target.rows.join('、') }} 行</span><el-button v-for="n in record.configs?.length ? row.target.rows : []" :key="n" link type="primary" :disabled="active(record)" @click="focusedLine=n;showLines=true">第 {{ n }} 行</el-button></small>
                 <small v-if="!hasPrices && row.target.rows?.length">第 {{ row.target.rows.join('、') }} 行</small>
                 <small v-if="row.target.activity_name || !hasPrices">{{ row.target.activity_name }} {{ operationLabel(row.target.op) }}</small>
                 <details v-if="hasPrices && (row.target.external_id || row.target.product_id || row.target.sku_id)">
@@ -516,7 +533,7 @@ function recordChanges(target){
   return hasPrices.value && isLz && target.op==='price' ? fields.filter(item=>['start','end'].includes(item.field)) : fields;
 }
 function locate(index){previewOpen.value=false;tab.value='quick';setTimeout(()=>quickSheet.value?.focusRow(index-1),0);}
-const recordQuery=ref({status:''}), showLines=ref(false), chosen=ref([]), resultFilter=ref(''), lineFilter=ref('');
+const recordQuery=ref({status:''}), focusedLine=ref(null), showLines=ref(false), chosen=ref([]), resultFilter=ref(''), lineFilter=ref('');
 const runningRecord=ref(null), collapsed=ref(false), restorePlan=ref(null), planPage=ref(1);
 const isPriceRecord=computed(()=>['quick','quick_check','restore'].includes(record.value?.source));
 const hasPrices=computed(()=>isPriceRecord.value || record.value?.source==='verify');
@@ -615,7 +632,7 @@ async function resumeExecution(){
 async function openRecord(row,page=1,history=1,reset=false){
   const fresh=reset || record.value?.id!==row.id;
   if(fresh){
-    record.value=null; chosen.value=[]; resultFilter.value=''; lineFilter.value=''; showLines.value=false;
+    record.value=null; focusedLine.value=null; chosen.value=[]; resultFilter.value=''; lineFilter.value=''; showLines.value=false;
   }
   recordOpen.value=true;
   await act(async()=>{
@@ -665,21 +682,27 @@ async function confirmRestore(){
     restorePlan.value=null;recordSource.value='restore';tab.value='records';await openRecord(data);await loadRecords(1);
   });
 }
-function exportRecord(){
+function actualSpecs(t){
+  return [t.before?.spec1,t.before?.spec2].filter(v=>v!=null && v!=='').join(' / ') || '未记录';
+}
+function exportRecord(failuresOnly){
   const id=record.value.id;
   act(async()=>{
     const parts=['<?xml version="1.0" encoding="UTF-8"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="执行记录"><Table>'];
     const write=values=>parts.push('<Row>'+values.map(v=>'<Cell><Data ss:Type="String">'+String(v??'').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')+'</Data></Cell>').join('')+'</Row>');
-    write(['批次','店铺','活动ID','商品ID','SKU ID','Seller SKU','应用行','币种','原价','原折扣价','目标促销价','回读价','价差','结果','说明']);
-    await eachDetail(id,showLines.value?{}:{line:lineFilter.value,result:resultFilter.value},r=>{
+    write(['批次','店铺','活动ID','商品ID','SKU ID','Seller SKU','实际规格','规格提示','应用行','币种','原价','原折扣价','目标促销价','回读价','价差','结果','说明']);
+    const filter=showLines.value?{}:{line:lineFilter.value,result:resultFilter.value};
+    if(failuresOnly && !filter.result?.startsWith('reason:'))filter.result='reason:all';
+    if(showLines.value && focusedLine.value)filter.line=focusedLine.value;
+    await eachDetail(id,filter,r=>{
       const t=r.target;
       const failure=r.result==='submitting'?null:failureReason(props.platform,r);
       const explanation=failure?[failure.stage,failure.reason,failure.advice,failure.details].filter(Boolean).join(' · '):r.message;
-      write([id,r.store__code,t.external_id,t.product_id,t.sku_id,t.seller_sku,t.rows?.join(','),t.currency,t.before?.original_price,t.before?.price,t.after?.price??t.requested_price,t.readback_price,deltaText(r),label(r.result || r.status),explanation]);
+      write([id,r.store__code,t.external_id,t.product_id,t.sku_id,t.seller_sku,actualSpecs(t),t.warning,t.rows?.join(','),t.currency,t.before?.original_price,t.before?.price,t.after?.price??t.requested_price,t.readback_price,deltaText(r),label(r.result || r.status),explanation]);
     });
     parts.push('</Table></Worksheet></Workbook>');
     const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(parts,{type:'application/vnd.ms-excel'}));
-    a.download='折扣执行-'+id+'.xml';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+    a.download=(failuresOnly?'折扣失败明细-':'折扣执行-')+id+'.xml';a.click();setTimeout(URL.revokeObjectURL.bind(URL,a.href),1000);
   });
 }
 let linked=false;

@@ -73,6 +73,7 @@ def read(adapter, attempt):
         checkpoint.save()
         Attempt.objects.filter(pk=attempt.pk).update(message=f"正在读取预览：已完成{state['index']}/{len(state['rows'])}个活动；当前活动已取得{len(detail.get('items', []))}条规格，正在核对Seller SKU。")
 
+    adapter.match_evidence = state.setdefault("evidence", {})
     adapter.save_checkpoint = save
     identities = None
     if adapter.platform == "tiktok":
@@ -99,7 +100,7 @@ def read(adapter, attempt):
         adapter.detail_checkpoint = None
         save()
     activities = {int(k): v for k, v in state["metadata"].items()}
-    targets = quick_targets(configs, activities, state["collected"], {attempt.store_id: attempt.store}, adapter.platform)
+    targets = quick_targets(configs, activities, state["collected"], {attempt.store_id: attempt.store}, adapter.platform, state.get("evidence"))
     for target in targets:
         target["source_scope"] = "quick"
         target["rows"] = [configs[index - 1]["_row"] for index in target.get("rows", [])]

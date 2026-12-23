@@ -1,4 +1,4 @@
-const failed = new Set(['failed', 'uncertain', 'dispatch_failed', 'changed', 'blocked', 'conflict']);
+const failed = new Set(['skipped', 'failed', 'uncertain', 'dispatch_failed', 'changed', 'blocked', 'conflict']);
 
 export function failureReason(platform, row) {
   if (!failed.has(row.status)) return null;
@@ -14,7 +14,21 @@ export function failureReason(platform, row) {
   const codes = Array.from(message.matchAll(/\bcode=([a-zA-Z0-9_]{1,32})\b/g), m => m[1]);
   const details = [message.match(/\bHTTP [1-5]\d\d\b/)?.[0], codes.join(' / '),
     message.includes('SKU_PRICE') ? 'SKU_PRICE' : '', message.match(/\breq-[a-f0-9]{16}\b/)?.[0]].filter(Boolean).join(' · ');
-  if (row.status === 'dispatch_failed') {
+  if (row.status === 'conflict') {
+    stage = '配置冲突';
+    reason = row.target?.rows?.length ? '第 ' + row.target.rows.join('、') + ' 行同时命中，优先级相同' : '配置冲突，原行未知';
+    advice = '核对这些行的规格范围和目标价，删除重复配置。';
+  } else if (/来源不完整|分页未完成/.test(message)) {
+    stage = '来源不完整';
+    reason = '未取得完整商品或规格信息，无法确认匹配';
+    advice = '请核对商品标识及同步结果，不要根据缺失数据改价。';
+  } else if (row.status === 'skipped') {
+    stage = '未匹配';
+    reason = message.includes('查无商品') ? '店铺商品目录中查无商品' :
+      message.includes('规格不符') ? '已找到 SPU，规格编码不符' :
+      message.includes('未参加所选活动') ? '商品未参加所选活动' : '所选活动无匹配记录，具体原因未知';
+    advice = '核对店铺、活动和 Seller SKU 原始编码，包括前导零和分隔符。';
+  } else if (row.status === 'dispatch_failed') {
     stage = '任务投递';
     reason = message.includes('未启用') ? '任务服务未启用，未提交' : '任务未投递到平台';
     advice = '请先检查任务服务和队列状态。';
@@ -83,6 +97,11 @@ export function failureReason(platform, row) {
   if (uncertain) {
     stage = readback ? '写后回读 · 待核对' : '结果待核对';
     advice = '先只读回查平台结果，请勿重复提交。';
+  }
+  const actual = row.target?.readback_price;
+  const target = row.target?.after?.price ?? row.target?.requested_price;
+  if ([actual, target].every(v => v != null && String(v).trim() && Number.isFinite(Number(v))) && Number(actual) !== Number(target)) {
+    reason += '。回读价 ' + actual + ' 与目标价 ' + target + ' 不一致';
   }
   return {stage, reason, advice, details};
 }
