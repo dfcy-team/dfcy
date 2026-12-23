@@ -455,6 +455,8 @@ CELERY_BROKER_TRANSPORT_OPTIONS = {"queue_order_strategy": "round_robin", "socke
 INVENTORY_DECISION_BACKGROUND_SCHEDULE_ENABLED = env_bool("INVENTORY_DECISION_BACKGROUND_SCHEDULE_ENABLED", False)
 INVENTORY_DECISION_BACKGROUND_TASKS_ENABLED = env_bool("INVENTORY_DECISION_BACKGROUND_TASKS_ENABLED", False)
 REPLENISHMENT_MAINTENANCE_ENABLED = env_bool("REPLENISHMENT_MAINTENANCE_ENABLED", False)
+OUTREACH_CYCLE_PILOT_ENABLED = env_bool("OUTREACH_CYCLE_PILOT_ENABLED", False)
+OUTREACH_CYCLE_PILOT_TASKS = os.getenv("OUTREACH_CYCLE_PILOT_TASKS", "")
 CELERY_TASK_ROUTES = {
     "apps.integrations.tasks.dispatch_due_readonly_sync_jobs": {"queue": "sync-control"},
     "apps.integrations.tasks.run_readonly_sync_job": {"queue": "sync", "priority": 5},
@@ -547,6 +549,13 @@ if REPLENISHMENT_MAINTENANCE_ENABLED:
             "schedule": 60.0,
         },
     })
+if OUTREACH_CYCLE_PILOT_ENABLED:
+    CELERY_BEAT_SCHEDULE["capture-due-outreach-cycles"] = {
+        "task": "influencers.capture_due_outreach_cycles",
+        "schedule": 60.0,
+        "options": {"expires": 55},
+    }
+
 if INVENTORY_DECISION_BACKGROUND_SCHEDULE_ENABLED:
     CELERY_BEAT_SCHEDULE.update({
         'build-inventory-decision-views': {

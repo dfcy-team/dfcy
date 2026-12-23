@@ -1610,6 +1610,64 @@ def test_outreach_owner_migration_backfills_primary_owner_idempotently():
     assert list(task.owners.values_list("id", flat=True)) == [user.pk]
 
 
+def test_outreach_cycle_detail_uses_persisted_evidence_without_returning_identities(monkeypatch):
+    from apps.influencers.outreach_cycle_metrics import ApplicationEvidence, SampleCapture
+    from apps.influencers.outreach_cycle_sent import record_sent_evidence
+    from apps.influencers.outreach_cycle_storage import _local_date, _scope, _start, store_capture
+
+    tenant = Tenant.objects.create(name="Cycle tenant", code="cycle-tenant")
+    user, client = user_with_permissions(tenant, "cycle-manager", "influencers.outreach.view", "influencers.outreach.manage")
+    make_bd_owner(tenant, user)
+    task = create_outreach_task(user=user, validated_data={
+        "task_no": "CYCLE-1", "store": store_for(tenant, "cycle-store"), "owner": user,
+        "external_product_id": "cycle-product",
+    })
+    now = timezone.now()
+    monkeypatch.setattr(timezone, "now", lambda: now)
+    scope = _scope(task)
+    old = ApplicationEvidence("already-there", "creator-old", True)
+    baseline = SampleCapture(scope, _local_date(now), True, (old,))
+    store_capture(baseline, captured_at=now, cycle_started_at=None)
+    now += timedelta(seconds=1)
+    task = transition_outreach_task(user=user, task=task, status="in_progress", expected_version=task.version)
+    now += timedelta(days=7)
+    observation = SampleCapture(scope, _local_date(now), True, (old, ApplicationEvidence("new", "creator-new", True)))
+    start = _start(task)
+    store_capture(observation, captured_at=now, cycle_started_at=start)
+    document = {
+        "version": 1, "tenant_id": scope.tenant_id, "task_id": scope.task_id,
+        "store_id": scope.store_id, "product_id": scope.product_id,
+        "starts_at": start.isoformat(), "ends_at": now.isoformat(),
+        "channels": ["target_invitation", "affiliate_im"], "complete": True,
+        "events": [
+            {"event_id": "invite", "creator_open_id": "creator-new", "sent_at": start.isoformat(),
+             "channel": "target_invitation", "outcome": "sent"},
+            {"event_id": "im", "creator_open_id": "creator-new", "sent_at": start.isoformat(),
+             "channel": "affiliate_im", "outcome": "sent"},
+            {"event_id": "invite-other", "creator_open_id": "creator-x", "sent_at": start.isoformat(),
+             "channel": "target_invitation", "outcome": "sent"},
+            {"event_id": "fail", "creator_open_id": "creator-y", "sent_at": start.isoformat(),
+             "channel": "affiliate_im", "outcome": "failed"},
+        ],
+    }
+    assert record_sent_evidence(task=task, actor=user, document=document)[1] is False
+    assert record_sent_evidence(task=task, actor=user, document=document, commit=True)[1] is True
+    assert record_sent_evidence(task=task, actor=user, document=document, commit=True)[1] is False
+    with pytest.raises(ValueError, match="no evidence was overwritten"):
+        record_sent_evidence(task=task, actor=user, document={**document, "events": []}, commit=True)
+    monkeypatch.setattr(timezone, "localdate", lambda *args, **kwargs: _local_date(now))
+    response = client.get(f"/api/internal/influencers/outreach-tasks/{task.pk}/")
+    assert response.status_code == 200, response.data
+    metrics = response.data["data"]["outreach_cycle"]
+    assert (metrics["invited"], metrics["applications"], metrics["approved"]) == (2, 1, 1)
+    assert metrics["creator_response_rate"] == "50.00%"
+    assert metrics["sent_source_channels"] == ["affiliate_im", "target_invitation"]
+    assert "creator-new" not in str(metrics)
+    other = Tenant.objects.create(name="Other cycle tenant", code="other-cycle-tenant")
+    _, outsider = user_with_permissions(other, "cycle-outsider", "influencers.outreach.view")
+    assert outsider.get(f"/api/internal/influencers/outreach-tasks/{task.pk}/").status_code == 404
+
+
 def test_outreach_task_detail_patch_is_allowlisted_versioned_and_soft_deleted():
     tenant = Tenant.objects.create(name="Task Edit Tenant", code="task-edit-tenant")
     other_tenant = Tenant.objects.create(name="Other Task Edit Tenant", code="other-task-edit-tenant")
