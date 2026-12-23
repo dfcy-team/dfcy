@@ -1,9 +1,12 @@
 import io
+from pathlib import Path
 import csv
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from django.db.models import Count
+from django.db.models import Count, DecimalField, Q, Sum
+from django.db.models.fields.json import KT
+from django.db.models.functions import Cast
 from django.http import FileResponse, HttpResponse
 from django.shortcuts import get_object_or_404
 from rest_framework.views import APIView
@@ -23,7 +26,7 @@ from .views import _pagination
 from .scopes import filter_sales_queryset
 from .registration_models import PendingOrderDetail
 from .registration_import import run_import, registration_template
-from .registration_rules import gcash_payment_date, gcash_remark
+from .registration_rules import expense_display, gcash_payment_date, gcash_remark
 
 
 def filtered_registrations(qs, request, kind):
@@ -33,7 +36,11 @@ def filtered_registrations(qs, request, kind):
         if request.query_params.get(param):
             if param == "store_id" and (not request.query_params[param].isdigit() or int(request.query_params[param]) <= 0):
                 raise ValidationError("店铺编号无效。")
-            qs = qs.filter(**{field: request.query_params[param]})
+            if param == "order_number" and kind == "promotion":
+                qs = qs.filter(Q(order__external_order_id=request.query_params[param]) |
+                               Q(payload__unlinked_number=request.query_params[param]))
+            else:
+                qs = qs.filter(**{field: request.query_params[param]})
     if kind == "gcash" and request.query_params.get("type"):
         qs = qs.filter(payload__type=request.query_params["type"])
     dates = {}
@@ -107,6 +114,10 @@ class RegistrationView(APIView):
                                 "imported_by": request.user.username, "created_at": batch.created_at.isoformat(), "results": entries})
             return success_response({"count": batches.count(), "results": results})
         if self.operation == "template":
+            if self.kind == "promotion":
+                path = Path(__file__).with_name("templates") / "promotion_expenses.xlsx"
+                return FileResponse(path.open("rb"), as_attachment=True, filename="订单推广登记通用模板.xlsx",
+                                    content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
             return FileResponse(registration_template(self.kind),
                                 content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", as_attachment=True, filename=f"{self.kind}-template.xlsx")
         if self.operation == "export":
@@ -119,7 +130,7 @@ class RegistrationView(APIView):
             response.write("\ufeff")
             writer = csv.writer(response)
             extra_headers = {"exchange": ["变化类型", "原SKU", "减少数量", "新SKU", "增加数量", "原因", "备注"],
-                             "promotion": ["推广服务费", "服务费币种", "兑换汇率", "汇率日期", "汇率来源", "备注"],
+                             "promotion": ["平台原实付", "费用归属日", "单价（元）", "空包费（元）", "总支出（元）", "推广服务费", "服务费币种", "兑换汇率", "汇率日期", "汇率来源", "备注"],
                              "gcash": ["登记类型", "付款日期", "备注"]}[self.kind]
             writer.writerow(["登记编号", "店铺编码", "订单号", "状态", "币种", "登记金额", "登记成本", "创建时间", "删除时间", "删除人", "删除原因", *extra_headers])
             sku_ids = set()
@@ -130,10 +141,12 @@ class RegistrationView(APIView):
             sku_codes = dict(ProductSKU.objects.filter(tenant=request.user.tenant, pk__in=sku_ids).values_list("id", "sku_code"))
             for row in qs.order_by("id"):
                 payload = dict(row.payload)
+                if self.kind == "promotion":
+                    payload = expense_display(payload)
                 if self.kind == "gcash":
                     payload["paid_at"] = gcash_payment_date(payload["paid_at"])
                     payload["note"] = gcash_remark(payload.pop("reason", ""), payload.get("note", ""))
-                values = [row.pk, row.store.code, row.order.external_order_id if row.order_id else "", row.status,
+                values = [row.pk, row.store.code, row.order.external_order_id if row.order_id else row.payload.get("unlinked_number", ""), row.status,
                           payload.get("currency", ""), payload.get("amount", payload.get("order_amount", "")), payload.get("cost", ""), row.created_at.astimezone(ZoneInfo("Asia/Shanghai")).isoformat(),
                           row.deleted_at.isoformat() if row.deleted_at else "", row.deleted_by.username if row.deleted_by_id else "", row.delete_reason]
                 if self.kind == "exchange":
@@ -142,7 +155,7 @@ class RegistrationView(APIView):
                                sku_codes.get(change.get("new_sku_id"), ""), change.get("add_quantity", ""), payload.get("reason", ""), payload.get("note", "")]
                               for change in payload.get("changes", [])]
                 else:
-                    keys = ("fee_amount", "fee_currency", "exchange_rate", "rate_date", "rate_source", "note") if self.kind == "promotion" else ("type", "paid_at", "note")
+                    keys = ("source_order_amount", "expense_date", "unit_price", "empty_fee", "cost_cny", "fee_amount", "fee_currency", "exchange_rate", "rate_date", "rate_source", "note") if self.kind == "promotion" else ("type", "paid_at", "note")
                     extras = [[payload.get(key, "") for key in keys]]
                 for extra in extras or [[""] * len(extra_headers)]:
                     writer.writerow(["'" + value if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")) else value for value in [*values, *extra]])
@@ -207,10 +220,26 @@ class RegistrationView(APIView):
             qs = qs.filter(deleted_at__isnull=not deleted_view(request))
         qs = filtered_registrations(qs, request, self.kind)
         summary = {row["status"]: row["total"] for row in qs.values("status").annotate(total=Count("id"))}
+        extra = {}
+        if self.kind == "promotion":
+            totals = qs.filter(status="registered", deleted_at__isnull=True).aggregate(
+                unlinked=Count("id", filter=Q(order_id__isnull=True)),
+                active=Count("id"),
+                priced=Count(KT("payload__cost_cny")),
+                amount=Sum(Cast(KT("payload__cost_cny"), DecimalField(max_digits=24, decimal_places=2))),
+            )
+            extra["promotion_totals"] = {
+                "unlinked": totals["unlinked"],
+                "total_cny": f"{totals['amount'] or 0:.2f}" if totals["priced"] == totals["active"] else None,
+            }
         page, size = _pagination(request)
-        return success_response({"count": sum(summary.values()), "summary": summary, "results": [representation(row, request.user) for row in qs.order_by("-id")[(page - 1) * size:page * size]]})
+        return success_response({**extra, "count": sum(summary.values()), "summary": summary, "results": [representation(row, request.user) for row in qs.order_by("-id")[(page - 1) * size:page * size]]})
 
     def post(self, request, pk=None):
+        if self.kind == "promotion" and not pk and self.operation in ("", "import-preview", "import-confirm"):
+            from .promotion_expenses import promotion_expenses
+            result = promotion_expenses(request.user, request.data, operation=self.operation)
+            return success_response(result, status=200 if result["preview"] else 201)
         if self.operation in {"import-preview", "import-confirm"}:
             return success_response(run_import(request.user, self.kind, request.FILES.get("file"), request.FILES.get("attachments"),
                                                confirm=self.operation == "import-confirm", expected_hash=request.data.get("file_hash", ""),

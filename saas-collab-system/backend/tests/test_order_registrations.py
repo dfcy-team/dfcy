@@ -330,3 +330,121 @@ def test_no_external_requests_from_internal_approval(context):
     with patch("socket.create_connection", side_effect=AssertionError("External request forbidden")), patch("urllib.request.urlopen", side_effect=AssertionError("External request forbidden")):
         row = registration_action(creator, "exchange", exchange(context).pk, "submit")
         registration_action(reviewer, "exchange", row.id, "approve")
+
+def test_unlinked_expense(context):
+    from apps.sales_management.promotion_expenses import promotion_expenses
+    user, _, store, _, _ = context
+    store.status = "inactive"
+    store.save()
+    item = dict(number="ORDER-late", line=5, store_code=store.code, expense_date="2026-04-11",
+                order_amount="915", exchange_rate="9.15")
+    data = dict(country="PH", orders=[item], file_name="history.xlsx")
+    preview = promotion_expenses(user, data, operation="import-preview")["items"][0]
+    assert preview["order_id"] is None and preview["cost_cny"] == "108.00"
+    item.update(preview)
+    promotion_expenses(user, data, operation="import-confirm")
+    row = OrderRegistration.objects.get(kind="promotion")
+    assert representation(row, user)["order_number"] == item["number"]
+    with pytest.raises(ValidationError):
+        promotion_expenses(user, data, operation="import-confirm")
+    order = create_order(store.tenant, store, "late")
+    row.refresh_from_db()
+    assert row.order_id == order.pk and row.payload["cost"] == "108.00"
+    assert OrderRegistration.objects.count() == 1
+
+
+def test_unlinked_manual_edit_and_void(context):
+    from apps.sales_management.promotion_expenses import promotion_expenses
+    user, _, store, _, _ = context
+    item = dict(number="MANUAL", store_code=store.code, expense_date="2026-04-11", order_amount="915")
+    data = dict(orders=[item], exchange_rate="9.15", preview=True)
+    for field in ("expense_date", "store_code", "order_amount"):
+        with pytest.raises(ValidationError):
+            promotion_expenses(user, {**data, "orders": [{**item, field: ""}]})
+    item.update(promotion_expenses(user, data)["items"][0])
+    data["preview"] = False
+    promotion_expenses(user, data)
+    row = OrderRegistration.objects.get(kind="promotion")
+    row = edit_registration(user, "promotion", row.pk, {"order_amount": "1830"}, row.version, "实付更正")
+    assert row.payload["cost"] == "208.00"
+    registration_action(user, "promotion", row.pk, "void", "作废")
+    promotion_expenses(user, data)
+    assert OrderRegistration.objects.filter(status="registered").count() == 1
+
+
+def test_unlinked_thai_batch(context):
+    from decimal import Decimal
+    from apps.sales_management.promotion_expenses import promotion_expenses
+    user, _, store, _, _ = context
+    store.country_code, store.currency, store.status = "TH", "THB", "inactive"
+    store.save()
+    items = [dict(number=f"TH-{i}", line=i, store_code=store.code, expense_date="2026-04-11",
+                  order_amount=str(amount), exchange_rate="4.82")
+             for i, amount in enumerate((443, 613, 563, 443), 161)]
+    data = dict(country="TH", orders=items, file_name="TH.xlsx")
+    result = promotion_expenses(user, data, operation="import-preview")
+    for item, preview in zip(items, result["items"]):
+        item.update(preview)
+    promotion_expenses(user, data, operation="import-confirm")
+    rows = OrderRegistration.objects.filter(kind="promotion", order=None, status="registered")
+    assert rows.count() == 4
+    assert all(row.payload["currency"] == "CNY" for row in rows)
+    assert sum(Decimal(row.payload["cost"]) for row in rows) == Decimal("463.80")
+
+
+def test_unlinked_fee_only(context):
+    from apps.sales_management.promotion_expenses import promotion_expenses
+    user, _, store, _, _ = context
+    item = dict(number="FEE", line=53, store_code=store.code, expense_date="2025-12-17",
+                order_amount="0", unit_price="6", empty_fee="0", exchange_rate="4.37")
+    data = dict(country="PH", orders=[item], file_name="fee.xlsx")
+    preview = promotion_expenses(user, data, operation="import-preview")["items"][0]
+    assert preview["cost_cny"] == "6.00"
+    item.update(preview)
+    promotion_expenses(user, data, operation="import-confirm")
+    assert OrderRegistration.objects.get(kind="promotion").payload["cost"] == "6.00"
+    item.update(number="EMPTY", unit_price="0")
+    assert promotion_expenses(user, data, operation="import-preview")["items"][0]["error"]
+
+
+def test_unlinked_background_reconciliation(context):
+    from apps.sales_management.promotion_expenses import promotion_expenses
+    from apps.sales_management.scheduled_links import reconcile_expenses
+    from apps.commerce.models import SalesOrder
+    user, _, store, _, _ = context
+    item = dict(number="ORDER-recovered", store_code=store.code, expense_date="2026-04-11", order_amount="915")
+    data = dict(orders=[item], exchange_rate="9.15", preview=True)
+    item.update(promotion_expenses(user, data)["items"][0])
+    promotion_expenses(user, {**data, "preview": False})
+    row = OrderRegistration.objects.get(kind="promotion")
+    original = row.payload.copy()
+    order = create_order(store.tenant, store, "before-recovery")
+    SalesOrder.objects.filter(pk=order.pk).update(external_order_id=item["number"], normalized_status="cancelled")
+    assert reconcile_expenses(order.created_at_utc) == 0
+    SalesOrder.objects.filter(pk=order.pk).update(normalized_status="completed")
+    from datetime import timedelta
+    assert reconcile_expenses(order.created_at_utc + timedelta(days=150)) == 0
+    assert reconcile_expenses(order.created_at_utc) == 1
+    assert reconcile_expenses(order.created_at_utc) == 0
+    row.refresh_from_db()
+    assert row.order_id == order.pk and row.payload == original
+    assert row.version == 2
+
+
+def test_unlinked_gcash_calendar_boundary(context):
+    from datetime import datetime, timezone
+    from apps.sales_management.scheduled_links import reconcile_gcash, cutoff
+    user, _, store, order, _ = context
+    now = datetime(2026, 6, 30, 8, tzinfo=timezone.utc)
+    assert cutoff("Asia/Manila", now).date().isoformat() == "2026-02-28"
+    row = OrderRegistration.objects.create(tenant=user.tenant, store=store, kind="gcash", status="registered",
+        requested_by=user, payload={"type": "refund"}, snapshot={"daily_refund": True,
+        "pending_order_number": order.external_order_id}, idempotency_key="gcash-test")
+    order.created_at_utc = datetime(2026, 2, 27, 15, 59, tzinfo=timezone.utc)
+    order.save()
+    assert reconcile_gcash(now) == 0
+    order.created_at_utc = datetime(2026, 2, 27, 16, tzinfo=timezone.utc)
+    order.save()
+    assert reconcile_gcash(now) == 1
+    row.refresh_from_db()
+    assert row.order_id == order.pk and reconcile_gcash(now) == 0

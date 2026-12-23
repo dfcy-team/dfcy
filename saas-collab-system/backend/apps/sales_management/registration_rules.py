@@ -1,6 +1,7 @@
 """Local registration calculations; no inventory, payment or platform effects."""
 from datetime import date, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from zoneinfo import ZoneInfo
 
 from django.utils.dateparse import parse_datetime
 
@@ -73,6 +74,64 @@ def promotion_cost(data, currency):
     return {"currency": currency, "order_amount": str(amount), "fee_amount": str(fee),
             "fee_currency": fee_currency, "exchange_rate": str(rate), "cost": str(cost),
             "rate_date": data.get("rate_date", ""), "rate_source": data.get("rate_source", "")}
+
+
+def expense_payload(order, item, rate, *, rate_source="批次手填"):
+    defaults = {"PH": ("PHP", "7"), "TH": ("THB", "8")}
+    currency, price = defaults.get(order.store.country_code, (None, None))
+    if not currency or currency != order.currency or currency != order.store.currency:
+        raise ValidationError(f"{order.external_order_id} 仅支持菲律宾 PHP 和泰国 THB，请核对店铺币种。")
+    unit = money(item.get("unit_price", price), "CNY", "unit_price")
+    empty = money(item.get("empty_fee", "1"), "CNY", "empty_fee")
+    day = order.created_at_utc.astimezone(ZoneInfo(order.store.timezone)).date().isoformat()
+    source = "buyer_paid_amount" if (order.source_details or {}).get("buyer_paid_amount") is not None else "order_total_amount"
+    if source == "order_total_amount" and order.platform.platform_type not in ("shopee", "tiktok"):
+        raise ValidationError(f"{order.external_order_id} 暂无可核实的买家实付金额。")
+    paid = order.order_total_amount if source == "order_total_amount" else order.source_details[source]
+    original = money(paid, currency, "order_amount")
+    amount = money(item.get("order_amount", original), currency, "order_amount")
+    if not amount:
+        raise ValidationError({"order_amount": "登记实付须大于零。"})
+    if not original or order.normalized_status == "cancelled":
+        raise ValidationError(f"{order.external_order_id} 已取消或缺少有效实付金额。")
+    return _expense_amounts(currency, amount, unit, empty, rate, day, rate_source, source, str(original))
+
+
+def unlinked_expense(store, item, rate, number):
+    currency, price = {"PH": ("PHP", "7"), "TH": ("THB", "8")}.get(store.country_code, (None, None))
+    if not currency or store.currency != currency:
+        raise ValidationError("请核对店铺国家及币种。")
+    try:
+        day = date.fromisoformat(item.get("expense_date") or "")
+    except (ValueError, TypeError):
+        raise ValidationError("未匹配订单须填写登记日期 YYYY-MM-DD。") from None
+    amount = money(item.get("order_amount"), currency, "order_amount")
+    unit = money(item.get("unit_price", price), "CNY", "unit_price")
+    empty = money(item.get("empty_fee", "1"), "CNY", "empty_fee")
+    if not (amount or unit or empty):
+        raise ValidationError("登记支出须大于零。")
+    data = _expense_amounts(currency, amount, unit, empty, rate, day.isoformat(), "登记汇率", "manual", None)
+    return {**data, "unlinked_number": number}
+
+
+def _expense_amounts(currency, amount, unit, empty, rate, day, rate_source, source, original):
+    data = promotion_cost({"order_amount": amount, "fee_currency": "CNY", "fee_amount": unit + empty,
+                           "exchange_rate": rate, "rate_date": day, "rate_source": rate_source}, currency)
+    cny = (amount / Decimal(data["exchange_rate"]) + unit + empty).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return {**data, "expense_date": day, "unit_price": str(unit), "empty_fee": str(empty),
+            "cost_cny": str(cny), "source_amount_field": source, "source_order_amount": original}
+
+
+def expense_record(data):
+    # Finance reads cost/currency directly. Keep local values for order screens.
+    return {**data, "order_currency": data["currency"], "local_cost": data["cost"],
+            "currency": "CNY", "cost": data["cost_cny"], "paid_at": data["expense_date"]}
+
+
+def expense_display(data):
+    if data.get("expense_date") and data.get("order_currency"):
+        return {**data, "currency": data["order_currency"], "cost": data["local_cost"]}
+    return data
 
 
 def adjusted_lines(before, changes):

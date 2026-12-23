@@ -1279,6 +1279,12 @@ def filtered_refund_records(request, queryset=None):
     return queryset.distinct()
 
 
+def promotion_marker():
+    from .registration_models import OrderRegistration
+    return Exists(OrderRegistration.objects.filter(order_id=OuterRef("pk"), tenant_id=OuterRef("tenant_id"),
+                  kind="promotion", status="registered", deleted_at__isnull=True))
+
+
 class SalesOrderCollectionView(APIView):
     permission_classes = [DeclaredApplicationPermission]
     read_permission_code = "sales_management.orders.view"
@@ -1301,6 +1307,7 @@ class SalesOrderCollectionView(APIView):
         # Pagination counts only matching orders; item totals are read for the
         # selected page instead of joining every order line before counting.
         queryset = scoped_orders.annotate(
+            is_promotion=promotion_marker(),
             item_count=Coalesce(Subquery(item_totals.values("quantity_sum")[:1]), 0, output_field=BigIntegerField()),
             line_count=Coalesce(Subquery(item_totals.values("line_total")[:1]), 0, output_field=BigIntegerField()),
         )
@@ -1385,7 +1392,7 @@ class SalesOrderDetailView(APIView):
                 ),
             )
         )
-        order = get_object_or_404(queryset, pk=pk)
+        order = get_object_or_404(queryset.annotate(is_promotion=promotion_marker()), pk=pk)
         data = SalesOrderDetailSerializer(order).data
         from .order_warehouse_summary import attach_warehouse_summaries
         attach_warehouse_summaries(request.user, [data])
