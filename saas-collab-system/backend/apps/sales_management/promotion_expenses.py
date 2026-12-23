@@ -18,12 +18,47 @@ def pending_key(tenant_id, store_id, number):
     return digest(["promotion", tenant_id, store_id, number.casefold()])
 
 
+def pending_expenses():
+    return OrderRegistration.objects.filter(kind="promotion", order=None, status="registered",
+                                            deleted_at=None, transaction_key__isnull=False)
+
+
+@transaction.atomic
+def bind_expense(order):
+    key = pending_key(order.tenant_id, order.store_id, order.external_order_id)
+    row = pending_expenses().select_for_update().filter(
+        tenant_id=order.tenant_id, store_id=order.store_id, transaction_key=key).first()
+    if not row or row.payload.get("unlinked_number") != order.external_order_id:
+        return False
+    if order.normalized_status == "cancelled" or order.currency != row.payload["order_currency"]:
+        return False
+    if OrderRegistration.objects.filter(order=order, kind="promotion", status="registered", deleted_at=None).exists():
+        return False
+    row.order = order
+    row.transaction_key = None
+    row.version += 1
+    row.save(update_fields=["order", "transaction_key", "version", "updated_at"])
+    audit(row, row.requested_by, "auto_bind_order", reason="系统按同店铺原始订单号关联")
+    return True
+
+
 @receiver(post_save, sender=SalesOrder)
 def link_expense(sender, instance, created, raw=False, **kwargs):
-    if created and not raw and instance.normalized_status != "cancelled":
-        key = pending_key(instance.tenant_id, instance.store_id, instance.external_order_id)
-        OrderRegistration.objects.filter(transaction_key=key, kind="promotion", order=None,
-                                         status="registered", deleted_at=None).update(order=instance, transaction_key=None)
+    if created and not raw:
+        bind_expense(instance)
+
+
+def reconcile_expenses():
+    groups = defaultdict(set)
+    for tenant, store, payload in pending_expenses().values_list("tenant_id", "store_id", "payload").iterator():
+        if payload.get("unlinked_number"):
+            groups[tenant, store].add(payload["unlinked_number"])
+    count = 0
+    for (tenant, store), numbers in groups.items():
+        orders = SalesOrder.objects.filter(tenant_id=tenant, store_id=store, external_order_id__in=numbers)
+        for order in orders.iterator():
+            count += int(bind_expense(order))
+    return count
 
 
 def unmatched_store(user, item, number, operation, preview, checked_stores):

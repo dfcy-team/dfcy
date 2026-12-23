@@ -405,3 +405,24 @@ def test_unlinked_fee_only(context):
     assert OrderRegistration.objects.get(kind="promotion").payload["cost"] == "6.00"
     item.update(number="EMPTY", unit_price="0")
     assert promotion_expenses(user, data, operation="import-preview")["items"][0]["error"]
+
+
+def test_unlinked_background_reconciliation(context):
+    from apps.sales_management.promotion_expenses import promotion_expenses, reconcile_expenses
+    from apps.commerce.models import SalesOrder
+    user, _, store, _, _ = context
+    item = dict(number="ORDER-recovered", store_code=store.code, expense_date="2026-04-11", order_amount="915")
+    data = dict(orders=[item], exchange_rate="9.15", preview=True)
+    item.update(promotion_expenses(user, data)["items"][0])
+    promotion_expenses(user, {**data, "preview": False})
+    row = OrderRegistration.objects.get(kind="promotion")
+    original = row.payload.copy()
+    order = create_order(store.tenant, store, "before-recovery")
+    SalesOrder.objects.filter(pk=order.pk).update(external_order_id=item["number"], normalized_status="cancelled")
+    assert reconcile_expenses() == 0
+    SalesOrder.objects.filter(pk=order.pk).update(normalized_status="completed")
+    assert reconcile_expenses() == 1
+    assert reconcile_expenses() == 0
+    row.refresh_from_db()
+    assert row.order_id == order.pk and row.payload == original
+    assert row.version == 2
