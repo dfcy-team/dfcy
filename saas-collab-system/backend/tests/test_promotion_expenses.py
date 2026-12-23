@@ -186,7 +186,7 @@ def test_import_template_row_rates_overrides_and_history():
     api = client_for(user)
     template = api.get(URL + "template/")
     book = load_workbook(io.BytesIO(b"".join(template.streaming_content)))
-    assert list(book["汇总"].values)[3] == ("订单号", "实付金额（当地币）", "汇率", "单价（元）", "空包费（元）")
+    assert list(book["汇总"].values)[3] == ("订单号", "实付金额（当地币）", "汇率", "单价（元）", "空包费（元）", "店铺编码", "登记日期")
     first = create_order(tenant, store, "file-a", "1000")
     second = create_order(tenant, store, "file-b", "900")
     data = {"country": "PH", "file_name": "orders.xlsx", "orders": [
