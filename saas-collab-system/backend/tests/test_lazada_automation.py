@@ -34,4 +34,3 @@ def test_edit_rows_checks_identity_price_and_stock():
     for invalid in [dict(price="10"), dict(price="NaN"), dict(quantity=7), dict(limit=6), dict(sku_id="3")]:
         with pytest.raises(ValidationError):
             edit_rows([row], [dict(change, **invalid)])
-
