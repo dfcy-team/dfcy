@@ -1,0 +1,22 @@
+--- a/apps/integrations/ads_sync.py
++++ b/apps/integrations/ads_sync.py
+@@ -118,8 +118,18 @@
+     if (job.resource_type not in {RESOURCE, "gmv_max_report"} or not job.ads_mapping_id
+             or job.store_authorization_id or job.warehouse_authorization_id):
+         raise ValidationError("Ads jobs require an exclusive advertiser mapping.")
++    from django.db import connection
+     query = TikTokAdsAdvertiserMapping.objects
+-    if lock:
++    if lock and connection.vendor == "mysql" and connection.features.has_select_for_update_of:
++        # Keep tenant revocation serialized without blocking audit FK checks.
++        tenant = query.model._meta.get_field("tenant").related_model
++        quote = connection.ops.quote_name
++        with connection.cursor() as cursor:
++            cursor.execute(f"SELECT {quote(tenant._meta.pk.column)} FROM {quote(tenant._meta.db_table)} "
++                           f"WHERE {quote(tenant._meta.pk.column)} = %s FOR SHARE", [job.tenant_id])
++            cursor.fetchone()
++        query = query.select_for_update(of=("self", "store", "store__platform", "integration_config"))
++    elif lock:
+         query = query.select_for_update()
+     mapping = query.select_related("store__platform", "integration_config", "tenant").filter(
+         pk=job.ads_mapping_id, tenant_id=job.tenant_id, integration_config_id=job.integration_config_id).first()

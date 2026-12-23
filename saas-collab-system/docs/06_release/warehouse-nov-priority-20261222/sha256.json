@@ -12,7 +12,19 @@
     ],
     "apps/sales_management/warehouse_unified.py": [
       "cf2457663c2a20efeb0a2c01a32c51340c6f634d9de89b9236320f52fcf662e4",
-      "580fcbe762042d676f53243014864234f9b5e0f8681d2078516418a596a981e1"
+      "e1332333093a6c321041b44142b570a7c33e93c65995c124f1afad9b19992df6"
+    ]
+  },
+  "affiliate-control": {
+    "apps/integrations/affiliate_sync.py": [
+      "a9209e04e1ecdf395d28cab61c1d0983d6cba7780bbb709027eb06a1ba9b9c4e",
+      "b12760bd2777678e1c8167bf588b53f9f0d08aa328296bd5684464294260f9fe"
+    ]
+  },
+  "ads-worker": {
+    "apps/integrations/ads_sync.py": [
+      "0989d2aaba902c12bc4c725289f54e603a3c02dea063a8abb36ac2d022e93a6d",
+      "ca4880aa74130f4b77b03fceeac72af55a6fe36cd58273668809d7e75dd62363"
     ]
   }
 }

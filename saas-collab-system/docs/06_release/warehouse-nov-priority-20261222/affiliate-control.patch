@@ -1,0 +1,14 @@
+--- a/apps/integrations/affiliate_sync.py
++++ b/apps/integrations/affiliate_sync.py
+@@ -591,7 +591,10 @@
+             break
+         # Rotate even throttled/failed runs so older entries cannot starve later ones.
+         with transaction.atomic():
+-            locked = SyncRun.objects.select_for_update().get(pk=run.pk, tenant_id=run.tenant_id)
++            locked = SyncRun.objects.select_for_update(skip_locked=True).filter(
++                pk=run.pk, tenant_id=run.tenant_id).first()
++            if locked is None:
++                continue
+             log = dict(locked.masked_log or {})
+             log["affiliate_dispatch_attempt_at"] = timezone.now().isoformat()
+             locked.masked_log = log

@@ -99,7 +99,7 @@ for i in range(14,225):
  Lookup.objects.create(order=o,status='pending')
  ShopeeSettlementPosting.objects.create(store_id=30,external_order_id=str(i),business_date='2026-11-05')
 assert len(_november_ids(eligible,[30]))==100
-assert len(_priority_ids(eligible,[30],True,now-timedelta(days=30)))<=107
+assert len(_priority_ids(eligible,[30],True,now-timedelta(days=30)))<=108
 print('batch bound passed')
 
 Order.objects.filter(pk__in=[1,2,5]).update(created_at_utc=now-timedelta(days=60))
@@ -135,3 +135,15 @@ for fn in tree.body:
 with patch.object(connection,'vendor','mysql'),patch.object(connection,'cursor',side_effect=OperationalError('probe')):
  assert not _database_clear()
 print('database probe fail-closed passed')
+
+# Recovery slots are bounded and renewed leases must not be selected twice.
+batch=[]
+for i in range(9):
+ o=Order.objects.create(store_id=30,created_at_utc=now-timedelta(days=10),external_order_id=str(i))
+ batch.append(Lookup.objects.create(order=o,status='running',lease_until=now-timedelta(hours=1)).pk)
+start=now-timedelta(days=7)
+pool=_priority_pool(Lookup.objects.filter(pk__in=batch),now,start,False)
+assert _priority_ids(pool,[30],False,start)==batch[:8]
+Lookup.objects.filter(pk=batch[0]).update(lease_until=now+timedelta(minutes=10))
+assert _priority_ids(pool,[30],False,start)==batch[1:]
+print('bounded expired lease retry passed')

@@ -85,7 +85,9 @@
 
 --- a/apps/sales_management/warehouse_unified.py
 +++ b/apps/sales_management/warehouse_unified.py
-@@ -144,2 +144,88 @@
+@@ -142,6 +142,92 @@
+         if chosen:
+             return chosen
      return None
 +
 +
@@ -169,12 +171,16 @@
 +    if november:
 +        recovery = recovery.filter(order__created_at_utc__gte=start)
 +    expired = list(recovery.order_by('lease_until', 'pk')
-+                   .values_list('pk', flat=True)[:7])
++                   .values_list('pk', flat=True)[:8])
 +    if not november:
 +        return expired
 +    return list(dict.fromkeys(expired + _november_ids(eligible, stores)))
 
-@@ -172,7 +258,8 @@
+
+ def process_next_lookup(job, *, run_guard=None, readiness=None, permission_cache=None,
+@@ -170,11 +256,12 @@
+     window_start, window_end, window_allowed = lookup_window((job.sync_scope or {}).get('warehouse_window', {}), now)
+     if not window_allowed:
          return None
 -    scoped = OrderWarehouseLookup.objects.filter(
 +    permitted = OrderWarehouseLookup.objects.filter(
@@ -185,7 +191,11 @@
      )
 +    scoped = permitted.filter(order__created_at_utc__gte=window_start)
      # Preserve older pending states; this window only limits eligibility.
-@@ -205,5 +292,23 @@
+     scoped = scoped.exclude(status='cancelled')
+     if cleanup_expired_polling:
+@@ -203,15 +290,39 @@
+             older_first = ((daily_slot + 1) * quota // 90 > daily_slot * quota // 90)
+         if older_first:
              layers.reverse()
 +    window = job.sync_scope.get('warehouse_window', {})
 +    november = (job.resource_type == 'warehouse_order_history_lookup'
@@ -210,7 +220,48 @@
 +                age_bucket = ('recent' if created >= edge else 'older') if daily else None
 +        if lookup_pk is None and daily and adaptive and daily_slot in (9, 39, 69):
              lookup_pk = _recover_first(job, window_start, candidate_ids)
-@@ -353,9 +458,15 @@
+             if lookup_pk is not None:
+                 age_bucket = 'older'
+                 candidate_ids['recovered_count'] = candidate_ids.get('recovered_count', 0) + 1
+-        if daily and daily_slot % 30 == 4 and job.pk in (306, 307, 308) and job.tenant_id == 1:
+-            retry = eligible.filter(status='partial', next_query_at__lte=now, polling_until__gt=now)
++        retry_slot = (daily and job.pk in (306, 307, 308)) or (november and job.pk == 322)
++        if retry_slot and daily_slot % 30 == 4 and job.tenant_id == 1:
++            # A due retry may outlive the order discovery window. Keep its own deadline.
++            retry = permitted.filter(status='partial', next_query_at__lte=now, polling_until__gt=now)
++            retry_scope = Q(order__created_at_utc__gte=window_start)
++            if daily:
++                retry_scope |= Q(checked_at__gte=window_start, order__created_at_utc__gte=window_start - timedelta(days=7))
++            retry = retry.filter(retry_scope)
+             if candidate_ids is not None and 'partial_due' not in candidate_ids:
+                 candidate_ids['partial_due'] = list(retry.order_by('next_query_at','pk').values_list('pk', flat=True)[:3])
+             due_ids = (candidate_ids or {}).get('partial_due', [])
+@@ -220,7 +331,8 @@
+                     skip_locked=True, of=('self',)).values_list('pk', 'order__created_at_utc').first()
+                 if chosen:
+                     lookup_pk, created = chosen
+-                    age_bucket = 'recent' if created >= edge else 'older'
++                    eligible = retry
++                    age_bucket = ('recent' if created >= edge else 'older') if daily else None
+                     candidate_ids['retry_count'] = candidate_ids.get('retry_count', 0) + 1
+         for age_bucket, condition in (layers if lookup_pk is None else []):
+             pool = eligible.filter(condition)
+@@ -289,8 +401,10 @@
+         from apps.commerce.models import SalesOrder
+         from .warehouse_orders import request_lookup
+         with transaction.atomic():
+-            SalesOrder.objects.select_for_update().only('pk').get(pk=row.order_id, tenant_id=job.tenant_id)
+-            current = eligible.select_for_update(of=('self',)).filter(
++            if not SalesOrder.objects.select_for_update(skip_locked=True).only('pk').filter(
++                    pk=row.order_id, tenant_id=job.tenant_id).first():
++                return {'lookup_id': lookup_id, 'status': 'superseded', 'queried': False}
++            current = eligible.select_for_update(skip_locked=True, of=('self',)).filter(
+                 pk=row.pk, order_id=row.order_id, revision=row.revision, status=row.status,
+                 polling_until__gt=timezone.now()).first()
+             if current is None:
+@@ -351,13 +465,19 @@
+             from rest_framework.exceptions import ValidationError
+             raise ValidationError('WAREHOUSE_DISCOVERY_SCOPE_CHANGED')
          last = int(state.get('last_pk', 0))
 -        orders = SalesOrder.objects.filter(tenant_id=job.tenant_id,
 -            store__country_code__iexact=country, store_id__in=scope['store_ids'], created_at_utc__gte=start,
@@ -232,20 +283,31 @@
 +        batch = list(scoped.filter(Q(pk__in=page, created_at_utc__gte=start) |
 +                                   Q(pk__in=cross, created_at_utc__lt=start)
          ).select_for_update(of=('self',)).select_related('authorization__created_by', 'store').order_by('pk'))
-@@ -367,2 +478,5 @@
+         from django.contrib.auth import get_user_model
+         from rest_framework.exceptions import PermissionDenied
+@@ -365,6 +485,9 @@
+         blocked = int(state.get('blocked_in_pass', 0))
+         for order in batch:
              existing = OrderWarehouseLookup.objects.select_for_update().filter(order=order).first()
 +            if order.pk in cross and (existing or not _november_candidates(
 +                    missing.filter(pk=order.pk), [order.store_id], discovery=True, limit=1)):
 +                continue
              terminal = existing and (existing.status == 'cancelled' or existing.status == 'matched' and complete_shipment((existing.snapshot or {}).get('packages', [])))
-@@ -386,4 +500,4 @@
+             if not is_platform_cancelled(order) and not terminal and not unpaid(order):
+                 try:
+@@ -384,12 +507,14 @@
+                         existing.polling_until = now + timedelta(days=7)
+                         existing.requested_by = actor
                          existing.save(update_fields=['next_query_at', 'polling_until', 'requested_by'])
 -            last = order.pk
 -        exhausted = len(batch) < limit
 +        last = page[-1] if page else 0
 +        exhausted = len(page) < limit
          # Repeat discovery passes: newly imported old-dated orders and permission
-@@ -394,2 +508,4 @@
+         # changes are revisited; existing per-order state prevents duplicate queries.
+         cursor.detail_state = {'scope': scope, 'last_pk': 0 if exhausted else last,
+             'scan_exhausted': exhausted, 'blocked_in_pass': 0 if exhausted else blocked,
+             'last_pass_blocked': blocked if exhausted else state.get('last_pass_blocked', 0),
              'last_scanned_at': now.isoformat()}
 +        if mode == 'history_november_2026':
 +            cursor.detail_state['november_cross_last'] = cross_last
