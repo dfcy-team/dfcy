@@ -41,7 +41,7 @@ describe('local order registration pages', () => {
     expect(wrapper.text()).not.toContain('SKU #5643');
     expect(wrapper.text()).toContain('历史换货后（仅留档，未执行）');
   });
-  it.each(['promotion', 'gcash'])('treats registered %s records as confirmation of actual payment without initiating a transfer', async kind => {
+  it.each(['gcash'])('treats registered %s records as confirmation of actual payment without initiating a transfer', async kind => {
     state.route.meta.registrationKind = kind; state.permissions.add(`${prefix[kind]}.edit`);
     const wrapper = mount(OrderRegistrations, { global: { stubs } });
     await flushPromises();
@@ -54,7 +54,7 @@ describe('local order registration pages', () => {
     expect(action.label).toBe('确认已付款并登记');
     wrapper.vm.requestAction(action);
     await flushPromises();
-    expect(wrapper.text()).toContain(kind === 'promotion' ? '确认登记后直接生效' : '草稿尚未确认付款');
+    expect(wrapper.text()).toContain('草稿尚未确认付款');
     expect(wrapper.text()).not.toContain('（不付款）');
     expect(state.requestApi.mock.calls.every(([config]) => config.method !== 'post')).toBe(true);
     state.requestApi.mockImplementation(async config => ({ success: true, data: config.method === 'post' ? { ...wrapper.vm.selected, status: 'registered', version: 2 } : { results: [], count: 0 } }));
@@ -73,9 +73,9 @@ describe('local order registration pages', () => {
     await flushPromises();
     expect(wrapper.find('input[type="file"]').exists()).toBe(kind === 'gcash');
     expect(wrapper.text().includes('截图凭证')).toBe(kind === 'gcash');
-    expect(wrapper.vm.actions.some(action => action.code === (state.route.meta.registrationKind === 'exchange' ? 'submit' : 'register'))).toBe(true);
+    expect(wrapper.vm.actions.some(action => action.code === (state.route.meta.registrationKind === 'exchange' ? 'submit' : 'register'))).toBe(kind !== 'promotion');
     if (kind !== 'gcash') {
-      expect(wrapper.vm.actions.some(action => action.code === (kind === 'exchange' ? 'submit' : 'register'))).toBe(true);
+      expect(wrapper.vm.actions.some(action => action.code === (kind === 'exchange' ? 'submit' : 'register'))).toBe(kind !== 'promotion');
       wrapper.vm.selected.evidence_count = 1;
       wrapper.vm.selected.evidence = [{ id: 7, name: 'old-proof.png' }];
       await flushPromises();
@@ -208,7 +208,7 @@ describe('local order registration pages', () => {
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
   });
 
-  it('confirms promotion registration without approval and allows audited correction', async () => {
+  it('keeps promotion history read-only and allows audited correction of registered expenses', async () => {
     state.permissions.add('sales_management.promotion.edit');
     state.permissions.add('sales_management.promotion.submit');
     state.permissions.add('sales_management.promotion.approve');
@@ -217,11 +217,15 @@ describe('local order registration pages', () => {
     wrapper.vm.selected = { id: 1, status: 'draft', version: 1, requested_by: 1, payload: {}, audit: [], evidence: [], evidence_count: 0 };
     wrapper.vm.editing = true;
     await flushPromises();
-    expect(wrapper.vm.actions.map(action => action.code)).toEqual(['register', 'cancel']);
-    expect(wrapper.text()).not.toContain('提交审批');
-    state.requestApi.mockImplementation(async config => ({ success: true, data: config.method === 'post' ? { ...wrapper.vm.selected, status: 'registered', version: 2 } : { results: [], count: 0 } }));
-    await wrapper.vm.act('register');
-    expect(state.requestApi).toHaveBeenCalledWith(expect.objectContaining({ url: '/api/internal/commerce/registrations/promotion/1/register/', data: { note: '', version: 1 } }));
+    expect(wrapper.vm.availableStatuses).toEqual(['registered', 'void']);
+    expect(wrapper.find('.metrics').text()).not.toMatch(/草稿|已付款|确认实际付款/);
+    expect(wrapper.vm.actions).toEqual([]);
+    expect(wrapper.text()).not.toMatch(/编辑草稿|提交审批|确认已付款/);
+    wrapper.vm.selected.status = 'registered';
+    await flushPromises();
+    wrapper.vm.requestAction(wrapper.vm.actions[0]);
+    expect(wrapper.vm.error).toBe('请先填写作废原因。');
+    expect(state.requestApi.mock.calls.some(([config]) => config.method === 'post')).toBe(false);
     expect(wrapper.vm.actions.map(action => action.code)).toEqual(['void']);
     expect(wrapper.vm.locked).toBe(true);
     expect(wrapper.text()).toContain('更正登记（保留历史）');
@@ -231,13 +235,13 @@ describe('local order registration pages', () => {
     expect(wrapper.vm.locked).toBe(false);
   });
 
-  it('only offers withdrawal of a legacy promotion approval', async () => {
+  it('keeps legacy promotion approvals read-only', async () => {
     state.permissions.add('sales_management.promotion.edit');
     state.permissions.add('sales_management.promotion.approve');
     const wrapper = mount(OrderRegistrations, { global: { stubs } });
     await flushPromises();
     wrapper.vm.selected = { id: 1, status: 'pending', version: 1, requested_by: 1, payload: {}, audit: [], evidence: [], evidence_count: 0 };
-    expect(wrapper.vm.actions.map(action => action.code)).toEqual(['withdraw']);
+    expect(wrapper.vm.actions.map(action => action.code)).toEqual([]);
     wrapper.vm.selected.requested_by = 2;
     await flushPromises();
     expect(wrapper.vm.actions).toEqual([]);
@@ -398,7 +402,7 @@ describe('registration workspace safeguards', () => {
     state.route.meta.registrationKind = kind; state.permissions.add(`${prefix[kind]}.edit`);
     const wrapper = mount(OrderRegistrations, { global: { stubs } });
     await flushPromises();
-    for (const status of ['draft', 'rejected', 'withdrawn']) expect(wrapper.vm.canDelete({ id: 1, status })).toBe(true);
+    for (const status of ['draft', 'rejected', 'withdrawn']) expect(wrapper.vm.canDelete({ id: 1, status })).toBe(kind !== 'promotion');
     for (const status of ['pending', 'registered', 'completed', 'update_failed', 'void']) expect(wrapper.vm.canDelete({ id: 1, status })).toBe(false);
     expect(wrapper.vm.canDelete({ id: 1, status: 'draft', deleted_at: '2026-10-15T00:00:00Z' })).toBe(false);
     state.permissions.clear();
@@ -416,7 +420,7 @@ describe('registration workspace safeguards', () => {
   });
 
   it('requires a deletion reason and submits the captured record version', async () => {
-    state.permissions.add('sales_management.promotion.edit');
+    state.route.meta.registrationKind = 'gcash'; state.permissions.add('finance.gcash.edit');
     const wrapper = mount(OrderRegistrations, { global: { stubs } });
     await flushPromises();
     wrapper.vm.beginLifecycle({ id: 7, status: 'draft', version: 3 }, 'delete');
@@ -426,7 +430,7 @@ describe('registration workspace safeguards', () => {
     wrapper.vm.lifecycle.reason = '重复草稿';
     state.requestApi.mockImplementation(async config => ({ success: true, data: config.method === 'post' ? { id: 7, status: 'draft', version: 4, deleted_at: '2026-10-15T00:00:00Z' } : { results: [], count: 0 } }));
     await wrapper.vm.submitLifecycle();
-    expect(state.requestApi).toHaveBeenCalledWith(expect.objectContaining({ method: 'post', url: '/api/internal/commerce/registrations/promotion/7/delete/', data: { version: 3, note: '重复草稿' } }));
+    expect(state.requestApi).toHaveBeenCalledWith(expect.objectContaining({ method: 'post', url: '/api/internal/commerce/registrations/gcash/7/delete/', data: { version: 3, note: '重复草稿' } }));
     expect(wrapper.vm.lifecycle.visible).toBe(false);
   });
 
@@ -438,11 +442,11 @@ describe('registration workspace safeguards', () => {
     wrapper.vm.dialogMode = true; wrapper.vm.editing = true;
     await flushPromises();
     expect(wrapper.vm.locked).toBe(true); expect(wrapper.vm.actions).toEqual([]);
-    expect(wrapper.text()).toContain('恢复登记'); expect(wrapper.text()).not.toContain('编辑草稿');
+    expect(wrapper.text()).not.toContain('恢复登记'); expect(wrapper.text()).not.toContain('编辑草稿');
   });
 
   it('handles partial batch deletion and does not claim that failed records were deleted', async () => {
-    state.permissions.add('sales_management.promotion.edit');
+    state.route.meta.registrationKind = 'gcash'; state.permissions.add('finance.gcash.edit');
     const wrapper = mount(OrderRegistrations, { global: { stubs } });
     await flushPromises();
     wrapper.vm.rows = [{ id: 1, version: 2, status: 'draft' }, { id: 2, version: 3, status: 'draft' }];
@@ -453,7 +457,7 @@ describe('registration workspace safeguards', () => {
   });
 
   it('does not repeatedly submit a deletion with an uncertain network result', async () => {
-    state.permissions.add('sales_management.promotion.edit');
+    state.route.meta.registrationKind = 'gcash'; state.permissions.add('finance.gcash.edit');
     const wrapper = mount(OrderRegistrations, { global: { stubs } });
     await flushPromises(); wrapper.vm.beginLifecycle({ id: 7, version: 1, status: 'draft' }, 'delete'); wrapper.vm.lifecycle.reason = '删除重复';
     state.requestApi.mockResolvedValueOnce({ success: false, http_status: null, message: 'timeout' });
@@ -477,11 +481,11 @@ describe('registration workspace safeguards', () => {
     state.permissions.add('sales_management.promotion.edit');
     const wrapper = mount(OrderRegistrations, { global: { stubs } });
     await flushPromises();
-    wrapper.vm.selected = { id: 1, status: 'draft', version: 1, payload: { cost: '100.00', currency: 'PHP' }, evidence_count: 0, evidence: [], audit: [] };
+    wrapper.vm.selected = { id: 1, status: 'registered', version: 1, payload: { cost: '100.00', currency: 'PHP' }, evidence_count: 0, evidence: [], audit: [] };
     wrapper.vm.editing = true;
     await flushPromises();
     state.requestApi.mockResolvedValueOnce({ success: false, code: 'STATE_CONFLICT', message: '版本已变化', http_status: 409 });
-    await wrapper.vm.act('register');
+    await wrapper.vm.act('void');
     expect(wrapper.vm.conflict).toBe(true); expect(wrapper.vm.recovery).toBeNull();
     expect(wrapper.vm.selected.version).toBe(1);
     expect(wrapper.text()).toContain('重新加载当前登记并核对');
