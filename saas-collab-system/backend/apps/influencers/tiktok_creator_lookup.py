@@ -3,6 +3,7 @@
 import re
 from datetime import timedelta
 
+from django.core.exceptions import ValidationError as ModelValidationError
 from django.db import transaction
 from django.http import Http404
 from django.utils import timezone
@@ -172,6 +173,20 @@ def _video_creator_lookup(client, *, tenant_id, store_id, region, handle):
     )
 
 
+def _guard_creator_tenant(tenant_id, stable):
+    from django.db import connection
+    if not stable or connection.vendor != "mysql" or connection.mysql_is_mariadb or connection.mysql_version < (8, 0, 1):
+        Tenant.objects.select_for_update().get(pk=tenant_id)
+        return
+    if not connection.in_atomic_block:
+        raise RuntimeError("Creator refresh requires an atomic transaction")
+    sql, args = Tenant.objects.filter(pk=tenant_id).order_by().values_list("pk", flat=True).query.sql_with_params()
+    with connection.cursor() as cursor:
+        cursor.execute(sql + " FOR SHARE", args)
+        if cursor.fetchone() is None:
+            raise Tenant.DoesNotExist()
+
+
 def refresh_known_creator(*, actor, influencer_id, store_id, region, candidate, observed_at, commit_receipt):
     """Reuse verified archive identity, never promote an Open ID to a numeric ID."""
     handle = normalize_tiktok_username(candidate.get("username"))
@@ -291,13 +306,18 @@ def lookup_tiktok_creator(*, actor, influencer_id, store_id, commit_receipt=None
     observed_at = timezone.now()
     direct_source = None
     search_evidence = None
+    historical = False
     if search_handle:
         handle = (influencer.handle or "").strip().lstrip("@")
+        if (not influencer.handle and not archive_creator_id and lookup_job_id and commit_receipt is not None
+                and re.fullmatch(r"@?[a-zA-Z0-9._-]{1,255}", (influencer.name or "").strip())):
+            historical = True
+            handle = normalize_tiktok_username(influencer.name)
         if not handle:
             return {"status": "candidate", "reason": "handle_missing"}
         # Refreshes and unknown numeric IDs need a fresh nickname search observation.
         refresh = lookup_job_id and (not archive_creator_id or TikTokCreatorProfileSnapshot.objects.filter(
-            tenant_id=actor.tenant_id, influencer_id=influencer_id, store_id=store_id, identity_status="matched",
+            tenant_id=actor.tenant_id, influencer_id=influencer_id, identity_status="matched",
         ).exists())
         video_candidate, open_id, creator = None, None, None
         if not refresh:
@@ -379,7 +399,8 @@ def lookup_tiktok_creator(*, actor, influencer_id, store_id, commit_receipt=None
         raise ValidationError("TikTok Creator API returned an oversized identity field.")
 
     with transaction.atomic():
-        Tenant.objects.select_for_update().get(pk=actor.tenant_id)
+        _guard_creator_tenant(actor.tenant_id, bool(verified_version and commit_receipt is not None and archive_creator_id and
+                                                  not search_handle and archive_creator_id == creator_id))
         current = Influencer.objects.select_for_update().get(pk=influencer_id, tenant_id=actor.tenant_id)
         current_profile = InfluencerProfile.objects.select_for_update().filter(
             influencer=current, tenant_id=actor.tenant_id,
@@ -392,11 +413,21 @@ def lookup_tiktok_creator(*, actor, influencer_id, store_id, commit_receipt=None
             tenant_id=actor.tenant_id, external_influencer_id=creator_id,
         ).exclude(influencer_id=influencer_id).exists():
             raise ValidationError("达人 ID 已与其他档案冲突，请先人工核对。")
+        if historical and (current.handle or current.name != influencer.name or current.status != "active"
+                           or current.platform.lower() != "tiktok" or direct_source != "search"):
+            return {"status": "candidate", "reason": "archive_identity_conflict"}
+        if historical:
+            # A unique API result cannot disambiguate two local drafts with the same name.
+            drafts = Influencer.objects.filter(tenant_id=actor.tenant_id, platform__iexact="tiktok",
+                                               handle="", is_deleted=False).exclude(pk=current.pk)
+            if any(normalize_tiktok_username(name) == handle for name in drafts.values_list("name", flat=True)):
+                return {"status": "candidate", "reason": "archive_identity_conflict"}
+        expected_handle = handle if historical else current.handle
         if not region or not username:
             status = TikTokCreatorProfileSnapshot.IdentityStatus.INCOMPLETE
         elif region != authorization.region.upper():
             status = TikTokCreatorProfileSnapshot.IdentityStatus.REGION_MISMATCH
-        elif normalize_tiktok_username(username) != normalize_tiktok_username(current.handle):
+        elif normalize_tiktok_username(username) != normalize_tiktok_username(expected_handle):
             status = TikTokCreatorProfileSnapshot.IdentityStatus.HANDLE_MISMATCH
         else:
             status = TikTokCreatorProfileSnapshot.IdentityStatus.MATCHED
@@ -413,7 +444,7 @@ def lookup_tiktok_creator(*, actor, influencer_id, store_id, commit_receipt=None
                     )
                 else:
                     current_open_id = cached_search_open_id(
-                        tenant_id=actor.tenant_id, store_id=store_id, region=region, handle=current.handle,
+                        tenant_id=actor.tenant_id, store_id=store_id, region=region, handle=expected_handle,
                         influencer_id=current.pk, job_id=lookup_job_id,
                     )
             else:
@@ -437,17 +468,22 @@ def lookup_tiktok_creator(*, actor, influencer_id, store_id, commit_receipt=None
                 followers = previous.follower_count if followers is None else followers
             if not archive_creator_id:
                 if (not direct_source or not lookup_job_id
-                        or not is_valid_tiktok_username(current.handle)
+                        or not is_valid_tiktok_username(expected_handle)
                         or influencer_has_active_restriction(current, for_update=True)
-                        or influencer_identity_queryset(current, for_update=True).exclude(pk=current.pk).exists()):
+                        or influencer_identity_queryset(current, handle=expected_handle, for_update=True).exclude(pk=current.pk).exists()):
                     return {"status": "candidate", "reason": "archive_identity_conflict"}
                 from .platform_accounts import InfluencerFormConflict, save_influencer_aggregate
                 try:
-                    save_influencer_aggregate(
-                        user=actor, influencer_id=current.pk, expected_updated_at=current.updated_at,
-                        payload={"profile": {"external_influencer_id": creator_id}},
-                    )
-                except (PermissionDenied, ValidationError, Http404, InfluencerFormConflict):
+                    # Both identity fields must roll back if the aggregate rejects the binding.
+                    with transaction.atomic():
+                        if historical:
+                            current.handle = expected_handle
+                            current.save(update_fields=["handle", "updated_at"])
+                        save_influencer_aggregate(
+                            user=actor, influencer_id=current.pk, expected_updated_at=current.updated_at,
+                            payload={"profile": {"external_influencer_id": creator_id}},
+                        )
+                except (PermissionDenied, ValidationError, ModelValidationError, Http404, InfluencerFormConflict):
                     return {"status": "candidate", "reason": "numeric_id_binding_rejected"}
         snapshot, snapshot_created = TikTokCreatorProfileSnapshot.objects.update_or_create(
             tenant_id=actor.tenant_id, influencer=current, store=authorization.store,

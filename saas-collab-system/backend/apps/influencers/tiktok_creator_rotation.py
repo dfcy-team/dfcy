@@ -85,13 +85,18 @@ def plan_market_rotation(*, tenant_id, market, after=0, limit=10, shard_count=1,
         rotation_market=Lower(Trim("market")), rotation_handle=Trim("influencer__handle"),
     ).filter(
         ~Exists(matched), rotation_market__in=MARKETS[market],
-    ).exclude(rotation_handle__in=("", "@")).exclude(external_influencer_id__in=duplicate_ids)
+    ).exclude(external_influencer_id__in=duplicate_ids)
     if missing_id_first:
         if priority_job is None or verified_store_id is not None:
             raise ValueError("invalid_missing_creator_rotation")
-        candidates = candidates.filter(external_influencer_id="", rotation_handle__regex=r"^[a-zA-Z0-9._-]{1,255}$")
+        candidates = candidates.annotate(history_name=Trim("influencer__name")).filter(
+            Q(rotation_handle__regex=r"^[a-zA-Z0-9._-]{1,255}$")
+            | Q(rotation_handle="", history_name__regex=r"^@?[a-zA-Z0-9._-]{1,255}$"),
+            external_influencer_id="", influencer__status="active",
+        )
     else:
-        candidates = candidates.filter(external_influencer_id__regex=r"^[1-9][0-9]{0,19}$")
+        candidates = candidates.exclude(rotation_handle__in=("", "@")).filter(
+            external_influencer_id__regex=r"^[1-9][0-9]{0,19}$")
     if shard_count > 1:
         candidates = candidates.annotate(rotation_shard=Mod("influencer_id", shard_count)).filter(
             rotation_shard=shard_index,
@@ -166,8 +171,8 @@ def plan_market_rotation(*, tenant_id, market, after=0, limit=10, shard_count=1,
                 Exists(old_match),
             ).exclude(influencer_id__in=attempted)
         elif missing_id_first:
-            candidates = candidates.filter(
-                (~Exists(recent) | Exists(pending_search)),
+            candidates = candidates.annotate(has_candidate=Exists(pending_search)).filter(
+                (~Exists(recent) | Q(has_candidate=True)),
                 ~Exists(recent.exclude(result__reason="handle_only_unverified")),
             )
         else:
@@ -184,7 +189,8 @@ def plan_market_rotation(*, tenant_id, market, after=0, limit=10, shard_count=1,
         ).exclude(creator_open_id="").exclude(creator_id="").order_by().values("creator_id")
         candidates = candidates.filter(external_influencer_id__in=evidence)
     return list(candidates.exclude(influencer_id__in=exclude_ids)
-                .order_by("influencer_id").values_list("influencer_id", flat=True)[:limit])
+                .order_by(*(["-has_candidate"] if missing_id_first else []), "influencer_id")
+                .values_list("influencer_id", flat=True)[:limit])
 
 
 @dataclass

@@ -59,7 +59,8 @@ def _rotation_batch(job, rotation, origin):
     limit = rotation["batch_size"]
     priority = []
     if job.store_authorization_id and not rotation.get("verified_version"):
-        priority = _rotation_ids(job, rotation, 0, limit, priority_job=job, missing_id_first=True)
+        # Leave room for verified refreshes and regular rotation during a draft backlog.
+        priority = _rotation_ids(job, rotation, 0, max(1, limit // 2), priority_job=job, missing_id_first=True)
         # Prefer cached Open IDs while reserving space for new handle searches.
         detail_slots = limit - (limit + 4) // 5 - len(priority)
         if detail_slots > 0:

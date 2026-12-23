@@ -158,7 +158,9 @@ def test_video_direct_lookup_writes_only_verified_snapshot(marketplace_callback,
 
 
 @pytest.mark.parametrize("case", ["bound_receipt", "frozen_legacy", "wrong_store", "stale",
-                                  "missing_numeric", "missing_no_uri", "missing_conflict", "missing_first_search"])
+                                  "missing_numeric", "missing_no_uri", "missing_conflict", "missing_first_search",
+                                  "missing_history", "missing_history_rejected", "missing_history_no_uri",
+                                  "missing_history_duplicate", "missing_history_first"])
 def test_search_candidate_reuses_only_bound_receipt(marketplace_callback, monkeypatch, case):
     _, store, config, record, binding = _tiktok_context(marketplace_callback)
     creator = Influencer.objects.create(tenant=record.tenant, code="search-proof", name="Original",
@@ -180,6 +182,13 @@ def test_search_candidate_reuses_only_bound_receipt(marketplace_callback, monkey
     result = {"reason": "handle_only_unverified", "candidate": {
         "creator_open_id": open_id, "username": creator.handle, "selection_region": record.region,
     }}
+    if case.startswith("missing_history"):
+        creator.name = "@Creator.One"
+        creator.handle = ""
+        creator.save()
+        if case == "missing_history_duplicate":
+            Influencer.objects.create(tenant=record.tenant, code="duplicate-draft", name="creator.one",
+                                      handle="", platform="TikTok")
     if case in ("missing_numeric", "missing_first_search"):
         result["candidate"].update({
             "avatar_url": "https://p16.tiktokcdn.com/avatar.jpg", "category_ids": ["123", "456"],
@@ -188,7 +197,8 @@ def test_search_candidate_reuses_only_bound_receipt(marketplace_callback, monkey
         })
     if case != "frozen_legacy":
         result["candidate_store_id"] = store.pk + (1 if case == "wrong_store" else 0)
-    old = None if case == "missing_first_search" else CollectionUnitReceipt.objects.create(
+    first = case in ("missing_first_search", "missing_history_first")
+    old = None if first else CollectionUnitReceipt.objects.create(
         sync_run=run, unit_key=f"creator_profile:{creator.pk}", result=result,
     )
     if case == "stale":
@@ -200,14 +210,33 @@ def test_search_candidate_reuses_only_bound_receipt(marketplace_callback, monkey
     monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.integration_values_allowed", lambda *args, **kwargs: True)
     monkeypatch.setattr("apps.integrations.readonly_clients.get_custody_backend", Mock())
     detail = Mock(return_value={"username": creator.handle, "selection_region": record.region,
-                               "follower_count": 42, "profile_tt_uri": "" if case == "missing_no_uri"
+                               "follower_count": 42, "profile_tt_uri": "" if case.endswith("no_uri")
                                else "aweme://user/profile/123456789"})
-    search = Mock(return_value=[result["candidate"]] if case == "missing_first_search" else [])
+    if case.startswith("missing_history"):
+        detail.return_value["username"] = "creator.one"
+        if case == "missing_history_rejected":
+            from rest_framework.exceptions import ValidationError
+            monkeypatch.setattr("apps.influencers.platform_accounts.save_influencer_aggregate",
+                                Mock(side_effect=ValidationError("rejected")))
+    search = Mock(return_value=[result["candidate"]] if first else [])
     monkeypatch.setattr(TikTokReadonlyClient, "fetch_verified_marketplace_creator", detail)
     monkeypatch.setattr(TikTokReadonlyClient, "search_marketplace_creator_handle", search)
     result = lookup_tiktok_creator(actor=record.updated_by, influencer_id=creator.pk, store_id=store.pk,
                                    search_handle=True, commit_receipt=Mock(), lookup_job_id=job.pk)
-    if case in ("bound_receipt", "frozen_legacy", "missing_numeric"):
+    if case == "missing_history_first":
+        creator.refresh_from_db()
+        assert not creator.handle and not creator.profile.external_influencer_id
+        assert result["reason"] == "handle_only_unverified"
+        search.assert_called_once_with("creator.one")
+        detail.assert_not_called()
+    elif case.startswith("missing_history"):
+        creator.refresh_from_db()
+        accepted = case == "missing_history"
+        assert creator.handle == ("creator.one" if accepted else "")
+        assert creator.profile.external_influencer_id == ("123456789" if accepted else "")
+        assert TikTokCreatorProfileSnapshot.objects.filter(influencer=creator).exists() == accepted
+        search.assert_not_called()
+    elif case in ("bound_receipt", "frozen_legacy", "missing_numeric"):
         assert result["snapshot"]["follower_count"] == 42
         detail.assert_called_once_with(open_id, version="202608")
         search.assert_not_called()

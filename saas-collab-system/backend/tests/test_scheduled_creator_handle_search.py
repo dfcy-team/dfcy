@@ -35,7 +35,7 @@ def test_creator_search_first_page_and_shared_backoff(code):
         client.authorization.shop_cipher = "shop-two"
         with pytest.raises(OAuthFlowError) as caught:
             search(client, "another")
-        assert caught.value.retry_after == 280
+        assert 280 <= caught.value.retry_after <= 291
         assert request.call_count == 2
 
 
@@ -69,7 +69,7 @@ def test_creator_pacing_waits_once_and_rechecks_provider_cooldown():
         with pytest.raises(OAuthFlowError) as caught:
             _claim_creator_request(broker)
         sleep.assert_called_once_with(1.9)
-    assert caught.value.retry_after == 13
+    assert 13 <= caught.value.retry_after <= 24
     assert broker.eval.call_count == 2
 
 
@@ -89,7 +89,7 @@ def test_cross_route_wait_does_not_extend_cooldown():
     with pytest.raises(OAuthFlowError) as blocked:
         _claim_creator_request(broker, "search")
     assert blocked.value.creator_wait_source == "shared_cooldown"
-    assert blocked.value.retry_after == 501
+    assert 501 <= blocked.value.retry_after <= 512
     with patch("apps.integrations.readonly_clients.time.sleep") as sleep:
         with pytest.raises(OAuthFlowError) as slow:
             _claim_creator_request(broker, "detail")

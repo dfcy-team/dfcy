@@ -1432,6 +1432,9 @@ def _claim_creator_request(broker, route="search"):
         error.creator_route = route
         error.creator_wait_source = "shared_cooldown" if state == 1 else "local_pacing"
         error.retry_after = max(1, (wait_ms + 999) // 1000)
+        if wait_ms > _CREATOR_PACING_MS:
+            # Spread simultaneous store wakeups; the shared gate is checked again on resume.
+            error.retry_after += secrets.randbelow(12)
         raise error
 
 
@@ -1442,26 +1445,32 @@ def _creator_throttle(broker, exc, route):
     local ttl = redis.call('pttl', KEYS[1])
     if ttl == -2 then
         local old = tonumber(redis.call('get', KEYS[2])) or 0
-        redis.call('set', KEYS[2], math.min(60000, math.max(10000, old * 2)), 'EX', ARGV[1] + 3600)
+        redis.call('set', KEYS[2], math.min(tonumber(ARGV[2]), math.max(10000, old * 2)), 'EX', ARGV[1] + 3600)
     end
     if ttl ~= -1 and ttl < tonumber(ARGV[1]) * 1000 then
         redis.call('set', KEYS[1], 1, 'EX', ARGV[1])
     end
     -- After the shared cooldown, give other routes a chance before retrying this one.
-    local retry_ms = redis.call('pttl', KEYS[1]) + 90000
+    local gap = tonumber(redis.call('get', KEYS[2])) or 0
+    local extra = 90000
+    if tonumber(ARGV[2]) > 60000 and gap >= 60000 then
+        extra = math.min(300000, gap * 2)
+    end
+    local retry_ms = redis.call('pttl', KEYS[1]) + extra
     if redis.call('pttl', KEYS[3]) < retry_ms then
         redis.call('set', KEYS[3], 1, 'PX', retry_ms)
     end
-    return 1
+    return redis.call('pttl', KEYS[3])
     """
-    broker.eval(script, 3, _CREATOR_COOLDOWN_KEY, *_creator_route_keys(route), delay)
+    slot_ms = broker.eval(script, 3, _CREATOR_COOLDOWN_KEY, *_creator_route_keys(route), delay,
+                          180000 if route == "search" else 60000)
     wait = OAuthFlowError(OAUTH_RATE_LIMITED, "Creator shared cooldown.")
     wait.creator_route = route
     wait.creator_wait_source = "provider"
     wait.creator_limit_scope = getattr(exc, "creator_limit_scope", "unknown")
     wait.creator_limit_code = "36009002" if getattr(exc, "platform_error_code", None) == "36009002" else (
         "429" if getattr(exc, "http_status", None) == 429 else "rate_limited")
-    wait.retry_after = delay
+    wait.retry_after = max(delay, (slot_ms + 999) // 1000) if route == "search" else delay
     raise wait from None
 
 

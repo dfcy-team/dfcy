@@ -144,6 +144,14 @@ def test_rotation_is_tenant_scoped_and_skips_matches_and_conflicting_ids():
         job, {"market": "PH", "store_id": store.pk, "batch_size": 1,
               "shard_count": 1, "shard_index": 0}, 0,
     ) == ([missing.pk], [])
+    draft = add("")
+    draft.handle, draft.name = "", "@Valid_History"
+    draft.save()
+    invalid = add("")
+    invalid.handle, invalid.name = "", "A Display Name"
+    invalid.save()
+    assert plan_market_rotation(tenant_id=tenant.pk, market="PH", priority_job=job,
+                                missing_id_first=True) == [missing.pk, draft.pk]
     snapshot = TikTokCreatorProfileSnapshot.objects.get(influencer=done)
     snapshot.fetched_at = timezone.now() - timedelta(days=8)
     snapshot.save(update_fields=["fetched_at"])
