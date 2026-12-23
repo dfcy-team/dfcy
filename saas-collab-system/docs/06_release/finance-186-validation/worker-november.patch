@@ -114,8 +114,8 @@
          stamps.append((str(file), stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size))
      rules = rules_fingerprint(tuple(stamps))
 +    # Pair only the two tested roles. Fresh builds keep a distinct accounting generation.
-+    if rules == '68560cfba85304e219405f9786d6a819da76e44fe5cc8db01f40f2c8f81fc830':
-+        rules = '68560cfba85304e219405f9786d6a819da76e44fe5cc8db01f40f2c8f81fc830'
++    if rules == '33e4dfc276bb111351c15e22804d3760a71f330eb6c8abf8c1733bff3c45a83a':
++        rules = '33e4dfc276bb111351c15e22804d3760a71f330eb6c8abf8c1733bff3c45a83a'
 +        if published_key and kind == 'query' and payload.get('_snapshot_build') and (payload.get('_database_query') or {}).get('snapshot'):
 +            # Existing frozen sources only. The original key, scope and dataset must still match below.
 +            rules = '589bee24db909e35d4afd545aa3c3cec8b6a9e5596c0ffb5cfcfa1b26d4564b4'
@@ -124,7 +124,16 @@
      if rules == 'bce925a57d619aed5db0dd6d3b7fb189aea3b3eb51bf3653a7da187adf02e048':
 --- a/summary_native.cjs
 +++ b/summary_native.cjs
-@@ -781,6 +781,28 @@
+@@ -297,6 +297,8 @@
+  }else{
+   const select=f=>{
+    if(!scopeMatches(filters,f)||!p.matches(f,rowFilters)||!within(f))return false;
++   // A confirmed shop charge remains in the shop total even without an order denominator.
++   if((view==='store'||view==='country')&&f.store_id&&!f.external_order_id&&f.kind==='shop_adjustment'&&f.status==='confirmed'&&f.amount!=null)return !pending;
+    const reason=orderAttribution(s,f);
+    return pending?reason&&!/^database:coverage:/.test(f.source_id||'')&&(f.amount==null||p.micro(f.amount)!==0n):!reason;
+   };
+@@ -781,6 +783,28 @@
     }
     if(boundary)field_issues[kind].push('本周期超出已接入日期范围，当前仅为已载入部分');
    }
@@ -153,7 +162,7 @@
    const operationsProfit=confirmedProfit(s,operation,sku);
    const profits={operations:operationsProfit,finance:finance===operation?operationsProfit:confirmedProfit(s,finance,sku)};
    if(input.export_rows_only)return{key,identity:storeIdentity,values,review_note,confirmed_absences,profits:{operations:amount(s,profits.operations),finance:amount(s,profits.finance)},
-@@ -889,7 +911,20 @@
+@@ -889,7 +913,20 @@
   const net=k.startsWith('profit_'),gross=k==='gross_margin';
   const read=net||gross?null:indexedValues?.cells[targetKind]||cell(s,g,targetKind,sku);
   const sales=indexedValues?.cells.sales||cell(s,g,'sales',sku),cost=indexedValues?.cells.product_cost||cell(s,g,'product_cost',sku);
@@ -175,7 +184,7 @@
    net?(indexedValues?indexedValues.profits[k.slice(7)]:confirmedProfit(s,g,sku)):read.amount;
   const denom=sales.partial?null:sales.amount;
   // Gross margin and empty compositions have no per-order source evidence.
-@@ -964,10 +999,10 @@
+@@ -964,10 +1001,10 @@
    const data={sku:true,group:selected,[k]:selected,fees:{[k]:{amount:target}}};parts=s.c.FINANCE_COMPOSITION.build(data,k);
   }
   else{
