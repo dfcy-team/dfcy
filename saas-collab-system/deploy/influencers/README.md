@@ -11,6 +11,18 @@
 
 首次仅用 prepare-sends，日常更新仅用 refresh-sends。执行器使用 sends-bindings.json，最终渲染结果相对原配置只能增加 backend 的 metrics 只读目录及 OUTREACH_SEND_DB，原有导入挂载必须保持不变。核对 reader_head、overlay 和导出摘要，验证下文通用的切换、回退及数据隔离要求。没有归属证据不能显示为零，发送次数不替代去重达人数。
 
+### 只读挂载核验与回退
+
+执行器在同一发布锁内分别渲染原配置、原配置叠加 sends-bindings.json 及独立保留的回退配置。通过内存管道交给下面命令，标准输入是含 before、candidate、recovery 三个 Compose JSON 对象的 JSON，不落盘、不记录展开内容。检查与 /run/saas-outreach 重叠的挂载、只读属性、环境变量及其他服务是否有偏差，保留核验结果。CONFIG_ROUNDTRIP_VERIFIED 仅表示配置对比通过，并非容器或业务回退证明。
+
+    python -B mount_inputs.py verify-sends-config MOUNT_ROOT
+
+首次接入没有上一份快照。应用或挂载变更失败时必须由正式执行器恢复保留的上一版应用和原启动配置，检查原送样挂载、权限及页面，不能以快照回退替代服务恢复。后续仅刷新汇总库时记录 refresh-sends 输出的 digest 和 previous_digest，先用受保护的上一笔成功回执核对 previous_digest。若该次刷新后业务验收失败，在同一发布锁内只回退匹配的两版：
+
+    python -B mount_inputs.py rollback-sends STAGE MOUNT_ROOT CURRENT_DIGEST PREVIOUS_DIGEST
+
+仅接受同一独立候选目录中有效、严格更早且未超过 30 小时的上一份导出。回退标记先于原子替换落盘，失败或回退后都停止此目录后续自动写入。FEED_RESTORED_HELD 表示已读回旧版摘要，仍需核对接口和页面。发生中断先比对实际摘要和受保护回执，不删除标记或自动重试；修复后以新目录重新核验并切换。未改动其他挂载、原始数据或数据库结构。
+
 ## 联合准备（#756、#774）
 
 使用 #756 与 #774 的固定提交，并与 #755、#768 联合验证后的应用制品绑定；不是单独上线两个文件。

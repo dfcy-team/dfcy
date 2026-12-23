@@ -1,12 +1,14 @@
 """Prepare reviewable inputs for the backend executor. Never touch a running container."""
 
 import argparse
+import copy
 import hashlib
 import json
 import os
 import re
 import sqlite3
 import subprocess
+import sys
 import tempfile
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
@@ -14,7 +16,7 @@ from pathlib import Path
 
 
 IMPORT_HEAD = "6e7821a291b9d53d3d4c09802943de057473b5d8"
-READER_HEAD = "9ed4b757a3b77c10973cd5b33a9ab4086db6a9c4"
+READER_HEAD = "434752d18fec65392155431b556e6d34af153550"
 BASE = "f4026e067ef36f709188314931fbd05e66ec4dc42aaacbf7c65b2d31e38701b0"
 PATCH = "e9c1f501d4fd81b565ae4f23ebf52daf9ca9663d426597dd049e36e3d29f08f7"
 RESULT = "55f3015df35e14dcfe979dff3b369a6dcc8d8979aa309bd755ff41b32c7df73c"
@@ -67,7 +69,10 @@ def timestamp(text):
 
 def check_snapshot(path, now):
     require(
-        path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= 16 * 1024 * 1024,
+        path.is_file()
+        and not path.is_symlink()
+        and 0 < path.stat().st_size <= 16 * 1024 * 1024
+        and not any(os.path.lexists(str(path) + ext) for ext in ("-wal", "-shm", "-journal")),
         "invalid snapshot file",
     )
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
@@ -187,6 +192,7 @@ def _publish_metrics(stage, source, now):
         "only use the exported totals file",
     )
     with feed_lock(stage), tempfile.TemporaryDirectory(dir=stage) as work:
+        require(not os.path.lexists(stage / "rollback-hold.json"), "feed held after rollback")
         new = Path(work) / NAME
         new.write_bytes(source.read_bytes())
         stamp, count = check_snapshot(new, now)
@@ -199,6 +205,9 @@ def _publish_metrics(stage, source, now):
             require(stamp > old, "older or conflicting export")
             backup = Path(work) / "previous"
             backup.write_bytes(target.read_bytes())
+            info["previous_digest"] = digest(backup.read_bytes())
+            if os.name == "posix":
+                backup.chmod(0o600)
             backup.replace(stage / "previous-totals.sqlite3")
         if os.name == "posix":
             new.chmod(0o440)
@@ -264,10 +273,12 @@ def prepare_sends(stage, snapshot, mount_root):
     )
 
 
-def refresh_sends(stage, snapshot, mount_root, now):
+def check_sends_stage(stage, mount_root):
     overlay = stage / "sends-bindings.json"
     require(
         not stage.is_symlink()
+        and (stage / "metrics").is_dir()
+        and not (stage / "metrics").is_symlink()
         and not os.path.lexists(stage / "sample_import.py")
         and not os.path.lexists(stage / "backend-bindings.json")
         and overlay.is_file()
@@ -275,7 +286,67 @@ def refresh_sends(stage, snapshot, mount_root, now):
         and overlay.read_bytes() == sends_overlay(mount_root),
         "sends-only candidate drift",
     )
+
+
+def refresh_sends(stage, snapshot, mount_root, now):
+    check_sends_stage(stage, mount_root)
     return _publish_metrics(stage, snapshot, now)
+
+
+def rollback_sends(stage, mount_root, current_digest, previous_digest, now):
+    """Restore one verified feed update, not a service or a database migration."""
+    check_sends_stage(stage, mount_root)
+    current = stage / "metrics" / NAME
+    previous = stage / "previous-totals.sqlite3"
+    with feed_lock(stage), tempfile.TemporaryDirectory(dir=stage) as work:
+        latest, _ = check_snapshot(current, now)
+        older, rows = check_snapshot(previous, now)
+        require(older < latest and now - older <= timedelta(hours=30), "invalid recovery time")
+        candidate = Path(work) / NAME
+        candidate.write_bytes(previous.read_bytes())
+        require(
+            digest(current.read_bytes()) == current_digest
+            and digest(candidate.read_bytes()) == previous_digest,
+            "recovery digest mismatch",
+        )
+        if os.name == "posix":
+            candidate.chmod(0o440)
+        # A crash on either side of replace must not allow a scheduled replay.
+        with (stage / "rollback-hold.json").open("x", encoding="utf-8") as hold:
+            json.dump({"from": current_digest, "to": previous_digest}, hold)
+            hold.flush()
+            os.fsync(hold.fileno())
+        candidate.replace(current)
+        require(digest(current.read_bytes()) == previous_digest, "recovery readback mismatch")
+        return dict(status="FEED_RESTORED_HELD", digest=previous_digest, captured=older.isoformat(), rows=rows)
+
+
+def verify_sends_config(mount_root, before, candidate, recovery):
+    """Compare rendered Compose inputs without writing expanded secrets to disk."""
+    require(before == recovery, "recovery configuration drift")
+    expected = copy.deepcopy(before)
+    backend = expected["services"]["backend"]
+    volumes = backend.setdefault("volumes", [])
+    env = backend.setdefault("environment", {})
+    require("OUTREACH_SEND_DB" not in env, "feed already configured")
+    for item in volumes:
+        target = item["target"].rstrip("/")
+        require(not (target == FEED or target.startswith(FEED + "/") or FEED.startswith(target + "/")),
+                "overlapping feed mount")
+    overlay = compose(mount_root, sends_only=True)["services"]["backend"]
+    env.update(overlay["environment"])
+    actual = copy.deepcopy(candidate)
+    mounts = actual["services"]["backend"]["volumes"]
+    matches = [v for v in mounts if v["target"] == FEED]
+    require(len(matches) == 1, "expected one feed mount")
+    feed = matches[0]
+    # Compose may omit an explicit false when rendering the long bind syntax.
+    feed.setdefault("bind", {}).setdefault("create_host_path", False)
+    require(feed == overlay["volumes"][0] and feed["read_only"] is True, "unsafe feed mount")
+    mounts.remove(feed)
+    require(actual == expected, "unexpected service or mount change")
+    return dict(status="CONFIG_ROUNDTRIP_VERIFIED", reader_head=READER_HEAD,
+                overlay=digest(sends_overlay(mount_root)))
 
 
 def prepare(stage, source, patch, snapshot, mount_root):
@@ -313,6 +384,13 @@ if __name__ == "__main__":
             cmd.add_argument("patch", type=Path)
         if action != "refresh":
             cmd.add_argument("mount_root")
+    rollback = sub.add_parser("rollback-sends")
+    rollback.add_argument("stage", type=Path)
+    rollback.add_argument("mount_root")
+    rollback.add_argument("current_digest")
+    rollback.add_argument("previous_digest")
+    verify = sub.add_parser("verify-sends-config")
+    verify.add_argument("mount_root")
     args = parser.parse_args()
     if args.action == "prepare":
         result = prepare(args.stage, args.source, args.patch, args.snapshot, args.mount_root)
@@ -320,6 +398,13 @@ if __name__ == "__main__":
         result = prepare_sends(args.stage, args.snapshot, args.mount_root)
     elif args.action == "refresh-sends":
         result = refresh_sends(args.stage, args.snapshot, args.mount_root, datetime.now(BJ))
+    elif args.action == "rollback-sends":
+        result = rollback_sends(args.stage, args.mount_root, args.current_digest,
+                                args.previous_digest, datetime.now(BJ))
+    elif args.action == "verify-sends-config":
+        rendered = json.load(sys.stdin)
+        result = verify_sends_config(args.mount_root, rendered["before"], rendered["candidate"],
+                                     rendered["recovery"])
     else:
         result = refresh(args.stage, args.snapshot, datetime.now(BJ))
     print(json.dumps(result, sort_keys=True))

@@ -1,3 +1,4 @@
+import copy
 import json
 import sqlite3
 import tempfile
@@ -123,6 +124,77 @@ class Bindings(unittest.TestCase):
             self.assertEqual(self.dest.read_bytes(), before)
         self.assertTrue(m.refresh_sends(self.stage, self.db, root, self.now)["changed"])
         self.assertEqual((self.stage / "previous-totals.sqlite3").read_bytes(), before)
+
+    def test_rollback_checks_both_digests_and_holds_replay(self):
+        root = "/opt/staging/review"
+        baseline = self.prepare_sends()["snapshot"]
+        before = self.dest.read_bytes()
+        self.sql(
+            "UPDATE sync SET captured='2026-12-23 08:00:00';"
+            "UPDATE windows SET captured=(SELECT captured FROM sync);"
+            "UPDATE totals SET finish='2026-12-23', message=18;"
+        )
+        update = m.refresh_sends(self.stage, self.db, root, self.now)
+        self.assertEqual(update["previous_digest"], baseline["digest"])
+        current, previous = update["digest"], update["previous_digest"]
+        for a, b in ((current, "bad"), ("bad", previous), (previous, current)):
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                m.rollback_sends(self.stage, root, a, b, self.now)
+        with m.feed_lock(self.stage), self.assertRaises(FileExistsError):
+            m.rollback_sends(self.stage, root, current, previous, self.now)
+        with self.assertRaisesRegex(ValueError, "invalid recovery time"):
+            m.rollback_sends(self.stage, root, current, previous, datetime(2026, 12, 24, 7, tzinfo=m.BJ))
+        self.assertEqual(self.dest.read_bytes(), self.db.read_bytes())
+        result = m.rollback_sends(self.stage, root, current, previous, self.now)
+        self.assertEqual(result["status"], "FEED_RESTORED_HELD")
+        self.assertEqual(result["digest"], baseline["digest"])
+        with self.assertRaisesRegex(ValueError, "held after rollback"):
+            m.refresh_sends(self.stage, self.db, root, self.now)
+        self.assertEqual(self.dest.read_bytes(), before)
+
+    def test_failed_replace_leaves_hold_and_does_not_overwrite_current(self):
+        root = "/opt/staging/review"
+        self.prepare_sends()
+        self.sql(
+            "UPDATE sync SET captured='2026-12-23 08:00:00';"
+            "UPDATE windows SET captured=(SELECT captured FROM sync);"
+            "UPDATE totals SET finish='2026-12-23';"
+        )
+        update = m.refresh_sends(self.stage, self.db, root, self.now)
+        with patch.object(Path, "replace", side_effect=OSError), self.assertRaises(OSError):
+            m.rollback_sends(self.stage, root, update["digest"], update["previous_digest"], self.now)
+        self.assertEqual(self.dest.read_bytes(), self.db.read_bytes())
+        with self.assertRaisesRegex(ValueError, "held after rollback"):
+            m.refresh_sends(self.stage, self.db, root, self.now)
+
+    def test_compose_roundtrip_and_unrelated_changes(self):
+        root = "/opt/staging/review"
+        orig = {"services": {"backend": {"image": "test", "volumes": [
+            {"target": m.TARGET, "source": "/opt/keep.py", "read_only": True}
+        ]}, "web": {"image": "test-web"}}}
+        desired = copy.deepcopy(orig)
+        delta = m.compose(root, sends_only=True)["services"]["backend"]
+        desired["services"]["backend"]["environment"] = delta["environment"]
+        desired["services"]["backend"]["volumes"].extend(delta["volumes"])
+        result = m.verify_sends_config(root, orig, desired, orig)
+        self.assertEqual(result["status"], "CONFIG_ROUNDTRIP_VERIFIED")
+        with self.assertRaises(ValueError):
+            m.verify_sends_config(root, orig, desired, desired)
+        for change in (
+            lambda b: b["volumes"][0].update(read_only=False),
+            lambda b: b["volumes"][1].update(read_only=False),
+            lambda b: b["volumes"][1]["bind"].update(create_host_path=True),
+            lambda b: b["volumes"][1].update(source="/other"),
+            lambda b: b["volumes"].append(b["volumes"][1]),
+            lambda b: b["environment"].update(OTHER="mismatch"),
+        ):
+            drift = copy.deepcopy(desired)
+            change(drift["services"]["backend"])
+            with self.assertRaises(ValueError):
+                m.verify_sends_config(root, orig, drift, orig)
+        orig["services"]["backend"]["volumes"][0]["target"] = "/run"
+        with self.assertRaisesRegex(ValueError, "overlapping"):
+            m.verify_sends_config(root, orig, desired, orig)
 
     def test_only_backend_read_only_mounts(self):
         fragment = m.compose("/opt/staging/review")
