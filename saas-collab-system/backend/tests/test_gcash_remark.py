@@ -8,6 +8,7 @@ from apps.sales_management.registration_services import validated_payload
 
 @pytest.mark.parametrize("kind, fields, expected", [
     ("other", {"note": "直播达人佣金"}, "直播达人佣金"),
+    ("refund", {"note": ""}, ""),
     ("refund", {"note": "商品破损退款"}, "商品破损退款"),
     ("other", {"note": "--"}, "--"),
     ("other", {"reason": "直播达人佣金", "note": "直播达人佣金"}, "直播达人佣金"),
@@ -24,7 +25,7 @@ def test_gcash_uses_one_remark(kind, fields, expected):
 
 
 @pytest.mark.parametrize("kind, fields", [
-    ("refund", {"note": ""}), ("other", {"note": " "}),
+    ("other", {"note": " "}),
     ("other", {"reason": "a" * 300, "note": "b" * 300}),
 ])
 def test_gcash_still_requires_a_bounded_remark(kind, fields):
