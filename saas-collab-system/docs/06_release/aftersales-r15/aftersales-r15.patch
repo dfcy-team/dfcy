@@ -1,0 +1,2310 @@
+--- a/frontend/src/views/sales-management/OrderAftersales.vue
++++ b/frontend/src/views/sales-management/OrderAftersales.vue
+@@ -2,10 +2,10 @@
+   <section class="aftersales" :aria-busy="loading">
+     <header class="page-header">
+       <div><h1>订单售后</h1><p>统一核对退款退货、取消订单和仓库回仓。平台处理状态与实际入库状态分别展示。</p></div>
+-      <AftersalesRequests :manage="canManage" :decide="auth.hasPermission('sales_management.aftersales.decide')" />
+-      <el-button :loading="loading" @click="load">刷新</el-button>
++      <AftersalesRequests ref="requestsPanel" :manage="canManage" :decide="auth.hasPermission('sales_management.aftersales.decide')" />
++      <el-button :loading="loading" @click="refreshList">刷新</el-button>
+     </header>
+-    <el-alert title="仅更新本地售后跟踪，不发起退款、不创建仓库退货单、不直接调整库存。" type="info" :closable="false" show-icon />
++    <el-alert title="查仓和登记不会发起退款或调整库存。正式店铺售后操作须单独确认。" type="info" :closable="false" show-icon />
+     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon role="alert" />
+     <el-alert v-if="feedback" :title="feedback" type="success" :closable="false" show-icon role="status" />
+     <p v-if="optionsError" class="warning" role="status">{{ optionsError }} <el-button link @click="loadOptions">重试选项</el-button></p>
+@@ -27,73 +27,107 @@
+       <p v-if="fullAccess" class="secondary">上次执行：{{ time(settings.last_run_at) }} · 下次计划：{{ time(settings.next_run_at) }}<span v-if="settings.last_error_code"> · {{ syncError(settings.last_error_code) }}</span></p>
+     </details>
+     <el-tabs v-if="fullAccess" :model-value="tab" aria-label="订单售后分区" @tab-change="changeTab">
+-      <el-tab-pane label="订单售后" name="cases" />
+-      <el-tab-pane label="待匹配回仓" name="receipts" />
++      <el-tab-pane name="cases" label="订单售后"><template #label>订单售后 <span v-if="stats" class="num">{{ channelCount('') }}</span></template></el-tab-pane>
++      <el-tab-pane label="待匹配回仓" name="receipts"><template #label>待匹配回仓 <span v-if="unmatched!=null" class="num">{{ unmatched }}</span></template></el-tab-pane>
+     </el-tabs>
+     <template v-if="tab === 'cases'">
+-      <section class="pick" aria-label="售后筛选">
+-        <div class="platforms">
+-          <button v-for="platform in ['', ...platforms]" :key="platform" :aria-pressed="query.platform===platform" @click="pick('platform',platform)">
+-            {{ platform ? platformName(platform) : '全部平台' }}
++      <section class="selector">
++        <div class="channel">
++          <button v-for="platform in ['', ...platforms]" :key="platform" :class="{on:query.platform===platform}" :aria-pressed="query.platform===platform" @click="selectPlatform(platform)">
++            <i v-if="platform" class="picon" :class="platform">{{ platformName(platform).slice(0,1) }}</i>{{ platformName(platform) || '全部' }}<em v-if="stats">({{ channelCount(platform) }})</em>
+           </button>
++          <button @click="requestsPanel.showList()"><i class="picon">手</i>手工售后单<em v-if="stats">({{ stats.manual }})</em></button>
+         </div>
+-        <div class="quick">
+-          <span>店铺</span>
+-          <div>
+-            <button :aria-pressed="!query.store_id" @click="pick('store_id','')">全部</button>
+-            <button v-for="item in visibleStores" :key="item.id" :title="item.name" :aria-pressed="query.store_id===item.id" @click="pick('store_id',item.id)">{{ item.code || item.name }}</button>
+-            <el-select v-if="scopeStores.length>10" :model-value="query.store_id || undefined" placeholder="搜索店铺" filterable clearable size="small" style="width:185px" @change="pick('store_id',$event || '')">
+-              <el-option v-for="item in scopeStores" :key="item.id" :label="item.code+' · '+item.name" :value="item.id" />
+-            </el-select>
+-            <button v-if="scopeStores.length>10" class="expand" @click="expanded=!expanded">{{ expanded ? '收起' : '展开全部店铺' }}</button>
++        <div class="facet"><span>店铺</span>
++          <button :class="{on:!query.store_id}" @click="pick('store_id','')">全部</button>
++          <button v-for="item in visibleStores" :key="item.id" :class="{on:query.store_id===item.id}" :title="item.name" @click="pick('store_id',item.id)">{{ item.code || item.name }}<em v-if="stats">({{ counts.store_id[item.id] || 0 }})</em></button>
++          <button v-if="scopeStores.length>10" class="linkbtn" @click="expanded=!expanded">{{ expanded ? '收起' : '展开全部店铺' }}</button>
++          <el-select v-if="scopeStores.length>10" :model-value="query.store_id || undefined" placeholder="搜索店铺" filterable clearable size="small" style="width:185px" @change="pick('store_id',$event || '')">
++            <el-option v-for="item in scopeStores" :key="item.id" :label="item.code+' · '+item.name" :value="item.id" />
++          </el-select>
++        </div>
++        <div v-for="group in groups" :key="group.field" class="facet">
++          <span>{{ group.label }}</span>
++          <button :class="{on:!query[group.field]}" @click="pick(group.field,'')">全部</button>
++          <button v-for="key in group.keys" :key="key" :class="{on:query[group.field]===key}" @click="pick(group.field,key)">{{ group.labels[key] || key }}<em v-if="stats">({{ counts[group.stat][key] || 0 }})</em></button>
++        </div>
++        <p v-if="statsFailed" class="warning">分类统计暂不可用，列表仍可查询。<button class="linkbtn" @click="loadStats">重试统计</button></p>
++        <form class="filters2" @submit.prevent="search">
++          <span>高级筛选</span>
++          <select v-if="fullAccess" v-model="query.warehouse" aria-label="接收仓库"><option value="">全部接收仓</option><option v-for="w in warehouses" :key="w.id" :value="w.id">{{ w.name }}</option></select>
++          <select v-model="query.carrier" aria-label="关联物流"><option value="">全部关联物流</option><option v-for="c in carriers" :key="c">{{ c }}</option></select>
++          <select v-model="query.date_type" aria-label="时间类型"><option value="">申请 / 取消时间</option><option value="received">最近实收时间</option><option value="due">回仓期限</option><option disabled>平台截止时间（暂不支持筛选）</option></select>
++          <input v-model="dates[0]" type="date" aria-label="开始日期">至<input v-model="dates[1]" type="date" aria-label="结束日期">
++          <input v-model.trim="query.external_order_id" maxlength="191" type="search" placeholder="订单号 / 售后 ID / SKU / 退货运单号" aria-label="综合搜索">
++          <el-button type="primary" native-type="submit">查询</el-button><el-button @click="reset">重置</el-button>
++          <button type="button" class="linkbtn" @click="more=!more">{{ more?'收起':'更多筛选' }}</button>
++          <div v-show="more" class="facet quick"><span>售后来源</span>
++            <button type="button" v-for="(label,key) in sources" :key="key" :class="{on:query.source_type===key}" @click="pick('source_type',key)">{{ label }}</button>
++            <select v-model="query.currency" aria-label="币种"><option value="">全部币种</option><option v-for="c in currencies" :key="c">{{ c }}</option></select>
++            <input v-model.trim="query.sku" placeholder="Seller / 内部 SKU"><input v-model.trim="query.tracking" placeholder="退货运单号">
+           </div>
+-        </div>
+-        <div v-for="group in quickGroups" :key="group.field" class="quick">
+-          <span>{{ group.label }}</span><div>
+-            <button v-for="(label,key) in group.options" :key="key" :aria-pressed="query[group.field]===key" @click="pick(group.field,key)">{{ label }}</button>
++        </form>
++      </section>
++      <div class="tools">
++        <b>{{ loading ? '查询中…' : error ? '读取失败' : '共 '+total+' 项' }}</b>
++        <span class="hint">批准退货满 14 天，未查仓转人工核对，仅处理未收部分。<template v-if="settings.last_run_at">上次查仓 {{ time(settings.last_run_at) }}</template></span>
++        <select v-model="query.sort" aria-label="排序" @change="search"><option value="">申请时间降序</option><option value="old">申请时间升序</option><option value="due">回仓期限优先</option><option disabled>平台截止优先（暂不支持排序）</option></select>
++        <el-button v-if="auth.hasPermission('sales_management.export')" :disabled="!total || loading || busy" @click="exportRows">导出 CSV</el-button>
++        <el-button v-if="canManage && fullAccess" :disabled="busy || !settings.warehouse_bound" @click="confirmLookup">批量查仓</el-button>
++        <el-button type="primary" :loading="loading" @click="refreshList">刷新售后</el-button>
++      </div>
++      <div class="listpan" v-loading="loading" aria-label="订单售后列表"><div class="inner">
++        <div class="listgrid head"><div v-for="label in ['产品信息','金额','售后','状态','退货','订单','买家与处理人','操作']" :key="label">{{ label }}</div></div>
++        <article v-for="row in rows" :key="row.source_key" class="bill record">
++          <div class="headline">
++            <b>订单号　<strong>{{ row.external_order_id || '—' }}</strong></b>
++            <span class="flag" :class="{bad:['failed','review'].includes(row.return_status),good:row.return_status==='received'}">{{ returnLabel(row) }}</span>
++            <span>售后 ID　{{ row.external_return_id || '—' }}</span>
++            <span>接收仓　{{ row.restriction==='platform_validation'?'平台验货仓':row.warehouse_name || '待确认' }}</span>
++            <span v-if="row.tracking?.due_at">回仓期限　{{ time(row.tracking.due_at) }}</span>
++            <b class="shopname">{{ platformName(row.platform) }}　{{ row.store.code }} · {{ row.country }}</b>
+           </div>
+-        </div>
+-        <el-form class="filters" :model="query" label-position="top" @submit.prevent="search">
+-        <el-form-item label="平台订单号／售后单号"><el-input v-model="query.external_order_id" clearable placeholder="输入单号" /></el-form-item>
+-        <el-form-item label="币种"><el-select v-model="query.currency" clearable placeholder="全部币种"><el-option v-for="item in currencies" :key="item" :label="item" :value="item" /></el-select></el-form-item>
+-        <el-form-item label="Seller／内部 SKU"><el-input v-model="query.sku" clearable placeholder="输入 SKU" /></el-form-item>
+-        <el-form-item label="平台处理状态"><el-input v-model="query.platform_status" clearable placeholder="输入平台归一化状态" /></el-form-item>
+-        <el-form-item label="售后类型"><el-input v-model="query.case_type" clearable placeholder="输入售后类型" /></el-form-item>
+-        <el-form-item label="申请／取消日期"><el-date-picker v-model="dates" type="daterange" start-placeholder="开始日期" end-placeholder="结束日期" range-separator="至" value-format="YYYY-MM-DD" /></el-form-item>
+-          <div class="filter-actions"><el-button type="primary" native-type="submit" :loading="loading">查询</el-button><el-button @click="reset">重置</el-button></div>
+-        </el-form>
+-      </section>
+-      <section class="cases" v-loading="loading" aria-label="订单售后列表">
+-        <div class="summary-line"><b>{{ loading ? '查询中…' : error ? '读取失败' : '共 '+total+' 项' }}</b>
+-          <span>批准退货满 14 天，仅未收部分标记入库失败。查仓异常转人工核对，迟到实收继续跟踪。</span>
+-        </div>
+-        <div class="case-grid cols"><span>商品 / SKU</span><span>退款金额</span><span>售后来源</span><span>平台处理状态</span><span>回仓进度</span><span>申请 / 取消时间</span><span>操作</span></div>
+-        <article v-for="row in rows" :key="row.source_key" class="record">
+-          <header>
+-            <span>订单号 <strong>{{ row.external_order_id || '—' }}</strong></span>
+-            <span v-if="row.external_return_id">售后单号 <strong>{{ row.external_return_id }}</strong></span>
+-            <el-tag :type="stateType(row.return_status)" effect="plain">{{ returnLabel(row) }}</el-tag>
+-            <span v-if="row.tracking?.due_at">回仓期限 {{ time(row.tracking.due_at) }}</span>
+-            <span class="shop">{{ platformName(row.platform) }} · {{ row.country }} · {{ row.store.code }} {{ row.store.name }}</span>
+-          </header>
+-          <div class="case-grid body">
+-            <div data-label="商品 / SKU">
+-              <template v-if="!row.restriction && row.tracking?.lines?.length">
+-                <div v-for="(line,index) in row.tracking.lines.slice(0,2)" :key="index">{{ line.sku || 'SKU 待确认' }} <small>应收 {{ line.expected }} 件</small></div>
+-                <small v-if="row.tracking.lines.length>2">共 {{ row.tracking.lines.length }} 行，详情查看全部</small>
+-              </template>
+-              <span v-else class="muted">暂无应退明细</span>
++          <div class="listgrid">
++            <div>
++              <div v-for="(line,index) in row.products" :key="index" class="goodsrow">
++                <svg class="thumb" viewBox="0 0 48 52" stroke="#54718c" stroke-width="1.6" stroke-linejoin="round" fill="#d2e4f4" aria-hidden="true"><path d="M4 14 24 4 44 14 44 38 24 48 4 38 Z M4 14 24 24 44 14 M24 24V48 M14 9 34 19V28"/></svg>
++                <div><strong>{{ line.sku || 'SKU 待确认' }}</strong><small>{{ line.name }}</small>× {{ line.quantity }} 件</div>
++              </div>
++              <small v-if="row.more_items">另有商品，请查看详情</small>
++              <small v-if="!row.products?.length">未关联商品明细</small>
+             </div>
+-            <div data-label="退款金额">{{ row.refund_amount == null ? '不适用' : row.currency+' '+row.refund_amount }}</div>
+-            <div data-label="售后来源">{{ sourceLabel(row.source_type) }}</div>
+-            <div data-label="平台状态">{{ row.platform_status || '—' }}</div>
+-            <div data-label="回仓进度">{{ quantityLabel(row) }}<small>已收 / 应收（件）</small><small v-if="row.return_status==='failed' && row.tracking?.lines?.length">未收 {{ row.tracking.lines.reduce((n,l)=>n+l.remaining,0) }} 件</small><small v-if="row.tracking?.timed_out_at">曾超时，保留历史</small></div>
+-            <div data-label="申请 / 取消">{{ time(row.source_at) }}<small v-if="row.tracking?.pending_since">起算 {{ time(row.tracking.pending_since) }}</small></div>
+-            <div class="ops" data-label="操作"><el-button link type="primary" @click="openCase(row.source_key)">{{ ['review','failed'].includes(row.return_status) ? '人工核对' : '详情' }}</el-button><el-button v-if="canManage && fullAccess && !row.restriction && row.tracking?.requires_return && !['received','cancelled'].includes(row.return_status)" :disabled="busy" link type="primary" @click="lookupRow(row)">查询回仓</el-button></div>
++            <div data-h="金额"><small>退款金额</small><b>{{ row.refund_amount == null ? '不适用' : row.refund_amount+' '+row.currency }}</b></div>
++            <div data-h="售后">{{ types[row.case_type] || row.case_type || sourceLabel(row.source_type) }}<small v-if="sourceLabel(row.source_type)!==types[row.case_type]">{{ sourceLabel(row.source_type) }}</small></div>
++            <div data-h="状态">{{ phases[row.platform_status] || row.platform_status || '待确认' }}<small title="根据售后类型和回仓记录判断，不代表承运商实时轨迹">退货　{{ routes[row.route] || '待核对' }}</small><small v-if="row.tracking?.timed_out_at" class="attn">曾超时，保留历史</small></div>
++            <div data-h="退货">{{ row.tracking?.tracking_no || '—' }}<small v-for="(leg,i) in row.reverse_legs" :key="i">
++                {{ row.platform==='lazada' ? '退货单行' : '买家退货物流' }}　{{ leg.carrier }}
++                {{ leg.number!==row.tracking?.tracking_no ? leg.number : '' }} {{ leg.status }}
++                <template v-if="leg.updated"> · {{ time(leg.updated) }}</template>
++              </small>
++              <small v-if="row.reverse_more">其余退货记录见详情</small>
++              <small v-if="row.carrier">关联发货物流　{{ row.carrier }}</small><small v-else-if="!row.reverse_legs">暂无物流信息</small>
++              <small>已收 / 应收　{{ quantityLabel(row) }}</small>
++              <small v-if="row.return_status==='failed' && row.tracking?.lines?.length" class="attn">入库失败 {{ row.tracking.lines.reduce((n,l)=>n+l.remaining,0) }} 件</small>
++              <small v-for="(entry,index) in row.receipts" :key="index">{{ entry.sku }} · {{ time(entry.at) }}<template v-if="entry.quality"> 良品 {{ entry.quality.good }} / 不良 {{ entry.quality.bad }} / 销毁 {{ entry.quality.destroyed }}</template><template v-else> 品质待核</template></small>
++            </div>
++            <div data-h="订单">
++              <small v-for="(due,action) in row.seller_deadlines" :key="action" class="attn">{{ sellerActionLabels[action] }} {{ time(due) }}</small>
++              <small v-if="row.offer_deadline" class="attn">协商截止 {{ time(row.offer_deadline) }}</small>
++              <small v-if="row.response_deadline">售后响应截止 {{ time(row.response_deadline) }}</small>
++              <small>申请 / 取消</small>{{ time(row.source_at) }}<small v-if="row.tracking?.pending_since">起算 {{ time(row.tracking.pending_since) }}</small></div>
++            <div data-h="买家与处理人"><small>{{ row.buyer_id_masked ? '买家 ID '+row.buyer_id_masked : row.buyer_masked ? '买家 '+row.buyer_masked : '暂无买家账号' }}</small>
++              <small v-if="!row.buyer_id_masked && !row.buyer_masked && row.recipient_masked">收件人 {{ row.recipient_masked }}</small>{{ row.handler || (canManage ? '暂无平台处理记录' : '—') }}</div>
++            <div data-h="操作">
++              <button v-if="row.source_type==='refund_return' && row.restriction!=='exchange' && auth.hasPermission('sales_management.aftersales.decide')" class="linkbtn" @click="actionKey=actionKey===row.source_key ? null : row.source_key">{{ actionKey===row.source_key ? '收起处理' : '平台售后处理' }}</button>
++              <button v-if="canManage && fullAccess && !row.restriction && row.tracking?.requires_return && !['received','cancelled'].includes(row.return_status)" class="linkbtn" :disabled="busy" @click="lookupRow(row)">查询回仓</button>
++              <button class="linkbtn" @click="openCase(row.source_key)">{{ ['review','failed'].includes(row.return_status) ? '人工核对' : '详情' }}</button>
++            </div>
+           </div>
++          <AftersalesDecisions v-if="actionKey===row.source_key && row.source_type==='refund_return' && row.restriction!=='exchange' && auth.hasPermission('sales_management.aftersales.decide')" class="inline-actions" :key="row.source_key" :detail="row" />
++          <div class="reasonline">原因　{{ row.reason || '未提供' }}<button class="linkbtn" @click="openCase(row.source_key)">查看详情</button></div>
+         </article>
+-        <p v-if="!rows.length" class="empty"><span>{{ loading ? '正在读取售后记录…' : error ? '本次读取失败，请重试，不能据此判断没有数据。' : '当前筛选范围没有售后记录；取消订单和退款退货将随平台采集展示。' }}</span></p>
+-      </section>
++        <p v-if="!rows.length" class="empty">{{ loading ? '正在读取售后记录…' : error ? '本次读取失败，不能据此判断没有数据。' : '当前筛选范围没有售后记录。' }}</p>
++      </div></div>
+     </template>
+     <template v-else>
+       <p>保留仓库实收事实。订单不存在、单号有歧义或应退商品尚未确认时不强行关联，也不按相同 SKU 猜测订单。</p>
+@@ -122,6 +156,24 @@
+       <template v-if="detail">
+         <h2>{{ detail.external_order_id || detail.external_return_id }}</h2><p>{{ detail.store.name }} · {{ detail.platform }} · {{ sourceLabel(detail.source_type) }}</p>
+         <el-tag :type="stateType(detail.return_status)">{{ returnLabel(detail) }}</el-tag>
++        <p v-if="detail.buyer_masked">买家账号 {{ detail.buyer_masked }}</p>
++        <p v-else-if="detail.buyer_id_masked">买家 ID {{ detail.buyer_id_masked }}</p>
++        <p v-else-if="detail.recipient_masked">收件人 {{ detail.recipient_masked }}（未提供买家账号）</p>
++        <p v-for="(due,action) in detail.seller_deadlines" :key="action">{{ sellerActionLabels[action] }}（北京时间） {{ time(due) }}</p>
++        <p v-if="detail.offer_deadline">协商截止（北京时间） {{ time(detail.offer_deadline) }}</p>
++        <p v-if="detail.response_deadline">售后响应截止（北京时间） {{ time(detail.response_deadline) }}</p>
++        <section v-if="detail.reverse_legs" class="reverse">
++          <strong>退货物流 · {{ { merchant:'退往商家', platform:'退往平台' }[detail.return_destination] || '目的地待确认' }}</strong>
++          <p v-if="detail.reverse_collected">平台快照读取时间 {{ time(detail.reverse_collected) }}（北京时间）</p>
++          <div v-for="(leg,i) in detail.reverse_legs" :key="i">
++            <p>{{ leg.carrier }} {{ leg.number || '暂无退货运单号' }} {{ leg.line ? ' · 退货单行 '+leg.line : '' }}</p>
++            <p v-if="leg.status">{{ detail.platform==='lazada' ? '退货单行状态' : '物流状态' }} {{ leg.status }} {{ leg.updated ? time(leg.updated) : '' }}</p>
++            <p v-if="detail.platform==='tiktok' && detail.reverse_case_status">平台售后状态 {{ detail.reverse_case_status }} · 售后更新 {{ time(detail.reverse_case_updated) }}</p>
++            <ol v-if="leg.events?.length"><li v-for="(event,j) in leg.events" :key="j">{{ time(event.time) }}　{{ event.status }}</li></ol>
++            <small v-else>平台快照暂无逐站物流轨迹</small>
++          </div>
++          <p>物流记录不作为仓库实收依据。</p>
++        </section>
+         <p v-if="detail.restriction==='platform_validation'">平台仓验货由平台跟踪，签收不计入商家库存，不凭此冲回成本。</p>
+         <p v-if="detail.restriction==='exchange'">换货暂缓，仅查看历史记录。</p>
+         <p v-if="detail.restriction==='replacement'">补发须核对平台履约记录，未确认商家应退要求时不关联实收。</p>
+@@ -234,7 +286,7 @@
+ const tab = ref('cases'), rows = ref([]), total = ref(0), page = ref(1), dates = ref([]), stores = ref([]);
+ const loading = ref(false), busy = ref(false), error = ref(''), feedback = ref(''), settingsError = ref(''), fullAccess = ref(false);
+ const optionsError = ref('');
+-const query = reactive({ external_order_id: '', source_type: '', return_status: '', platform: '', store_id: '', currency: '', sku: '', platform_status: '', case_type: '' });
++const query = reactive({ external_order_id: '', source_type: '', return_status: '', platform: '', store_id: '', currency: '', sku: '', platform_status: '', case_type: '', warehouse:'', carrier:'', date_type:'', tracking:'', route:'', sort:''  });
+ const settings = reactive({ version: 0, interval_minutes: 60, is_enabled: false, warehouse_bound: false });
+ const warehouses = ref([]), receiptSearch = ref(''), unmatchedOnly = ref(true);
+ const platforms = computed(() => [...new Set(stores.value.map(item => item.platform_type))]);
+@@ -246,20 +298,59 @@
+ const matchForm = reactive({ source_key: '', sku: '', quantity: 1, reason: '' });
+ let sequence = 0, detailSequence = 0, matchingSequence = 0, disposed = false;
+
++const sellerActionLabels = {
++  SELLER_RESPOND_RECEIVE_PACKAGE: '收包响应截止',
++  SELLER_RESPOND_RETURN: '退货响应截止',
++  SELLER_RESPOND_REFUND: '退款响应截止',
++};
+ function time(value) { return value ? new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '—'; }
+-const expanded = ref(false);
++const actionKey = ref(null);
++const expanded = ref(false), more = ref(false), requestsPanel = ref(null);
++const stats = shallowRef(null), statsFailed = ref(false), carriers = ref([]), unmatched = ref(null);
++const applied = shallowRef({});
++let statsSeq = 0;
++const sources = { '':'全部', refund_return:'退款退货', cancelled:'取消订单', warehouse_return:'仓库退回' };
++const types = { refund_only:'仅退款',return_refund:'退货退款',refund_return:'退货退款',exchange:'换货',replacement:'补发',cancelled:'取消订单',order:'异常退回',platform_validation:'平台验货' };
++const phases = { pending:'待处理',processing:'处理中',completed:'已完成',disputed:'争议中',closed:'已关闭',cancelled:'已取消',canceled:'已取消',approved:'已批准',rejected:'已拒绝',refunded:'已退款' };
++const routes = { validation:'平台验货',none:'无需退回',closed:'已关闭',returned:'已退回',partial:'部分退回',waiting:'待退回',unknown:'待核对' };
+ const scopeStores = computed(() => stores.value.filter(item => !query.platform || item.platform_type === query.platform));
+ const visibleStores = computed(() => expanded.value ? scopeStores.value : scopeStores.value.filter((item,i) => i < 10 || item.id === query.store_id));
+-const quickGroups = [
+-  { field: 'source_type', label: '售后来源', options: { '': '全部', refund_return: '退款退货', cancelled: '取消订单', warehouse_return: '仓库退回' } },
+-  { field: 'return_status', label: '回仓状态', options: { '': '全部', ...states } },
+-];
+-function platformName(value) { return ({ shopee:'Shopee', tiktok:'TikTok', tiktok_shop:'TikTok Shop', lazada:'Lazada' })[value] || value; }
+-function pick(field, value) {
+-  if (query[field] === value) return;
+-  if (field === 'platform') { query.store_id = ''; expanded.value = false; }
+-  query[field] = value;
+-  search();
++const counts = computed(() => {
++  const result = {store_id:{},case_type:{},normalized_status:{},route:{},stock_state:{}};
++  for (const [platform, fields] of Object.entries(stats.value?.facets || {})) {
++    if (query.platform && query.platform!==platform) continue;
++    for (const [field,values] of Object.entries(fields)) {
++      for (const [key,n] of Object.entries(values)) result[field][key]=(result[field][key] || 0)+n;
++    }
++  }
++  return result;
++});
++const groups = computed(() => [
++  ['case_type','售后类型','case_type',types],['platform_status','售后状态','normalized_status',phases],
++  ['route','退货状态','route',routes],['return_status','入库状态','stock_state',states],
++].map(([field,label,stat,labels]) => ({field,label,stat,labels,keys:stats.value ? Object.keys(counts.value[stat]).filter(Boolean) : Object.keys(labels)})));
++function channelCount(platform) {
++  return Object.entries(stats.value.facets).reduce((n,[key,data])=>n+(!platform || platform===key ? Object.values(data.store_id).reduce((a,b)=>a+b,0):0),0);
++}
++function platformName(value) { return ({ shopee:'Shopee', tiktok:'TikTok Shop', tiktok_shop:'TikTok Shop', lazada:'Lazada' })[value] || value; }
++function pick(field,value) { if (query[field]!==value) { query[field]=value; search(); } }
++function selectPlatform(platform) { reset(platform); }
++async function loadStats() {
++  const id=++statsSeq;
++  statsFailed.value=false;
++  try {
++    const data=await api({url:BASE,params:{facets:1}});
++    if (!disposed && id===statsSeq) stats.value=data;
++  } catch { if (!disposed && id===statsSeq) { stats.value=null; statsFailed.value=true; } }
++}
++function refreshList() { loadStats(); load(); }
++function exportRows() {
++  return action(async () => {
++    const params = new URLSearchParams({export:'csv'});
++    for (const [k,v] of Object.entries(applied.value)) if (v) params.set(k,v);
++    const res=await downloadApiFile(BASE+'?'+params,'订单售后.csv');
++    if (res?.success===false) throw new Error(res.message || '导出失败，请缩小筛选范围后重试。');
++  });
+ }
+ function sourceLabel(value) { return ({ cancelled: '取消订单', refund_return: '退款退货', warehouse_return: '仓库退回' })[value] || value; }
+ function stateType(value) { return ({ failed: 'danger', review: 'warning', arrived: 'warning', received: 'success', partial: 'warning', pending: 'warning', not_required: 'info', unknown: 'info' })[value] || 'info'; }
+@@ -272,17 +363,20 @@
+ async function api(config) { const result = await requestApi({ noMockFallback: true, ...config }); if (!result.success) throw new Error(result.message || '请求未成功，请重试。'); return result.data; }
+ async function action(fn) { if (busy.value) return; busy.value = true; error.value = ''; feedback.value = ''; try { await fn(); } catch (e) { error.value = e.message || '操作未完成，请核对后重试。'; } finally { busy.value = false; } }
+ async function load() {
++    actionKey.value=null;
+   const id = ++sequence; loading.value = true; error.value = '';
+   try {
+-    const params = tab.value === 'cases' ? { ...query, date_from: dates.value?.[0], date_to: dates.value?.[1] } : { search: receiptSearch.value, unmatched: String(unmatchedOnly.value) };
++    const params = tab.value === 'cases' ? { ...query, combined_search:1, date_from: dates.value?.[0], date_to: dates.value?.[1] } : { search: receiptSearch.value, unmatched: String(unmatchedOnly.value) };
+     const data = await api({ url: BASE + (tab.value === 'receipts' ? 'receipts/' : ''), params: { ...params, page: page.value, page_size: 20 } });
+     if (disposed || id !== sequence) return;
++    if (tab.value==='cases') applied.value=params;
++    else if (unmatchedOnly.value && !receiptSearch.value) unmatched.value=data.count;
+     rows.value = data.results || []; total.value = data.count || 0;
+   } catch (e) { if (!disposed && id === sequence) { error.value = e.message; rows.value = []; total.value = 0; } }
+   finally { if (!disposed && id === sequence) loading.value = false; }
+ }
+ function search() { page.value = 1; return load(); }
+-function reset() { expanded.value = false; for (const key of Object.keys(query)) query[key] = ''; dates.value = []; return search(); }
++function reset(platform) { expanded.value = false; for (const key of Object.keys(query)) query[key] = ''; query.platform = typeof platform==='string' ? platform : ''; dates.value = []; return search(); }
+ function changeTab(value) { if (tab.value !== value) { tab.value = value; rows.value = []; feedback.value = ''; search(); } }
+ const selectedAuth = ref(null), syncOptions = ref([]);
+ function chooseWarehouse(id) {
+@@ -295,13 +389,24 @@
+     syncOptions.value = data.options || [];
+     selectedAuth.value = data.authorization_id || null;
+     Object.assign(settings, data);
+-    fullAccess.value = true; warehouses.value = (await api({ url: BASE + 'import/' })).warehouses || []; }
++    fullAccess.value = true;
++    api({url:BASE+'receipts/',params:{unmatched:'true',page_size:1}}).then(data=>{if(!disposed) unmatched.value=data.count;}).catch(()=>{unmatched.value=null;});
++    warehouses.value = (await api({ url: BASE + 'import/' })).warehouses || []; }
+   catch (e) { settingsError.value = e.message; fullAccess.value = false; }
+ }
+-async function loadOptions() { optionsError.value = ''; try { const data = await api({ url: BASE + 'options/' }); if (!disposed) stores.value = data.stores || []; } catch { if (!disposed) optionsError.value = '筛选选项读取失败，仍可按订单号查询。'; } }
++async function loadOptions() { optionsError.value = ''; try { const data = await api({ url: BASE + 'options/' }); if (!disposed) { stores.value = data.stores || []; carriers.value=data.carriers || []; } } catch { if (!disposed) optionsError.value = '筛选选项读取失败，仍可按订单号查询。'; } }
+ function saveSettings() { return action(async () => { Object.assign(settings, await api({ method: 'patch', url: BASE + 'settings/', data: { ...(selectedAuth.value ? { authorization_id: selectedAuth.value } : {}), expected_version: settings.version, interval_minutes: settings.interval_minutes, is_enabled: settings.is_enabled } })); const option = syncOptions.value.find(a => a.id === selectedAuth.value);
+   if (option) option.settings = { ...settings, options: undefined };
+   feedback.value = settings.warehouse_bound ? '同步周期已保存。' : '周期已保存；未绑定仓库，定时与手动同步均未执行。'; }); }
++async function confirmLookup() {
++  const id=selectedAuth.value;
++  const option=syncOptions.value.find(row=>row.id===id);
++  if (!option || !settings.warehouse_bound || busy.value) return;
++  try {
++    await ElMessageBox.confirm('查询 '+option.name+' 授权范围内的仓库退货记录，不限于当前列表。不会提交平台售后。','批量查仓',{confirmButtonText:'确认查仓',cancelButtonText:'取消'});
++  } catch { return; }
++  if (selectedAuth.value===id && settings.warehouse_bound && !busy.value) await manualSync();
++}
+ function manualSync() { return action(async () => { await api({ method: 'post', url: BASE + 'sync/', data: { authorization_id: selectedAuth.value } }); feedback.value = '只读查询任务已排队，尚不代表查询或入库成功。'; }); }
+ const timeoutReview = reactive({ decision: '', days: 7, reason: '' });
+ function resolveTimeout() {
+@@ -330,6 +435,7 @@
+ }
+ const lookupEvidence = ref([]);
+ async function openCase(key) {
++    actionKey.value=null;
+   lookupEvidence.value = [];
+   recovery.id = null;
+   Object.assign(timeoutReview, { decision: '', days: 7, reason: '' });
+@@ -388,7 +494,7 @@
+   try { reason = (await ElMessageBox.prompt('仅解除本地关联，保留实收记录及历史。请填写纠错原因。', '解除实收关联', { inputValidator: value => Boolean(value?.trim()) || '请填写原因' })).value; } catch { return; }
+   return action(async () => { await api({ method: 'post', url: BASE + `allocations/${item.id}/unlink/`, data: { expected_version: row.version, reason } }); feedback.value = '关联已解除，实收记录和操作历史均保留。'; await load(); });
+ }
+-onMounted(() => { load(); loadSettings(); loadOptions(); });
++onMounted(() => { loadStats(); load(); loadSettings(); loadOptions(); });
+ onUnmounted(() => { disposed = true; ++sequence; ++detailSequence; ++matchingSequence; });
+ </script>
+
+@@ -421,36 +527,34 @@
+ @media (max-width: 680px) { .page-header { flex-direction: column; gap: 12px; } .filters :deep(.el-form-item) { width: 100%; } .filter-actions { margin-left: 0; } .sku-edit { align-items: stretch; } }
+ .receipt-review { padding: 12px 0; border-top: 1px solid var(--el-border-color-lighter); }
+ .receipt-review .el-input { margin-bottom: 8px; }
+-.aftersales { grid-template-columns:minmax(0,1fr); gap:12px; }
+-.page-header>div:first-child { margin-right:auto; }
+-.pick,.cases { background:white; border:1px solid #dce3ec; border-radius:6px; overflow:hidden; font-size:13px; }
+-.pick { padding:0 16px; }
+-.pick :is(.quick,.platforms) button { background:none; border:0; font:inherit; color:#334155; cursor:pointer; padding:5px 10px; border-radius:4px; }
+-.pick :is(.quick,.platforms) button:hover,.pick :is(.quick,.platforms) button[aria-pressed=true] { color:#1759cf; background:#edf4ff; }
+-.platforms { display:flex; flex-wrap:wrap; gap:12px; border-bottom:1px solid #e6ebf2; margin-bottom:8px; }
+-.pick .platforms button { padding:13px 8px; border-radius:0; border-bottom:2px solid transparent; font-size:15px; }
+-.pick .platforms button[aria-pressed=true] { border-bottom-color:#2563eb; background:white; font-weight:600; }
+-.quick { display:grid; grid-template-columns:76px 1fr; align-items:start; padding:4px 0; }
+-.quick>span { padding:6px 0; color:#64748b; }
+-.quick>div { display:flex; gap:3px; flex-wrap:wrap; }
+-.pick .expand { color:#1759cf; }
+-.pick .filters { border:none; border-top:1px solid #e6ebf2; border-radius:0; margin-top:8px; padding:10px 0 0; gap:0 12px; }
+-.pick .filters :deep(.el-form-item) { width:170px; max-width:100%; }
+-.pick .filters :deep(.el-form-item:has(.el-date-editor)) { width:300px; }
+-.case-grid { display:grid; grid-template-columns:1.45fr 1fr .9fr 1fr 1fr 1.5fr .85fr; gap:12px; padding:13px 16px; overflow-wrap:anywhere; }
+-.cols { font-weight:600; background:#f0f4fa; }
+-.record header,.summary-line { display:flex; padding:9px 16px; align-items:center; gap:8px 24px; flex-wrap:wrap; }
+-.record header { background:#f7f9fc; border-top:1px solid #dce3ec; color:#475569; overflow-wrap:anywhere; }
+-.record strong { color:#173a72; }
+-.shop { margin-left:auto; }
+-.summary-line span,.muted,.empty { color:#64748b; }
+-.empty { padding:24px; text-align:center; }
+-.ops { display:flex; flex-direction:column; gap:6px; align-items:start; }
+-.ops :deep(.el-button) { margin:0; }
+-@media (max-width:1050px) {
+-  .cols { display:none; } .body { grid-template-columns:repeat(2,minmax(0,1fr)); }
+-  .body>div:before { content:attr(data-label); display:block; color:#64748b; font-size:12px; margin-bottom:3px; }
+-  .shop { margin-left:0; } .quick { grid-template-columns:66px 1fr; }
+-}
+-@media(max-width:680px) { .pick .filters :deep(.el-form-item) { width:100%; } .platforms { gap:0; } }
++.aftersales{--el-color-primary:#414bd2;--ink:#142944;--mut:#647795;--line:#e6eaf2;color:var(--ink)}
++.aftersales button{cursor:pointer}.aftersales .page-header{margin-bottom:12px}.aftersales .demoBar{font-size:12px;padding:8px 14px}
++.selector,.tools,.listpan{padding:0 18px}.selector,.tools{font-size:13px}.channel,.facet,.tools,.headline,.filters2,.listgrid,.reasonline{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
++.channel{border-bottom:1px solid var(--line);margin-bottom:10px;gap:24px}
++.channel button,.facet button,.linkbtn{border:0;background:none;font:inherit;color:inherit;padding:0}
++.channel button{padding:14px 0;font-size:14px;border-bottom:2px solid transparent}
++.channel button.on{color:#3543c6;border-color:#414bd2;font-weight:650}
++.picon{display:inline-grid;place-items:center;border-radius:4px;margin-right:6px;width:17px;height:17px;background:#506ad1;color:white;font-size:11px;font-weight:700}
++.channel em,.facet em{font-size:12px;font-style:normal;color:var(--mut);margin-left:4px}
++.facet{gap:4px 7px;min-height:35px}.facet>span,.filters2>span{width:75px;color:var(--mut)}
++.facet button{padding:5px 8px;border-radius:4px}.facet button.on,.facet button:hover{background:#edf0ff;color:#303fca}
++.filters2{gap:8px;margin:8px 0 12px}.filters2 select,.filters2 input,.tools select{border:1px solid #d8dfec;background:white;border-radius:4px;padding:0 9px;height:32px;color:#263d59;min-width:0;font:inherit}
++.filters2 input[type=search]{flex:1;min-width:210px}.tools{border-top:9px solid #f4f6fa;padding-block:11px}.tools .hint{color:#63768f;font-size:12px;margin-right:auto}
++.listpan{overflow:auto;padding-bottom:8px}.inner{min-width:1180px}.listgrid{display:grid;grid-template-columns:1.64fr .85fr 1.04fr 1.03fr 1.39fr 1.14fr 1fr .95fr;align-items:start;padding:15px 14px;font-size:13px;line-height:1.7}
++.listgrid>div{min-width:0;overflow-wrap:anywhere}.listgrid strong{font-weight:600}.listgrid small{display:block;font-size:12px;color:#61748d}.listgrid.head{background:#f5f7fa;padding-block:11px;font-weight:650}
++.bill{margin:12px 0;border:1px solid #dfe5ef;border-radius:6px;overflow:hidden}
++.headline,.reasonline{background:#f6f8fc;font-size:12px;padding:10px 14px;gap:6px 22px}.headline b{font-weight:600}.headline .shopname{margin-left:auto}.reasonline{border-top:1px solid var(--line);background:white;color:#526680}
++.linkbtn{color:#3449cb;display:block;text-align:left;line-height:1.9}.linkbtn:hover{text-decoration:underline}.goodsrow{display:flex;gap:10px}.thumb{flex:none;width:47px;height:52px;border-radius:5px;background:#f3f5f8;padding:6px}
++.flag{border-radius:4px;background:#e8f0fe;color:#2656a6;padding:3px 7px}.flag.bad,.attn{color:#b74123}.flag.bad{background:#fff0e9}.flag.good{color:#137968;background:#e4f6ef}
++@media(max-width:780px){.selector,.listpan,.tools{padding-inline:9px}.channel{gap:8px}.facet>span{width:100%}.filters2>span{display:none}.inner{min-width:0}.listgrid.head{display:none}.listgrid{grid-template-columns:1fr 1fr}.goodsrow{grid-column:span 2}.listgrid>div:before{content:attr(data-h);display:block;color:#75869d;font-size:11px}.headline .shopname{margin-left:0}}
++
++
++.aftersales {grid-template-columns:minmax(0,1fr);gap:8px;font-family:'Microsoft YaHei UI','Microsoft YaHei',sans-serif}
++.selector,.tools,.listpan{background:white}
++.filters2 .facet{width:100%}
++.picon.shopee{background:#ea522b}.picon.tiktok,.picon.tiktok_shop{background:#152135}.picon.lazada{background:#7026c8}
++.page-header>div:first-child{margin-right:auto}
++.num{margin-left:6px;font-size:12px;color:#64748b}.hint{overflow-wrap:anywhere}
++.inline-actions{padding:8px 14px;border-top:1px solid var(--line);font-size:13px}.inline-actions :deep(h3){font-size:14px;margin:4px 0}.empty{padding:24px;text-align:center}
++@media(max-width:780px){.filters2 input[type=search]{min-width:0;flex-basis:100%}.page-header{flex-wrap:wrap}.channel{flex-wrap:wrap}.listgrid>div:first-child{grid-column:span 2}.headline{overflow-wrap:anywhere}}
+ </style>
+--- a/frontend/src/views/sales-management/AftersalesRequests.vue
++++ b/frontend/src/views/sales-management/AftersalesRequests.vue
+@@ -134,6 +134,7 @@
+     await read();
+   });
+ }
++defineExpose({ showList });
+ </script>
+
+ <style scoped>
+--- a/backend/apps/sales_management/aftersales_api.py
++++ b/backend/apps/sales_management/aftersales_api.py
+@@ -1,13 +1,13 @@
+ """Scoped order aftersales endpoints; GETs never synchronize or mutate business data."""
+ from django.db import transaction
+-from django.db.models import CharField, F, Q, Subquery, Value
++from django.db.models import Case, Count, Max, OuterRef, Prefetch, When, CharField, F, Q, Subquery, Value
+ from django.db.models.functions import Cast, Coalesce, Concat
+ from django.utils import timezone
+ from rest_framework import serializers
+ from rest_framework.exceptions import NotFound, ValidationError
+ from rest_framework.views import APIView
+
+-from apps.commerce.models import RefundReturn, SalesOrder
++from apps.commerce.models import RefundReturn, RefundReturnItem, SalesOrder, SalesOrderItem
+ from apps.common.responses import success_response
+ from apps.masterdata.models import StoreMaster, WarehouseMaster
+ from apps.permissions.services import check_user_permission
+@@ -30,12 +30,25 @@
+     refunds = filter_sales_queryset(request.user, permission, RefundReturn.objects.filter(tenant=request.user.tenant),
+         {'store_ids': 'store_id', 'platforms': 'platform__platform_type', 'regions': 'store__country_code'})
+     orders = orders.annotate(source_at=Coalesce('cancelled_at_utc', 'updated_at_utc'))
+-    orders = _apply_dimensions(orders, request, date_field='source_at', region_field='store__country_code')
+-    refunds = _apply_dimensions(refunds, request, date_field='requested_at_utc', region_field='store__country_code')
++    date_type = request.query_params.get('date_type') or 'requested'
++    if date_type not in ('requested', 'due', 'received'):
++        raise ValidationError('不支持的日期类型。')
++    orders = _apply_dimensions(orders, request, date_field='source_at' if date_type == 'requested' else None, region_field='store__country_code')
++    refunds = _apply_dimensions(refunds, request, date_field='requested_at_utc' if date_type == 'requested' else None, region_field='store__country_code')
+     search = request.query_params.get('external_order_id', '').strip()
+     if search:
+-        orders = orders.filter(external_order_id__icontains=search)
+-        refunds = refunds.filter(Q(sales_order__external_order_id__icontains=search) | Q(external_return_id__icontains=search))
++        order_filter = Q(external_order_id__icontains=search)
++        refund_filter = Q(sales_order__external_order_id__icontains=search) | Q(external_return_id__icontains=search)
++        if request.query_params.get('combined_search') == '1':
++            tracks = visible_cases(request.user).filter(tracking_no__icontains=search)
++            order_filter |= Q(pk__in=tracks.filter(refund_id=None).values('order_id'))
++            refund_filter |= Q(pk__in=tracks.values('refund_id'))
++            for model, field, condition in ((SalesOrderItem,'sales_order_id',order_filter),
++                                             (RefundReturnItem,'refund_return_id',refund_filter)):
++                matches = model.objects.filter(Q(seller_sku__icontains=search) | Q(internal_sku__sku_code__icontains=search))
++                condition.add(Q(pk__in=matches.order_by().values(field)), Q.OR)
++        orders = orders.filter(order_filter)
++        refunds = refunds.filter(refund_filter)
+     sku = request.query_params.get('sku', '').strip()
+     if sku:
+         orders = orders.filter(Q(items__seller_sku__icontains=sku) | Q(items__internal_sku__sku_code__icontains=sku)).distinct()
+@@ -43,7 +56,11 @@
+     if request.query_params.get('case_type'):
+         case_type = request.query_params['case_type']
+         refunds = refunds.filter(case_type=case_type)
+-        if case_type != 'cancelled':
++        if case_type == 'cancelled':
++            orders = orders.filter(normalized_status='cancelled')
++        elif case_type == 'order':
++            orders = orders.exclude(normalized_status='cancelled')
++        else:
+             orders = orders.none()
+     if request.query_params.get('platform_status'):
+         orders = orders.filter(normalized_status=request.query_params['platform_status'])
+@@ -76,7 +93,8 @@
+     received = quantities(case)
+     state = case.return_status
+     if (case.requires_return is True and state in {'pending', 'partial'} and case.due_at and timezone.now() >= case.due_at):
+-        state = 'failed'  # Read-time display is current; persistence belongs to the scheduler.
++        verified = case.last_checked_at and case.last_checked_at >= case.due_at and case.lookup_state in ('matched','not_found')
++        state = 'failed' if verified or any(received.values()) else 'review'
+     return {'id': case.pk, 'version': case.version, 'requires_return': case.requires_return,
+             'resolution': case.resolution, 'lookup_state': case.lookup_state, 'last_checked_at': case.last_checked_at,
+             'return_status': state, 'pending_since': case.pending_since, 'due_at': case.due_at,
+@@ -109,6 +127,143 @@
+             'tracking': tracking}
+
+
++def list_fields(queryset, kind, cases, now):
++    matched = cases.filter(source_key=OuterRef('source_key'), store_id=OuterRef('store_id'))
++    base = Value('unknown', output_field=CharField())
++    if kind == 'refund':
++        base = Case(When(requires_physical_return=False, then=Value('not_required')), default=base)
++    state = Coalesce(Subquery(matched.annotate(current=Case(
++        When(requires_return=True, return_status='pending', due_at__lte=now, last_checked_at__gte=F('due_at'),
++             lookup_state__in=['matched','not_found'], then=Value('failed')),
++        When(requires_return=True, return_status='pending', due_at__lte=now, then=Value('review')),
++        When(requires_return=True, return_status='partial', due_at__lte=now, then=Value('failed')),
++        default=F('return_status'))).values('current')[:1]), base)
++    if kind == 'refund':
++        state = Case(When(normalized_status__in=['cancelled', 'canceled'], then=Value('cancelled')), default=state)
++    else:
++        queryset = queryset.annotate(case_type=Value(kind, output_field=CharField()))
++    return queryset.annotate(stock_state=state, warehouse_pk=Subquery(matched.values('warehouse_id')[:1]),
++        deadline=Subquery(matched.values('due_at')[:1]),
++        receipt_time=Subquery(matched.values('pk').annotate(last=Max('allocations__line__receipt__received_at',
++            filter=Q(allocations__line__receipt__tenant_id=F('tenant_id')))).values('last')[:1]),
++        tracking_ref=Subquery(matched.values('tracking_no')[:1]))
++
++
++def with_route(qs):
++    return qs.annotate(route=Case(
++        When(case_type='platform_validation', then=Value('validation')),
++        When(stock_state__in=['not_required', 'waived'], then=Value('none')),
++        When(stock_state='cancelled', then=Value('closed')),
++        When(stock_state__in=['received', 'arrived'], then=Value('returned')),
++        When(stock_state='partial', then=Value('partial')),
++        When(stock_state='pending', then=Value('waiting')),
++        default=Value('unknown'), output_field=CharField()))
++
++
++def list_counts(groups):
++    from collections import Counter
++    fields = ('store_id','case_type','normalized_status','stock_state','route')
++    counts = {}
++    for group in groups:
++        for row in group.order_by().values('platform__platform_type', *fields).annotate(n=Count('pk', distinct=True)).iterator(chunk_size=256):
++            platform = row['platform__platform_type']
++            if platform not in counts:
++                counts[platform] = {k: Counter() for k in fields}
++            for key in fields:
++                counts[platform][key][str(row[key])] += row['n']
++    return counts
++
++
++def return_summary(source, row, *, detail=False):
++    from apps.integrations.order_field_mapping import timestamp
++    refund = isinstance(source, RefundReturn)
++    order = source.sales_order if refund else source
++    if not order or (order.tenant_id, order.store_id, order.platform_id) != (source.tenant_id, source.store_id, source.platform_id):
++        return
++    data = order.source_details or {}
++    recipient = data.get('recipient_summary') or {}
++    name = recipient.get('name_masked') if isinstance(recipient, dict) else None
++    if isinstance(name, str) and len(name) == 4 and name.endswith('***'):
++        row['recipient_masked'] = name
++    if not refund:
++        return
++    platform = row['platform']
++    contexts = data.get('return_contexts')
++    info = contexts.get(source.external_return_id) if isinstance(contexts, dict) else None
++    if not isinstance(info, dict) or timestamp(info.get('updated')) != timestamp(source.updated_at_utc.isoformat()):
++        info = {}
++    if platform in ('tiktok', 'lazada'):
++        buyer = (data if platform == 'tiktok' else info).get('buyer_id_masked')
++        if isinstance(buyer, str) and len(buyer) == 7 and buyer.startswith('***') and buyer[3:].isdigit():
++            row['buyer_id_masked'] = buyer
++    if platform == 'tiktok' and info.get('seller_deadlines'):
++        row['seller_deadlines'] = info['seller_deadlines']
++    if platform == 'shopee' and info:
++        name = info.get('buyer_masked')
++        if isinstance(name, str) and len(name) == 4 and name.endswith('***'):
++            row['buyer_masked'] = name
++        if source.raw_status in ('REQUESTED', 'PROCESSING'):
++            row['response_deadline'] = timestamp(info.get('response_deadline'))
++            row['offer_deadline'] = timestamp(info.get('offer_deadline'))
++    snapshots = data.get('platform_return_logistics')
++    snap = snapshots.get(source.external_return_id) if isinstance(snapshots, dict) else None
++    if not isinstance(snap, dict) or snap.get('status') != 'ok' or snap.get('return_sn') != source.external_return_id:
++        return
++    legacy = platform == 'shopee'
++    if snap.get('platform', platform if legacy else None) != platform or snap.get('order_sn', order.external_order_id if legacy else None) != order.external_order_id:
++        return
++    if platform not in ('shopee', 'tiktok', 'lazada'):
++        return
++    legs = snap.get('packages') if platform == 'lazada' else [snap.get('buyer_return')]
++    if not isinstance(legs, list):
++        return
++    def value(item, key, size=100):
++        raw = item.get(key)
++        return raw.strip()[:size] if isinstance(raw, str) else ''
++    rows = []
++    for leg in legs:
++        if not isinstance(leg, dict):
++            continue
++        item = {'number': value(leg, 'tracking_number', 191), 'carrier': value(leg, 'courier_name', 160),
++                'status': value(leg, 'status'), 'updated': timestamp(leg.get('updated_at_utc')),
++                'line': value(leg, 'return_line_id', 191)}
++        if detail and isinstance(leg.get('events'), list):
++            item['events'] = [{'time': timestamp(event.get('occurred_at_utc')), 'status': value(event, 'status')}
++                              for event in leg['events'] if isinstance(event, dict) and value(event, 'status')]
++        if any(item.values()):
++            rows.append(item)
++            if not detail and len(rows) == 2:
++                break
++    if rows:
++        if detail and platform == 'tiktok':
++            row['reverse_case_status'] = source.raw_status
++            row['reverse_case_updated'] = source.updated_at_utc
++        row['reverse_legs'] = rows
++        row['reverse_more'] = len(legs) > len(rows)
++        row['reverse_collected'] = timestamp(snap.get('collected_at_utc'))
++        row['return_destination'] = snap.get('return_destination') if snap.get('return_destination') in ('platform','merchant') else 'unknown'
++        if legacy:
++            row['reverse_status'] = rows[0]['status']
++            row['reverse_updated_at'] = rows[0]['updated']
++
++
++def list_record(source, case):
++    row = source_data(source, case)
++    return_summary(source, row)
++    row.update(route=source.route, reason=source.reason_code if isinstance(source, RefundReturn) else '',
++               products=[{'sku': line.seller_sku, 'name': line.item_name_snapshot, 'quantity': line.quantity}
++                         for line in source.display_items[:3]], more_items=len(source.display_items)>3)
++    if case and case.warehouse_id and case.warehouse.tenant_id == case.tenant_id:
++        row['warehouse_name'] = case.warehouse.name
++    if case:
++        row['receipts'] = [{'at': a.line.receipt.received_at, 'sku': a.case_sku,
++            'quality': a.line.quality if a.quantity == a.line.received_quantity else None}
++            for a in case.allocations.all() if a.line.receipt.tenant_id == case.tenant_id][:20]
++    if isinstance(source, RefundReturn) and source.shipment_record_id and source.shipment_record.tenant_id == source.tenant_id and source.shipment_record.store_id == source.store_id:
++        row['carrier'] = source.shipment_record.carrier_code
++    return row
++
++
+ class AftersalesCollection(AftersalesAPI):
+     def get(self, request):
+         from .views import _pagination
+@@ -118,6 +273,34 @@
+         orders = orders.filter(normalized_status='cancelled').order_by().annotate(
+             source_key=Concat(Value('cancelled:'), Cast('pk', CharField())))
+         refunds = refunds.order_by().annotate(source_key=Concat(Value('refund:'), Cast('pk', CharField())), source_at=F('requested_at_utc'))
++        cases = visible_cases(request.user)
++        now = timezone.now()
++        def prepare(qs, kind):
++            return with_route(list_fields(qs, kind, cases, now))
++        orders, refunds, warehouse_orders = prepare(orders,'cancelled'), prepare(refunds,'refund'), prepare(warehouse_orders,'order')
++        if request.query_params.get('facets') == '1':
++            from .aftersales_requests import requests
++            return success_response({'facets': list_counts((orders, refunds, warehouse_orders)),
++                                     'manual': requests(request.user, READ).count()})
++        def narrow(qs, refund=False):
++            from .views import _apply_dimensions
++            params = request.query_params
++            if params.get('warehouse'):
++                qs = qs.filter(warehouse_pk=serializers.IntegerField(min_value=1).run_validation(params['warehouse']))
++            if params.get('carrier'):
++                if not refund:
++                    return qs.none()
++                qs = qs.filter(shipment_record__carrier_code=params['carrier'], shipment_record__tenant=request.user.tenant,
++                               shipment_record__store_id=F('store_id'))
++            if params.get('tracking'):
++                qs = qs.filter(tracking_ref__icontains=params['tracking'])
++            if params.get('route'):
++                qs = qs.filter(route=params['route'])
++            field = {'due':'deadline','received':'receipt_time'}.get(params.get('date_type'))
++            if field:
++                qs = _apply_dimensions(qs, request, date_field=field, region_field='store__country_code')
++            return qs
++        orders, refunds, warehouse_orders = narrow(orders), narrow(refunds,True), narrow(warehouse_orders)
+         kind = request.query_params.get('source_type')
+         if kind and kind not in {'refund_return', 'cancelled', 'warehouse_return'}:
+             raise ValidationError('售后来源筛选无效。')
+@@ -133,47 +316,88 @@
+         if state:
+             if state not in RETURN_STATES:
+                 raise ValidationError('回仓状态筛选无效。')
+-            keys = visible_cases(request.user).filter(return_status=state).values('source_key')
+-            if state == 'failed':
+-                keys = visible_cases(request.user).filter(Q(return_status=state) | Q(return_status__in=['pending', 'partial'], due_at__lte=timezone.now())).values('source_key')
+-            if state in {'pending', 'partial'}:
+-                keys = visible_cases(request.user).filter(return_status=state).filter(Q(due_at__isnull=True) | Q(due_at__gt=timezone.now())).values('source_key')
+-            known = visible_cases(request.user).values('source_key')
+-            if state != 'cancelled':
+-                refunds = refunds.exclude(normalized_status__in=['cancelled', 'canceled'])
+-            order_condition, refund_condition = Q(source_key__in=Subquery(keys)), Q(source_key__in=Subquery(keys))
+-            if state == 'unknown':
+-                order_condition |= ~Q(source_key__in=Subquery(known))
+-                refund_condition |= ~Q(source_key__in=Subquery(known)) & ~Q(requires_physical_return=False)
+-            if state == 'not_required':
+-                refund_condition |= ~Q(source_key__in=Subquery(known)) & Q(requires_physical_return=False)
+-            if state == 'cancelled':
+-                refund_condition |= Q(normalized_status__in=['cancelled', 'canceled'])
+-            orders, refunds = orders.filter(order_condition), refunds.filter(refund_condition)
+-            warehouse_orders = warehouse_orders.filter(source_key__in=Subquery(keys))
+-        combined = refunds.values('source_key', 'source_at').union(orders.values('source_key', 'source_at'), warehouse_orders.values('source_key', 'source_at'), all=True).order_by('-source_at', 'source_key')
++            orders, refunds, warehouse_orders = (q.filter(stock_state=state) for q in (orders, refunds, warehouse_orders))
++        sort = request.query_params.get('sort') or 'new'
++        if sort not in ('new','old','due'):
++            raise ValidationError('排序条件无效。')
++        fields = ['source_key','source_at']
++        ordering = ['source_at' if sort == 'old' else '-source_at','source_key']
++        if sort == 'due':
++            fields.append('deadline')
++            ordering.insert(0, F('deadline').asc(nulls_last=True))
++        combined = refunds.values(*fields).union(orders.values(*fields), warehouse_orders.values(*fields), all=True).order_by(*ordering)
+         page, size = _pagination(request)
++        exporting = request.query_params.get('export') == 'csv'
++        if exporting:
++            from rest_framework.exceptions import PermissionDenied
++            if not check_user_permission(request.user, 'sales_management.export'):
++                raise PermissionDenied('缺少销售导出权限。')
++            export_stores = filter_sales_queryset(request.user, 'sales_management.export',
++                StoreMaster.objects.filter(tenant=request.user.tenant),
++                {'store_ids':'pk','platforms':'platform__platform_type','regions':'country_code'})
++            if any(q.exclude(store_id__in=export_stores.values('id')).exists() for q in (refunds,orders,warehouse_orders)):
++                raise PermissionDenied('当前筛选包含不可导出的店铺，请缩小范围。')
+         count = combined.count()
+-        entries = list(combined[(page - 1) * size:page * size])
+-        case_map = {item.source_key: item for item in visible_cases(request.user).filter(source_key__in=[row['source_key'] for row in entries]).prefetch_related('allocations')}
+-        for case in case_map.values():
+-            received = {}
+-            for allocation in case.allocations.all():
+-                received[allocation.case_sku] = received.get(allocation.case_sku, 0) + allocation.quantity
+-            case._received_quantities = received
+-        order_ids = [int(row['source_key'].split(':')[1]) for row in entries if not row['source_key'].startswith('refund:')]
+-        refund_ids = [int(row['source_key'].split(':')[1]) for row in entries if row['source_key'].startswith('refund:')]
+-        sources = {f'cancelled:{obj.pk}': obj for obj in orders.filter(pk__in=order_ids).select_related('store__platform')}
+-        sources.update({f'order:{obj.pk}': obj for obj in warehouse_orders.filter(pk__in=order_ids).select_related('store__platform')})
+-        sources.update({f'refund:{obj.pk}': obj for obj in refunds.filter(pk__in=refund_ids).select_related('store__platform', 'sales_order')})
+-        return success_response({'count': count, 'results': [source_data(sources[row['source_key']], case_map.get(row['source_key'])) for row in entries]})
++        def records(entries):
++
++            case_map = {item.source_key: item for item in visible_cases(request.user).filter(source_key__in=[row['source_key'] for row in entries]).select_related('warehouse').prefetch_related('allocations__line__receipt')}
++            for case in case_map.values():
++                received = {}
++                for allocation in case.allocations.all():
++                    received[allocation.case_sku] = received.get(allocation.case_sku, 0) + allocation.quantity
++                case._received_quantities = received
++            order_ids = [int(row['source_key'].split(':')[1]) for row in entries if not row['source_key'].startswith('refund:')]
++            refund_ids = [int(row['source_key'].split(':')[1]) for row in entries if row['source_key'].startswith('refund:')]
++            order_lines = Prefetch('items', queryset=SalesOrderItem.objects.only('sales_order_id','seller_sku','item_name_snapshot','quantity').order_by('pk')[:4], to_attr='display_items')
++            refund_lines = Prefetch('items', queryset=RefundReturnItem.objects.only('refund_return_id','seller_sku','item_name_snapshot','quantity').order_by('pk')[:4], to_attr='display_items')
++            sources = {f'cancelled:{obj.pk}': obj for obj in orders.filter(pk__in=order_ids).select_related('store__platform').prefetch_related(order_lines)}
++            sources.update({f'order:{obj.pk}': obj for obj in warehouse_orders.filter(pk__in=order_ids).select_related('store__platform').prefetch_related(order_lines)})
++            sources.update({f'refund:{obj.pk}': obj for obj in refunds.filter(pk__in=refund_ids).select_related('store__platform', 'sales_order','shipment_record').prefetch_related(refund_lines)})
++            from .aftersales_models import PlatformDecision
++            handlers = {}
++            if check_user_permission(request.user, MANAGE):
++                for key, actor in PlatformDecision.objects.filter(tenant=request.user.tenant,
++                        source_key__in=sources.keys()).order_by('-id').values_list('source_key', 'actor_id').iterator(chunk_size=100):
++                    handlers.setdefault(key, f'处理人 #{actor}')
++            return [dict(list_record(sources[row['source_key']], case_map.get(row['source_key'])), handler=handlers.get(row['source_key'])) for row in entries]
++
++
++        if exporting:
++            import csv
++            from django.http import HttpResponse
++            if count > 5000:
++                raise ValidationError('单次导出最多 5000 条，请按店铺或日期缩小范围。')
++            response = HttpResponse(content_type='text/csv; charset=utf-8')
++            response['Content-Disposition'] = 'attachment; filename="aftersales.csv"'
++            response.write('\ufeff')
++            writer = csv.writer(response)
++            writer.writerow(['平台','店铺','订单号','售后单号','类型','平台状态','回仓状态','退款金额','币种','退货运单号','申请时间','回仓期限','原因'])
++            def safe(v):
++                text = str(v) if v is not None else ''
++                return "'" + text if text.lstrip().startswith(('=', '+', '-', '@')) or text.startswith(('\t','\r','\n')) else text
++            seen = set()
++            for start in range(0,count,100):
++                for row in records(list(combined[start:start+100])):
++                    seen.add(row['source_key'])
++                    track = row['tracking'] or {}
++                    writer.writerow(map(safe,[row['platform'],row['store']['code'],row['external_order_id'],
++                        row['external_return_id'],row['case_type'],row['platform_status'],row['return_status'],
++                        row['refund_amount'],row['currency'],track.get('tracking_no'),row['source_at'],track.get('due_at'),row['reason']]))
++            if len(seen) != count:
++                raise ValidationError('导出期间记录发生变化，请刷新重试。')
++            return response
++        return success_response({'count':count, 'results':records(list(combined[(page - 1)*size:page*size]))})
+
+
+ class AftersalesOptions(AftersalesAPI):
+     def get(self, request):
+         stores = filter_sales_queryset(request.user, READ, StoreMaster.objects.filter(tenant=request.user.tenant),
+             {'store_ids': 'pk', 'platforms': 'platform__platform_type', 'regions': 'country_code'})
+-        return success_response({'stores': list(stores.values('id', 'code', 'name', 'country_code', 'currency', platform_type=F('platform__platform_type')))})
++        carriers = filter_sales_queryset(request.user, READ,
++            RefundReturn.objects.filter(tenant=request.user.tenant, shipment_record__tenant=request.user.tenant,
++                shipment_record__store_id=F('store_id')).exclude(shipment_record__carrier_code=''),
++            {'store_ids':'store_id','platforms':'platform__platform_type','regions':'store__country_code'})
++        return success_response({'carriers':list(carriers.order_by('shipment_record__carrier_code').values_list('shipment_record__carrier_code',flat=True).distinct()), 'stores': list(stores.values('id', 'code', 'name', 'country_code', 'currency', platform_type=F('platform__platform_type')))})
+
+
+ class MatchingOrders(AftersalesAPI):
+@@ -244,6 +468,7 @@
+         source = source_object(request.user, source_key)
+         case = visible_cases(request.user).filter(source_key=source_key).first()
+         result = source_data(source, case)
++        return_summary(source, result, detail=True)
+         from .aftersales import expected_skus, outbound_warehouse
+         outbound = outbound_warehouse(case.order) if case and case.order_id else None
+         if outbound and outbound.tenant_id == request.user.tenant_id and check_user_permission(request.user, MANAGE):
+@@ -409,7 +634,7 @@
+     from apps.permissions.ui_p6_scopes import integration_values_allowed
+     rows = WarehouseAuthorization.objects.filter(tenant=user.tenant, warehouse__tenant=user.tenant,
+         integration_config__tenant=user.tenant, provider__in=['jifeng_wms', 'best_ecapi', 'hualei_wms', 'estp_wms'],
+-        status='active').select_related('warehouse', 'integration_config').order_by('pk')
++        status='active', revoked_at__isnull=True).select_related('warehouse', 'integration_config').order_by('pk')
+     return {a.pk: a for a in rows if integration_values_allowed(user, 'integrations.warehouse.view',
+         platform=a.provider, environment=a.integration_config.environment, regions=[a.external_warehouse_region],
+         config_id=a.integration_config_id, warehouse_id=a.warehouse_id)}
+--- /dev/null
++++ b/backend/tests/test_returns_ui.py
+@@ -0,0 +1,181 @@
++import pytest
++from tests.test_order_aftersales import case_data, receipt, ingest_receipt
++from tests.test_sales_management import client_for, grant
++
++pytestmark=pytest.mark.django_db
++url='/api/internal/commerce/aftersales/'
++
++def test_groups(case_data):
++    user,warehouse,order,case=case_data
++    client=client_for(user)
++    facets=client.get(url,{'facets':'1'}).json()['data']['facets']
++    assert sum(x['case_type'].get('cancelled',0) for x in facets.values())==1
++    for sort in ['new','old','due']:
++        row=client.get(url,{'sort':sort}).json()['data']['results'][0]
++        assert row['products'][0]['sku']
++        assert client.get(url,{'route':row['route']}).json()['data']['count']==1
++    assert client.get(url,{'tracking':'nonexistent'}).json()['data']['count']==0
++    assert client.get(url,{'date_type':'received','date_from':'2026-08-01'}).json()['data']['count']==0
++    ingest_receipt(user,warehouse,receipt(order,warehouse),auto_match=True)
++    assert client.get(url,{'date_type':'received','date_from':'2026-08-01'}).json()['data']['count']==1
++
++def test_export(case_data):
++    user,warehouse,order,case=case_data
++    assert client_for(user).get(url,{'export':'csv'}).status_code==403
++    grant(user,'sales_management.export')
++    response=client_for(user).get(url,{'export':'csv'})
++    assert response.status_code==200 and order.external_order_id in response.content.decode('utf8')
++
++
++def test_tenant_and_search(case_data):
++    from tests.test_sales_management import create_order,create_scope
++    user,warehouse,order,case=case_data
++    case.tracking_no='TRACK-17'
++    case.save()
++    tenant,_,store,_=create_scope('other-scope')
++    other=create_order(tenant,store,'other-scope')
++    other.normalized_status='cancelled'
++    other.save(update_fields=['normalized_status'])
++    client=client_for(user)
++    params={'combined_search':1}
++    for term,expected in [('TRACK-17',1),('SKU-aftersales',1),(other.external_order_id,0)]:
++        assert client.get(url,dict(params,external_order_id=term)).json()['data']['count']==expected
++    assert str(store.id) not in client.get(url,{'facets':1}).json()['data']['facets']['shopee']['store_id']
++    assert client.get(url,{'date_type':'platform_cutoff'}).status_code==400
++    assert client.get(url,{'sort':'invalid'}).status_code==400
++def test_overdue_is_not_a_carrier_event(case_data):
++    from django.utils import timezone
++    user,warehouse,order,case=case_data
++    case.requires_return=True
++    case.return_status='pending'
++    case.due_at=timezone.now()
++    case.save(update_fields=['requires_return','return_status','due_at'])
++    row=client_for(user).get(url).json()['data']['results'][0]
++    assert row['return_status']=='review'
++    assert row['route']=='unknown'
++
++from tests.test_aftersales_actions import example
++
++def test_reverse_status_is_scoped_to_the_same_return(example):
++    user,order,refund,_=example
++    client=client_for(user)
++    key=refund.external_return_id
++    for sn,status,expected in [(key,'ok','IN_TRANSIT'),('other','ok',None),(key,'unavailable',None)]:
++        order.source_details={'platform_return_logistics':{key:{
++            'status':status,'return_sn':sn,'buyer_return':{'status':'IN_TRANSIT','events':[{'note':'private'}]},
++            'post_return':{'status':'ARRIVED'}}}}
++        order.save(update_fields=['source_details'])
++        row=client.get(url).json()['data']['results'][0]
++        assert row.get('reverse_status')==expected
++        assert 'private' not in str(row) and 'ARRIVED' not in str(row)
++        assert row['return_status']!='received'
++
++def test_masked_identity_and_deadlines(example):
++    from types import SimpleNamespace
++    from apps.integrations.adapters import MarketplaceRefundAdapter
++    from apps.sales_management.services import upsert_normalized_refund
++    user,order,refund,_=example
++    adapter=object.__new__(MarketplaceRefundAdapter)
++    adapter.config=SimpleNamespace(platform='shopee')
++    adapter.authorization=SimpleNamespace(store=order.store)
++    record=dict(return_sn='R1',order_sn=order.external_order_id,return_solution=1,
++                status='PROCESSING',create_time=1800000000,update_time=1800000000,refund_amount='10',
++                user={'username':'sampleBuyer'},due_date=1800003600,
++                negotiation={'negotiation_status':'PENDING_RESPOND','offer_due_date':1800001800})
++    client=client_for(user)
++    for pending in (True,False):
++        if not pending:
++            record.update(status='ACCEPTED',negotiation={},update_time=1800000001)
++        data=adapter.normalize_record.__wrapped__(adapter,record)
++        assert 'sampleBuyer' not in str(data)
++        upsert_normalized_refund(tenant=user.tenant,source_run=refund.source_run,payload=data)
++        row=client.get(url).json()['data']['results'][0]
++        assert row['buyer_masked']=='s***'
++        assert bool(row.get('offer_deadline'))==pending
++        if pending:
++            assert row['offer_deadline']!=row['response_deadline']
++
++@pytest.mark.parametrize('platform',['tiktok','lazada'])
++def test_return_route_detail(example,platform):
++    user,order,refund,_=example
++    type(order.platform).objects.filter(pk=order.platform_id).update(platform_type=platform)
++    key=refund.external_return_id
++    snap={'return_sn':key,'order_sn':order.external_order_id,'platform':platform,'status':'ok',
++          'return_destination':'platform','packages':[{'tracking_number':'REV1','status':'PENDING'},{'tracking_number':'REV2','status':'DONE'}]}
++    if platform=='tiktok':
++        snap.pop('packages')
++        snap['buyer_return']={'tracking_number':'REV1','courier_name':'TEST','events':[{'status':'PICKED_UP','private':'hidden'}]}
++    client=client_for(user)
++    for valid in (True,False):
++        if not valid:
++            snap['order_sn']='other'
++        order.source_details={'platform_return_logistics':{key:snap}}
++        order.save(update_fields=['source_details'])
++        row=client.get(url).json()['data']['results'][0]
++        assert bool(row.get('reverse_legs'))==valid
++        assert row['return_status']!='received'
++        assert 'hidden' not in str(row)
++        if valid:
++            assert row['reverse_legs'][0]['number']=='REV1'
++            assert len(row['reverse_legs'])==(2 if platform=='lazada' else 1)
++
++@pytest.mark.parametrize('platform',['tiktok','lazada'])
++def test_existing_provider_snapshot_to_detail(example,platform):
++    from types import SimpleNamespace
++    from unittest.mock import Mock
++    from apps.integrations.return_logistics import lazada_return_logistics, tiktok_return_logistics
++    from apps.sales_management.services import upsert_normalized_refund
++    from tests.test_sales_management import NOW
++    user,order,refund,_=example
++    type(order.platform).objects.filter(pk=order.platform_id).update(platform_type=platform)
++    for config in [order.source_run.sync_job.integration_config, refund.source_run.sync_job.integration_config]:
++        config.platform=platform
++        config.save(update_fields=['platform'])
++    sn=refund.external_return_id
++    oid=order.external_order_id
++    if platform=='tiktok':
++        snapshot=tiktok_return_logistics({'return_id':sn,'order_id':oid,'return_provider_name':'Test carrier',
++                                          'return_tracking_number':'TK-R'},NOW.isoformat())
++    else:
++        record={'reverse_order_id':sn,'trade_order_id':oid}
++        data=dict(record,is_rtm=False,reverseOrderLineDTOList=[
++            {'tracking_number':'LZ-'+str(i),'reverse_order_line_id':str(i),'reverse_status':'PENDING'} for i in range(4)])
++        provider=SimpleNamespace(now=lambda:NOW,_request=Mock(return_value={'code':'0','data':data}))
++        snapshot,_=lazada_return_logistics(provider,record)
++        provider._request.assert_called_once()
++    upsert_normalized_refund(tenant=user.tenant,source_run=refund.source_run,payload={
++        'store_id':order.store_id,'external_order_id':oid,'external_return_id':sn,
++        'requested_at_utc':NOW.isoformat(),'updated_at_utc':NOW.isoformat(),'currency':'PHP',
++        'case_type':'return_refund','normalized_status':'pending','refund_amount':'10.00',
++        'requires_physical_return':True,'items':[],'platform_logistics':snapshot})
++    client=client_for(user)
++    row=client.get(url).json()['data']['results'][0]
++    detail=client.get(url+'cases/'+row['source_key']+'/').json()['data']
++    assert detail['return_status']!='received'
++    if platform=='tiktok':
++        assert detail['reverse_legs'][0]['number']=='TK-R'
++        assert detail['reverse_legs'][0]['carrier']=='Test carrier'
++    else:
++        assert len(row['reverse_legs'])==2 and row['reverse_more']
++        assert len(detail['reverse_legs'])==4 and detail['return_destination']=='platform'
++    assert all(not leg.get('events') for leg in detail['reverse_legs'])
++
++@pytest.mark.parametrize('values,expected', [
++    (['12345678','12345678'],'***5678'), (['12345678','22345678'],None),
++    (['1234'],None), (['not-a-number'],None), ([],None)])
++def test_return_buyer_mask_requires_one_identity(values,expected):
++    from apps.integrations.order_field_mapping import masked_buyer_id
++    assert masked_buyer_id(values)==expected
++
++
++def test_mismatched_lazada_status_does_not_borrow_line_time():
++    from types import SimpleNamespace
++    from unittest.mock import Mock
++    from tests.test_sales_management import NOW
++    from apps.integrations.return_logistics import lazada_return_logistics
++    record={'reverse_order_id':'RETURN','trade_order_id':'ORDER','reverse_order_lines':[
++        {'reverse_order_line_id':'A','reverse_status':'SELLER_AGREE_RETURN','return_order_line_gmt_modified':1800000000}]}
++    data=dict(record,is_rtm=True,reverseOrderLineDTOList=[{'reverse_order_line_id':'A','reverse_status':'BUYER_RETURN_ITEM'}])
++    provider=SimpleNamespace(now=lambda:NOW,_request=Mock(return_value={'code':'0','data':data}))
++    snapshot,_=lazada_return_logistics(provider,record)
++    assert snapshot['packages'][0]['updated_at_utc'] is None
+--- a/backend/apps/integrations/adapters.py
++++ b/backend/apps/integrations/adapters.py
+@@ -1179,6 +1179,34 @@
+             from .shopee_logistics import safe_snapshot
+             payload['platform_logistics'] = safe_snapshot(record['_platform_logistics'])
+         normalized = normalize_refund_return_record(self.config.platform, payload)
++        if self.config.platform == PlatformChoices.SHOPEE:
++            from .order_field_mapping import timestamp
++            user = record.get('user')
++            username = user.get('username') if isinstance(user, dict) else None
++            negotiation = record.get('negotiation')
++            pending = record.get('status') in ('REQUESTED', 'PROCESSING')
++            normalized['return_context'] = {
++                'buyer_masked': username.strip()[0] + '***' if isinstance(username, str) and username.strip() else None,
++                'response_deadline': timestamp(record.get('due_date')) if pending else None,
++                'offer_deadline': timestamp(negotiation.get('offer_due_date')) if pending and isinstance(negotiation, dict)
++                and negotiation.get('negotiation_status') == 'PENDING_RESPOND' else None,
++            }
++        elif self.config.platform == PlatformChoices.TIKTOK:
++            from .order_field_mapping import timestamp
++            actions = record.get('seller_next_action_response')
++            deadlines = {}
++            for entry in actions if isinstance(actions, list) else []:
++                if not isinstance(entry, dict):
++                    continue
++                action = entry.get('action')
++                deadline = timestamp(entry.get('deadline'))
++                if deadline and action in ('SELLER_RESPOND_RETURN', 'SELLER_RESPOND_REFUND', 'SELLER_RESPOND_RECEIVE_PACKAGE'):
++                    deadlines[action] = min(deadline, deadlines.get(action, deadline))
++            normalized['return_context'] = {'seller_deadlines': deadlines}
++        elif self.config.platform == PlatformChoices.LAZADA:
++            from .order_field_mapping import masked_buyer_id
++            buyer = masked_buyer_id(item['buyer'].get('buyer_id') for item in lines if isinstance(item.get('buyer'), dict))
++            normalized['return_context'] = {'buyer_id_masked': buyer}
+         if self.config.platform == PlatformChoices.TIKTOK and quantity_proofs:
+             proofs = {(proof["return_line_item_id"], proof["order_line_item_id"]): proof
+                       for proof in quantity_proofs}
+--- a/backend/apps/sales_management/services.py
++++ b/backend/apps/sales_management/services.py
+@@ -337,19 +337,45 @@
+     audit_sku_links(source_run, sku_changes)
+     refund._order_linked = linked_now
+     refund._sku_link_count = order_links + len(sku_changes)
+-    if sales_order and isinstance(payload.get('platform_logistics'), dict):
++    context = payload.get('return_context') if store.platform.platform_type in ('shopee', 'tiktok', 'lazada') else None
++    if sales_order and (isinstance(payload.get('platform_logistics'), dict) or isinstance(context, dict)):
+         from apps.integrations.order_field_mapping import timestamp
+         from apps.integrations.shopee_logistics import safe_snapshot
+         locked_order = SalesOrder.objects.select_for_update().get(pk=sales_order.pk, tenant=tenant)
+         details = dict(locked_order.source_details or {})
+-        snapshots = dict(details.get('platform_return_logistics') or {})
+-        incoming = safe_snapshot(payload['platform_logistics'])
+-        previous = snapshots.get(external_return_id) or {}
+-        incoming_time = timestamp(incoming.get('collected_at_utc'))
+-        previous_time = timestamp(previous.get('collected_at_utc'))
+-        if incoming_time and (not previous_time or _utc(incoming_time, 'collected_at_utc') >= _utc(previous_time, 'collected_at_utc')):
+-            snapshots[external_return_id] = {**incoming, 'source_run_id': source_run.id}
+-            locked_order.source_details = {**details, 'platform_return_logistics': snapshots}
++        changed = False
++        if isinstance(context, dict):
++            masked = context.get('buyer_masked')
++            info = {'buyer_masked': masked if isinstance(masked, str) and len(masked) == 4 and masked.endswith('***') else None,
++                    'response_deadline': timestamp(context.get('response_deadline')),
++                    'offer_deadline': timestamp(context.get('offer_deadline')),
++                    'updated': updated_at.isoformat()}
++            if store.platform.platform_type == 'tiktok':
++                deadlines = context.get('seller_deadlines') or {}
++                info['seller_deadlines'] = {key: timestamp(deadlines[key]) for key in (
++                    'SELLER_RESPOND_RETURN', 'SELLER_RESPOND_REFUND', 'SELLER_RESPOND_RECEIVE_PACKAGE')
++                    if isinstance(deadlines, dict) and timestamp(deadlines.get(key))}
++            if store.platform.platform_type == 'lazada':
++                buyer = context.get('buyer_id_masked')
++                if isinstance(buyer, str) and len(buyer) == 7 and buyer.startswith('***') and buyer[3:].isdigit():
++                    info['buyer_id_masked'] = buyer
++            contexts = dict(details.get('return_contexts') or {})
++            if contexts.get(external_return_id) != info:
++                contexts[external_return_id] = info
++                details['return_contexts'] = contexts
++                changed = True
++        if isinstance(payload.get('platform_logistics'), dict):
++            snapshots = dict(details.get('platform_return_logistics') or {})
++            incoming = safe_snapshot(payload['platform_logistics'])
++            previous = snapshots.get(external_return_id) or {}
++            incoming_time = timestamp(incoming.get('collected_at_utc'))
++            previous_time = timestamp(previous.get('collected_at_utc'))
++            if incoming_time and (not previous_time or _utc(incoming_time, 'collected_at_utc') >= _utc(previous_time, 'collected_at_utc')):
++                snapshots[external_return_id] = {**incoming, 'source_run_id': source_run.id}
++                details['platform_return_logistics'] = snapshots
++                changed = True
++        if changed:
++            locked_order.source_details = details
+             locked_order.save(update_fields=['source_details'])
+         refund.sales_order = locked_order
+     from .aftersales import track_source
+--- a/backend/apps/integrations/return_logistics.py
++++ b/backend/apps/integrations/return_logistics.py
+@@ -1,7 +1,7 @@
+ """Official return logistics facts; never proof of warehouse receipt."""
+ from rest_framework.exceptions import ValidationError
+
+-from .order_field_mapping import text
++from .order_field_mapping import text, timestamp
+
+ LAZADA_DETAIL_PATH = '/rest/order/reverse/return/detail/list'
+
+@@ -23,11 +23,17 @@
+         raise ValidationError('Lazada return lines are invalid.')
+     destination = 'merchant' if data.get('is_rtm') in (True, 'true') else (
+         'platform' if data.get('is_rtm') in (False, 'false') else 'unknown')
++    # Line modification time is not a carrier scan or a seller deadline.
++    line_times = {(text(line.get('reverse_order_line_id'), 191), text(line.get('reverse_status'), 100)):
++                  timestamp(line.get('return_order_line_gmt_modified'))
++                  for line in record.get('reverse_order_lines') or [] if isinstance(line, dict) and line.get('reverse_order_line_id')}
+     facts = {'platform': 'lazada', 'return_sn': return_id, 'order_sn': order_id,
+              'collected_at_utc': client.now().isoformat(), 'status': 'ok',
+              'return_destination': destination,
+              'packages': [{'tracking_number': text(row.get('tracking_number'), 191) or None,
+                            'return_line_id': text(row.get('reverse_order_line_id'), 191),
++                           'updated_at_utc': line_times.get((text(row.get('reverse_order_line_id'), 191),
++                                                            text(row.get('reverse_status'), 100))),
+                            'status': text(row.get('reverse_status'), 100)} for row in lines]}
+     return facts, {'endpoint': LAZADA_DETAIL_PATH, 'payload': {'normalized_return_logistics': facts}}
+
+--- a/backend/apps/integrations/order_field_mapping.py
++++ b/backend/apps/integrations/order_field_mapping.py
+@@ -85,11 +85,22 @@
+     return result
+
+
++def masked_buyer_id(values):
++    ids = {text(v, 80) for v in values if text(v, 80)}
++    if len(ids) != 1:
++        return None
++    value = ids.pop()
++    return '***' + value[-4:] if value.isascii() and value.isdigit() and len(value) > 4 else None
++
++
+ def enrich_order_fields(platform, raw, canonical):
+     """Extend the existing canonical contract without changing totals or quantities."""
+     result = deepcopy(canonical)
+     observed = {}
+     if platform == 'tiktok':
++        buyer = masked_buyer_id([raw.get('user_id')])
++        if buyer:
++            observed['buyer_id_masked'] = buyer
+         free = raw.get('is_sample_order')
+         refundable = raw.get('is_refundable_sample')
+         if refundable is True:
+--- a/backend/apps/sales_management/aftersales.py
++++ b/backend/apps/sales_management/aftersales.py
+@@ -43,6 +43,34 @@
+     return value + timedelta(days=14)
+
+
++@transaction.atomic
++def reconcile_legacy_case(pk, tenant_id):
++    from calendar import monthrange
++    from zoneinfo import ZoneInfo
++    case = AftersalesCase.objects.select_for_update().filter(
++        pk=pk, tenant_id=tenant_id, requires_return=True, return_status__in=('pending','partial'),
++        resolution='', timed_out_at__isnull=True, pending_since__isnull=False, due_at__isnull=False).first()
++    if not case:
++        return False
++    start = case.pending_since.astimezone(ZoneInfo('Asia/Shanghai'))
++    year, month = divmod(start.month + 1, 12)
++    year += start.year
++    month += 1
++    legacy = start.replace(year=year, month=month, day=min(start.day, monthrange(year, month)[1]))
++    if case.due_at != legacy:
++        return False
++    case.due_at = calendar_deadline(case.pending_since)
++    case.version += 1
++    if not case.last_checked_at or case.last_checked_at < case.due_at:
++        if case.lookup_state in ('', 'not_found', 'matched') and timezone.now() >= case.due_at:
++            case.lookup_state = 'unverified'
++    case.save(update_fields=['due_at', 'version', 'lookup_state'])
++    refresh_case(case)
++    audit(None, case, 'return_deadline_rebased', {'due_at': legacy.isoformat()},
++          {'due_at': case.due_at.isoformat(), 'state': case.return_status})
++    return True
++
++
+ def visible_cases(user, permission=READ):
+     return filter_sales_queryset(user, permission, AftersalesCase.objects.filter(tenant=user.tenant),
+         {'store_ids': 'store_id', 'platforms': 'store__platform__platform_type', 'regions': 'store__country_code'})
+@@ -82,7 +110,7 @@
+     if order is None:
+         return None
+     from .warehouse_order_models import OrderWarehouseLookup
+-    lookup = OrderWarehouseLookup.objects.filter(order=order, status='matched',
++    lookup = OrderWarehouseLookup.objects.filter(order=order, status__in=('matched', 'cancelled'),
+         warehouse__tenant_id=order.tenant_id, warehouse__country_code=order.store.country_code).first()
+     if lookup and any(row.get('shipped_at_utc') for row in lookup.snapshot.get('packages', [])):
+         return lookup.warehouse
+@@ -145,7 +173,20 @@
+     case = AftersalesCase.objects.select_for_update().get(pk=case.pk)
+     before = (case.requires_return, case.expected_skus, case.order_id, case.tracking_no, case.warehouse_id)
+     required = source.requires_physical_return if refund else requires_return
+-    if required is None and not refund and source.shipment_records.filter(shipped_at_utc__isnull=False).exists():
++    if kind == 'cancelled' and not case.expectation_reviewed:
++        from .warehouse_order_models import OrderWarehouseLookup
++        evidence = OrderWarehouseLookup.objects.filter(order=source).first()
++        shipped = source.shipment_records.filter(tenant_id=source.tenant_id, store_id=source.store_id).filter(
++            Q(shipped_at_utc__isnull=False) | Q(delivered_at_utc__isnull=False)).exists()
++        if shipped or return_tracking_number(source) or outbound_warehouse(source):
++            required = True
++        elif (required is None and case.requires_return is None and evidence and evidence.status in ('not_found', 'cancelled')
++              and evidence.checked_at and (not source.cancelled_at_utc or evidence.checked_at >= source.cancelled_at_utc)
++              and evidence.checks and not evidence.snapshot.get('packages')
++              and all(isinstance(c, dict) and c.get('status') == 'unshipped' for c in evidence.checks)
++              and not case.allocations.exists()):
++            required = False
++    elif required is None and not refund and source.shipment_records.filter(shipped_at_utc__isnull=False).exists():
+         required = True
+     # Unknown incoming evidence must not erase a reviewed local decision.
+     if required is not None and not case.expectation_reviewed:
+@@ -206,6 +247,9 @@
+         elif case.lookup_state in {'incomplete', 'no_authorization', 'ambiguous', 'conflict', 'evidence', 'unsupported', 'unverified'}:
+             state = 'review'
+         elif case.refund_id and not case.pending_since:
++            state = 'review'
++        elif case.due_at and now >= case.due_at and not received and not (
++                case.last_checked_at and case.last_checked_at >= case.due_at and case.lookup_state in ('matched','not_found')):
+             state = 'review'
+         elif case.due_at and now >= case.due_at:
+             state = 'failed'
+--- a/backend/apps/sales_management/tasks.py
++++ b/backend/apps/sales_management/tasks.py
+@@ -102,25 +102,36 @@
+         next_run_at__isnull=True) | AftersalesSyncSettings.objects.filter(is_enabled=True, authorization__isnull=False, next_run_at__lte=now)
+     count = 0
+     for pk in rows.order_by('pk').values_list('pk', flat=True)[:100]:
+-        synchronize_aftersales.apply_async(args=[pk], kwargs={'scheduled': True}, queue='sync', retry=False)
++        # Reserve until the worker starts; recover a lost message after five minutes.
++        reserved = now + timedelta(minutes=5)
++        if not rows.filter(pk=pk).filter(Q(running_until__isnull=True) | Q(running_until__lte=now)).update(next_run_at=reserved):
++            continue
++        try:
++            synchronize_aftersales.apply_async(args=[pk], kwargs={'scheduled': True, 'reservation': reserved.isoformat()},
++                                               queue='sync', retry=False)
++        except Exception:
++            AftersalesSyncSettings.objects.filter(pk=pk, next_run_at=reserved).update(next_run_at=now)
++            raise
+         count += 1
+     return {'submitted': count}
+
+
+ @shared_task(soft_time_limit=840, time_limit=900, acks_late=True)
+-def synchronize_aftersales(pk, *, scheduled=False):
++def synchronize_aftersales(pk, *, scheduled=False, reservation=None):
+     now = timezone.now()
+     with transaction.atomic():
+         row = AftersalesSyncSettings.objects.select_for_update().select_related(
+             'authorization__warehouse', 'authorization__integration_config', 'requested_by').get(pk=pk)
+         if not row.authorization_id:
+             return {'status': 'unbound', 'called_provider': False}
+-        if scheduled and (not row.is_enabled or row.next_run_at and row.next_run_at > now):
++        if reservation and (not row.next_run_at or row.next_run_at.isoformat() != reservation):
++            return {'status': 'not_due', 'called_provider': False}
++        if scheduled and (not row.is_enabled or (not reservation and row.next_run_at and row.next_run_at > now)):
+             return {'status': 'not_due', 'called_provider': False}
+         if row.running_until and row.running_until > now:
+             return {'status': 'already_running', 'called_provider': False}
+         authorization, user = row.authorization, row.requested_by
+-        if (authorization.tenant_id != row.tenant_id or authorization.warehouse.tenant_id != row.tenant_id
++        if (authorization.revoked_at or authorization.status != 'active' or authorization.tenant_id != row.tenant_id or authorization.warehouse.tenant_id != row.tenant_id
+                 or authorization.provider not in {'jifeng_wms', 'best_ecapi', 'hualei_wms', 'estp_wms'} or not user or not user.is_active or user.tenant_id != row.tenant_id
+                 or not check_user_permission(user, MANAGE)):
+             row.last_error_code = 'AFTERSALES_BINDING_OR_PERMISSION_INVALID'
+--- a/backend/apps/sales_management/aftersales_clients.py
++++ b/backend/apps/sales_management/aftersales_clients.py
+@@ -1,32 +1,38 @@
+-"""Platform-specific seller decisions. Only verified development shops are eligible."""
++"""Platform-specific seller decisions. Only explicitly bound shops are eligible."""
+ import re
+ import time
+ from decimal import Decimal, InvalidOperation
+ from urllib.parse import urlsplit
+
+-from django.conf import settings
+ from django.core.exceptions import ValidationError
+ from django.core.validators import validate_email
+ from django.utils import timezone
+
+ from apps.integrations.adapters import lazada_dispute_status
+ from apps.integrations.models import MarketplaceStoreAuthorization, marketplace_authorization_api_type
+-from .aftersales_transport import SellerTransport, binding, digest
++from .aftersales_transport import (LAZADA_OPS, OptionalReadUnavailable, PlatformRejected, SellerTransport,
++                                  binding, dedicated_write, digest, shop_policy)
+
+
+ def _approved(g, r):
+     config = g.integration_config
+-    pin = getattr(settings, 'AFTERSALES_SANDBOX_SHOPS', {}).get(g.pk, {})
++    pin = shop_policy(g)
+     scopes = pin.get('scopes')
+-    if (not scopes or not pin.get('actions') or pin.get('binding') != binding(g)
+-            or config.environment != 'sandbox' or config.status != 'active' or g.status != 'active'
+-            or not config.network_enabled or not config.sync_read_enabled or not config.sync_write_enabled
++    if pin.get('aftersales_only') is True:
++        if not dedicated_write(g, pin):
++            return None
++    elif ('write_review' in pin or 'use_existing_grant' in pin or not config.sync_write_enabled or config.status != 'active'
++          or not scopes or not set(scopes).issubset(config.scopes) or not set(scopes).issubset(g.scopes or ())):
++        return None
++    if (not pin.get('actions') or pin.get('binding') != binding(g)
++            or config.environment not in ('sandbox', 'production') or g.status != 'active'
++            or not config.network_enabled or not config.sync_read_enabled
+             or g.revoked_at or not g.expires_at or g.expires_at <= timezone.now()
+             or g.store_id != r.store_id or config.tenant_id != g.tenant_id or g.tenant_id != r.tenant_id
+             or g.platform != r.store.platform.platform_type or config.platform != g.platform
+             or g.region != r.store.country_code or g.region not in config.regions
+             or marketplace_authorization_api_type(config) != 'marketplace'
+-            or not g.platform_store_id or not set(scopes).issubset(g.scopes) or not set(scopes).issubset(config.scopes)
++            or not g.platform_store_id
+             or not config.platform_config.get('partner_id' if g.platform == 'shopee' else 'app_key')
+             or g.platform == 'tiktok' and (not g.shop_cipher or 'seller.return_refund.basic' not in scopes)):
+         return None
+@@ -64,23 +70,34 @@
+ class SellerClient:
+     def __init__(self, grant, pin, http):
+         self.ready = None
++        self.production = grant.integration_config.environment == 'production'
+         self.g = grant
+         self.pin = pin
+         self.request = SellerTransport(grant, http).request
+         self.actions = set(pin['actions'])
++
++    def optional_read(self, path, params, label):
++        try:
++            return self.request('GET', path, params=params)
++        except OptionalReadUnavailable:
++            self.notice += f'{label}暂时无法核实，相关操作已暂停。'
++            return None
+
+     def inspect(self, r):
+         self.ready = None
+         self.notice = ''
+         try:
+             info = self.inspect_case(r)
+-            self.notice = info.get('notice', '')
++            self.notice += info.get('notice', '')
+             info['options'] = {a: rule for a, rule in info['options'].items() if a in self.actions}
+-            revision = digest([self.pin, info])
++            revision = digest([self.g.integration_config.environment, self.pin, info])
+             self.rules = info['options']
+             self.ready = r
+             return dict(info, authorized=True, revision=revision, store_id=r.store_id,
+                         return_id=r.external_return_id, currency=r.currency)
++        except PlatformRejected as exc:
++            self.notice = f'平台未通过售后资格校验，{exc}。'
++            return {}
+         except (ConnectionError, ValueError, KeyError, TypeError, AttributeError, InvalidOperation):
+             return {}
+
+@@ -186,7 +203,10 @@
+             if action.startswith('reject_'):
+                 reasons = entry.get('available_reject_reasons')
+                 if reasons is None:
+-                    reasons = self.request('GET', '/return_refund/202309/reject_reasons', params=query)['reasons']
++                    result = self.optional_read('/return_refund/202309/reject_reasons', query, '拒绝原因')
++                    if result is None:
++                        continue
++                    reasons = result['reasons']
+                 rule['reasons'] = [v['name'] for v in reasons if isinstance(v.get('name'), str) and v['name']]
+             self.codes[action] = code
+             options[action] = rule
+@@ -388,25 +408,26 @@
+             if _money(negotiation['latest_offer_amount']) <= r.refund_amount:
+                 options['accept'] = {}
+         if seller_turn and self.actions & {'offer_refund', 'offer_return'} and negotiation.get('counter_limit', 0) > 0:
+-            solutions = self.request('GET', self.prefix + 'get_available_solutions', params=self.params)
+-            if solutions['return_sn'] != r.external_return_id:
+-                raise ValueError
+-            for key, action in [('offer_refund', 'offer_refund'), ('offer_return_refund', 'offer_return')]:
+-                choice = solutions.get(key) or {}
+-                if choice.get('eligibility') is not True:
+-                    continue
+-                if choice.get('refund_amount_adjustable') is True:
+-                    minimum = choice.get('min_refund_amount')
+-                    try:
+-                        low = _money(minimum) if minimum is not None else Decimal('0.01')
+-                        high = _money(choice['max_refund_amount'])
+-                    except (ValueError, KeyError, InvalidOperation):
++            solutions = self.optional_read(self.prefix + 'get_available_solutions', self.params, '协商方案')
++            if solutions is not None:
++                if solutions['return_sn'] != r.external_return_id:
++                    raise ValueError
++                for key, action in [('offer_refund', 'offer_refund'), ('offer_return_refund', 'offer_return')]:
++                    choice = solutions.get(key) or {}
++                    if choice.get('eligibility') is not True:
+                         continue
+-                    if low <= high <= r.refund_amount:
+-                        options[action] = dict(adjustable=True, min=str(low), max=str(high),
+-                                               local_minimum=minimum is None)
+-                elif choice.get('refund_amount_adjustable') is False and choice.get('refund_amount') is not None:
+-                    options[action] = dict(fixed=str(_money(choice['refund_amount'])))
++                    if choice.get('refund_amount_adjustable') is True:
++                        minimum = choice.get('min_refund_amount')
++                        try:
++                            low = _money(minimum) if minimum is not None else Decimal('0.01')
++                            high = _money(choice['max_refund_amount'])
++                        except (ValueError, KeyError, InvalidOperation):
++                            continue
++                        if low <= high <= r.refund_amount:
++                            options[action] = dict(adjustable=True, min=str(low), max=str(high),
++                                                   local_minimum=minimum is None)
++                    elif choice.get('refund_amount_adjustable') is False and choice.get('refund_amount') is not None:
++                        options[action] = dict(fixed=str(_money(choice['refund_amount'])))
+         if (proof.get('seller_proof_status') == 'PENDING' and int(proof.get('seller_evidence_deadline', 0)) > now
+                 and row['status'] in {'JUDGING', 'SELLER_DISPUTE', 'ACCEPTED'}):
+             options['evidence'] = {}
+@@ -415,9 +436,9 @@
+                 validate_email(self.pin['email'])
+             except ValidationError:
+                 raise ValueError from None
+-            result = self.request('GET', self.prefix + 'get_return_dispute_reason', params=self.params)
++            result = self.optional_read(self.prefix + 'get_return_dispute_reason', self.params, '争议原因')
+             self.modules, labels = {}, {}
+-            for reason in result['dispute_reason_list']:
++            for reason in (result['dispute_reason_list'] if result is not None else []):
+                 modules = reason.get('evidence_module_list')
+                 reason_id = reason.get('dispute_reason_id', reason.get('dispute_reason'))
+                 if str(reason_id) == '46' and 'evidence_module_list' in reason and modules is None:
+@@ -536,15 +557,16 @@
+             if status == 'REQUEST_INITIATE':
+                 options['approve_return'] = {}
+                 if 'reject_return' in self.actions:
+-                    reasons = self.request('GET', '/order/reverse/reason/list', params={'reverse_order_line_id': self.line_id})
+-                    options['reject_return'] = dict(reasons=[_id(v['reason_id']) for v in reasons])
++                    reasons = self.optional_read('/order/reverse/reason/list', {'reverse_order_line_id': self.line_id}, '拒绝原因')
++                    if reasons:
++                        options['reject_return'] = dict(reasons=[_id(v['reason_id']) for v in reasons])
+             elif delivered:
+                 options['approve_refund'] = {}
+         return dict(options=options, line_id=self.line_id, dispute=False, status=status, only=self.only,
+                     order_id=r.sales_order.external_order_id, updated=line['return_order_line_gmt_modified'], amount=str(r.refund_amount))
+
+     def send(self, r, data):
+-        action = {'approve_refund': 'agreeRefund', 'approve_return': 'agreeReturn', 'reject_return': 'refuseReturn'}[data['action']]
++        action = LAZADA_OPS[data['action']]
+         lines = self.rules[data['action']].get('lines')
+         if lines:
+             if data.get('line_id') not in {v['id'] for v in lines}:
+--- a/backend/apps/sales_management/aftersales_transport.py
++++ b/backend/apps/sales_management/aftersales_transport.py
+@@ -1,4 +1,4 @@
+-"""Single-attempt, pinned development-shop transport for seller decisions."""
++"""Single-attempt, pinned shop transport for seller decisions."""
+ import hashlib
+ import json
+ import secrets
+@@ -19,6 +19,77 @@
+     'tiktok': 'open-api.tiktokglobalshop.com',
+     'lazada': 'api.lazada.com.ph',
+ }
++
++
++def shop_policy(grant):
++    environment = grant.integration_config.environment
++    if environment not in ('sandbox', 'production'):
++        return {}
++    pins = getattr(settings, 'AFTERSALES_' + environment.upper() + '_SHOPS', {})
++    if not isinstance(pins, dict):
++        return {}
++    pin = pins.get(grant.pk)
++    return pin if isinstance(pin, dict) else {}
++
++
++SHOPEE_OPS = {'confirm': 'confirm', 'accept': 'accept_offer', 'offer_refund': 'offer',
++              'offer_return': 'offer', 'dispute': 'dispute', 'evidence': 'upload_proof'}
++LAZADA_OPS = {'approve_refund': 'agreeRefund', 'approve_return': 'agreeReturn', 'reject_return': 'refuseReturn'}
++
++
++def _reviewed_request(platform, actions, method, path, params, body):
++    if platform == 'lazada':
++        if method != 'GET':
++            return False
++        if path in ('/order/reverse/return/detail/list', '/order/reverse/reason/list'):
++            return True
++        op = (params or {}).get('action')
++        return (op in {LAZADA_OPS[a] for a in actions}
++                and (path == '/order/reverse/return/update'
++                     or path == '/order/reverse/onlyrefund/seller/decide' and op == 'agreeRefund'))
++    op = path.removeprefix('/api/v2/returns/')
++    if method == 'GET':
++        return op in ('get_return_detail', 'get_available_solutions', 'get_return_dispute_reason')
++    if method != 'POST':
++        return False
++    if op == 'convert_image':
++        return bool({'dispute', 'evidence'}.intersection(actions))
++    if op == 'offer':
++        return {'REFUND': 'offer_refund', 'RETURN_REFUND': 'offer_return'}.get(
++            (body or {}).get('proposed_solution')) in actions
++    return op in {SHOPEE_OPS[a] for a in actions}
++
++
++def dedicated_write(g, pin):
++    cfg = g.integration_config
++    scopes = pin.get('scopes')
++    actions = pin.get('actions')
++    if (cfg.environment != 'production' or pin.get('aftersales_only') is not True
++            or cfg.status not in ('verified', 'active') or not cfg.network_enabled or not cfg.sync_read_enabled
++            or not isinstance(actions, (list, tuple)) or not actions or not all(isinstance(a, str) and a for a in actions)
++            or pin.get('binding') != binding(g)):
++        return False
++    if 'write_review' in pin or 'use_existing_grant' in pin:
++        # Only the two observed missing-scope formats qualify. Never override explicit scopes.
++        review = pin.get('write_review')
++        ops = {'shopee': SHOPEE_OPS, 'lazada': LAZADA_OPS}.get(g.platform)
++        if (not ops or cfg.sync_write_enabled or cfg.scopes != [] or scopes not in (None, [])
++                or g.scopes != ([] if g.platform == 'shopee' else ['local:no-refresh'])
++                or not all(a in ops for a in actions)):
++            return False
++        if 'use_existing_grant' in pin:
++            return pin['use_existing_grant'] is True and 'write_review' not in pin
++        return bool(isinstance(review, dict) and review.get('binding') == pin['binding']
++                    and isinstance(review.get('reference'), str) and review['reference'].strip()
++                    and type(review.get('until')) is int and review['until'] > time.time()
++                    and review.get('actions') == actions)
++    if (not isinstance(scopes, (list, tuple)) or not scopes
++            or not all(isinstance(s, str) and s.strip() and not s.startswith('local:') for s in scopes)
++            or not set(scopes).issubset(g.scopes or ())):
++        return False
++    if g.platform == 'tiktok' and not cfg.scopes:
++        return set(scopes) == {'seller.return_refund.basic'}
++    return set(scopes).issubset(cfg.scopes or ())
+
+
+ def digest(value):
+@@ -46,6 +117,33 @@
+     return f'multipart/form-data; boundary={boundary}', head.encode() + file + f'\r\n--{boundary}--\r\n'.encode()
+
+
++class PlatformRejected(ConnectionError):
++    """Only known rejection codes, never raw platform text."""
++
++
++REJECTIONS = {
++    'shopee': {
++        'error_permission': '当前应用或店铺缺少此操作权限',
++        'error_perm': '当前应用或店铺缺少此操作权限',
++        'error_auth': '店铺授权校验失败',
++        'error_sign': '应用签名校验失败',
++        'error_param': '请求参数未通过平台校验',
++    },
++    'lazada': {
++        'InsufficientPermission': '当前应用或店铺缺少此操作权限',
++        'IllegalAccessToken': '店铺授权令牌无效',
++        'InvalidAccessToken': '店铺授权令牌无效',
++        'InvalidParameter': '请求参数未通过平台校验',
++        'MissingParameter': '缺少平台要求的参数',
++        'IncompleteSignature': '应用签名不完整',
++    },
++}
++
++
++class OptionalReadUnavailable(ConnectionError):
++    pass
++
++
+ class SellerTransport:
+     def __init__(self, grant, http=None):
+         self.grant = grant
+@@ -54,8 +152,17 @@
+     def request(self, method, path, *, params=None, body=None, image=None):
+         g = self.grant
+         cfg = g.integration_config
+-        pin = getattr(settings, 'AFTERSALES_SANDBOX_SHOPS', {}).get(g.pk, {})
+-        if cfg.environment != 'sandbox' or pin.get('binding') != binding(g):
++        pin = shop_policy(g)
++        if pin.get('binding') != binding(g) or g.revoked_at:
++            raise ConnectionError
++        if pin.get('aftersales_only') is True:
++            prefix = {'shopee': '/api/v2/returns/', 'tiktok': '/return_refund/', 'lazada': '/order/reverse/'}.get(g.platform)
++            if (not dedicated_write(g, pin) or not prefix or not path.startswith(prefix)
++                    or ('write_review' in pin or 'use_existing_grant' in pin) and not _reviewed_request(
++                        g.platform, pin['actions'], method, path, params, body)
++                    or '..' in path or any(ch in path for ch in ('%', '?', '#', chr(92)))):
++                raise ConnectionError
++        elif not cfg.sync_write_enabled:
+             raise ConnectionError
+         query = dict(params or {})
+         headers = {'Content-Type': 'application/json'}
+@@ -89,11 +196,19 @@
+                 path = '/rest' + path
+             else:
+                 raise ValueError
+-            url = f'https://{HOSTS[g.platform]}{path}?{urlencode(query)}'
++            host = 'partner.shopeemobile.com' if cfg.environment == 'production' and g.platform == 'shopee' else HOSTS[g.platform]
++            url = f'https://{host}{path}?{urlencode(query)}'
+             response = self.http.request(method, url, raw_body=raw, headers=headers, retry=False)
+             doc = json.loads(response.text, parse_float=Decimal)
+             if not isinstance(doc, dict) or not isinstance(doc.get('request_id'), str) or not doc['request_id'].strip():
+                 raise ValueError
++            code = doc.get('error' if g.platform == 'shopee' else 'code')
++            reason = REJECTIONS.get(g.platform, {}).get(str(code))
++            if reason and doc.get('success') is not True and not doc.get('response') and not doc.get('data'):
++                raise PlatformRejected(f'{reason}（{code}）')
++            if (g.platform == 'shopee' and method == 'GET' and doc.get('error') == 'error_data'
++                    and path in ('/api/v2/returns/get_available_solutions', '/api/v2/returns/get_return_dispute_reason')):
++                raise OptionalReadUnavailable
+             if doc.get('success') is False:
+                 raise ValueError
+             data = doc.get('response' if g.platform == 'shopee' else 'data')
+@@ -106,6 +221,11 @@
+             if str(doc.get('code')) != '0' or doc.get('error') or doc.get('error_code'):
+                 raise ValueError
+             return doc.get('data')
+-        except (CredentialAccessError, OAuthFlowError, OSError, ValueError, TypeError, KeyError, RecursionError):
++        except (OptionalReadUnavailable, PlatformRejected):
++            raise
++        except (CredentialAccessError, OAuthFlowError, OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
++            if (method == 'GET' and isinstance(exc, OAuthFlowError)
++                    and getattr(exc, 'category', '') in ('timeout_uncertain', 'network_uncertain')):
++                raise OptionalReadUnavailable from None
+             # Never expose a platform response or a signed request in API errors.
+             raise ConnectionError('平台请求未能核实。') from None
+--- a/backend/apps/sales_management/aftersales_decisions.py
++++ b/backend/apps/sales_management/aftersales_decisions.py
+@@ -16,6 +16,8 @@
+ from .aftersales_clients import MAX_PROOF_GROUPS, client_for, dispute_files, read_status
+ from .aftersales_models import PlatformDecision, ServiceRequest
+ from .aftersales_requests import requests as visible_requests
++from .aftersales_transport import PlatformRejected
++from apps.audit.models import OperationLog
+
+ # Local action names are distinct from the platform-specific transport contracts.
+ DECIDE = 'sales_management.aftersales.decide'
+@@ -58,7 +60,6 @@
+
+
+ def sandbox_client(r):
+-    # The production transport is intentionally unavailable before seller-side certification.
+     if (r.store.country_code not in SITES.get(r.store.platform.platform_type, ())
+             or not getattr(settings, 'AFTERSALES_SANDBOX_SHOPS', None)):
+         return None
+@@ -70,6 +71,20 @@
+     ).filter(Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now()))
+     grants = list(grants.select_related('integration_config')[:2])
+     return client_for(grants[0], r) if len(grants) == 1 else None
++
++
++def decision_client(r):
++    pins = getattr(settings, 'AFTERSALES_PRODUCTION_SHOPS', {})
++    platform = r.store.platform.platform_type
++    if not pins or r.store.country_code not in SITES.get(platform, ()):
++        return sandbox_client(r)
++    grants = list(MarketplaceStoreAuthorization.objects.filter(
++        pk__in=pins, tenant_id=r.tenant_id, store_id=r.store_id, platform=platform,
++        integration_config__tenant_id=r.tenant_id, integration_config__environment='production',
++        status='active', revoked_at__isnull=True).select_related('integration_config')[:2])
++    if not grants:
++        return sandbox_client(r)
++    return client_for(grants[0], r) if len(grants) == 1 and r.store.status == 'active' else None
+
+
+ def live_status(r):
+@@ -187,6 +202,7 @@
+
+
+ class DecisionInput(serializers.Serializer):
++    confirm_production = serializers.BooleanField(required=False, default=False)
+     action = serializers.CharField(max_length=40)
+     basis = serializers.CharField(max_length=64)
+     line_id = serializers.RegexField(r'^[1-9][0-9]{0,18}$', required=False)
+@@ -226,6 +242,9 @@
+ def snapshot_for(r, client):
+     snap = client.inspect(r)
+     if not snap:
++        notice = getattr(client, 'notice', '')
++        if isinstance(notice, str) and notice.startswith('平台未通过售后资格校验'):
++            raise ValidationError(notice)
+         raise ValidationError('无法核实平台最新状态，请稍后重试或到卖家后台核对。')
+     basis = sha256(f'{r.tenant_id}:{r.pk}:{r.payload_hash}:{snap.get("revision")}'.encode()).hexdigest()
+     return basis, policy(r, snap)
+@@ -267,7 +286,8 @@
+                 payload['message'] = (f'平台当前状态为 {status}，与同步记录一致。' if status == r.raw_status else
+                                       f'平台当前状态为 {status}，与同步记录不一致，请同步售后后再处理。')
+                 return success_response(payload)
+-        client = sandbox_client(r)
++        client = decision_client(r)
++        payload['production'] = getattr(client, 'production', False) is True
+         if pending:
+             can_lookup = bool(client and r.external_return_id)
+             message = ('已提交或结果未确认，请先回查，禁止重复提交。' if can_lookup else
+@@ -276,22 +296,32 @@
+         elif r.external_return_id and not r.sales_order_id:
+             payload['message'] = '未关联同店铺的销售订单，请先核对原订单及同步记录。'
+         elif eligibility(r) or not client:
+-            payload['message'] = eligibility(r) or '当前未接通可验证的店铺写入授权，请在卖家后台处理。'
++            payload['message'] = eligibility(r) or '当前仅可只读查看，售后写入资格尚未核实。请在卖家后台处理。'
+         else:
+             payload['basis'], payload['options'] = snapshot_for(r, client)
+             if last and (last.basis == payload['basis'] or isinstance(r, ServiceRequest) and last.status == 'confirmed'):
+                 payload['options'] = []
+-            payload['message'] = '沙箱验证，提交后请回查平台结果。' if payload['options'] else '本单暂无可执行操作。'
++            notice = '正式店铺操作，确认后将真实提交。' if payload['production'] else '沙箱验证，提交后请回查平台结果。'
++            payload['message'] = notice if payload['options'] else '本单暂无可执行操作。'
+             if isinstance(getattr(client, 'notice', None), str) and client.notice:
+                 payload['message'] = client.notice + (' ' + payload['message'] if payload['options'] else '')
++            if last and last.status == 'rejected' and last.basis == payload['basis']:
++                log = OperationLog.objects.filter(tenant_id=r.tenant_id, module='sales_management',
++                    object_type='PlatformDecision', object_id=str(last.pk), action='aftersales_receipt'
++                ).order_by('-pk').values_list('after_data', flat=True).first()
++                reason = (log or {}).get('reason', '请到平台核对具体原因')
++                payload['message'] = f'平台拒绝了上次操作，{reason}。本次状态已处理，请勿重复提交。'
+         return success_response(payload)
+
+     def post(self, request, source_key):
+         data = decision_input(request.data)
+         r, history = current(request.user, source_key)
+-        client = sandbox_client(r)
++        client = decision_client(r)
+         if not client:
+             raise ValidationError('未确认平台授权，已暂停提交。')
++        confirmed = data.pop('confirm_production', False)
++        if data['action'] != 'recheck' and (getattr(client, 'production', False) is True) != confirmed:
++            raise ValidationError('提交环境或确认状态已变化，请重新核对。')
+         if data['action'] == 'recheck':
+             last = history.first()
+             if not last or last.status not in BLOCKING or data['basis'] != last.basis:
+@@ -305,6 +335,8 @@
+             return finish(last, r, receipt, request.user)
+         if eligibility(r) or history.filter(status__in=BLOCKING).exists():
+             raise ValidationError('此单不可操作或已有提交，请先核对平台处理记录。')
++        if history.filter(basis=data['basis']).exists():
++            raise ValidationError('相同平台版本已处理，请勿重复提交。')
+         basis, options = snapshot_for(r, client)
+         choice = next((o for o in options if o['name'] == data['action']), None)
+         if data['basis'] != basis or not choice:
+@@ -358,13 +390,16 @@
+             raise ValidationError('相同平台版本已处理，请勿重复提交。') from None
+         try:
+             receipt = client.submit(r, data)
++        except PlatformRejected as exc:
++            return finish(row, r, dict(status='rejected', basis=basis, store_id=r.store_id,
++                                       return_id=r.external_return_id), request.user, reason=str(exc))
+         except (TimeoutError, ConnectionError):
+             receipt = {}
+         return finish(row, r, receipt, request.user)
+
+
+ @transaction.atomic
+-def finish(row, r, receipt, user):
++def finish(row, r, receipt, user, reason=''):
+     row = PlatformDecision.objects.select_for_update().get(pk=row.pk)
+     if row.status in BLOCKING:
+         valid = (receipt.get('basis') == row.basis and receipt.get('store_id') == r.store_id
+@@ -377,5 +412,6 @@
+         row.status = status if valid and status in ('submitted', 'confirmed', 'rejected') else 'unknown'
+         row.save(update_fields=['status'])
+         audit(user, row, 'aftersales_receipt', after={'status': row.status,
++              'reason': reason,
+               'platform_return_id': str(receipt.get('return_id') or '')[:191] if valid else ''})
+-    return success_response(summary(row))
++    return success_response(dict(summary(row), reason=reason))
+--- a/frontend/src/views/sales-management/AftersalesDecisions.vue
++++ b/frontend/src/views/sales-management/AftersalesDecisions.vue
+@@ -40,7 +40,8 @@
+                    @change="proofs[group.module_index]=$event.target.files[0]" />
+           </el-form-item>
+         </el-form>
+-        <p>仅在沙箱验证。提交成功后等待平台回执，退款以财务凭证为准。</p>
++        <p v-if="state.production" role="alert">正式店铺操作，提交后可能产生真实退款。请核对订单和金额。</p>
++        <p v-else>沙箱验证，退款以财务凭证为准。</p>
+         <p v-if="error" role="alert">{{ error }}</p>
+       </template>
+       <template #footer><el-button :disabled="busy" @click="active=null">取消</el-button>
+@@ -91,6 +92,10 @@
+     error.value = '请按平台要求补齐对应分组的图片凭证。'; return;
+   }
+   const data = new FormData();
++  if (option && state.value.production) {
++    if (!window.confirm('正式店铺将真实提交「'+option.label+'」至订单 '+(props.detail.external_order_id || props.detail.source_key)+'，是否继续？')) return;
++    data.append('confirm_production','true');
++  }
+   data.append('action', option?.name || 'recheck'); data.append('basis',state.value.basis);
+   if (option) {
+     if (option.lines) data.append('line_id',lineId.value);
+@@ -106,7 +111,13 @@
+   try {
+     const result = await requestApi({ url, method:'post', data, noMockFallback:true });
+     if (!result.success) throw new Error(result.message || '结果不明确，请先回查。');
+-    active.value = null; await load();
++    active.value = null;
++    if (result.data?.status === 'rejected' && result.data.reason) {
++      state.value = { ...state.value, options: [], basis: '', recheck: false };
++      error.value = '平台拒绝了本次操作，' + result.data.reason + '。请核对后刷新，勿重复提交。';
++      return;
++    }
++    await load();
+   } catch (e) {
+     active.value = null; state.value = {}; error.value = e.message || '请先回查，勿重复提交。';
+   } finally { busy.value = false; }
+--- a/backend/tests/test_order_aftersales.py
++++ b/backend/tests/test_order_aftersales.py
+@@ -39,6 +39,8 @@
+
+ def test_partial_receipt_and_late_receipt_repair_status_without_erasing_timeout(case_data):
+     user, warehouse, order, case = case_data
++    case.last_checked_at = datetime(2026, 9, 1, tzinfo=UTC)
++    case.lookup_state = 'not_found'
+     case.pending_since = datetime(2026, 7, 31, 3, tzinfo=UTC)
+     case.due_at = calendar_deadline(case.pending_since)
+     case.save()
+--- /dev/null
++++ b/backend/tests/test_aftersales_r11.py
+@@ -0,0 +1,421 @@
++from datetime import UTC, datetime, timedelta
++from unittest.mock import patch
++import pytest
++from django.utils import timezone
++from tests.test_order_aftersales import case_data
++from tests.test_aftersales_actions import example
++from tests.test_aftersales_clients import shopee_api, shop, sp_detail, sp
++from tests.test_aftersales_return_lookup import authorize
++from apps.sales_management.aftersales import track_source, refresh_case, record_lookup
++from apps.sales_management.aftersales_models import AftersalesSyncSettings, PlatformDecision
++from apps.sales_management.warehouse_order_models import OrderWarehouseLookup
++from apps.sales_management.tasks import dispatch_aftersales_sync
++from apps.sales_management import aftersales_clients as clients
++
++pytestmark = pytest.mark.django_db
++
++
++def test_legacy_expiry_requires_query_and_preserves_extension(case_data):
++    user, wh, order, case = case_data
++    case.pending_since = datetime(2026, 11, 30, 17, tzinfo=UTC)
++    case.due_at = datetime(2027, 1, 31, 17, tzinfo=UTC)
++    case.save()
++    from apps.sales_management.aftersales import reconcile_legacy_case
++    assert reconcile_legacy_case(case.pk, user.tenant_id+1) is False
++    assert reconcile_legacy_case(case.pk, user.tenant_id)
++    case.refresh_from_db()
++    assert case.due_at == case.pending_since + timedelta(days=14)
++    assert case.return_status == 'review' and not case.timed_out_at
++    record_lookup(case.pk,'not_found')
++    case.refresh_from_db()
++    assert case.return_status == 'failed'
++    case.due_at = timezone.now()+timedelta(days=5)
++    case.save()
++    assert not reconcile_legacy_case(case.pk, user.tenant_id)
++
++
++def test_cancel_requires_positive_evidence(case_data):
++    _, wh, order, case = case_data
++    case.requires_return = None
++    case.pending_since = case.due_at = None
++    case.save()
++    lookup = OrderWarehouseLookup.objects.create(order=order,status='not_found',checks=[{'status':'not_found'}],checked_at=timezone.now())
++    assert track_source(order).requires_return is None
++    lookup.checks = [{'status':'unshipped'}]
++    lookup.save()
++    assert track_source(order).return_status == 'not_required'
++    lookup.status='matched'
++    lookup.warehouse=wh
++    lookup.snapshot={'packages':[{'shipped_at_utc':timezone.now().isoformat()}]}
++    lookup.save()
++    assert track_source(order).return_status == 'pending'
++
++
++def test_dispatch_disabled_and_due(case_data):
++    user,wh,_,case=case_data
++    row=AftersalesSyncSettings.objects.create(tenant=user.tenant,authorization=authorize(user,wh),requested_by=user)
++    with patch('apps.sales_management.tasks.synchronize_aftersales.apply_async') as send:
++        dispatch_aftersales_sync()
++        send.assert_not_called()
++        row.is_enabled=True
++        row.save()
++        dispatch_aftersales_sync()
++        dispatch_aftersales_sync()
++        assert send.call_count==1
++
++
++def test_production_requires_separate_pin_and_intercepts_write(shop,settings,monkeypatch):
++    from apps.sales_management.aftersales_decisions import snapshot_for
++    from apps.sales_management import aftersales_transport as transport
++    build,calls,replies=shop
++    r,original,g=build('shopee','confirm')
++    http=original.request.__self__.http
++    g.integration_config.environment='production'
++    assert clients.client_for(g,r,http=http) is None
++    settings.AFTERSALES_PRODUCTION_SHOPS={g.pk:dict(binding=clients.binding(g),scopes=g.scopes,actions=['confirm'])}
++    monkeypatch.setattr('apps.integrations.net_guard.get_allowed_hosts',lambda:{'partner.shopeemobile.com'})
++    pins = settings.AFTERSALES_PRODUCTION_SHOPS
++    settings.AFTERSALES_PRODUCTION_SHOPS = {**pins, g.pk + 1: pins[g.pk]}
++    assert clients.client_for(g,r,http=http) is not None
++    settings.AFTERSALES_PRODUCTION_SHOPS = {g.pk + 1: pins[g.pk]}
++    assert clients.client_for(g,r,http=http) is None
++    settings.AFTERSALES_PRODUCTION_SHOPS = pins
++    c=clients.client_for(g,r,http=http)
++    assert c is not None
++    replies.extend([sp_detail(),sp()])
++    basis,opts=snapshot_for(r,c)
++    assert [x['name'] for x in opts]==['confirm']
++    c.submit(r,dict(action='confirm',basis=basis))
++    assert [x[0] for x in calls]==['GET','POST']
++    settings.AFTERSALES_PRODUCTION_SHOPS={}
++    with pytest.raises(ConnectionError):
++        c.request('POST','/api/v2/returns/confirm',body={})
++    assert len(calls)==2
++
++
++def test_registration_command_does_not_call_warehouse(case_data):
++    from django.core.management import call_command
++    from apps.permissions.models import Role,UserRole
++    user,wh,order,case=case_data
++    auth=authorize(user,wh)
++    role=Role.objects.create(tenant=user.tenant,code='integration_admin',name='Test API admin')
++    UserRole.objects.create(tenant=user.tenant,user=user,role=role)
++    cfg=auth.integration_config
++    cfg.sync_read_enabled=True
++    cfg.status='active'
++    cfg.save(update_fields=['sync_read_enabled','status'])
++    args=dict(actor=user.pk,tenant=user.tenant_id,mode='schedule',authorization=[auth.pk])
++    with patch('apps.sales_management.tasks.synchronize_aftersales.apply_async') as send:
++        call_command('reconcile_aftersales',**args)
++        assert not AftersalesSyncSettings.objects.exists()
++        call_command('reconcile_aftersales',apply=True,**args)
++        call_command('reconcile_aftersales',apply=True,**args)
++        row=AftersalesSyncSettings.objects.get(tenant=user.tenant)
++        assert row.is_enabled and row.authorization_id==auth.pk
++        send.assert_not_called()
++
++
++@pytest.mark.parametrize('dedicated', [False, True])
++def test_real_environment_requires_second_confirmation(example,shopee_api,shop,settings,monkeypatch,dedicated):
++    api,url,detail,g=shopee_api
++    cfg=g.integration_config
++    type(cfg).objects.filter(pk=cfg.pk).update(environment='production', status='verified' if dedicated else 'active',
++                                                sync_write_enabled=not dedicated)
++    cfg.refresh_from_db()
++    settings.AFTERSALES_SANDBOX_SHOPS={}
++    settings.AFTERSALES_PRODUCTION_SHOPS={g.pk:dict(binding=clients.binding(g),scopes=g.scopes,
++                                                     actions=['confirm'],aftersales_only=dedicated)}
++    monkeypatch.setattr('apps.integrations.net_guard.get_allowed_hosts',lambda:{'partner.shopeemobile.com'})
++    _,calls,replies=shop
++    replies.extend([detail,detail,sp()])
++    view=api.get(url).data['data']
++    assert view['production'] and view['options']
++    body=dict(action='confirm',basis=view['basis'])
++    assert api.post(url,body,format='json').status_code==400
++    assert len(calls)==1
++    assert api.post(url,dict(body,confirm_production=True),format='json').data['data']['status']=='submitted'
++    assert api.post(url,dict(body,confirm_production=True),format='json').status_code==400
++    assert sum(c[0]=='POST' for c in calls)==1
++    cfg.refresh_from_db()
++    assert cfg.sync_write_enabled is not dedicated
++
++
++@pytest.mark.parametrize("platform", ["shopee", "tiktok", "lazada"])
++def test_production_grants_independent(shop, settings, platform):
++    from apps.sales_management.aftersales_decisions import ACTIONS
++    build, calls, _ = shop
++    r, _, grant = build(platform, *ACTIONS[platform])
++    cfg = grant.integration_config
++    cfg.environment = "production"
++    pins = {grant.pk: dict(binding=clients.binding(grant), scopes=grant.scopes, actions=list(ACTIONS[platform]))}
++    settings.AFTERSALES_PRODUCTION_SHOPS = {**pins, grant.pk + 1: {}}
++    client = clients.client_for(grant, r)
++    assert client and client.actions == ACTIONS[platform]
++    cfg.sync_write_enabled = False
++    assert clients.client_for(grant, r) is None
++    cfg.sync_write_enabled = True
++    grant.scopes = []
++    assert clients.client_for(grant, r) is None
++    assert not calls
++
++
++@pytest.mark.parametrize("platform", ["shopee", "tiktok", "lazada"])
++def test_dedicated_permission_is_not_shared_write(shop, settings, platform):
++    build, calls, _ = shop
++    action = "confirm" if platform == "shopee" else "approve_refund"
++    r, _, g = build(platform, action)
++    cfg = g.integration_config
++    cfg.environment, cfg.status, cfg.sync_write_enabled, cfg.scopes = "production", "verified", False, []
++    if platform != 'tiktok':
++        cfg.scopes = list(g.scopes)
++    pin = dict(binding=clients.binding(g), scopes=list(g.scopes), actions=[action], aftersales_only=True)
++    settings.AFTERSALES_PRODUCTION_SHOPS = {g.pk: pin}
++    client = clients.client_for(g, r)
++    assert client and client.actions == {action}
++    with pytest.raises(ConnectionError):
++        client.request("POST", "/orders/cancel", body={})
++    assert not cfg.sync_write_enabled and not calls
++    pin["aftersales_only"] = False
++    assert clients.client_for(g, r) is None
++    pin["aftersales_only"] = True
++    g.scopes = pin["scopes"] = ["local:no-refresh"]
++    assert clients.client_for(g, r) is None
++    g.scopes = pin["scopes"] = []
++    assert clients.client_for(g, r) is None
++
++
++@pytest.mark.parametrize('failure', [dict(error='error_data', request_id='test'), ConnectionError()])
++def test_unavailable_negotiation_preserves_independent_confirmation(shop, failure):
++    build, calls, replies = shop
++    r, client, _ = build('shopee', 'confirm', 'offer_refund')
++    replies.extend([sp_detail(negotiation=dict(negotiation_status='PENDING_RESPOND', counter_limit=1)), failure])
++    snap = client.inspect(r)
++    assert set(snap['options']) == {'confirm'} and client.notice
++    with pytest.raises(ConnectionError):
++        client.submit(r, dict(action='offer_refund', basis='stale'))
++    assert [call[0] for call in calls] == ['GET', 'GET']
++
++
++def test_dispute_failure_does_not_block_confirmation(shop):
++    build, calls, replies = shop
++    r, client, _ = build('shopee', 'confirm', 'dispute')
++    client.pin['email'] = 'sample@example.org'
++    replies.extend([sp_detail(), ConnectionError()])
++    assert set(client.inspect(r)['options']) == {'confirm'} and client.notice
++    assert len(calls) == 2
++
++
++def test_wrong_solution_identity_blocks_everything(shop):
++    build, _, replies = shop
++    r, client, _ = build('shopee', 'confirm', 'offer_refund')
++    replies.extend([sp_detail(negotiation=dict(negotiation_status='PENDING_RESPOND', counter_limit=1)),
++                    sp(return_sn='unrelated')])
++    assert not client.inspect(r)
++
++
++@pytest.mark.parametrize('platform', ['lazada', 'tiktok'])
++def test_reject_reasons_outage_is_local(shop, platform):
++    from tests.test_aftersales_clients import tk_case, tk, lz_case
++    build, calls, replies = shop
++    r, client, _ = build(platform, 'approve_return', 'reject_return')
++    if platform == 'lazada':
++        r.case_type, r.raw_status = 'RETURN', 'REQUEST_INITIATE'
++        replies.append(lz_case(r, ofc_status='RETURN_DELIVERED'))
++    else:
++        r.case_type, r.raw_status = 'RETURN_AND_REFUND', 'RETURN_OR_REFUND_REQUEST_PENDING'
++        replies.extend([tk_case(r), tk(decisions=[dict(decision=v, eligible=True)
++                                                 for v in ('APPROVE_RETURN', 'REJECT_RETURN')])])
++    replies.append(ConnectionError())
++    assert set(client.inspect(r)['options']) == {'approve_return'} and client.notice
++    assert not replies
++
++
++def test_optional_authorization_error_stops_case(shop):
++    build, calls, replies = shop
++    r, client, _ = build('shopee', 'confirm', 'offer_refund')
++    replies.extend([sp_detail(negotiation=dict(negotiation_status='PENDING_RESPOND', counter_limit=1)),
++                    dict(error='error_auth', request_id='test')])
++    assert not client.inspect(r)
++    assert len(calls) == 2
++
++
++def test_tiktok_eligibility_has_current_shop(shop):
++    from tests.test_aftersales_clients import tk_case, tk
++    from urllib.parse import parse_qs, urlsplit
++    build, _, replies = shop
++    r, client, grant = build('tiktok', 'approve_refund')
++    r.raw_status = 'RETURN_OR_REFUND_REQUEST_PENDING'
++    r.case_type = 'REFUND_ONLY'
++    http = client.request.__self__.http
++    original = http._transport
++    verified = []
++    def capture(method, url, **kwargs):
++        if urlsplit(url).path.endswith('/decision_eligibility'):
++            verified.append(parse_qs(urlsplit(url).query).get('shop_cipher') == [grant.shop_cipher])
++        return original(method, url, **kwargs)
++    http._transport = capture
++    replies.extend([tk_case(r), tk(decisions=[dict(decision='APPROVE_REFUND', eligible=True)])])
++    assert 'approve_refund' in client.inspect(r)['options']
++    assert verified == [True]
++
++
++def test_missing_config_scope_preserves_read_only_status(example, shopee_api, settings):
++    api, url, detail, grant = shopee_api
++    cfg = grant.integration_config
++    type(cfg).objects.filter(pk=cfg.pk).update(environment='production', status='verified',
++                                                sync_write_enabled=False, scopes=[])
++    settings.AFTERSALES_SANDBOX_SHOPS = {}
++    settings.AFTERSALES_PRODUCTION_SHOPS = {}
++    with patch('apps.sales_management.aftersales_decisions.read_status', return_value='REQUESTED') as read:
++        view = api.get(url).data['data']
++        assert not view['options'] and view['can_verify']
++        assert '只读' in view['message']
++        assert api.get(url, {'verify':'1'}).status_code == 200
++        read.assert_called_once()
++        assert api.post(url, dict(action='confirm', basis='x'*64, confirm_production=True), format='json').status_code == 400
++
++@pytest.mark.parametrize("platform,action,stored", [
++    ("shopee", "confirm", []), ("lazada", "approve_return", ["local:no-refresh"]),
++])
++def test_reviewed_shop_permissions(shop, settings, platform, action, stored):
++    build, calls, _ = shop
++    r, _, g = build(platform, action)
++    cfg = g.integration_config
++    cfg.environment, cfg.sync_write_enabled, cfg.scopes = "production", False, []
++    g.scopes = stored
++    pin = dict(binding=clients.binding(g), actions=[action], aftersales_only=True)
++    settings.AFTERSALES_PRODUCTION_SHOPS = {g.pk: pin}
++    assert clients.client_for(g, r) is None
++    review = dict(reference="fixture-review", until=int(timezone.now().timestamp()) + 600,
++                  binding=clients.binding(g), actions=[action])
++    pin["write_review"] = review
++    client = clients.client_for(g, r)
++    assert client and client.actions == {action}
++    with pytest.raises(ConnectionError):
++        client.request("POST", "/api/v2/returns/dispute" if platform == "shopee"
++                       else "/order/reverse/onlyrefund/seller/decide")
++    for change in [dict(reference=" "), dict(until=0), dict(binding="other"), dict(actions=[])]:
++        pin["write_review"] = {**review, **change}
++        assert clients.client_for(g, r) is None
++    pin["write_review"] = review
++    pin["actions"] = ["unknown"]
++    assert clients.client_for(g, r) is None
++    pin["actions"] = [action]
++    g.scopes = ["read_only"]
++    assert clients.client_for(g, r) is None
++    g.scopes = stored
++    cfg.config_version += 1
++    pin["binding"] = clients.binding(g)
++    assert clients.client_for(g, r) is None
++    assert not calls and not cfg.sync_write_enabled
++
++
++@pytest.mark.parametrize("platform,action", [("shopee", "confirm"), ("lazada", "approve_return")])
++def test_reviewed_actions_mock_transport_only(shop, settings, monkeypatch, platform, action):
++    from tests.test_aftersales_clients import lz_case, tk
++    from apps.sales_management.aftersales_decisions import snapshot_for
++
++    build, calls, replies = shop
++    r, sandbox, g = build(platform, action)
++    http = sandbox.request.__self__.http
++    monkeypatch.setattr("apps.integrations.net_guard.get_allowed_hosts",
++                        lambda: {"partner.shopeemobile.com", "api.lazada.com.ph"})
++    cfg = g.integration_config
++    cfg.environment, cfg.sync_write_enabled, cfg.scopes = "production", False, []
++    g.scopes = [] if platform == "shopee" else ["local:no-refresh"]
++    review = dict(reference="fixture", binding=clients.binding(g), actions=[action],
++                  until=int(timezone.now().timestamp()) + 300)
++    pin = dict(binding=clients.binding(g), actions=[action], aftersales_only=True, write_review=review)
++    settings.AFTERSALES_PRODUCTION_SHOPS = {g.pk: pin}
++    client = clients.client_for(g, r, http=http)
++    if platform == "shopee":
++        detail, reply = sp_detail(), sp()
++        with pytest.raises(ConnectionError):
++            client.request("POST", "/api/v2/returns/offer", body={"proposed_solution": "REFUND"})
++    else:
++        r.case_type, r.raw_status = "RETURN", "REQUEST_INITIATE"
++        detail = lz_case(r, ofc_status="RETURN_DELIVERED")
++        reply = tk(reverse_order_id=1234, reverse_order_line=[dict(reverse_order_line_id=50)])
++        with pytest.raises(ConnectionError):
++            client.request("GET", "/order/reverse/return/update", params={"action": "agreeRefund"})
++    assert not calls
++    replies.extend([detail, detail, reply])
++    basis, options = snapshot_for(r, client)
++    assert [o["name"] for o in options] == [action]
++    until = review["until"]
++    review["until"] = 0
++    with pytest.raises(ConnectionError):
++        client.submit(r, dict(action=action, basis=basis))
++    assert len(calls) == 1
++    review["until"] = until
++    basis, _ = snapshot_for(r, client)
++    assert client.submit(r, dict(action=action, basis=basis))["status"] == "submitted"
++    assert len(calls) == 3 and not replies
++
++
++@pytest.fixture
++def existing_shopee_api(monkeypatch, request):
++    from apps.integrations import store_authorization_service as service
++    original = service.create_store_authorization
++    def create(**kwargs):
++        return original(**{**kwargs, 'scopes': []})
++    monkeypatch.setattr(service, 'create_store_authorization', create)
++    return request.getfixturevalue('shopee_api')
++
++
++@pytest.mark.parametrize('failure,status', [
++    (dict(error='error_permission', request_id='sample', message='private-fixture'), 'rejected'),
++    (dict(error='error_server', request_id='sample'), 'unknown'),
++    (TimeoutError(), 'unknown'),
++])
++def test_existing_shop_refusal_no_replay(example, existing_shopee_api, shop, settings, monkeypatch, failure, status):
++    api, url, detail, g = existing_shopee_api
++    cfg = g.integration_config
++    type(cfg).objects.filter(pk=cfg.pk).update(environment='production', status='verified',
++                                             sync_write_enabled=False, scopes=[])
++    cfg.refresh_from_db()
++    settings.AFTERSALES_SANDBOX_SHOPS = {}
++    settings.AFTERSALES_PRODUCTION_SHOPS = {g.pk: dict(binding=clients.binding(g), actions=['confirm'],
++                                                        aftersales_only=True, use_existing_grant=True)}
++    monkeypatch.setattr('apps.integrations.net_guard.get_allowed_hosts', lambda: {'partner.shopeemobile.com'})
++    _, calls, replies = shop
++    replies.extend([detail, detail, failure, detail, detail])
++    view = api.get(url).data['data']
++    assert view['production'] and view['options']
++    body = dict(action='confirm', basis=view['basis'], confirm_production=True)
++    result = api.post(url, body, format='json').data['data']
++    assert result['status'] == status
++    refreshed = api.get(url).data['data']
++    assert not refreshed['options']
++    if status == 'rejected':
++        assert '权限' in result['reason'] and 'private-fixture' not in str(result)
++        assert result['reason'] in refreshed['message']
++    assert api.post(url, body, format='json').status_code == 400
++    assert sum(method == 'POST' for method, *_ in calls) == 1
++
++
++def test_lazada_existing_grant_restricted(shop, settings):
++    from tests.test_aftersales_clients import lz_case
++    build, calls, replies = shop
++    r, sandbox, g = build('lazada', 'approve_return')
++    cfg = g.integration_config
++    cfg.environment, cfg.sync_write_enabled, cfg.scopes = 'production', False, []
++    g.scopes = ['local:no-refresh']
++    pin = dict(binding=clients.binding(g), actions=['approve_return'], aftersales_only=True, use_existing_grant=True)
++    settings.AFTERSALES_PRODUCTION_SHOPS = {g.pk: pin}
++    c = clients.client_for(g, r, http=sandbox.request.__self__.http)
++    assert c
++    r.case_type, r.raw_status = 'RETURN', 'REQUEST_INITIATE'
++    replies.extend([lz_case(r), dict(code='InsufficientPermission', request_id='sample', message='private-fixture')])
++    from apps.sales_management.aftersales_decisions import snapshot_for
++    basis, _ = snapshot_for(r, c)
++    with pytest.raises(ConnectionError):
++        c.request('GET', '/order/reverse/return/update', params={'action':'agreeRefund'})
++    with pytest.raises(ConnectionError, match='权限'):
++        c.submit(r, dict(action='approve_return', basis=basis))
++    assert len(calls) == 2
++    g.scopes = ['read_only']
++    assert clients.client_for(g, r) is None
++    g.scopes = ['local:no-refresh']
++    pin['write_review'] = {}
++    assert clients.client_for(g, r) is None
+--- /dev/null
++++ b/backend/apps/sales_management/management/commands/reconcile_aftersales.py
+@@ -0,0 +1,73 @@
++"""Bounded local reconciliation. Never submit marketplace or warehouse requests."""
++from datetime import timedelta
++
++from django.contrib.auth import get_user_model
++from django.core.management.base import BaseCommand, CommandError
++from django.db import transaction
++from django.utils import timezone
++
++from apps.permissions.services import check_user_permission
++from apps.sales_management.aftersales import (
++    MANAGE, audit, reconcile_legacy_case, require_full_scope, track_source, visible_cases,
++)
++from apps.sales_management.aftersales_api import return_authorizations
++from apps.sales_management.aftersales_models import AftersalesSyncSettings
++
++
++class Command(BaseCommand):
++    def add_arguments(self, parser):
++        parser.add_argument('--tenant', type=int, required=True)
++        parser.add_argument('--actor', type=int, required=True)
++        parser.add_argument('--mode', choices=('deadlines','cancelled','schedule'), required=True)
++        parser.add_argument('--authorization', type=int, action='append', default=[])
++        parser.add_argument('--after', type=int, default=0)
++        parser.add_argument('--apply', action='store_true')
++
++    def handle(self, **opts):
++        user = get_user_model().objects.get(pk=opts['actor'], tenant_id=opts['tenant'], is_active=True)
++        if not check_user_permission(user, MANAGE):
++            raise CommandError('Missing aftersales permission')
++        require_full_scope(user)
++        apply = opts['apply']
++        if opts['mode'] == 'schedule':
++            allowed = return_authorizations(user)
++            keys = set(opts['authorization'])
++            if not keys or not keys.issubset(allowed):
++                raise CommandError('Select explicit authorized warehouses')
++            with transaction.atomic():
++                for offset, key in enumerate(sorted(keys)):
++                    auth = allowed[key]
++                    cfg = auth.integration_config
++                    if not cfg.sync_read_enabled or cfg.platform != auth.provider or cfg.status not in ('verified','active'):
++                        raise CommandError('Warehouse read configuration unavailable')
++                    if not apply:
++                        continue
++                    row, created = AftersalesSyncSettings.objects.get_or_create(
++                        tenant=user.tenant, authorization=auth, defaults=dict(requested_by=user,
++                        interval_minutes=60, is_enabled=True, next_run_at=timezone.now()+timedelta(minutes=offset+1)))
++                    if created:
++                        audit(user,row,'return_sync_configured',after={'interval_minutes':60,'is_enabled':True})
++            return f'authorized={len(keys)} apply={apply} existing settings preserved'
++        cases = visible_cases(user, MANAGE).filter(pk__gt=opts['after'])
++        if opts['mode'] == 'deadlines':
++            cases = cases.filter(return_status__in=['pending','partial'], requires_return=True,
++                                 pending_since__isnull=False, due_at__isnull=False)
++        else:
++            cases = cases.filter(source_key__startswith='cancelled:', requires_return=None,
++                                 order__normalized_status='cancelled', order__tenant=user.tenant,
++                                 expectation_reviewed=False, refund__isnull=True)
++        ids = list(cases.order_by('pk').values_list('pk',flat=True)[:100])
++        changed = 0
++        if apply:
++            for pk in ids:
++                if opts['mode'] == 'deadlines':
++                    changed += reconcile_legacy_case(pk,user.tenant_id)
++                else:
++                    with transaction.atomic():
++                        case = cases.select_for_update().filter(pk=pk).first()
++                        if case and case.store_id == case.order.store_id and case.source_key == f'cancelled:{case.order_id}':
++                            result = track_source(case.order)
++                            if result.requires_return is not None:
++                                changed += 1
++                                audit(user,result,'return_cancel_reviewed',after={'required':result.requires_return})
++        return f'candidates={len(ids)} changed={changed} after={ids[-1] if ids else None} apply={apply}'
