@@ -1,22 +1,23 @@
 <template>
-  <el-dialog v-model="open" :title="'SKU 预览 · ' + activity" width="min(1210px, 94vw)">
-    <p v-if="slot">店铺当地时间 · {{ slot.start }} 至 {{ slot.end }} · 复制预览</p>
+  <el-dialog v-model="open" top="5vh" :close-on-click-modal="!sending" :close-on-press-escape="!sending" :show-close="!sending" :title="(code || '') + ' · 场次与 SKU 预览'" width="min(1210px, 94vw)">
+    <p>来源活动 {{ activity }}　<span v-if="slot">店铺当地时间 · {{ slot.start }} 至 {{ slot.end }} · 复制预览</span></p>
     <p v-if="loading">正在读取活动和商品库存…</p>
     <el-alert v-else-if="error" type="error" :title="error" :closable="false" />
     <template v-else-if="data">
-      <p>按已保存规则计算，当前促销价 × {{ 100 - data.discount }}%，每个 SKU {{ data.stock }} 件。仅预览，未提交。</p>
-      <p>共 {{ data.rows.length }} 个 SKU，可用 {{ data.eligible }} 个，排除 {{ data.rows.length - data.eligible }} 个。</p>
+      <div class="summary">共 {{ data.rows.length }} 个 SKU　 <strong>参加 {{ selected.length }}</strong>　 可用 {{ data.eligible }} 个　 排除 {{ data.rows.length-data.eligible }} 个　 ·　促销价 × {{ 100-data.discount }}% · 每个 SKU {{ data.stock }} 件　 ·　 PHP · 限购 0 为不限</div>
       <div class="filters">
         <el-input v-model.trim="query" clearable placeholder="商品编号 / SKU 编号 / 商家 SKU" />
-        <el-select v-model="scope" aria-label="参加状态">
-          <el-option label="全部规格" value="all" /><el-option label="可参加" value="ready" /><el-option label="已排除" value="excluded" />
+        <el-select v-model="item" clearable placeholder="全部商品">
+          <el-option v-for="id in items" :key="id" :label="String(id)" :value="id" />
         </el-select>
-      </div>
-      <div v-if="slot" class="filters">
-        <el-button @click="selectFiltered(true)">筛选结果全部参加</el-button>
-        <el-button @click="selectFiltered(false)">筛选结果全部取消</el-button>
-        <el-button @click="bulkOpen=!bulkOpen">批量编辑</el-button>
-        <span>已选 {{ selected.length }} 个 SKU</span>
+        <el-select v-model="scope" aria-label="参加状态">
+          <el-option label="全部状态" value="all" /><el-option label="可参加" value="ready" /><el-option label="已排除" value="excluded" />
+        </el-select>
+        <template v-if="slot">
+          <el-button @click="bulkOpen=!bulkOpen">批量编辑</el-button>
+          <el-button link type="primary" @click="selectFiltered(true)">筛选结果全部参加</el-button>
+          <el-button link type="primary" @click="selectFiltered(false)">筛选结果全部取消</el-button>
+        </template>
       </div>
       <div v-if="bulkOpen && slot" class="filters">
         <el-input-number v-model="bulk.price" :min="0.01" :precision="2" placeholder="闪购价" />
@@ -24,13 +25,12 @@
         <el-input-number v-model="bulk.limit" :min="0" :precision="0" placeholder="限购，0 不限" />
         <el-button @click="applyBulk">应用到筛选内已选规格</el-button>
       </div>
-      <el-table :data="filtered.slice((page-1)*20,page*20)" max-height="420">
+      <el-table :data="filtered.slice((page-1)*20,page*20)" max-height="min(420px,45vh)">
         <el-table-column v-if="slot" label="参加" width="70">
           <template #default="{row}"><el-checkbox v-model="row.selected" :disabled="!!row.reason" /></template>
         </el-table-column>
         <el-table-column prop="item_id" label="商品编号" min-width="125" />
-        <el-table-column prop="seller_sku" label="商家 SKU" min-width="160" />
-        <el-table-column prop="sku_id" label="SKU ID" min-width="140" />
+        <el-table-column label="规格 / SKU" min-width="172"><template #default="{row}">{{ row.seller_sku }}<br><small>{{ row.sku_id }}</small></template></el-table-column>
         <el-table-column prop="available" label="可用库存" width="95" />
         <el-table-column prop="promotion" label="促销价 ₱" width="105" />
         <el-table-column label="闪购价 ₱" width="122">
@@ -49,7 +49,7 @@
           <template #default="{row}"><el-input v-if="row.selected" v-model="row.limit" type="number" /></template>
         </el-table-column>
         <el-table-column label="结果" min-width="160">
-          <template #default="{row}">{{ row.reason || '可用' }}</template>
+          <template #default="{row}"><el-tag :type="row.reason?'warning':row.selected?'success':'info'">{{ row.reason || (row.selected?'已参加':'未参加') }}</el-tag></template>
         </el-table-column>
       </el-table>
       <el-pagination v-if="filtered.length > 20" v-model:current-page="page" :total="filtered.length"
@@ -57,8 +57,11 @@
       <p v-if="invalid" role="alert">所选闪购价须低于促销价，活动库存不得超过可用库存，限购须在 0 至活动库存之间。</p>
       <p v-if="slot">手工修改只用于本次预览。只核对复制页的价格和库存，核对后自动关闭，不会提交或激活。</p>
       <p v-if="slot && !bound">该店铺未绑定可用的站斧执行端，仅显示 API 预览。</p>
-      <el-button v-if="slot && bound" type="primary" :loading="sending" :disabled="!selected.length || invalid || !data.snapshot"
+      <div v-if="slot" class="footer">
+        <el-button :disabled="sending" @click="open=false">取消</el-button>
+      <el-button v-if="bound" type="primary" :loading="sending" :disabled="!selected.length || invalid || !data.snapshot"
         @click="queueDraft">站斧复制核对（不提交）</el-button>
+      </div>
     </template>
   </el-dialog>
 </template>
@@ -67,14 +70,15 @@
 import { computed, ref, watch } from 'vue';
 import { flashRequest } from '../../api/lazadaFlash';
 
-const props = defineProps({ bound: Boolean, storeId: {type: Number, required: true} });
+const props = defineProps({ code:String, bound: Boolean, storeId: {type: Number, required: true} });
 const open = ref(false), loading = ref(false), activity = ref(''), error = ref(''), data = ref(null);
 const emit = defineEmits(['queued']);
 const query = ref(''), scope = ref('all'), slot = ref(null), sending = ref(false);
-const page = ref(1);
-watch([scope, query], () => { page.value = 1; });
+const page = ref(1), item=ref(null);
+const items=computed(()=>[...new Set((data.value?.rows || []).map(r=>r.item_id))]);
+watch([scope, query, item], () => { page.value = 1; });
 const filtered = computed(() => (data.value?.rows || []).filter(r =>
-  (scope.value === 'all' || (scope.value === 'excluded') === Boolean(r.reason))
+  (!item.value || item.value===r.item_id) && (scope.value === 'all' || (scope.value === 'excluded') === Boolean(r.reason))
   && [r.item_id, r.sku_id, r.seller_sku].some(v => String(v || '').toLowerCase().includes(query.value.toLowerCase()))));
 const bulkOpen=ref(false), bulk=ref({});
 const selected=computed(()=>(data.value?.rows || []).filter(r=>r.selected && !r.reason));
@@ -108,6 +112,7 @@ async function queueDraft() {
 }
 async function show(id, target = null, version) {
   page.value = 1;
+  item.value=null;
   query.value = '';
   scope.value = 'all';
   slot.value = target;
@@ -133,6 +138,12 @@ defineExpose({show});
 </script>
 
 <style scoped>
+.footer {display:flex;justify-content:flex-end}
+.summary {padding:14px;background:#eff5ff;border-radius:6px;color:#435a7a}
+.summary strong {color:#008962}
+small {color:#71839c}
+.el-select {max-width:140px}
+
 .filters { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin:12px 0; }
 .filters > .el-input {width:300px;}
 .el-select { width:160px; }

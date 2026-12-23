@@ -58,12 +58,28 @@ it('reads all pages by local start date and only offers free copy slots', async 
   const w = mount(LazadaFlashWorkspace,{shallow:true});
   await flushPromises();
   w.vm.tab = '活动管理';
-  w.vm.day = '2030-01-02';
+  w.vm.day = ['2030-01-02','2030-01-02'];
   await w.vm.load(1);
   expect(w.vm.rows).toEqual([match]);
   await w.vm.nearest(50,'11');
   expect(w.vm.target).toBe('free');
   expect(w.vm.copyOpen).toBe(true);
+  expect(flashRequest.mock.calls.some(c=>c[1]==='post')).toBe(false);
+  w.unmount();
+});
+
+it('keeps each source attached to the correct store in the combined activity view', async () => {
+  const one={id:'22',start:'2030-01-01 00:00:00'};
+  const two={id:'24',start:'2030-01-01 18:00:00'};
+  flashRequest.mockReset().mockResolvedValueOnce({stores:[{id:1,code:'A'},{id:2,code:'B'}]})
+    .mockResolvedValueOnce({rows:[],total:0})
+    .mockResolvedValueOnce({rows:[one],total:1})
+    .mockResolvedValueOnce({rows:[two],total:1});
+  const w=mount(LazadaFlashWorkspace,{shallow:true});
+  await flushPromises();
+  w.vm.across=true;
+  await w.vm.load(1);
+  expect(w.vm.rows.map(r=>[r.storeId,r.id])).toEqual([[2,'24'],[1,'22']]);
   expect(flashRequest.mock.calls.some(c=>c[1]==='post')).toBe(false);
   w.unmount();
 });

@@ -1,5 +1,5 @@
 <template>
-  <el-collapse @change="open">
+  <el-collapse v-model="panels" @change="open">
     <el-collapse-item title="店铺规则与场次预览" name="rules">
       <p>每场 6 小时，按店铺当地时间计算。保存规则和预览均不会修改平台活动。</p>
       <el-form v-if="rule" label-position="top" :disabled="busy">
@@ -52,12 +52,14 @@
 
 <script setup>
 import LazadaExecution from './LazadaExecution.vue';
-import { computed, ref } from 'vue';
+import { computed, ref, onMounted } from 'vue';
 import { useAuthStore } from '../../stores/auth';
 import { flashRequest } from '../../api/lazadaFlash';
 
 const emit = defineEmits(['saved']);
-const props = defineProps({ storeId: { type: Number, required: true } });
+const props = defineProps({ expanded:Boolean, storeId: { type: Number, required: true } });
+const panels=ref(props.expanded ? ['rules'] : []);
+onMounted(()=>{ if (props.expanded) reload(); });
 const auth = useAuthStore();
 const execution = ref(null);
 const canExecute = computed(() => auth.hasPermission('marketing.flash_sales.execute'));
