@@ -210,7 +210,7 @@ describe('local order registration pages', () => {
 
   it('displays promotion totals from the full filtered response', async () => {
     state.requestApi.mockResolvedValue({ success: true, data: {
-      stores: [], results: [], count: 839, summary: { registered: 839, unlinked: 165, total_cny: '98617.59' },
+      stores: [], results: [], count: 839, summary: { registered: 839 }, promotion_totals: { unlinked: 165, total_cny: '98617.59' },
     } });
     const wrapper = mount(OrderRegistrations, { global: { stubs } });
     await flushPromises();

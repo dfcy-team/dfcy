@@ -176,7 +176,7 @@ function showError(e) { if (e.stale) return; conflict.value = e.status === 409; 
 async function guarded(task) { if (busy.value) return; const current = generation; busy.value = true; error.value = ''; try { await task(); } catch (e) { showError(e); } finally { if (current === generation) busy.value = false; } }
 async function loadRows() {
   const sequence = ++listSequence;
-  try { const data = await call({ url: base(), params: { ...params(), page: page.value, page_size: pageSize.value } }); if (sequence !== listSequence) return; rows.value = data.results; count.value = data.count; summary.value = data.summary || {}; selectedIds.value = []; listError.value = ''; }
+  try { const data = await call({ url: base(), params: { ...params(), page: page.value, page_size: pageSize.value } }); if (sequence !== listSequence) return; rows.value = data.results; count.value = data.count; summary.value = { ...data.summary, ...data.promotion_totals }; selectedIds.value = []; listError.value = ''; }
   catch (e) { if (!e.stale && sequence === listSequence) { rows.value = []; count.value = null; summary.value = {}; listError.value = e.message || '读取失败，请重试。'; } }
 }
 async function load() { await guarded(loadRows); }

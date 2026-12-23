@@ -220,7 +220,7 @@ class RegistrationView(APIView):
             qs = qs.filter(deleted_at__isnull=not deleted_view(request))
         qs = filtered_registrations(qs, request, self.kind)
         summary = {row["status"]: row["total"] for row in qs.values("status").annotate(total=Count("id"))}
-        count = sum(summary.values())
+        extra = {}
         if self.kind == "promotion":
             totals = qs.filter(status="registered", deleted_at__isnull=True).aggregate(
                 unlinked=Count("id", filter=Q(order_id__isnull=True)),
@@ -228,12 +228,12 @@ class RegistrationView(APIView):
                 priced=Count(KT("payload__cost_cny")),
                 amount=Sum(Cast(KT("payload__cost_cny"), DecimalField(max_digits=24, decimal_places=2))),
             )
-            summary["unlinked"] = totals["unlinked"]
-            summary["total_cny"] = (
-                f"{totals['amount'] or 0:.2f}" if totals["priced"] == totals["active"] else None
-            )
+            extra["promotion_totals"] = {
+                "unlinked": totals["unlinked"],
+                "total_cny": f"{totals['amount'] or 0:.2f}" if totals["priced"] == totals["active"] else None,
+            }
         page, size = _pagination(request)
-        return success_response({"count": count, "summary": summary, "results": [representation(row, request.user) for row in qs.order_by("-id")[(page - 1) * size:page * size]]})
+        return success_response({**extra, "count": sum(summary.values()), "summary": summary, "results": [representation(row, request.user) for row in qs.order_by("-id")[(page - 1) * size:page * size]]})
 
     def post(self, request, pk=None):
         if self.kind == "promotion" and not pk and self.operation in ("", "import-preview", "import-confirm"):

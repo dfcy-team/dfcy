@@ -250,7 +250,7 @@ def test_promotion_filtered_totals_before_pagination():
     def totals(**filters):
         data = api.get(URL, {"page_size": 1, **filters}).json()["data"]
         assert len(data["results"]) <= 1
-        return data["count"], data["summary"]["unlinked"], data["summary"]["total_cny"]
+        return data["count"], data["promotion_totals"]["unlinked"], data["promotion_totals"]["total_cny"]
 
     assert totals() == totals(page=2) == (3, 1, "116.30")
     assert totals(status="registered") == (2, 1, "116.30")
