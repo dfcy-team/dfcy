@@ -14,6 +14,7 @@
       <el-button :loading="busy" @click="storeId ? refresh() : loadStores()">刷新</el-button>
       <span v-if="storeId">店铺时间 · {{ stores.find(s => s.id === storeId)?.timezone }}</span>
     </div>
+    <LazadaAutomation ref="automation" />
     <div v-if="tab === tabs[0]">
       <div class="controls">
         <h3>店铺运行总览</h3>
@@ -36,6 +37,12 @@
             <small v-if="row.rule">每天 {{ row.rule.hours.length }} 场</small>
           </template>
         </el-table-column>
+        <el-table-column label="定时 / 飞书" width="118">
+          <template #default="{row}">
+            {{ row.scheduled ? '计划已启用' : '计划关闭' }}
+            <small>{{ modes[row.notification] || '通知关闭' }}</small>
+          </template>
+        </el-table-column>
         <el-table-column label="同步状态" min-width="128">
           <template #default="{row}">{{ summary[row.id]?.state || '未同步' }}<small>{{ summary[row.id]?.time }}</small></template>
         </el-table-column>
@@ -50,6 +57,7 @@
         </el-table-column>
         <el-table-column label="操作" fixed="right" width="150">
           <template #default="{row}">
+            <el-button v-if="canConfigure" link @click="automation.show(row)">定时计划 / 飞书通知</el-button>
             <el-button link @click="syncStore(row.id)" :loading="summary[row.id]?.busy">同步</el-button>
             <el-button link type="primary" @click="edit(row.id)">规则</el-button>
             <el-button v-if="canExecute" link type="primary" @click="nearest(row.id)" :disabled="summary[row.id]?.busy">预览</el-button>
@@ -112,11 +120,15 @@ import LazadaSkuPreview from './LazadaSkuPreview.vue';
 import LazadaFlashChecks from './LazadaFlashChecks.vue';
 import LazadaFlashRules from './LazadaFlashRules.vue';
 import { computed, nextTick, onMounted, ref } from 'vue';
+import LazadaAutomation from './LazadaAutomation.vue';
 import LazadaExecution from './LazadaExecution.vue';
 import { flashRequest } from '../../api/lazadaFlash';
 
 defineEmits(['back']);
 const auth = useAuthStore();
+const automation = ref(null);
+const modes = {owner:'店铺负责人', custom:'自定义接收人', fallback:'兜底人员'};
+const canConfigure = computed(() => auth.hasPermission('marketing.flash_sales.configure'));
 const skuPreview = ref(null);
 const checks = ref(null);
 const labels = { NOT_START: '未开始', ONGOING: '进行中', SUSPEND: '已暂停', FINISH: '已结束' };

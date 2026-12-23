@@ -201,6 +201,22 @@ class Seller:
             box.fill(str(self.plan[field]))
             box.press("Tab")
         button(p, "全部应用").click()
+        if any("limit" in r for r in rows):
+            if target or self.call is not None:
+                raise ValueError("manual overrides are preview-only")
+            wanted = {(r["item_id"], r["seller_sku"]): r for r in rows}
+            table = p.locator("tr").filter(has_text="Seller SKU:")
+            for index, current in enumerate(read_rows(p.locator("body"))):
+                r = wanted[tuple(current[:2])]
+                boxes = table.nth(index).locator("input")
+                for col, value in ((1, r["price"]), (3, r["sku_quantity"]), (2, r["limit"])):
+                    field = boxes.nth(col)
+                    previous = field.input_value().replace(",", "") or "0"
+                    if Decimal(previous) != Decimal(str(value)):
+                        field.fill(str(value))
+                        field.press("Tab")
+                if int(boxes.nth(2).input_value() or 0) != r["limit"]:
+                    raise ValueError("purchase limit mismatch")
         return self.verify()
 
     def before_submit(self):
@@ -308,7 +324,7 @@ def main():
         return browser.contexts[0].new_page()
 
     if args.preview:
-        plan = call("claim_draft")
+        plan = call("claim_draft", poll_schedule=True)
         if plan.get("status") == "empty":
             print("empty")
             return 0

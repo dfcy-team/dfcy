@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "catalog_hash": "3f5b449d10407afadd7fd1a999e5a782f3d203bc34ceb538929e1547654e2a4c",
+  "catalog_hash": "e590ce57d60a73568057b74f99527f5577db980cdafa105e946f0959a6dcd92a",
   "references": [
     {
       "file": "src/components/HistorySyncBatches.vue",
@@ -1328,6 +1328,10 @@
     },
     {
       "file": "src/views/marketing/LazadaFlashWorkspace.vue",
+      "permission_code": "marketing.flash_sales.configure"
+    },
+    {
+      "file": "src/views/marketing/LazadaFlashWorkspace.vue",
       "permission_code": "marketing.flash_sales.execute"
     },
     {
@@ -1823,5 +1827,5 @@
       "permission_code": "workflow.exceptions.view"
     }
   ],
-  "surface_hash": "bb407a7aa1f2fc39db3c5a515ef3e4bfa78aacaa4c5efd4ab70e2e261f95a1f9"
+  "surface_hash": "1cacbc1e7c51d73f2621f09f4de715f718ef958e0d1aa63054391bc5b353052e"
 }

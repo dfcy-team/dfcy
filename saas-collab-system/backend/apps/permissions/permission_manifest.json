@@ -36402,7 +36402,7 @@
         "IsAuthenticated"
       ],
       "owner": "lazada_flash",
-      "guard_source_sha256": "9b1ab01c79b67a94740289ae21bc81caa72c11d8c3e26ebd39fdf0b2541808a9"
+      "guard_source_sha256": "4cc42b0e77d41647a67a06530d30bc908e446f8ee1d64bf412df73ee98cc124e"
     },
     {
       "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/rules/",
@@ -36414,7 +36414,7 @@
         "IsAuthenticated"
       ],
       "owner": "lazada_flash",
-      "guard_source_sha256": "9b1ab01c79b67a94740289ae21bc81caa72c11d8c3e26ebd39fdf0b2541808a9"
+      "guard_source_sha256": "4cc42b0e77d41647a67a06530d30bc908e446f8ee1d64bf412df73ee98cc124e"
     },
     {
       "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/rules/",
@@ -36437,7 +36437,7 @@
         "IsAuthenticated"
       ],
       "owner": "lazada_flash",
-      "guard_source_sha256": "3dea6b55e21febfe008f89b06aea73c3a2676c66dab51ee96237125c0e3fae12"
+      "guard_source_sha256": "2cb7dc54cf63092379082b54980cb2ea950c592ca97890ba6d4fb7655df3fd05"
     },
     {
       "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/sku-preview/",
@@ -36519,7 +36519,7 @@
         "IsRPAAgent"
       ],
       "owner": "lazada_flash",
-      "guard_source_sha256": "54b6d407cb7548e2db936faaac56f41940f97f2d78c3961fdf1aa2cc21bfde94"
+      "guard_source_sha256": "d3e343c7d2c8d32c7469a068f9cd1e3c065208822865e409f97e14d360df1ba3"
     },
     {
       "route": "api/internal/master-data/<str:resource>/",
@@ -55903,5 +55903,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "5a3c54b25348b48d6e2718314c2539bf13cbedf7acce795c55a4901fe435ee11"
+  "catalog_hash": "e590ce57d60a73568057b74f99527f5577db980cdafa105e946f0959a6dcd92a"
 }

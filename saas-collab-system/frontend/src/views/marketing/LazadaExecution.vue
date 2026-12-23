@@ -3,6 +3,8 @@
     <el-button link @click="refresh" :loading="reading">刷新站斧执行记录</el-button>
     <p v-if="historyError" role="alert">{{ historyError }}</p>
     <el-table v-if="tasks.length" :data="tasks">
+      <el-table-column label="触发方式" width="100"><template #default="{row}">{{ row.scheduled ? '定时' : '手动' }}</template></el-table-column>
+      <el-table-column label="飞书通知" width="145"><template #default="{row}">{{ row.notification || '—' }}</template></el-table-column>
       <el-table-column label="任务号" prop="id" width="100" />
       <el-table-column label="店铺开始时间" prop="start" min-width="165" />
       <el-table-column label="活动 ID" min-width="160">

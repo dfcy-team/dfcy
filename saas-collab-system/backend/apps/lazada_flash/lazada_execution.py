@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 from django.contrib.auth import get_user_model
 from django.core import signing
@@ -15,9 +16,10 @@ from apps.common.responses import success_response
 from apps.integrations.readonly_clients import LazadaReadonlyClient
 from apps.rpa.models import RPATask, RPAAgent, RPATool
 from apps.permissions.api_permissions import IsRPAAgent
+from .automation import policy, recipients, notify, reserve_due
 from .common import FlashView, audit, visible_stores
 from .lazada_preview import preview, snapshot
-from .lazada_views import authorization, lazada_store, preview_slots, rule_for, scheduled_activities
+from .lazada_views import nearest_slots, overview, authorization, lazada_store, preview_slots, rule_for, scheduled_activities
 
 
 def plan(client, store, data, *, draft=False):
@@ -38,10 +40,34 @@ def plan(client, store, data, *, draft=False):
                  promotion=r["promotion"], price=r["price"], sku_quantity=r["quantity"],
                  **({"available": r["available"]} if draft else {}))
             for r in result["rows"] if not r["reason"]]
+    if draft and "selection" in data:
+        rows = edit_rows(rows, data["selection"])
     if not rows or len({(r["item_id"], r["seller_sku"]) for r in rows}) != len(rows):
         raise ValidationError("SKU 为空或无法唯一匹配。")
     return dict(slot=slot, source=source, rows=rows, discount=rule.discount_percent,
                 stock=rule.stock, version=rule.version, store=store.code)
+
+
+def edit_rows(rows, selection):
+    if not isinstance(selection, list) or not selection or len(selection) > len(rows):
+        raise ValidationError("请至少选择一个可参加的规格。")
+    available = {(r["item_id"], r["sku_id"]): r for r in rows}
+    chosen = []
+    for change in selection:
+        if not isinstance(change, dict):
+            raise ValidationError("无效的规格。")
+        row = available.pop((change["item_id"], change["sku_id"]), None)
+        try:
+            price = Decimal(str(change["price"]))
+            qty, limit = change["quantity"], change["limit"]
+            if (row is None or not price.is_finite() or not 0 < price < Decimal(row["promotion"])
+                    or price.as_tuple().exponent < -2 or type(qty) is not int or not 1 <= qty <= row["available"]
+                    or type(limit) is not int or not 0 <= limit <= qty):
+                raise ValueError
+        except (InvalidOperation, ValueError):
+            raise ValidationError("所选规格不可用、重复或超出价格和库存范围。") from None
+        chosen.append(dict(row, price=str(price), sku_quantity=qty, limit=limit))
+    return chosen
 
 
 def verified_outcome(client, saved, key, outcome):
@@ -119,7 +145,8 @@ def history(task):
     expired = task.status == "pending" and task.created_at < timezone.now() - timedelta(minutes=5)
     if task.task_type == DRAFT:
         expired = task.status in ("pending", "running") and task.created_at < timezone.now() - timedelta(minutes=5)
-    return {"preview": task.task_type == DRAFT, "verified": task.result.get("verified"),
+    return {"notification": task.result.get("notification"), "scheduled": task.payload.get("scheduled", False),
+            "preview": task.task_type == DRAFT, "verified": task.result.get("verified"),
             "differences": task.result.get("differences"), "source": task.payload.get("source"),
             "id": task.pk, "status": "cancelled" if expired else task.status, "start": task.payload["slot"]["start"],
             "activity_id": task.result.get("activity_id"), "created_at": task.created_at}
@@ -205,6 +232,9 @@ class LazadaExecution(FlashView):
                                         execution_mode="production", status="pending" if queued else "running",
                                         max_retry_count=0, started_at=None if queued else timezone.now(),
                                         payload=dict(current, operator=operator.pk))
+                    if hasattr(store, "operator_id"):
+                        task.payload["notify_ids"] = recipients(store, policy(store))
+                        task.save(update_fields=["payload"])
                     if queued:
                         task.payload["binding"] = {"agent": worker.pk, "shop": shop}
                         task.save(update_fields=["payload"])
@@ -219,6 +249,7 @@ class LazadaExecution(FlashView):
                 expected = dict(saved)
                 expected.pop("operator")
                 expected.pop("binding", None)
+                expected.pop("notify_ids", None)
                 if data.get("activated") is True and slot["action"] == "review":
                     expected["slot"] = dict(slot, action="check")
                 if current != expected:
@@ -252,10 +283,48 @@ class LazadaExecution(FlashView):
                     task.finished_at = timezone.now()
                     task.save()
                     audit(request.user, "lazada_flash_finish", task, task.result)
+                    if task.payload.get("notify_ids"):
+                        transaction.on_commit(lambda: notify(task.pk), robust=True)
                 return success_response(task.result)
         except (KeyError, ValueError, TypeError, AttributeError, OSError):
             raise ValidationError("无法核实执行参数或平台数据。") from None
         raise ValidationError("无效的执行步骤。")
+
+
+def scheduled_preview(agent, shop, store_id, code):
+    config = reserve_due(agent.tenant_id, store_id)
+    if not config:
+        return
+    operator = get_object_or_404(get_user_model(), tenant_id=agent.tenant_id, pk=config.operator_id, is_active=True)
+    store = lazada_store(operator, store_id)
+    if store.code != code:
+        raise PermissionDenied
+    get_object_or_404(visible_stores(operator, "execute"), pk=store_id)
+    request = SimpleNamespace(user=operator)
+    auth = authorization(request, store)
+    if auth.region.upper() != "PH":
+        raise PermissionDenied
+    client = LazadaReadonlyClient(auth.integration_config, authorization=auth)
+    rule = rule_for(store)
+    events = list(scheduled_activities(client))
+    now = timezone.now().astimezone(ZoneInfo(store.timezone))
+    source = overview(client, rule, now.replace(tzinfo=None), events)["source"]
+    if not source:
+        return
+    slot = next(s for s in nearest_slots(now.replace(tzinfo=None), rule.hours, events) if s.get("recommended"))
+    result = preview(client, source, rule, now, require_finished=True)
+    current = plan(client, store, dict(start=slot["start"], source=source, snapshot=snapshot(result)), draft=True)
+    if current["slot"]["action"] != "ready":
+        return
+    with transaction.atomic():
+        lazada_store(operator, store_id, lock=True)
+        if policy(store).version != config.version or drafts(agent.tenant_id, store_id).filter(
+                status__in=["pending", "running"], created_at__gt=timezone.now()-timedelta(minutes=5)).exists():
+            return
+        task = RPATask.objects.create(tenant_id=agent.tenant_id, business_type="lazada_store",
+            business_id=str(store_id), execution_mode="dry_run", task_type=DRAFT, max_retry_count=0,
+            payload=dict(current, scheduled=True, binding={"agent": agent.pk, "shop": shop}))
+        audit(operator, "lazada_scheduled_preview", task, {"store_id": store_id})
 
 
 class LazadaWorker(LazadaExecution):
@@ -270,6 +339,8 @@ class LazadaWorker(LazadaExecution):
         tasks = executions(agent.tenant_id, store_id).filter(
             payload__binding__agent=agent.pk, payload__binding__shop=shop, payload__store=data.get("store"))
         op = data.get("op")
+        if op == "claim_draft" and data.get("poll_schedule") is True:
+            scheduled_preview(agent, shop, store_id, data.get("store"))
         if op in ("claim_draft", "finish_draft"):
             return draft_worker(agent, shop, store_id, data)
         if op == "claim":

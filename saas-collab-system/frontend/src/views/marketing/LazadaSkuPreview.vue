@@ -1,5 +1,5 @@
 <template>
-  <el-dialog v-model="open" :title="'SKU 预览 · ' + activity" width="min(960px, 94vw)">
+  <el-dialog v-model="open" :title="'SKU 预览 · ' + activity" width="min(1210px, 94vw)">
     <p v-if="slot">店铺当地时间 · {{ slot.start }} 至 {{ slot.end }} · 复制预览</p>
     <p v-if="loading">正在读取活动和商品库存…</p>
     <el-alert v-else-if="error" type="error" :title="error" :closable="false" />
@@ -12,21 +12,50 @@
           <el-option label="全部规格" value="all" /><el-option label="可参加" value="ready" /><el-option label="已排除" value="excluded" />
         </el-select>
       </div>
+      <div v-if="slot" class="filters">
+        <el-button @click="selectFiltered(true)">筛选结果全部参加</el-button>
+        <el-button @click="selectFiltered(false)">筛选结果全部取消</el-button>
+        <el-button @click="bulkOpen=!bulkOpen">批量编辑</el-button>
+        <span>已选 {{ selected.length }} 个 SKU</span>
+      </div>
+      <div v-if="bulkOpen && slot" class="filters">
+        <el-input-number v-model="bulk.price" :min="0.01" :precision="2" placeholder="闪购价" />
+        <el-input-number v-model="bulk.quantity" :min="1" :precision="0" placeholder="活动库存" />
+        <el-input-number v-model="bulk.limit" :min="0" :precision="0" placeholder="限购，0 不限" />
+        <el-button @click="applyBulk">应用到筛选内已选规格</el-button>
+      </div>
       <el-table :data="filtered" max-height="420">
+        <el-table-column v-if="slot" label="参加" width="70">
+          <template #default="{row}"><el-checkbox v-model="row.selected" :disabled="!!row.reason" /></template>
+        </el-table-column>
         <el-table-column prop="item_id" label="商品编号" min-width="125" />
         <el-table-column prop="seller_sku" label="商家 SKU" min-width="160" />
         <el-table-column prop="sku_id" label="SKU ID" min-width="140" />
         <el-table-column prop="available" label="可用库存" width="95" />
         <el-table-column prop="promotion" label="促销价 ₱" width="105" />
-        <el-table-column prop="price" label="闪购价 ₱" width="105" />
-        <el-table-column prop="quantity" label="活动库存" width="95" />
+        <el-table-column label="闪购价 ₱" width="122">
+          <template #default="{row}">
+            <el-input v-if="slot && row.selected" v-model="row.price" type="number" step="0.01" />
+            <span v-else>{{ row.price }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="活动库存" width="104">
+          <template #default="{row}">
+            <el-input v-if="slot && row.selected" v-model="row.quantity" type="number" />
+            <span v-else>{{ row.quantity }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="slot" label="限购" width="92">
+          <template #default="{row}"><el-input v-if="row.selected" v-model="row.limit" type="number" /></template>
+        </el-table-column>
         <el-table-column label="结果" min-width="160">
           <template #default="{row}">{{ row.reason || '可用' }}</template>
         </el-table-column>
       </el-table>
-      <p v-if="slot">只核对复制页的价格和库存，核对后自动关闭，不会提交或激活。</p>
+      <p v-if="invalid" role="alert">所选闪购价须低于促销价，活动库存不得超过可用库存，限购须在 0 至活动库存之间。</p>
+      <p v-if="slot">手工修改只用于本次预览。只核对复制页的价格和库存，核对后自动关闭，不会提交或激活。</p>
       <p v-if="slot && !bound">该店铺未绑定可用的站斧执行端，仅显示 API 预览。</p>
-      <el-button v-if="slot && bound" type="primary" :loading="sending" :disabled="!data.eligible || !data.snapshot"
+      <el-button v-if="slot && bound" type="primary" :loading="sending" :disabled="!selected.length || invalid || !data.snapshot"
         @click="queueDraft">站斧复制核对（不提交）</el-button>
     </template>
   </el-dialog>
@@ -43,14 +72,30 @@ const query = ref(''), scope = ref('all'), slot = ref(null), sending = ref(false
 const filtered = computed(() => (data.value?.rows || []).filter(r =>
   (scope.value === 'all' || (scope.value === 'excluded') === Boolean(r.reason))
   && [r.item_id, r.sku_id, r.seller_sku].some(v => String(v || '').toLowerCase().includes(query.value.toLowerCase()))));
+const bulkOpen=ref(false), bulk=ref({});
+const selected=computed(()=>(data.value?.rows || []).filter(r=>r.selected && !r.reason));
+const invalid=computed(()=>selected.value.some(r=>!(Number(r.price)>0 && Number(r.price)<Number(r.promotion))
+  || !/^\d+(\.\d{1,2})?$/.test(String(r.price)) || !Number.isInteger(Number(r.quantity))
+  || !(Number(r.quantity)>0 && Number(r.quantity)<=r.available) || !Number.isInteger(Number(r.limit))
+  || r.limit === '' || Number(r.limit)<0 || Number(r.limit)>Number(r.quantity)));
+function selectFiltered(on) { filtered.value.forEach(r=>{ if(!r.reason) r.selected=on; }); }
+function applyBulk() {
+  for(const row of filtered.value.filter(r=>r.selected)) {
+    for(const key of ['price','quantity','limit']) if(bulk.value[key]!=null) row[key]=bulk.value[key];
+  }
+}
 let generation = 0;
 async function queueDraft() {
-  if (!props.bound || sending.value || !slot.value || !data.value?.snapshot) return;
+  if (!props.bound || invalid.value || !selected.value.length || sending.value || !slot.value || !data.value?.snapshot) return;
   const turn = generation;
   sending.value = true;
   try {
+    const edited=selected.value.length!==data.value.eligible || selected.value.some(r=>
+      String(r.price)!==r.originalPrice || Number(r.quantity)!==Number(data.value.stock) || Number(r.limit)!==0);
+    const selection=selected.value.map(r=>({item_id:r.item_id,sku_id:r.sku_id,price:String(r.price),
+      quantity:Number(r.quantity),limit:Number(r.limit)}));
     await flashRequest('lazada/' + props.storeId + '/execution/', 'post', {
-      op:'draft', source:activity.value, start:slot.value.start, snapshot:data.value.snapshot,
+      op:'draft', ...(edited ? {selection} : {}), source:activity.value, start:slot.value.start, snapshot:data.value.snapshot,
     });
     if (turn === generation) { open.value = false; emit('queued'); }
   } catch (e) {
@@ -61,6 +106,8 @@ async function show(id, target = null, version) {
   query.value = '';
   scope.value = 'all';
   slot.value = target;
+  bulkOpen.value=false;
+  bulk.value={};
   const turn = ++generation;
   activity.value = id;
   open.value = loading.value = true;
@@ -69,7 +116,8 @@ async function show(id, target = null, version) {
   try {
     const result = await flashRequest('lazada/' + props.storeId + '/sku-preview/', 'get', undefined, {activity_id: id});
     if (target && version !== result.version) throw new Error('规则已变化，请重新预览。');
-    if (turn === generation) data.value = result;
+    if (turn === generation) data.value = {...result,rows:result.rows.map(r=>({...r,selected:!r.reason,
+      originalPrice:String(r.price),limit:0}))};
   } catch (e) {
     if (turn === generation) error.value = e.message || '预览失败';
   } finally {
@@ -80,6 +128,7 @@ defineExpose({show});
 </script>
 
 <style scoped>
-.filters { display:flex; gap:12px; margin:12px 0; }
+.filters { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin:12px 0; }
+.filters > .el-input {width:300px;}
 .el-select { width:160px; }
 </style>

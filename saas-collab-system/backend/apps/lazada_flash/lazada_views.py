@@ -12,7 +12,8 @@ from apps.integrations.models import MarketplaceStoreAuthorization
 from apps.integrations.readonly_clients import LazadaReadonlyClient
 from apps.rpa.models import RPAAgent, RPATool
 from .common import FlashView, audit, visible_stores
-from .models import LazadaRule
+from .models import LazadaRule, LazadaAutomation
+from .automation import settings_data, save_settings
 
 
 def authorization(request, store):
@@ -93,7 +94,11 @@ def add_configurations(rows, tenant_id):
     agents = set(RPAAgent.objects.filter(
         tenant_id=tenant_id, status="active", execution_mode="production", user__is_active=True
     ).values_list("id", flat=True))
+    policies = {x.store_id: x for x in LazadaAutomation.objects.filter(tenant_id=tenant_id, store_id__in=ids)}
     for row in rows:
+        policy = policies.get(row["id"])
+        row["scheduled"] = bool(policy and policy.enabled)
+        row["notification"] = policy.mode if policy else "disabled"
         config = tools.get("lazada-flash-" + str(row["id"])) or {}
         shop = config.get("shop")
         row["bound"] = (type(config.get("agent_id")) is int and config["agent_id"] in agents
@@ -116,11 +121,16 @@ def lazada_store(user, store_id, *, lock=False):
 class LazadaRules(FlashView):
     def get(self, request, store_id):
         store = lazada_store(request.user, store_id)
+        if request.query_params.get("automation") == "1":
+            get_object_or_404(visible_stores(request.user, "configure"), pk=store_id)
+            return success_response(settings_data(store))
         return success_response(RuleFields(rule_for(store)).data)
 
     @transaction.atomic
     def put(self, request, store_id):
         store = lazada_store(request.user, store_id, lock=True)
+        if request.data.get("automation") is True:
+            return success_response(save_settings(request, store))
         rule = rule_for(store)
         fields = RuleFields(data=request.data)
         fields.is_valid(raise_exception=True)
