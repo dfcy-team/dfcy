@@ -1,4 +1,5 @@
 from django.db import transaction
+from django.db.models import Q
 from django.db.models.signals import post_save
 from django.dispatch import receiver
 
@@ -8,8 +9,9 @@ from .registration_models import OrderRegistration
 
 def pending_refunds():
     return OrderRegistration.objects.filter(
+        Q(snapshot__historical_backfill=True) | Q(snapshot__daily_refund=True),
         kind="gcash", status__in=("draft", "registered"), deleted_at__isnull=True,
-        order__isnull=True, payload__type="refund", snapshot__historical_backfill=True,
+        order__isnull=True, payload__type="refund",
         snapshot__has_key="pending_order_number",
     )
 
