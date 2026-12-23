@@ -11,15 +11,114 @@ import { readFileSync } from 'node:fs';
 vi.mock('../src/api/realtimeBoard', () => ({ fetchRealtimeBoard: vi.fn(), fetchBoardDeclines: vi.fn(async () => ({ success: true, data: { rows: [], filters: {} } })), fetchBoardFilters: vi.fn(async () => ({ success: true, data: { platforms: ['shopee'], stores: [] } })) }));
 vi.mock('../src/api/salesManagement', () => ({ fetchSalesFilters: vi.fn(async () => ({ success: true, data: { platforms: ['shopee'], stores: [] } })) }));
 const push = vi.fn();
+const opened = vi.fn();
+beforeEach(() => { vi.spyOn(window, 'open').mockImplementation(() => ({
+  location: { replace: href => {
+    const url = new URL(href);
+    opened({path:url.pathname, query:Object.fromEntries(url.searchParams)});
+  } },
+})); });
+afterEach(() => { vi.restoreAllMocks(); });
 const routeQuery = reactive({});
-vi.mock('vue-router', () => ({ useRouter: () => ({ push }), useRoute: () => ({ query: routeQuery }) }));
-const payload = (rate = null) => ({ success: true, data: { cny_summary: { sales_amount: null, ad_spend: null, roi: null, roi_sales_scope: '可比店铺 GMV', rate_dates: [], excluded_currencies: ['PHP'], ad_partial: true }, currency_groups: [{ currency: 'PHP', sales_amount: '1000.00', order_count: 12, valid_order_count: 10, units_sold: 20, ad_spend: rate === null ? null : '100', ad_clicks: null, ad_clicks_partial: false, ad_rate: rate, ad_reason: rate === null ? '广告数据待齐' : '', trend: [{ date: '2026-10-22', sales_amount: '1000' }], store_ranking: [{ store_id: 2, store_name: '测试店铺', sales_amount: '1000' }], sku_ranking: [] }], notices: [] } });
+vi.mock('vue-router', () => ({
+  useRouter: () => ({
+    push,
+    resolve: ({ path, query = {} }) => ({
+      href: `${path}?${new URLSearchParams(query).toString()}`,
+    }),
+  }),
+  useRoute: () => ({ query: routeQuery }),
+}));
+const payload = (rate = null) => ({ success: true, data: { cny_summary: { sales_amount: null, ad_spend: null, roi: null, roi_sales_scope: '可比店铺 GMV', rate_dates: [], excluded_currencies: ['PHP'], ad_partial: true }, currency_groups: [{ currency: 'PHP', sales_amount: '1000.00', order_count: 12, valid_order_count: 10, units_sold: 20, ad_spend: rate === null ? null : '100', ad_store_ids: [1], ad_clicks: null, ad_clicks_partial: false, ad_rate: rate, ad_reason: rate === null ? '广告数据待齐' : '', trend: [{ date: '2026-10-22', sales_amount: '1000' }], store_ranking: [{ store_id: 2, store_name: '测试店铺', sales_amount: '1000' }], sku_ranking: [] }], notices: [] } });
 let wrapper;
 beforeEach(() => { Object.keys(routeQuery).forEach(key => delete routeQuery[key]); vi.useFakeTimers(); setActivePinia(createPinia()); useAuthStore().currentUser = { user_type: 'internal', permissions: ['sales_management.view', 'sales_management.orders.view'] }; fetchRealtimeBoard.mockReset().mockResolvedValue(payload()); });
 afterEach(() => { wrapper?.unmount(); wrapper = null; vi.useRealTimers(); vi.clearAllMocks(); });
 
 describe('实时数据大屏', () => {
-  it('shows hourly advertising as observed only and leaves missing hours absent', async () => {
+  it('shows metric-specific store share, units ranking and valid-order average value', async () => {
+    const response = payload();
+    Object.assign(response.data.currency_groups[0], {
+      sales_amount:'1000',valid_order_count:4,order_count:5,units_sold:10,
+      store_rankings:{
+        sales_amount:[{store_id:1,store_name:'甲店',sales_amount:'250',order_count:2,units_sold:3,store_roi:'2.345',roi_reason:'部分数据'}],
+        order_count:[{store_id:1,store_name:'甲店',sales_amount:'250',order_count:2,units_sold:3,store_roi:'2.345',roi_reason:'部分数据'}],
+        units_sold:[{store_id:2,store_name:'乙店',sales_amount:'750',order_count:3,units_sold:7}],
+      },
+    });
+    fetchRealtimeBoard.mockResolvedValue(response); wrapper=mount(RealtimeBoard); await flushPromises();
+    expect(wrapper.find('.store-share').text()).toBe('25.00%');
+    expect(wrapper.find('.store-roi').text()).toBe('ROI 2.35 倍');
+    expect(wrapper.find('.store-roi').attributes('title')).toBe('部分数据');
+    expect(wrapper.findAll('.kpi').find(x=>x.text().includes('客单价')).text()).toContain('250.00');
+    const select=wrapper.find('[aria-label="店铺排行指标"]');
+    await select.setValue('order_count');
+    expect(wrapper.find('.store-share').text()).toBe('40.00%');
+    await select.setValue('units_sold');
+    expect(wrapper.find('.store-ranking').text()).toContain('乙店');
+    expect(wrapper.find('.store-ranking').text()).toContain('7 件');
+    expect(wrapper.find('.store-share').text()).toBe('70.00%');
+    expect(wrapper.find('.donut-center').text()).toContain('件');
+  });
+  it('does not invent average order value or share when denominator is zero', async () => {
+    const response=payload();Object.assign(response.data.currency_groups[0], {sales_amount:'0',valid_order_count:0});
+    fetchRealtimeBoard.mockResolvedValue(response); wrapper=mount(RealtimeBoard);await flushPromises();
+    expect(wrapper.findAll('.kpi').find(x=>x.text().includes('客单价')).text()).toContain('—');
+    expect(wrapper.find('.store-share').text()).toBe('—');
+  });
+
+  it('requests CNY by default and reloads all stores in the selected display currency', async () => {
+    const response = payload();
+    response.data.display_currency = 'CNY';
+    response.data.available_display_currencies = ['CNY', 'PHP'];
+    response.data.currency_groups[0].currency = 'CNY';
+    fetchRealtimeBoard.mockResolvedValueOnce(response);
+    wrapper = mount(RealtimeBoard);
+    await flushPromises();
+    expect(fetchRealtimeBoard.mock.calls[0][0].display_currency).toBe('CNY');
+    const selected = payload();
+    selected.data.display_currency = 'PHP';
+    selected.data.available_display_currencies = ['CNY', 'PHP'];
+    fetchRealtimeBoard.mockResolvedValueOnce(selected);
+    const picker = wrapper.findAll('select').find(select => select.findAll('option').some(option => option.text() === 'CNY'));
+    await picker.setValue('PHP');
+    await flushPromises();
+    expect(fetchRealtimeBoard.mock.calls[1][0].display_currency).toBe('PHP');
+    expect(fetchRealtimeBoard.mock.calls[1][0].currency).toBeUndefined();
+  });
+  it('switches platform advertising locally and keeps two decimal ROI', async () => {
+    const response = payload();
+    response.data.currency_groups[0].advertising_platforms = [
+      { platform: 'shopee', label: 'Shopee', ad_spend: '10', sales_amount: '123', store_roi: '12.3', clicks: 5, partial: false },
+      { platform: 'tiktok', label: 'TikTok', report_day: '2026-12-14', ad_spend: '20', sales_amount: '100', store_roi: '5', clicks: null, partial: true },
+    ];
+    fetchRealtimeBoard.mockResolvedValue(response);
+    wrapper = mount(RealtimeBoard);
+    await flushPromises();
+    expect(wrapper.find('.platform-advertising').text()).toContain('12.30 倍');
+    expect(wrapper.find('.ad-collection-note').text()).toContain('不使用昨日费用补今日');
+    expect(wrapper.find('.platform-advertising').text()).toContain('T+1 采集');
+    expect(wrapper.find('.platform-advertising').text()).toContain('“未入库”不代表零花费');
+    const tabs = wrapper.findAll('.platform-tabs button');
+    await tabs.find(button => button.text() === 'TikTok').trigger('click');
+    const panel = wrapper.find('.platform-advertising');
+    expect(panel.text()).toContain('2026-12-14 · 昨日表现');
+    expect(panel.text()).toContain('5.00 倍');
+    expect(panel.text()).toContain('有在途数据');
+    expect(panel.find('.platform-advertising-row').text()).not.toContain('广告点击量');
+    expect(fetchRealtimeBoard).toHaveBeenCalledTimes(1);
+  });
+  it('does not render Shopee click details for a TikTok-only scope', async () => {
+    const response = payload();
+    Object.assign(response.data.currency_groups[0], { ad_store_ids: [], advertising_platforms: [
+      { platform: 'tiktok', label: 'TikTok', ad_spend: '10', sales_amount: '120', store_roi: '12', report_day: '2026-12-14' },
+    ] });
+    fetchRealtimeBoard.mockResolvedValue(response);
+    wrapper = mount(RealtimeBoard); await flushPromises();
+    expect(wrapper.get('.ad-panel').text()).not.toContain('Shopee');
+    expect(wrapper.get('.ad-panel').text()).not.toContain('广告点击量');
+    expect(wrapper.get('.ad-panel').text()).toContain('2026-12-14');
+  });
+  it('keeps retired hourly ads hidden even when the API supplies hourly facts', async () => {
     const response = payload();
     Object.assign(response.data.currency_groups[0], { ad_spend: '99', hourly_advertising: {
       date: '2026-10-22', observed_expense: '0', observed_clicks: 0, observed_store_count: 1,
@@ -27,11 +126,10 @@ describe('实时数据大屏', () => {
       hours: [{ hour: 0, label: '00:00', expense: '0', clicks: 0, observed_store_count: 1 }],
     } });
     fetchRealtimeBoard.mockResolvedValue(response); wrapper = mount(RealtimeBoard); await flushPromises();
-    expect(wrapper.text()).toContain('小时广告');
-    expect(wrapper.text()).toContain('不代表全天完整');
-    expect(wrapper.text()).toContain('日报广告消耗独立展示');
-    expect(wrapper.text()).toContain('00:00');
-    expect(wrapper.text()).not.toContain('01:00');
+    expect(wrapper.find('.hourly-ad-panel').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain('小时广告');
+    expect(wrapper.get('.ad-panel').text()).toContain('99.00');
+    expect(wrapper.get('.ad-panel').text()).not.toContain('TikTok');
   });
   it('shows unavailable CNY totals and excluded currencies without rendering zero', async () => {
     wrapper = mount(RealtimeBoard); await flushPromises();
@@ -56,13 +154,29 @@ describe('实时数据大屏', () => {
     expect(wrapper.text()).toContain('TOP 9 店铺占当前范围：100.0%');
     expect(wrapper.text()).not.toContain('无法计算（范围包含净额调整）');
   });
+  it('formats converted advertising money to two decimals in every detail panel', async () => {
+    const response = payload();
+    Object.assign(response.data.currency_groups[0], {
+      ad_rate_sales_amount: '138644.281684792742', ad_spend: '17554.452055662546',
+      hourly_advertising: { date:'2026-11-16', observed_expense:'17554.452055662546', hours:[{hour:0,label:'00:00',expense:'1067.522756379696',clicks:2240,observed_store_count:17}] },
+    });
+    fetchRealtimeBoard.mockResolvedValue(response); wrapper = mount(RealtimeBoard); await flushPromises();
+    expect(wrapper.get('.ad-panel').text()).toContain('17,554.45');
+    expect(wrapper.text()).not.toContain('1,067.52');
+    expect(wrapper.find('.ad-panel').text()).toContain('138,644.28');
+    expect(wrapper.text()).not.toContain('281684792742');
+  });
   it('mounts the real hourly chart with yesterday and cumulative data', async () => {
     const response = payload();
     Object.assign(response.data.currency_groups[0], { trend_granularity: 'hour', trend: [{date:'01:00',sales_amount:'12',order_count:2}], previous_hourly_trend: [{date:'01:00',sales_amount:'5',order_count:1}], recent_trend: [] });
     fetchRealtimeBoard.mockResolvedValue(response); wrapper = mount(RealtimeBoard); await flushPromises();
     expect(wrapper.find('.hourly-chart').exists()).toBe(true);
-    expect(wrapper.findAll('.hourly-chart rect')).toHaveLength(2);
+    expect(wrapper.findAll('.hourly-chart rect:not([fill="transparent"])')).toHaveLength(2);
     expect(wrapper.text()).toContain('今日累计：12 PHP');
+    await wrapper.find('.hourly-chart rect[tabindex]').trigger('pointerenter');
+    expect(wrapper.find('.chart-tooltip').text()).toContain('00:00');
+    await wrapper.find('.hourly-chart svg').trigger('pointerleave');
+    expect(wrapper.find('.chart-tooltip').exists()).toBe(false);
     expect(wrapper.text()).not.toContain('import BoardHourlyTrend');
   });
   it('shows unmapped platform identities and carries them to the mapping page', async () => {
@@ -75,7 +189,7 @@ describe('实时数据大屏', () => {
     const button=wrapper.findAll('button').find(b=>b.text().includes('补全映射'));
     expect(button).toBeDefined();
     await button.trigger('click');
-    expect(push).toHaveBeenCalledWith({path:'/products/platform-details',query:{store_id:'2',variant_id:'V456',search:'P123'}});
+    expect(opened).toHaveBeenCalledWith({path:'/products/platform-details',query:{store_id:'2',variant_id:'V456',search:'P123'}});
   });
   it('keeps mapped product rows visible with an omitted mapping notice', async () => {
     const data = payload();
@@ -88,8 +202,8 @@ describe('实时数据大屏', () => {
   it('shows missing ads as unavailable, renders sales and keeps normal freshness hidden', async () => {
     wrapper = mount(RealtimeBoard); await flushPromises();
     expect(wrapper.text()).toContain('实时数据大屏'); expect(wrapper.text()).toContain('1,000.00');
-    expect(wrapper.text()).toContain('广告数据待齐'); expect(wrapper.text()).not.toContain('0.00%');
-    expect(wrapper.text()).not.toContain('更新时间'); expect(wrapper.findAll('.kpi')).toHaveLength(5);
+    expect(wrapper.text()).toContain('广告数据待齐'); expect(wrapper.findAll('.kpi').find(x=>x.text().includes('广告费率')).text()).not.toContain('0.00%');
+    expect(wrapper.text()).not.toContain('更新时间'); expect(wrapper.findAll('.kpi')).toHaveLength(6);
     expect(wrapper.text()).toContain('广告花费尚未拉取：广告数据待齐');
     expect(wrapper.text()).toContain('广告点击量'); expect(wrapper.text()).toContain('暂无已入库点击数据');
     expect(wrapper.text()).toContain('广告数据待齐');
@@ -104,7 +218,7 @@ describe('实时数据大屏', () => {
     fetchRealtimeBoard.mockResolvedValue(payload(10)); wrapper = mount(RealtimeBoard); await flushPromises();
     expect(wrapper.text()).toContain('10.00%');
     await wrapper.find('.trend-footer button').trigger('click');
-    expect(push).toHaveBeenCalledWith(expect.objectContaining({ path: '/sales-management/orders', query: expect.objectContaining({ currency: 'PHP' }) }));
+    expect(opened).toHaveBeenCalledWith(expect.objectContaining({ path: '/sales-management/orders', query: expect.objectContaining({ currency: 'PHP' }) }));
     expect(wrapper.text()).not.toContain('查看广告明细');
   });
   it('shows estimated partial advertising coverage beside the returned rate and ROI', async () => {
@@ -150,13 +264,214 @@ describe('实时数据大屏', () => {
     await wrapper.find('form').trigger('submit'); await flushPromises();
     expect(wrapper.text()).not.toContain('1,000.00'); expect(wrapper.text()).toContain('暂不可用');
   });
-  it('removes a retained result after three consecutive refresh failures', async () => {
+  it('retains the current scope after repeated timeouts', async () => {
     wrapper = mount(RealtimeBoard); await flushPromises();
-    fetchRealtimeBoard.mockResolvedValue({ success: false, message: '数据暂不可用' });
+    fetchRealtimeBoard.mockRejectedValue(new Error('timeout of 10000ms exceeded'));
     await vi.advanceTimersByTimeAsync(60000); await flushPromises();
     expect(wrapper.text()).toContain('当前保留上次结果');
     await vi.advanceTimersByTimeAsync(120000); await flushPromises();
-    expect(wrapper.text()).not.toContain('1,000.00'); expect(wrapper.text()).toContain('数据暂不可用');
+    expect(wrapper.text()).toContain('1,000.00'); expect(wrapper.text()).toContain('当前保留上次结果');
+  });
+  it('shows sales while the inventory request is pending', async () => {
+    const summary = payload();
+    summary.data.inventory_deferred = true;
+    summary.data.currency_groups[0].sku_ranking = [{ sku: 'A', name: '测试SKU', sales_amount: '1000', units_sold: 2 }];
+    let finishInventory;
+    fetchRealtimeBoard.mockResolvedValueOnce(summary)
+      .mockImplementationOnce(() => new Promise(resolve => { finishInventory = resolve; }));
+    wrapper = mount(RealtimeBoard);
+    await flushPromises();
+    expect(wrapper.text()).toContain('1,000.00');
+    expect(wrapper.text()).not.toContain('库存加载中');
+    expect(fetchRealtimeBoard.mock.calls[0][0].defer_inventory).toBe(1);
+    expect(fetchRealtimeBoard.mock.calls[1][0].defer_inventory).toBeUndefined();
+    expect(fetchRealtimeBoard.mock.calls[1][0].inventory_only).toBe(1);
+    finishInventory({ success: true, data: { inventory_only: true, inventory_by_currency: {
+      PHP: { legacy: { sales_amount: { A: { available_qty: 73, status: 'available', label: '库存已匹配' } } } },
+    } } });
+    await flushPromises();
+    expect(wrapper.text()).not.toContain('库存加载中');
+    expect(wrapper.find('.inventory-quantity').text()).toContain('73');
+  });
+  it('shows module frames immediately and discards late results after switching platform', async () => {
+    let finish;
+    fetchRealtimeBoard.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockResolvedValueOnce(payload());
+    wrapper = mount(RealtimeBoard);
+    await flushPromises();
+    expect(wrapper.find('.board-frame .store-panel').exists()).toBe(true);
+    expect(wrapper.find('.board-frame .trend-panel').exists()).toBe(true);
+    expect(wrapper.text()).not.toContain('暂无销售数据');
+    wrapper.vm.draft.platform = 'shopee';
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('.board-filters .primary').attributes('disabled')).toBeUndefined();
+    await wrapper.find('.board-filters').trigger('submit');
+    await flushPromises();
+    const late = payload(); late.data.currency_groups[0].sales_amount = '88888';
+    finish(late); await flushPromises();
+    expect(wrapper.find('.board-frame').exists()).toBe(false);
+    expect(wrapper.vm.data.currency_groups[0].sales_amount).toBe('1000.00');
+  });
+  it('loads history separately without a loading notice', async () => {
+    const summary = payload();
+    summary.data.history_deferred = true;
+    let finishHistory;
+    fetchRealtimeBoard.mockResolvedValueOnce(summary)
+      .mockImplementationOnce(() => new Promise(resolve => { finishHistory = resolve; }));
+    wrapper = mount(RealtimeBoard); await flushPromises();
+    expect(wrapper.text()).toContain('1,000.00');
+    expect(wrapper.text()).not.toContain('正在读取销售数据');
+    expect(fetchRealtimeBoard.mock.calls[0][0].trend_mode).toBe('defer');
+    expect(fetchRealtimeBoard.mock.calls[1][0].trend_mode).toBe('only');
+    finishHistory({ success: true, data: { currency_groups: [{ currency: 'PHP', recent_trend: [{ date: '2026-12-14', sales_amount: '25' }] }] } });
+    await flushPromises();
+    expect(wrapper.vm.data.currency_groups[0].recent_trend[0].sales_amount).toBe('25');
+    expect(wrapper.vm.data.currency_groups[0].sales_amount).toBe(summary.data.currency_groups[0].sales_amount);
+  });
+  it('checks a cold scope early then backs off without polling other panels', async () => {
+    const warming = { success: false, http_status: 202, data: { availability: { state: 'warming' } } };
+    for (let i = 0; i < 4; i++) fetchRealtimeBoard.mockResolvedValueOnce(warming);
+    fetchRealtimeBoard.mockResolvedValueOnce(payload());
+    wrapper = mount(RealtimeBoard); await flushPromises();
+    let calls = 1;
+    for (const delay of [600, 1400, 2000, 3000]) {
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(fetchRealtimeBoard).toHaveBeenCalledTimes(calls);
+      await vi.advanceTimersByTimeAsync(1); await flushPromises();
+      expect(fetchRealtimeBoard).toHaveBeenCalledTimes(++calls);
+    }
+    expect(wrapper.text()).toContain('1,000.00');
+  });
+  it('preserves the current snapshot while warming, then refreshes at two seconds', async () => {
+    const warming = { success: false, http_status: 202, code: 'BOARD_WARMING', data: { availability: { state: 'warming', generated_at: null, age_seconds: 0, retry_after: 2 } } };
+    fetchRealtimeBoard.mockResolvedValueOnce(payload()).mockResolvedValueOnce(warming).mockResolvedValueOnce(payload());
+    wrapper = mount(RealtimeBoard); await flushPromises();
+    expect(wrapper.text()).toContain('1,000.00');
+    await vi.advanceTimersByTimeAsync(60000); await flushPromises();
+    expect(wrapper.text()).toContain('1,000.00');
+    expect(wrapper.text()).not.toContain('正在准备当前查询范围的数据');
+    expect(fetchRealtimeBoard).toHaveBeenCalledTimes(2);
+    expect(fetchRealtimeBoard.mock.calls[1][0].defer_inventory).toBe(1);
+    await vi.advanceTimersByTimeAsync(1999); expect(fetchRealtimeBoard).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1); await flushPromises();
+    expect(fetchRealtimeBoard).toHaveBeenCalledTimes(3);
+    expect(wrapper.text()).not.toContain('正在准备当前查询范围的数据');
+    expect(wrapper.text()).toContain('1,000.00');
+  });
+  it('clears sales and inventory when warming reports a narrower scope version', async () => {
+    const first = payload(); first.data.availability = { scope_version: 'scope-ab' };
+    first.data.inventory_deferred = true;
+    first.data.currency_groups[0].sku_ranking = [{ key: 'A', sku: 'A', name: '测试SKU', sales_amount: '1000', units_sold: 2 }];
+    const warming = { success: true, data: { availability: { state: 'warming', scope_version: 'scope-a' } } };
+    fetchRealtimeBoard.mockResolvedValueOnce(first)
+      .mockResolvedValueOnce({ success: true, data: { inventory_only: true, inventory_by_currency: { PHP: { legacy: { sales_amount: { A: { available_qty: 73, status: 'available' } } } } }, stock_only_categories: {}, availability: { scope_version: 'scope-ab' } } })
+      .mockResolvedValueOnce(warming);
+    wrapper = mount(RealtimeBoard); await flushPromises();
+    expect(wrapper.text()).toContain('73');
+    await vi.advanceTimersByTimeAsync(60000); await flushPromises();
+    expect(wrapper.text()).not.toContain('1,000.00');
+    expect(wrapper.text()).not.toContain('73');
+    expect(wrapper.text()).not.toContain('正在准备当前查询范围的数据');
+  });
+  it('clears a prior scope before showing a board-specific 503', async () => {
+    const first = payload(); first.data.availability = { scope_version: 'scope-ab' };
+    fetchRealtimeBoard.mockResolvedValueOnce(first).mockResolvedValueOnce({
+      success: false, http_status: 503, message: '范围不可用', data: { availability: { scope_version: 'scope-a' } },
+    });
+    wrapper = mount(RealtimeBoard); await flushPromises();
+    expect(wrapper.text()).toContain('1,000.00');
+    await vi.advanceTimersByTimeAsync(60000); await flushPromises();
+    expect(wrapper.text()).not.toContain('1,000.00');
+    expect(wrapper.text()).toContain('范围不可用');
+  });
+  it('keeps the prior snapshot and loads inventory for a refreshing response', async () => {
+    const refreshing = payload();
+    refreshing.data.availability = { state: 'refreshing', generated_at: '2026-11-17T01:00:00Z', age_seconds: 30, retry_after: 60 };
+    refreshing.data.inventory_deferred = true;
+    fetchRealtimeBoard.mockResolvedValueOnce(payload()).mockResolvedValueOnce(refreshing)
+      .mockResolvedValueOnce({ success: true, data: { inventory_only: true, inventory_by_currency: {} } });
+    wrapper = mount(RealtimeBoard); await flushPromises();
+    await vi.advanceTimersByTimeAsync(60000); await flushPromises();
+    expect(wrapper.text()).toContain('1,000.00');
+    expect(wrapper.text()).not.toContain('数据正在更新');
+    expect(wrapper.text()).not.toContain('当前显示快照');
+    expect(fetchRealtimeBoard.mock.calls[2][0].inventory_only).toBe(1);
+  });
+  it('retries independently when the inventory snapshot is warming', async () => {
+    const summary = payload(); summary.data.inventory_deferred = true;
+    fetchRealtimeBoard.mockResolvedValueOnce(summary)
+      .mockResolvedValueOnce({ success: true, data: { availability: { state: 'warming', valid_until: null } } })
+      .mockResolvedValueOnce({ success: true, data: { inventory_only: true, inventory_by_currency: { PHP: {} }, stock_only_categories: {} } });
+    wrapper = mount(RealtimeBoard); await flushPromises();
+    expect(fetchRealtimeBoard).toHaveBeenCalledTimes(2);
+    expect(fetchRealtimeBoard.mock.calls[1][0].inventory_only).toBe(1);
+    await vi.advanceTimersByTimeAsync(1999); expect(fetchRealtimeBoard).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1); await flushPromises();
+    expect(fetchRealtimeBoard).toHaveBeenCalledTimes(3);
+    expect(fetchRealtimeBoard.mock.calls[2][0].inventory_only).toBe(1);
+  });
+  it('clears inventory at valid_until and retries without showing expired stock', async () => {
+    const summary = payload(); summary.data.inventory_deferred = true;
+    summary.data.currency_groups[0].sku_ranking = [{ key: 'A', sku: 'A', name: '测试SKU', sales_amount: '1000', units_sold: 2 }];
+    const valid_until = new Date(Date.now() + 10000).toISOString();
+    fetchRealtimeBoard.mockResolvedValueOnce(summary)
+      .mockResolvedValueOnce({ success: true, data: {
+        inventory_only: true,
+        inventory_by_currency: { PHP: { legacy: { sales_amount: { A: { available_qty: 73, status: 'available' } } } } },
+        stock_only_categories: {}, availability: { valid_until },
+      } })
+      .mockResolvedValueOnce({ success: true, data: { availability: { state: 'warming', valid_until: null } } });
+    wrapper = mount(RealtimeBoard); await flushPromises();
+    expect(wrapper.text()).toContain('73');
+    await vi.advanceTimersByTimeAsync(10000); await flushPromises();
+    expect(wrapper.text()).not.toContain('73');
+    expect(fetchRealtimeBoard).toHaveBeenCalledTimes(3);
+    expect(fetchRealtimeBoard.mock.calls[2][0].inventory_only).toBe(1);
+  });
+  it('shows warehouse categories when the selected dates have no sales', async () => {
+    fetchRealtimeBoard.mockResolvedValueOnce({ success: true, data: { inventory_deferred: true, currency_groups: [] } })
+      .mockResolvedValueOnce({ success: true, data: { inventory_only: true, stock_only_categories: {
+        PHP: { sales_amount: [{ key: 'category:5', name: '仅有库存的分类', sales_amount: '0', units_sold: 0,
+          inventory: { available_qty: 73, in_transit_qty: 4 } }] },
+      } } });
+    wrapper = mount(RealtimeBoard);
+    await flushPromises();
+    expect(wrapper.text()).toContain('仅有库存的分类');
+    expect(wrapper.find('.inventory-quantity').text()).toContain('73');
+    expect(wrapper.find('.inventory-transit').text()).toContain('4');
+  });
+  it('keeps sales available and retries inventory after a failure', async () => {
+    const summary = payload();
+    summary.data.inventory_deferred = true;
+    fetchRealtimeBoard.mockResolvedValueOnce(summary).mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce({ success: true, data: { inventory_only: true, inventory_by_currency: {} } });
+    wrapper = mount(RealtimeBoard);
+    await flushPromises();
+    expect(wrapper.text()).toContain('1,000.00');
+    const retry = wrapper.findAll('button').find(button => button.text() === '重试库存');
+    expect(retry).toBeDefined();
+    await retry.trigger('click');
+    await flushPromises();
+    expect(fetchRealtimeBoard.mock.calls[2][0]).toEqual(fetchRealtimeBoard.mock.calls[1][0]);
+    expect(wrapper.text()).not.toContain('重试库存');
+  });
+  it('retries failed store filters independently of the board', async () => {
+    fetchBoardFilters.mockResolvedValueOnce({ success: false });
+    wrapper = mount(RealtimeBoard);
+    await flushPromises();
+    expect(wrapper.text()).toContain('1,000.00');
+    await wrapper.find('.board-notice button').trigger('click');
+    await flushPromises();
+    expect(fetchBoardFilters).toHaveBeenCalledTimes(2);
+    expect(fetchRealtimeBoard).toHaveBeenCalledTimes(1);
+    expect(wrapper.text()).not.toContain('重试店铺筛选');
+  });
+  it('clears the previous result when access is denied', async () => {
+    wrapper = mount(RealtimeBoard);
+    await flushPromises();
+    fetchRealtimeBoard.mockResolvedValue({ success: false, http_status: 403, message: '无权访问' });
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(wrapper.text()).not.toContain('1,000.00');
+    expect(wrapper.text()).toContain('无权访问');
   });
   it('keeps exact SKU and advertising scope when drilling into detail', async () => {
     useAuthStore().currentUser.permissions.push('analytics.view');
@@ -165,9 +480,9 @@ describe('实时数据大屏', () => {
     response.data.currency_groups[0].sku_ranking = [{ sku: 'A', name: '商品A', sales_amount: '1000', units_sold: 20 }];
     fetchRealtimeBoard.mockResolvedValue(response); wrapper = mount(RealtimeBoard); await flushPromises();
     await wrapper.find('.product-table button').trigger('click');
-    expect(push).toHaveBeenLastCalledWith(expect.objectContaining({ query: expect.objectContaining({ sku: 'A', sku_exact: 'true', exclude_cancelled: 'true' }) }));
+    expect(opened).toHaveBeenLastCalledWith(expect.objectContaining({ query: expect.objectContaining({ sku: 'A', sku_exact: 'true', exclude_cancelled: 'true' }) }));
     await wrapper.find('.text-action').trigger('click');
-    expect(push).toHaveBeenLastCalledWith(expect.objectContaining({ query: expect.objectContaining({ platform: 'shopee', store_ids: '2,4' }) }));
+    expect(opened).toHaveBeenLastCalledWith(expect.objectContaining({ query: expect.objectContaining({ platform: 'shopee', store_ids: '2,4' }) }));
   });
   it('switches all five dimensions and metrics without extra requests', async () => {
     const response = payload(), group = response.data.currency_groups[0];
@@ -189,8 +504,7 @@ describe('实时数据大屏', () => {
       expect(wrapper.find('.product-table').text()).toContain(`${dimensions[index]}销量`);
     }
     expect(fetchRealtimeBoard).toHaveBeenCalledTimes(1);
-    expect(wrapper.find('.product-panel .dimension-note').text()).toContain('未映射商品不计入分类排行');
-    expect(wrapper.find('.product-panel .dimension-note').text()).not.toContain('未分类单列');
+    expect(wrapper.find('.product-panel .dimension-note').exists()).toBe(false);
   });
   it('uses canonical SKU ID for system SKU drilldown and disables store aggregates', async () => {
     const response = payload(), group = response.data.currency_groups[0];
@@ -201,7 +515,7 @@ describe('实时数据大屏', () => {
     fetchRealtimeBoard.mockResolvedValue(response); wrapper = mount(RealtimeBoard); await flushPromises();
     const buttons = wrapper.findAll('.product-table button');
     await buttons[0].trigger('click');
-    expect(push).toHaveBeenLastCalledWith(expect.objectContaining({ query: expect.objectContaining({ internal_sku_id: 7, exclude_cancelled: 'true' }) }));
+    expect(opened).toHaveBeenLastCalledWith(expect.objectContaining({ query: expect.objectContaining({ internal_sku_id: '7', exclude_cancelled: 'true' }) }));
     expect(buttons[1].attributes('disabled')).toBeDefined();
   });
 
@@ -257,7 +571,7 @@ describe('实时数据大屏', () => {
     expect(wrapper.find('.store-ranking').text()).toContain('高订单店');
     expect(wrapper.find('.store-ranking').text()).toContain('20 单');
     await wrapper.find('.store-ranking li:first-child .store-detail button').trigger('click');
-    expect(push.mock.lastCall[0].query.exclude_cancelled).toBeUndefined();
+    expect(opened.mock.lastCall[0].query.exclude_cancelled).toBeUndefined();
     expect(wrapper.find('.store-ranking').text()).not.toContain('其他店铺（其余范围）');
     expect(wrapper.find('.store-donut').attributes('aria-label')).toContain('当前范围');
     expect(wrapper.findAll('.donut-slice')).toHaveLength(0);
@@ -288,7 +602,7 @@ describe('实时数据大屏', () => {
     })) };
     fetchRealtimeBoard.mockResolvedValue(response); wrapper = mount(RealtimeBoard); await flushPromises();
     expect(wrapper.findAll('.store-ranking > li')).toHaveLength(12);
-    expect(wrapper.find('.store-panel .panel-heading h2').text()).toBe('店铺占比与全量排行');
+    expect(wrapper.find('.store-panel .panel-heading h2').text()).toBe('店铺占比与全量排行（12 家）');
     expect(wrapper.findAll('.donut-slice')).toHaveLength(10);
     expect(wrapper.find('.store-ranking > li:nth-child(10) .store-swatch').attributes('style')).toContain('#52647c');
     expect(wrapper.find('.store-ranking').text()).not.toContain('其他店铺（其余范围）');
@@ -305,10 +619,10 @@ describe('实时数据大屏', () => {
     fetchRealtimeBoard.mockResolvedValue(response); wrapper = mount(RealtimeBoard); await flushPromises();
     const rows = wrapper.findAll('.product-table tbody tr');
     expect(rows[0].find('.inventory-quantity').text()).toContain('0');
-    expect(rows[1].find('.inventory-quantity').text()).toBe('—');
-    expect(rows[0].text()).toContain('已匹配仓库存为0');
-    expect(rows[0].text()).toContain('菲律宾共享仓');
-    expect(rows[0].text()).toContain('共享仓需求口径未齐');
+    expect(rows[1].find('.inventory-quantity').text()).toBe('—未关联库存');
+    expect(rows[0].get('.inventory-quantity').attributes('title')).toContain('已匹配仓库存为0');
+    expect(rows[0].get('.inventory-quantity').attributes('title')).toContain('菲律宾共享仓');
+    expect(rows[0].get('.inventory-quantity').attributes('title')).toContain('共享仓需求口径未齐');
     expect(rows[1].text()).toContain('未关联库存');
     expect(wrapper.text()).toContain('不表示店铺独占');
   });
@@ -323,14 +637,28 @@ describe('国家范围和整店ROI', () => {
     ] } });
     wrapper = mount(RealtimeBoard); await flushPromises();
     await wrapper.find('[aria-label="国家／站点"]').setValue('PH');
-    const storeSelect = wrapper.findAll('select')[2];
+    const storeSelect = wrapper.find('.store-options');
     expect(storeSelect.text()).toContain('菲律宾店');
     expect(storeSelect.text()).not.toContain('马来店');
     expect(fetchRealtimeBoard).toHaveBeenCalledTimes(1);
     await wrapper.find('form').trigger('submit'); await flushPromises();
     expect(fetchRealtimeBoard.mock.calls.at(-1)[0].region).toBe('PH');
     await wrapper.find('.trend-footer button').trigger('click');
-    expect(push).toHaveBeenLastCalledWith(expect.objectContaining({query: expect.objectContaining({region:'PH'})}));
+    expect(opened).toHaveBeenLastCalledWith(expect.objectContaining({query: expect.objectContaining({region:'PH'})}));
+  });
+  it('applies multiple stores together and clears them on country changes', async () => {
+    fetchBoardFilters.mockResolvedValueOnce({ success: true, data: { platforms: ['shopee'], stores: [
+      { id: 2, name: '菲律宾店', region: 'PH', platform: 'shopee' },
+      { id: 3, name: '马来店', region: 'MY', platform: 'shopee' }
+    ] } });
+    wrapper = mount(RealtimeBoard); await flushPromises();
+    for (const input of wrapper.findAll('.store-options input')) await input.setValue(true);
+    expect(wrapper.find('.store-filter summary').text()).toBe('已选 2 家店铺');
+    expect(fetchRealtimeBoard).toHaveBeenCalledTimes(1);
+    await wrapper.find('form').trigger('submit'); await flushPromises();
+    expect(fetchRealtimeBoard.mock.calls.at(-1)[0]).toMatchObject({ store_ids: '2,3', store_id: '' });
+    await wrapper.find('[aria-label="国家／站点"]').setValue('PH');
+    expect(wrapper.find('.store-filter summary').text()).toBe('全部授权店铺');
   });
   it('shows server-authorized ROI and country without calculating missing ROI locally', async () => {
     const response = payload(10);
@@ -351,8 +679,7 @@ it('loads decline module on demand and does not attach it to board polling', asy
   useAuthStore().currentUser.permissions.push('sales_management.skus.view');
   wrapper = mount(RealtimeBoard); await flushPromises();
   expect(fetchBoardDeclines).not.toHaveBeenCalled();
-  const dates = wrapper.findAll('input[type="date"]');
-  await dates[0].setValue('2025-01-02'); await dates[1].setValue('2025-01-02');
+  wrapper.getComponent({name:'ElDatePicker'}).vm.$emit('update:modelValue', ['2025-01-02', '2025-01-02']);
   await wrapper.find('form').trigger('submit'); await flushPromises();
   await wrapper.find('[aria-label="排行视图"]').findAll('button')[1].trigger('click');
   await vi.dynamicImportSettled(); await flushPromises();
@@ -374,7 +701,7 @@ it('restores returned board scope and metric, and blocks malformed return filter
   Object.keys(routeQuery).forEach(key => delete routeQuery[key]); Object.assign(routeQuery, { view: 'declines', date_from: ['2026-10-22'], date_to: '2026-10-22' });
   fetchRealtimeBoard.mockClear(); fetchBoardDeclines.mockClear(); wrapper = mount(RealtimeBoard); await flushPromises();
   expect(fetchRealtimeBoard).not.toHaveBeenCalled(); expect(wrapper.text()).toContain('返回的大屏筛选参数无效');
-  const dates = wrapper.findAll('input[type="date"]'); await dates[0].setValue('2026-10-21'); await dates[1].setValue('2026-10-22'); await wrapper.find('form').trigger('submit'); await flushPromises();
+  wrapper.getComponent({name:'ElDatePicker'}).vm.$emit('update:modelValue', ['2026-10-21', '2026-10-22']); await wrapper.find('form').trigger('submit'); await flushPromises();
   expect(fetchRealtimeBoard).toHaveBeenCalledTimes(1);
 });
 
@@ -389,8 +716,8 @@ it('clears returned board scope and reloads the default board once without decli
   Object.keys(routeQuery).forEach(key => delete routeQuery[key]);
   await flushPromises();
   expect(fetchRealtimeBoard).toHaveBeenCalledTimes(2);
-  const dates = wrapper.findAll('input[type="date"]');
-  expect(fetchRealtimeBoard.mock.calls[1][0]).toMatchObject({ date_from: await dates[0].element.value, date_to: await dates[1].element.value, platform: '', region: '', store_id: '' });
+  const dates = wrapper.getComponent({name:'ElDatePicker'}).props('modelValue');
+  expect(fetchRealtimeBoard.mock.calls[1][0]).toMatchObject({ date_from: dates[0], date_to: dates[1], platform: '', region: '', store_id: '' });
   expect(wrapper.find('[aria-label="排行视图"]').findAll('button')[0].attributes('aria-pressed')).toBe('true');
   expect(fetchBoardDeclines).toHaveBeenCalledTimes(1);
 });

@@ -219,6 +219,15 @@ def test_archive_migrations_cannot_reuse_registered_release():
         "apps/influencers/migrations/0041_video_nullable_metrics_and_receipts.py",
         "apps/influencers/migrations/0042_video_reported_ctor.py",
         "apps/influencers/migrations/0043_video_native_click_ratio.py",
+        "apps/influencers/migrations/0044_influencer_archive_soft_delete.py",
+        "apps/influencers/migrations/0044_outreachtask_dispatch_requirements.py",
+        "apps/influencers/migrations/0045_influencer_shopee_platform.py",
+        "apps/influencers/migrations/0046_affiliate_awaiting_payment.py",
+        "apps/influencers/migrations/0047_influencer_username_alias.py",
+        "apps/influencers/migrations/0048_requirement_feedback.py",
+        "apps/influencers/migrations/0049_requirement_images.py",
+        "apps/influencers/migrations/0050_outreach_paused_choice.py",
+        "apps/influencers/migrations/0051_tiktok_product_performance.py",
         "apps/supply_chain/migrations/0053_fee_item_query_projection.py",
         "apps/supply_chain/migrations/0054_contract_history.py",
         "apps/supply_chain/migrations/0055_contract_signature_versions.py",
@@ -296,6 +305,15 @@ def test_archive_migrations_cannot_reuse_registered_release():
         "apps/influencers/migrations/0041_video_nullable_metrics_and_receipts.py",
         "apps/influencers/migrations/0042_video_reported_ctor.py",
         "apps/influencers/migrations/0043_video_native_click_ratio.py",
+        "apps/influencers/migrations/0044_influencer_archive_soft_delete.py",
+        "apps/influencers/migrations/0044_outreachtask_dispatch_requirements.py",
+        "apps/influencers/migrations/0045_influencer_shopee_platform.py",
+        "apps/influencers/migrations/0046_affiliate_awaiting_payment.py",
+        "apps/influencers/migrations/0047_influencer_username_alias.py",
+        "apps/influencers/migrations/0048_requirement_feedback.py",
+        "apps/influencers/migrations/0049_requirement_images.py",
+        "apps/influencers/migrations/0050_outreach_paused_choice.py",
+        "apps/influencers/migrations/0051_tiktok_product_performance.py",
         "apps/supply_chain/migrations/0053_fee_item_query_projection.py",
         "apps/supply_chain/migrations/0054_contract_history.py",
         "apps/supply_chain/migrations/0055_contract_signature_versions.py",
@@ -340,10 +358,14 @@ def test_archive_migrations_cannot_reuse_registered_release():
     assert registered_digest.hexdigest() == archived_migration_sha
     current_digest = migration_digest(root)
     assert current_digest != archived_migration_sha
-    assert current_digest == MIGRATION_SHA
+    # The board candidate has nine additional migrations. Keep production approval separate.
+    assert current_digest == "09509a544a3d8740dee7f57a9dd74cf5c5138060fb6eb5dd52cb0e82a1d90870"
+    assert current_digest != MIGRATION_SHA
     args = valid_args()
+    assert make_manifest(*args)["migration_sha256"] == MIGRATION_SHA
     args[-1] = current_digest
-    assert make_manifest(*args)["migration_sha256"] == current_digest
+    with pytest.raises(ValueError, match="Unapproved repository, Redis or migration baseline"):
+        make_manifest(*args)
 
 
 @pytest.mark.parametrize("line_endings", [(b"\n", b"\n"), (b"\r\n", b"\r\n"), (b"\r\n", b"\n")])

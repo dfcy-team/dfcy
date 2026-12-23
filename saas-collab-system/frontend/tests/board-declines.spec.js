@@ -8,7 +8,7 @@ vi.mock('../src/api/realtimeBoard', () => ({ fetchBoardDeclines: vi.fn() }));
 const push = vi.fn();
 vi.mock('vue-router', () => ({ useRouter: () => ({ push }) }));
 const filters = {date_from:'2025-01-02',date_to:'2025-01-02',region:'PH',store_id:'2',currency:'PHP'};
-const response = name => ({success:true,data:{filters:{...filters,previous_from:'2025-01-01',previous_to:'2025-01-01'},rows:[{store_id:2,currency:'PHP',product_id:'A',product_name:name,store_name:'店铺',country:'PH',sales_amount:'50',previous_sales_amount:'100',decline_amount:'50',change_percent:'-50',diagnosis:null}]}});
+const response = name => ({success:true,data:{filters:{...filters,previous_from:'2025-01-01',previous_to:'2025-01-01'},rows:[{store_id:2,source_currency:'PHP',currency:'PHP',product_id:'A',product_name:name,store_name:'店铺',country:'PH',sales_amount:'50',previous_sales_amount:'100',decline_amount:'50',change_percent:'-50',diagnosis:null}]}});
 let wrapper;
 beforeEach(() => { setActivePinia(createPinia()); useAuthStore().currentUser={user_type:'internal',permissions:['sales_management.view','sales_management.skus.view']}; });
 afterEach(() => {wrapper?.unmount();wrapper=null;vi.resetAllMocks();});
@@ -24,7 +24,7 @@ describe('按需下降排行',()=>{
   expect(fetchBoardDeclines.mock.calls[0][0]).toEqual({...filters,metric:'amount'});
   await wrapper.find('select').setValue('percent');await flushPromises();
   expect(fetchBoardDeclines.mock.calls.at(-1)[0]).toEqual({...filters,metric:'percent'});
-  await wrapper.find('tbody button').trigger('click');expect(wrapper.text()).toContain('原因待核查');expect(wrapper.text()).toContain('未触发昨日');
+  await wrapper.find('tbody button').trigger('click');expect(wrapper.get('[aria-label="下降原因详情"] h3').text()).toBe('商品A');expect(wrapper.text()).toContain('未触发昨日');
   await wrapper.findAll('tbody button')[1].trigger('click');
   expect(push).toHaveBeenCalledWith({path:'/sales-management/overview',query:{view:'operations',date_from:filters.date_from,date_to:filters.date_to,platform:'',region:'PH',store_id:'2',currency:'PHP',product_id:'A',return_view:'declines',return_date_from:filters.date_from,return_date_to:filters.date_to,return_platform:'',return_region:'PH',return_store_id:'2',return_currency:'PHP',return_metric:'percent'}});
  });

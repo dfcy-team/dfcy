@@ -1,6 +1,7 @@
 <template>
   <section class="current-sales" :aria-busy="loading">
     <header><div><h1>今日累计 · 店铺排行榜</h1><p>各店铺当地零点至本次取数时刻。打开或刷新会读取最新已入库数据，可能与飞书图片不同。</p></div><button :disabled="loading" @click="load">{{ loading ? '读取中…' : '刷新数据' }}</button></header>
+    <p role="note" class="ad-timing">TikTok 广告按广告账户当地日期次日同步（T+1）。含当天的查询只汇总已入库花费，合并 ROI 为暂估。未入库不代表零花费。</p>
     <p><router-link to="/sales-management/overview?view=operations">查看已结束日期</router-link></p>
     <p v-if="error" role="alert">{{ error }}</p>
     <template v-if="data">
