@@ -1,3 +1,5 @@
+import json
+from hashlib import sha256
 from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
@@ -67,10 +69,12 @@ def exclusion(state, sku, rule, now, row):
     return ""
 
 
-def preview(client, key, rule, now):
+def preview(client, key, rule, now, *, require_finished=False):
     response = client._request("/rest/promotion/storeflashsale/get", {"id": key})
     if str(response["success"]).lower() != "true" or str(response["data"]["id"]) != key:
         raise ValueError
+    if require_finished and response["data"].get("status") != "FINISH":
+        raise ValueError("source activity is not finished")
     source = response["data"]["sku_model_list"]
     wanted = {(str(s["item_id"]), str(s["sku_id"])) for s in source}
     if not wanted or len(wanted) != len(source) or any(not i.isdigit() or not s.isdigit() for i, s in wanted):
@@ -88,6 +92,10 @@ def preview(client, key, rule, now):
             "discount": rule.discount_percent, "stock": rule.stock, "version": rule.version}
 
 
+def snapshot(result):
+    return sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
+
+
 class LazadaSkuPreview(FlashView):
     def get(self, request, store_id):
         store = lazada_store(request.user, store_id)
@@ -100,4 +108,4 @@ class LazadaSkuPreview(FlashView):
             result = preview(client, key, rule_for(store), timezone.now().astimezone(ZoneInfo(store.timezone)))
         except (ValidationError, KeyError, ValueError, TypeError, AttributeError, OSError):
             return error_response("LAZADA_SKU_FAILED", "活动或商品数据不完整，未生成预览。", status=502)
-        return success_response(result)
+        return success_response(dict(result, snapshot=snapshot(result)))

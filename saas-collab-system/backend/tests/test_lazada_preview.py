@@ -41,3 +41,47 @@ def test_duplicate_or_empty_page():
         run([1, 1], [])
     with pytest.raises(ValueError):
         run([1], [])
+
+
+def test_preview_stock_drift_invalidates_draft():
+    from unittest.mock import patch
+    from rest_framework.exceptions import ValidationError
+    from apps.lazada_flash import lazada_execution as bridge
+    from apps.lazada_flash.lazada_preview import snapshot
+
+    store = SimpleNamespace(code="PH", timezone="Asia/Manila")
+    rule = SimpleNamespace(hours=[12], stock=5, discount_percent=5, version=1)
+    result = {"rows": [dict(item_id="1", sku_id="11", seller_sku="A", promotion="10",
+                            price="9.50", quantity=5, available=12, reason="")]}
+    data = dict(source="9", start="2099-01-01 12:00:00", snapshot=snapshot(result))
+    with patch.object(bridge, "rule_for", return_value=rule), patch.object(
+            bridge, "scheduled_activities", return_value=[]), patch.object(bridge, "preview", return_value=result):
+        assert bridge.plan(None, store, data, draft=True)["rows"][0]["available"] == 12
+        result["rows"][0]["available"] = 11
+        with pytest.raises(ValidationError):
+            bridge.plan(None, store, data, draft=True)
+
+
+def test_overview_preserves_paused_slots_and_removes_past_rows():
+    from apps.lazada_flash.lazada_views import overview
+
+    client = Mock()
+    client._request.return_value = {"success": True, "data": {"data_list": [
+        {"status": "FINISH", "id": 8, "period_end_time": "2026-12-20 12:00:00"},
+        {"status": "FINISH", "id": 9, "period_end_time": "2026-12-21 12:00:00"}]}}
+    rule = SimpleNamespace(stock=5, discount_percent=5, hours=[12], version=1)
+    now = datetime(2026, 12, 23, 9)
+    data = overview(client, rule, now, [
+        (datetime(2026, 12, 22), now, "SUSPEND", "1"),
+        (datetime(2026, 12, 23, 12), datetime(2026, 12, 23, 18), "SUSPEND", "2")])
+    assert data["source"] == "9"
+    assert [x["id"] for x in data["scheduled"]] == ["2"]
+
+
+@pytest.mark.parametrize("state", ["NOT_START", "SUSPEND", "ONGOING", None])
+def test_draft_requires_finished_source(state):
+    client = Mock()
+    client._request.return_value = {"success": True, "data": {"id": 9, "status": state}}
+    with pytest.raises(ValueError):
+        preview(client, "9", None, None, require_finished=True)
+    client._request.assert_called_once_with("/rest/promotion/storeflashsale/get", {"id": "9"})

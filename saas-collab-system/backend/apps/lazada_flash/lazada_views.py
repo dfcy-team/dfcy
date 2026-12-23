@@ -10,6 +10,7 @@ from rest_framework.exceptions import ValidationError
 from apps.common.responses import error_response, success_response
 from apps.integrations.models import MarketplaceStoreAuthorization
 from apps.integrations.readonly_clients import LazadaReadonlyClient
+from apps.rpa.models import RPAAgent, RPATool
 from .common import FlashView, audit, visible_stores
 from .models import LazadaRule
 
@@ -28,7 +29,10 @@ class LazadaWorkspace(FlashView):
         stores = visible_stores(request.user).filter(platform__platform_type="lazada", status="active")
         params = request.query_params
         if "store_id" not in params:
-            return success_response({"stores": list(stores.order_by("code").values("id", "code", "name", "timezone"))})
+            rows = list(stores.order_by("code").values("id", "code", "name", "timezone"))
+            if rows:
+                add_configurations(rows, request.user.tenant_id)
+            return success_response({"stores": rows})
         try:
             store_id = int(params["store_id"])
             page = int(params.get("page", 1))
@@ -37,15 +41,28 @@ class LazadaWorkspace(FlashView):
         except ValueError:
             raise ValidationError("店铺或页码无效。") from None
         store = get_object_or_404(stores, pk=store_id)
+        status = serializers.ChoiceField(choices=["NOT_START", "ONGOING", "SUSPEND", "FINISH", ""]).run_validation(
+            params.get("status", ""))
+        key = params.get("activity_id")
+        if key is not None:
+            key = serializers.RegexField(r"^[0-9]{1,24}$").run_validation(key)
         auth = authorization(request, store)
         try:
             client = LazadaReadonlyClient(auth.integration_config, authorization=auth)
-            result = client._request("/rest/promotion/storeflashsale/list", {
-                "cur_page": str(page), "page_size": "10",
-            })
-            if str(result["success"]).lower() != "true":
-                raise ValueError
-            data = result["data"]
+            if key:
+                result = client._request("/rest/promotion/storeflashsale/get", {"id": key})
+                if str(result["success"]).lower() != "true" or str(result["data"]["id"]) != key:
+                    raise ValueError
+                items = [result["data"]] if not status or result["data"]["status"] == status else []
+                data = {"total": len(items), "data_list": items}
+            else:
+                query = {"cur_page": str(page), "page_size": "10"}
+                if status:
+                    query["status"] = status
+                result = client._request("/rest/promotion/storeflashsale/list", query)
+                if str(result["success"]).lower() != "true":
+                    raise ValueError
+                data = result["data"]
             rows = [{"id": str(item["id"]), "start": item["period_start_time"],
                      "end": item["period_end_time"], "status": item["status"],
                      "sku_count": len(item["sku_model_list"])} for item in data["data_list"]]
@@ -65,6 +82,23 @@ class RuleFields(serializers.Serializer):
         if len(set(hours)) != len(hours):
             raise ValidationError("场次不能重复。")
         return sorted(hours)
+
+
+def add_configurations(rows, tenant_id):
+    ids = [row["id"] for row in rows]
+    rules = {r.store_id: r for r in LazadaRule.objects.filter(tenant_id=tenant_id, store_id__in=ids)}
+    tools = dict(RPATool.objects.filter(
+        tenant_id=tenant_id, status="active", code__in=[f"lazada-flash-{i}" for i in ids]
+    ).values_list("code", "config"))
+    agents = set(RPAAgent.objects.filter(
+        tenant_id=tenant_id, status="active", execution_mode="production", user__is_active=True
+    ).values_list("id", flat=True))
+    for row in rows:
+        config = tools.get("lazada-flash-" + str(row["id"])) or {}
+        shop = config.get("shop")
+        row["bound"] = (type(config.get("agent_id")) is int and config["agent_id"] in agents
+                        and isinstance(shop, str) and bool(shop.strip()))
+        row["rule"] = RuleFields(rules.get(row["id"]) or LazadaRule(hours=[0, 6, 12, 18])).data
 
 
 def rule_for(store):
@@ -163,6 +197,25 @@ def nearest_slots(now, hours, activities):
         day += timedelta(days=1)
 
 
+def overview(client, rule, now, activities):
+    result = client._request("/rest/promotion/storeflashsale/list", {
+        "status": "FINISH", "cur_page": "1", "page_size": "10",
+    })
+    if str(result["success"]).lower() != "true":
+        raise ValueError
+    sources = result["data"]["data_list"]
+    if any(a["status"] != "FINISH" or not str(a["id"]).isdecimal() for a in sources):
+        raise ValueError
+    source = max(sources, key=lambda a: a["period_end_time"], default=None)
+    scheduled = sorted((a, b, state, key) for a, b, state, key in activities if b > now)
+    return {
+        "rule": RuleFields(rule).data,
+        "source": str(source["id"]) if source else None,
+        "scheduled": [{"id": key, "start": a.isoformat(" "), "end": b.isoformat(" "), "status": state}
+                      for a, b, state, key in scheduled],
+    }
+
+
 class LazadaSlots(FlashView):
     def get(self, request, store_id):
         store = lazada_store(request.user, store_id)
@@ -176,6 +229,7 @@ class LazadaSlots(FlashView):
             now = timezone.now().astimezone(zone).replace(tzinfo=None)
             slots = (preview_slots(now, day, rule.hours, activities) if day else
                      nearest_slots(now, rule.hours, activities))
+            extra = overview(client, rule, now, activities) if request.query_params.get("overview") == "1" else {}
         except (ValidationError, KeyError, ValueError, TypeError, OSError, ZoneInfoNotFoundError):
             return error_response("LAZADA_PREVIEW_FAILED", "时区或活动数据不完整，无法预览。", status=502)
-        return success_response({"slots": slots, "version": rule.version})
+        return success_response({"slots": slots, "version": rule.version, **extra})

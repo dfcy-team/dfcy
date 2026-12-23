@@ -1,6 +1,4 @@
 from datetime import datetime, timedelta
-from hashlib import sha256
-import json
 
 from django.contrib.auth import get_user_model
 from django.core import signing
@@ -18,11 +16,11 @@ from apps.integrations.readonly_clients import LazadaReadonlyClient
 from apps.rpa.models import RPATask, RPAAgent, RPATool
 from apps.permissions.api_permissions import IsRPAAgent
 from .common import FlashView, audit, visible_stores
-from .lazada_preview import preview
+from .lazada_preview import preview, snapshot
 from .lazada_views import authorization, lazada_store, preview_slots, rule_for, scheduled_activities
 
 
-def plan(client, store, data):
+def plan(client, store, data, *, draft=False):
     rule = rule_for(store)
     start = datetime.strptime(data["start"], "%Y-%m-%d %H:%M:%S")
     now = timezone.now().astimezone(ZoneInfo(store.timezone))
@@ -33,9 +31,12 @@ def plan(client, store, data):
     source = data["source"]
     if not source.isdecimal() or not source.isascii() or len(source) > 24:
         raise ValidationError("来源活动无效。")
-    result = preview(client, source, rule, now)
+    result = preview(client, source, rule, now, require_finished=draft)
+    if draft and data.get("snapshot") != snapshot(result):
+        raise ValidationError("库存、商品或规则已变化，请重新预览。")
     rows = [dict(item_id=r["item_id"], sku_id=r["sku_id"], seller_sku=r["seller_sku"],
-                 promotion=r["promotion"], price=r["price"], sku_quantity=r["quantity"])
+                 promotion=r["promotion"], price=r["price"], sku_quantity=r["quantity"],
+                 **({"available": r["available"]} if draft else {}))
             for r in result["rows"] if not r["reason"]]
     if not rows or len({(r["item_id"], r["seller_sku"]) for r in rows}) != len(rows):
         raise ValidationError("SKU 为空或无法唯一匹配。")
@@ -78,13 +79,49 @@ def binding(tenant_id, store_id):
     return agent, shop
 
 
-def fingerprint(current):
-    return sha256(json.dumps(current, sort_keys=True).encode()).hexdigest()
+DRAFT = "lazada_flash_preview"
+
+
+def drafts(tenant_id, store_id):
+    return RPATask.objects.filter(tenant_id=tenant_id, business_type="lazada_store",
+                                  task_type=DRAFT, business_id=str(store_id), execution_mode="dry_run")
+
+
+def draft_worker(agent, shop, store_id, data):
+    tasks = drafts(agent.tenant_id, store_id).filter(
+        payload__binding__agent=agent.pk, payload__binding__shop=shop, payload__store=data.get("store"))
+    now = timezone.now()
+    with transaction.atomic():
+        if data["op"] == "claim_draft":
+            task = tasks.select_for_update().filter(status="pending", created_at__gt=now - timedelta(minutes=5)).first()
+            if not task:
+                return success_response({"status": "empty"})
+            task.claimed_by, task.started_at, task.claimed_at, task.status = agent, now, now, "running"
+            task.save()
+            result = dict(task.payload, task_id=task.pk)
+            result.pop("binding")
+            return success_response(result)
+        task = get_object_or_404(tasks.select_for_update(), pk=data.get("task_id"), status="running", claimed_by=agent)
+        expected = len(task.payload["rows"])
+        checked, differences = data.get("verified"), data.get("differences")
+        if (type(checked) is not int or checked not in (0, expected)
+                or type(differences) is not int or not 0 <= differences <= checked):
+            raise ValidationError("无效的预览结果。")
+        ok = checked == expected and not differences
+        task.status = "success" if ok else "failed"
+        task.result = {"verified": expected if ok else 0, "differences": differences}
+        task.finished_at = now
+        task.save()
+        return success_response(task.result)
 
 
 def history(task):
     expired = task.status == "pending" and task.created_at < timezone.now() - timedelta(minutes=5)
-    return {"id": task.pk, "status": "cancelled" if expired else task.status, "start": task.payload["slot"]["start"],
+    if task.task_type == DRAFT:
+        expired = task.status in ("pending", "running") and task.created_at < timezone.now() - timedelta(minutes=5)
+    return {"preview": task.task_type == DRAFT, "verified": task.result.get("verified"),
+            "differences": task.result.get("differences"), "source": task.payload.get("source"),
+            "id": task.pk, "status": "cancelled" if expired else task.status, "start": task.payload["slot"]["start"],
             "activity_id": task.result.get("activity_id"), "created_at": task.created_at}
 
 
@@ -97,7 +134,8 @@ def executions(tenant_id, store_id):
 class LazadaExecution(FlashView):
     def get(self, request, store_id):
         store = lazada_store(request.user, store_id)
-        return success_response({"rows": [history(t) for t in executions(store.tenant_id, store.pk).order_by("-id")[:10]]})
+        tasks = executions(store.tenant_id, store.pk) | drafts(store.tenant_id, store.pk)
+        return success_response({"rows": [history(t) for t in tasks.order_by("-id")[:20]]})
 
     def post(self, request, store_id):
         return self.process(request, store_id, request.user)
@@ -116,12 +154,28 @@ class LazadaExecution(FlashView):
         if op in ("begin", "enqueue", "guard") and not (settings.FLASH_SALES_LIVE_ENABLED and settings.LAZADA_FLASH_LIVE_ENABLED):
             raise PermissionDenied("正式执行未启用。")
         try:
+            if op == "draft":
+                worker, shop = binding(store.tenant_id, store.pk)
+                current = plan(client, store, data, draft=True)
+                if current["slot"]["action"] != "ready":
+                    raise ValidationError("只读复制预览仅支持空闲场次。")
+                with transaction.atomic():
+                    get_object_or_404(scoped.select_for_update(), pk=store.pk)
+                    pending = drafts(store.tenant_id, store_id).filter(status__in=["pending", "running"])
+                    if pending.filter(created_at__gt=timezone.now() - timedelta(minutes=5)).exists():
+                        raise ValidationError("店铺已有站斧预览，请查看执行记录。")
+                    task = RPATask.objects.create(
+                        tenant_id=store.tenant_id, task_type=DRAFT, business_type="lazada_store",
+                        business_id=str(store.pk), execution_mode="dry_run", max_retry_count=0,
+                        payload=dict(current, binding={"agent": worker.pk, "shop": shop}))
+                    audit(request.user, "lazada_flash_draft", task, {"store_id": store.pk})
+                    return success_response(history(task))
             if op in ("begin", "preview", "enqueue"):
                 current = plan(client, store, data)
                 slot = current["slot"]
                 if op == "preview":
                     return success_response(dict(current, ticket=signing.dumps(
-                        [operator.pk, store.pk, fingerprint(current)], salt="lazada-execution")))
+                        [operator.pk, store.pk, snapshot(current)], salt="lazada-execution")))
                 queued = op == "enqueue"
                 ticket = data.get("ticket")
                 if not isinstance(ticket, str) or not ticket:
@@ -130,7 +184,7 @@ class LazadaExecution(FlashView):
                     approved = signing.loads(ticket, salt="lazada-execution", max_age=300)
                 except signing.BadSignature:
                     raise ValidationError("预览已过期，请重新核对。")
-                if approved != [operator.pk, store.pk, fingerprint(current)]:
+                if approved != [operator.pk, store.pk, snapshot(current)]:
                     raise ValidationError("预览已变化，请重新核对。")
                 if queued:
                     worker, shop = binding(store.tenant_id, store.pk)
@@ -216,6 +270,8 @@ class LazadaWorker(LazadaExecution):
         tasks = executions(agent.tenant_id, store_id).filter(
             payload__binding__agent=agent.pk, payload__binding__shop=shop, payload__store=data.get("store"))
         op = data.get("op")
+        if op in ("claim_draft", "finish_draft"):
+            return draft_worker(agent, shop, store_id, data)
         if op == "claim":
             if not (settings.FLASH_SALES_LIVE_ENABLED and settings.LAZADA_FLASH_LIVE_ENABLED):
                 raise PermissionDenied

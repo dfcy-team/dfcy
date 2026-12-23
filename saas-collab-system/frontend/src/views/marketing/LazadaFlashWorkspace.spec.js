@@ -35,6 +35,8 @@ it('discards stale activity responses after a store switch', async () => {
     .mockResolvedValueOnce({rows: [{id: 'new'}], total: 1});
   const w = mount(LazadaFlashWorkspace, { shallow: true });
   await flushPromises();
+  w.vm.tab = '活动管理';
+  await flushPromises();
   const select = w.getComponent({name: 'ElSelect'});
   select.vm.$emit('update:modelValue', 2);
   select.vm.$emit('change', 2);

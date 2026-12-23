@@ -121,3 +121,48 @@ class BridgeTests(TestCase):
         with self.assertRaises(ValidationError):
             self.post(**self.begin)
         self.assertFalse(bridge.RPATask.objects.exists())
+
+
+    @override_settings(FLASH_SALES_LIVE_ENABLED=False, LAZADA_FLASH_LIVE_ENABLED=False)
+    def test_preview_queue_isolated_from_marketplace_writes(self):
+        from apps.accounts.models import CustomUser
+        from apps.rpa.models import RPAAgent, RPATool
+        from rest_framework.test import APIRequestFactory, force_authenticate
+
+        tenant = Tenant.objects.get(pk=self.store.tenant_id)
+        self.user = CustomUser.objects.create_user(username="operator", tenant=tenant)
+        worker = CustomUser.objects.create_user(username="station", tenant=tenant, user_type="rpa")
+        agent = RPAAgent.objects.create(tenant=tenant, user=worker, name="station", execution_mode="production")
+        RPATool.objects.create(tenant=tenant, code="lazada-flash-3", name="flash",
+                               config={"agent_id": agent.pk, "shop": "local"})
+
+        from apps.lazada_flash.lazada_views import add_configurations
+        summary = [{"id": 3}, {"id": 4}]
+        add_configurations(summary, tenant.pk)
+        self.assertTrue(summary[0]["bound"])
+        self.assertFalse(summary[1]["bound"])
+        self.assertEqual(summary[0]["rule"]["stock"], 5)
+        self.assertNotIn("shop", summary[0])
+
+        def send(op, shop="local", **data):
+            req = APIRequestFactory().post("/", dict(data, op=op, shop=shop, store="PH"), format="json")
+            force_authenticate(req, user=worker)
+            return bridge.LazadaWorker.as_view()(req, store_id=3)
+
+        with self.assertRaises(ValidationError):
+            self.post(**dict(self.begin, op="draft"))
+        self.slot.update(action="ready", activity_ids=[])
+        task = self.post(**dict(self.begin, op="draft"))
+        self.assertTrue(task["preview"])
+        self.assertFalse(bridge.executions(tenant.pk, 3).exists())
+        with self.assertRaises(ValidationError):
+            self.post(**dict(self.begin, op="draft"))
+        self.assertEqual(send("claim_draft", shop="incorrect").status_code, 403)
+        self.assertEqual(send("claim").status_code, 403)
+        self.assertEqual(send("claim_draft").data["data"]["task_id"], task["id"])
+        self.assertEqual(send("claim_draft").data["data"]["status"], "empty")
+        self.assertEqual(send("finish_draft", task_id=task["id"], verified=292, differences=1).data["data"]["verified"], 0)
+        self.assertEqual(send("finish_draft", task_id=task["id"], verified=292, differences=0).status_code, 404)
+        second = self.post(**dict(self.begin, op="draft"))
+        send("claim_draft")
+        self.assertEqual(send("finish_draft", task_id=second["id"], verified=292, differences=0).data["data"]["verified"], 292)

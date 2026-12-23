@@ -2,19 +2,83 @@
   <section class="lazada-flash">
     <el-button link @click="$emit('back')">← 返回平台活动</el-button>
     <h1>Lazada 店内闪购</h1>
+    <p>活动按店铺当地时间展示。站斧预览仅填写复制页并核对，完成后关闭，不提交。</p>
+    <nav aria-label="闪购管理">
+      <el-button v-for="name in tabs" :key="name" link :type="tab === name ? 'primary' : 'default'"
+        :class="{active: tab === name}" @click="tab = name">{{ name }}</el-button>
+    </nav>
     <div class="controls">
-      <el-select v-model="storeId" filterable placeholder="选择店铺" aria-label="选择店铺" @change="load(1)">
+      <el-select v-model="storeId" filterable placeholder="选择店铺" aria-label="选择店铺" @change="selectStore">
         <el-option v-for="s in stores" :key="s.id" :value="s.id" :label="[s.code, s.name].filter(Boolean).join(' · ')" />
       </el-select>
-      <el-button :loading="busy" @click="storeId ? load(page) : loadStores()">刷新</el-button>
+      <el-button :loading="busy" @click="storeId ? refresh() : loadStores()">刷新</el-button>
       <span v-if="storeId">店铺时间 · {{ stores.find(s => s.id === storeId)?.timezone }}</span>
     </div>
-    <LazadaFlashRules v-if="storeId" :key="storeId" :store-id="storeId" />
-    <LazadaSkuPreview v-if="storeId" :key="'preview-' + storeId" ref="skuPreview" :store-id="storeId" />
-    <LazadaFlashChecks v-if="storeId" :key="'checks-' + storeId" ref="checks" :store-id="storeId" />
-    <el-alert v-if="error" :title="error" type="error" :closable="false" />
+    <div v-if="tab === tabs[0]">
+      <div class="controls">
+        <h3>店铺运行总览</h3>
+        <el-button :loading="syncing" :disabled="!chosen.length" @click="syncSelected">同步已选店铺（{{ chosen.length }}）</el-button>
+        <small>点击同步读取当前及未来活动。未同步不代表有空档。</small>
+      </div>
+      <el-table :data="stores" row-key="id" border @selection-change="chosen = $event">
+        <el-table-column type="selection" width="44" />
+        <el-table-column label="店铺" min-width="135" fixed>
+          <template #default="{row}"><b>{{ row.code }}</b><small>{{ row.timezone }}</small></template>
+        </el-table-column>
+        <el-table-column label="站斧绑定" width="97">
+          <template #default="{row}">
+            <el-tag :type="row.bound ? 'success' : 'info'">{{ row.bound ? '已绑定' : '未绑定' }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="库存 / 折扣" width="114">
+          <template #default="{row}">
+            <template v-if="row.rule">{{ row.rule.stock }} 件 / {{ 100 - row.rule.discount_percent }}%</template>
+            <small v-if="row.rule">每天 {{ row.rule.hours.length }} 场</small>
+          </template>
+        </el-table-column>
+        <el-table-column label="同步状态" min-width="128">
+          <template #default="{row}">{{ summary[row.id]?.state || '未同步' }}<small>{{ summary[row.id]?.time }}</small></template>
+        </el-table-column>
+        <el-table-column v-for="n in 6" :key="n" :label="n === 1 ? '正在进行' : '接下来 ' + (n-1)" min-width="137">
+          <template #default="{row}">
+            <button v-if="cell(row.id,n)" class="slot" :class="cell(row.id,n).status"
+              @click="showActivity(row.id,cell(row.id,n).id)">
+              {{ cell(row.id,n).start.slice(5,16) }}<br>{{ labels[cell(row.id,n).status] }} · 至 {{ cell(row.id,n).end.slice(11,16) }}
+            </button>
+            <span v-else>—</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" fixed="right" width="150">
+          <template #default="{row}">
+            <el-button link @click="syncStore(row.id)" :loading="summary[row.id]?.busy">同步</el-button>
+            <el-button link type="primary" @click="edit(row.id)">规则</el-button>
+            <el-button v-if="canExecute" link type="primary" @click="nearest(row.id)" :disabled="summary[row.id]?.busy">预览</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
+    <el-alert v-if="notice" :title="notice" type="warning" :closable="false" />
+    <el-dialog v-model="rulesOpen" title="店铺规则与场次" width="min(930px,95vw)" destroy-on-close>
+      <LazadaFlashRules v-if="storeId" :key="storeId" :store-id="storeId" @saved="syncStore(storeId)" />
+    </el-dialog>
+    <LazadaSkuPreview v-if="storeId" :key="'preview-' + storeId" ref="skuPreview" :store-id="storeId" :bound="!!stores.find(s => s.id === storeId)?.bound" @queued="showHistory" />
+    <div v-if="tab === tabs[2] && storeId">
+      <LazadaExecution :key="storeId + '-' + historyKey" :store-id="storeId" history-only />
+    </div>
+    <div v-show="tab === tabs[2]">
+      <LazadaFlashChecks v-if="storeId" :key="'checks-' + storeId" ref="checks" :store-id="storeId" />
+    </div>
+    <el-alert v-if="error && (tab === tabs[1] || !stores.length)" :title="error" type="error" :closable="false" />
     <el-empty v-else-if="!busy && !stores.length" description="暂无可查看的 Lazada 店铺" />
-    <template v-else>
+    <template v-else-if="tab === tabs[1]">
+      <div class="controls">
+        <el-select v-model="filter" aria-label="筛选活动状态" clearable placeholder="全部状态" @change="load(1)">
+          <el-option v-for="(label,key) in labels" :key="key" :label="label" :value="key" />
+        </el-select>
+        <el-input v-model.trim="search" clearable placeholder="完整活动编号" @keyup.enter="load(1)" @clear="load(1)" style="width:210px" />
+        <el-button @click="load(1)">查询</el-button>
+        <el-button link @click="filter = search = ''; load(1)">重置筛选</el-button>
+      </div>
       <el-table :data="rows" :empty-text="busy ? '正在读取闪购…' : '暂无闪购活动'">
         <el-table-column prop="id" label="活动 ID" min-width="170" />
         <el-table-column prop="start" label="开始时间" min-width="175" />
@@ -25,10 +89,12 @@
             <el-tag :type="types[row.status] || 'info'">{{ labels[row.status] || row.status }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column v-if="auth.hasPermission('marketing.flash_sales.execute')" label="只读核对" width="200">
+        <el-table-column v-if="auth.hasPermission('marketing.flash_sales.execute')" label="只读核对" width="260">
           <template #default="{ row }">
+            <el-button v-if="row.status === 'FINISH'" link type="primary" :disabled="summary[storeId]?.busy"
+              @click="nearest(storeId, row.id)">复制预览</el-button>
             <el-button link type="primary" @click="skuPreview.show(row.id)">SKU 预览</el-button>
-            <el-button link type="primary" :disabled="checks?.pending(row.id)" @click="checks?.enqueue(row.id)">
+            <el-button link type="primary" :disabled="checks?.pending(row.id)" @click="checkActivity(row.id)">
               {{ checks?.pending(row.id) ? '核对中' : '站斧核对' }}
             </el-button>
           </template>
@@ -45,7 +111,8 @@ import { useAuthStore } from '../../stores/auth';
 import LazadaSkuPreview from './LazadaSkuPreview.vue';
 import LazadaFlashChecks from './LazadaFlashChecks.vue';
 import LazadaFlashRules from './LazadaFlashRules.vue';
-import { onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, ref } from 'vue';
+import LazadaExecution from './LazadaExecution.vue';
 import { flashRequest } from '../../api/lazadaFlash';
 
 defineEmits(['back']);
@@ -56,7 +123,74 @@ const labels = { NOT_START: '未开始', ONGOING: '进行中', SUSPEND: '已暂�
 const types = { NOT_START: 'primary', ONGOING: 'success', SUSPEND: 'warning' };
 const stores = ref([]), storeId = ref(null), rows = ref([]), total = ref(0);
 const busy = ref(false), error = ref(''), page = ref(1);
-let generation = 0;
+const tabs = ['店铺运行', '活动管理', '执行记录'];
+const tab = ref(tabs[0]), filter = ref(''), search = ref('');
+const canExecute = computed(() => auth.hasPermission('marketing.flash_sales.execute'));
+const summary = ref({}), chosen = ref([]), syncing = ref(false), rulesOpen = ref(false), notice = ref('');
+let generation = 0, previewTurn = 0;
+
+function selectStore(id) {
+  previewTurn++;
+  storeId.value = id;
+  filter.value = search.value = notice.value = '';
+  load(1);
+}
+function refresh() {
+  if (tab.value === tabs[0]) {
+    notice.value = '';
+    return syncStore(storeId.value);
+  }
+  if (tab.value === tabs[2]) return showHistory();
+  return load(page.value);
+}
+async function syncStore(id) {
+  if (summary.value[id]?.busy) return;
+  summary.value[id] = {state:'读取中', busy:true};
+  try {
+    const data = await flashRequest('lazada/' + id + '/slots/', 'get', undefined, {overview:'1'});
+    const store = stores.value.find(s => s.id === id);
+    if (store) store.rule = data.rule;
+    const current = data.scheduled.find(a => a.status === 'ONGOING');
+    const upcoming = data.scheduled.filter(a => a.status !== 'ONGOING').slice(0,5);
+    summary.value[id] = {...data, cells:[current,...upcoming], state:'已同步',
+      time:new Date().toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai'}) + ' 北京'};
+    return data;
+  } catch (e) {
+    summary.value[id] = {state:'同步失败'};
+    notice.value = e.message || '读取活动失败，请重新同步。';
+  }
+}
+async function syncSelected() {
+  syncing.value = true;
+  try { for (const s of [...chosen.value]) await syncStore(s.id); }
+  finally { syncing.value = false; }
+}
+function cell(id,n) { return summary.value[id]?.cells?.[n-1]; }
+function edit(id) { selectStore(id); rulesOpen.value = true; }
+async function showActivity(id,key) {
+  storeId.value = id;
+  previewTurn++;
+  filter.value = '';
+  search.value = key;
+  tab.value = tabs[1];
+  load(1);
+  await nextTick();
+  if (canExecute.value && id === storeId.value) skuPreview.value.show(key);
+}
+async function nearest(id, source = null) {
+  const fromTab = tab.value;
+  if (id !== storeId.value) selectStore(id);
+  notice.value = '';
+  const turn = ++previewTurn;
+  const data = await syncStore(id);
+  if (!data || turn !== previewTurn || tab.value !== fromTab) return;
+  const slot = data.slots.find(s => s.recommended && s.action === 'ready');
+  if (!slot || !(source || data.source)) { notice.value = '缺少可复制的已结束活动或空闲时段。'; return; }
+  skuPreview.value.show(source || data.source, slot, data.version);
+}
+function showHistory() { tab.value = tabs[2]; historyKey.value++; }
+const historyKey = ref(0);
+function checkActivity(id) { showHistory(); checks.value.enqueue(id); }
 
 async function loadStores() {
   busy.value = true;
@@ -78,10 +212,14 @@ async function load(next) {
   const turn = ++generation;
   busy.value = true;
   rows.value = [];
+  total.value = 0;
   error.value = '';
   page.value = next;
   try {
-    const data = await flashRequest('lazada/', 'get', undefined, { store_id: storeId.value, page: next });
+    const params = { store_id: storeId.value, page: next };
+    if (filter.value) params.status = filter.value;
+    if (search.value) params.activity_id = search.value;
+    const data = await flashRequest('lazada/', 'get', undefined, params);
     if (turn !== generation) return;
     rows.value = data.rows;
     total.value = data.total;
@@ -101,4 +239,11 @@ h1 { margin: 16px 0; font-size: 22px; }
 .controls span { color: var(--el-text-color-regular); font-size: 13px; }
 .el-select { width: min(100%, 320px); }
 .el-pagination { margin-top: 16px; justify-content: flex-end; }
+nav { display:flex; gap:20px; border-bottom:1px solid var(--el-border-color); padding:10px 0; margin-bottom:16px; }
+nav .active { border-bottom:2px solid var(--el-color-primary); border-radius:0; font-weight:600; }
+h3 { margin:0; }
+small { display:block; color:var(--el-text-color-secondary); }
+.slot { border:0; border-radius:5px; padding:7px; background:#edf4ff; color:#205db3; cursor:pointer; line-height:1.6; }
+.ONGOING { color:#087a52; background:#e5f8ef; }
+.SUSPEND { color:#9b5400; background:#fff2dd; }
 </style>

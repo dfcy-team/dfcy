@@ -5,7 +5,7 @@ import pytest
 from playwright.sync_api import sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agents"))
-from lazada_flash_browser import BASE, Seller, execute
+from lazada_flash_browser import BASE, Seller, execute, preview_copy
 
 
 @pytest.mark.parametrize("edit", [True, False])
@@ -50,6 +50,16 @@ def test_seller_form(edit):
             request.fulfill(content_type="text/html; charset=utf-8",
                             body=listing if request.request.url.endswith("/list") else form)
         page.route("**/*", route)
+        if not edit:
+            draft = dict(plan, rows=[dict(r, available=5) for r in rows])
+            assert preview_copy(page, draft) == {"verified": 292, "stock_differences": []}
+            assert page.evaluate("window.submits") == 0
+            draft["rows"][0]["available"] = 6
+            assert len(preview_copy(page, draft)["stock_differences"]) == 1
+            assert page.evaluate("window.submits") == 0
+        else:
+            with pytest.raises(ValueError):
+                preview_copy(page, plan)
         port = Seller(page, plan, call)
         page.set_default_timeout(2000)
         assert execute(port, slot, rows) == "verified"
@@ -101,3 +111,51 @@ def test_resume_and_suspend_on_editor_failure():
         assert port.activated
         assert page.evaluate("localStorage.active") == "no"
         browser.close()
+
+
+@pytest.mark.parametrize("scenario", ["empty", "verified", "difference", "failure"])
+def test_preview_worker_never_claims_production(monkeypatch, tmp_path, scenario):
+    from unittest.mock import MagicMock
+    import requests
+    import lazada_flash_browser as agent
+
+    helper = MagicMock()
+    helper.open_mall_webdriver_by_name.return_value = {"WebDriverPort": 11111}
+    monkeypatch.setitem(sys.modules, "zhanfu_healthcheck", helper)
+    monkeypatch.setattr(sys, "argv", ["worker", "--helper-dir", str(tmp_path), "--store-id", "3",
+                                     "--store", "PH", "--shop", "example", "--preview"])
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setenv("SAAS_ORIGIN", "https://example.invalid")
+    monkeypatch.setenv("SAAS_RPA_ACCESS_TOKEN", "EXAMPLE_NOT_A_CREDENTIAL")
+    ops = []
+
+    def post(url, *, json, **kwargs):
+        assert url.endswith("/lazada/3/worker/")
+        assert json["store"] == "PH" and json["shop"] == "example"
+        ops.append(json)
+        response = MagicMock(status_code=200)
+        payload = {"status": "empty"} if scenario == "empty" else {"task_id": 123, "store": "PH"}
+        response.json.return_value = {"success": True, "data": payload}
+        return response
+
+    monkeypatch.setattr(requests, "post", post)
+    pw = MagicMock()
+    monkeypatch.setattr("playwright.sync_api.sync_playwright", pw)
+    page = pw.return_value.__enter__.return_value.chromium.connect_over_cdp.return_value.contexts[0].new_page.return_value
+    differences = [{}] if scenario == "difference" else []
+    inspect = MagicMock(return_value={"verified": 5, "stock_differences": differences})
+    monkeypatch.setattr(agent, "preview_copy", inspect)
+    if scenario == "failure":
+        inspect.side_effect = ValueError
+        with pytest.raises(ValueError):
+            agent.main()
+    else:
+        assert agent.main() == (2 if differences else 0)
+    if scenario == "empty":
+        helper.open_mall_webdriver_by_name.assert_not_called()
+        assert len(ops) == 1
+    else:
+        page.close.assert_called_once()
+        assert [x["op"] for x in ops] == ["claim_draft", "finish_draft"]
+        assert ops[-1]["verified"] == (0 if scenario == "failure" else 5)
+        assert ops[-1]["differences"] == len(differences)

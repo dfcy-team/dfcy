@@ -78,7 +78,7 @@ def claim_task(request):
                 raise PermissionDenied("A dry-run agent is required.")
             tasks = tasks.filter(task_type="lazada_flash_check", execution_mode=RPATask.ExecutionMode.DRY_RUN)
         else:
-            tasks = tasks.exclude(task_type__in=["lazada_flash_check", "lazada_flash_execute"])
+            tasks = tasks.exclude(task_type__in=["lazada_flash_check", "lazada_flash_execute", "lazada_flash_preview"])
         if queue_key:
             tasks = tasks.filter(payload__queue_key=queue_key)
         task = None

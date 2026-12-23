@@ -219,6 +219,30 @@ class Seller:
             raise TimeoutError from exc
 
 
+def preview_copy(page, plan):
+    """Only fill a new copy in a disposable tab. No task, activation or submit."""
+    slot, rows = plan["slot"], plan["rows"]
+    if slot["action"] != "ready" or slot["activity_ids"] or not rows:
+        raise ValueError("preview requires an empty slot")
+    wanted = {(r["item_id"], r["seller_sku"]): r for r in rows}
+    if len(wanted) != len(rows):
+        raise ValueError("duplicate seller SKU")
+    seller = Seller(page, plan, None)
+    seller.prepare(None, slot, rows)
+    actual = read_rows(page.locator("body"))
+    if {tuple(r[:2]) for r in actual} != set(wanted):
+        raise ValueError("incomplete preview")
+    differences = []
+    for item, sku, promo, available, _, price, qty in actual:
+        r = wanted[item, sku]
+        if (Decimal(promo) != Decimal(r["promotion"]) or Decimal(price) != Decimal(r["price"])
+                or int(qty) != r["sku_quantity"] or int(available) < int(qty)):
+            raise ValueError("draft changed")
+        if int(available) != r["available"]:
+            differences.append(dict(sku_id=r["sku_id"], api=r["available"], browser=int(available)))
+    return {"verified": len(actual), "stock_differences": differences}
+
+
 def main():
     import argparse
     import contextlib
@@ -242,9 +266,12 @@ def main():
     parser.add_argument("--target")
     parser.add_argument("--confirm-resume", action="store_true")
     mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--preview", action="store_true")
     mode.add_argument("--submit", action="store_true")
     mode.add_argument("--claim", action="store_true")
     args = parser.parse_args()
+    if args.preview and (args.target or args.confirm_resume or args.source or args.start):
+        parser.error("预览只领取独立的只读队列")
     if args.submit and not all((args.source, args.start, args.discount, args.stock, args.count)):
         parser.error("直接执行需指定来源、时间、优惠幅度、库存与数量")
     if args.submit and not os.environ.get("SAAS_LAZADA_PREVIEW_TICKET"):
@@ -255,13 +282,15 @@ def main():
     parsed = urlsplit(origin)
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.query or parsed.fragment or parsed.path:
         raise ValueError
-    endpoint = "worker" if args.claim else "execution"
+    endpoint = "worker" if args.claim or args.preview else "execution"
     url = origin + f"/api/internal/marketing/flash-sales/lazada/{args.store_id}/{endpoint}/"
-    headers = {"Authorization": "Bearer " + os.environ["SAAS_RPA_ACCESS_TOKEN" if args.claim else "SAAS_OPERATOR_ACCESS_TOKEN"]}
+    headers = {"Authorization": "Bearer " + os.environ["SAAS_RPA_ACCESS_TOKEN" if args.claim or args.preview else "SAAS_OPERATOR_ACCESS_TOKEN"]}
     task_id = None
 
     def call(op, **data):
-        if args.claim:
+        if args.preview and op not in ("claim_draft", "finish_draft"):
+            raise ValueError
+        if args.claim or args.preview:
             data.update(shop=args.shop, store=args.store)
         response = requests.post(url, headers=headers, json=dict(data, op=op, task_id=task_id),
                                  timeout=(5, 90), allow_redirects=False)
@@ -271,11 +300,37 @@ def main():
 
     sys.path.insert(0, str(args.helper_dir.resolve(strict=True)))
     import zhanfu_healthcheck as z
-    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        info = z.open_mall_webdriver_by_name(args.shop)
+    def open_browser(pw):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            info = z.open_mall_webdriver_by_name(args.shop)
+        browser = pw.chromium.connect_over_cdp(
+            "http://127.0.0.1:" + str(int(info["WebDriverPort"])), timeout=12000)
+        return browser.contexts[0].new_page()
+
+    if args.preview:
+        plan = call("claim_draft")
+        if plan.get("status") == "empty":
+            print("empty")
+            return 0
+        task_id = plan["task_id"]
+        report = {"verified": 0, "stock_differences": []}
+        try:
+            if plan["store"] != args.store:
+                raise ValueError
+            with sync_playwright() as pw:
+                page = open_browser(pw)
+                try:
+                    report = preview_copy(page, plan)
+                finally:
+                    page.close()
+        finally:
+            differences = len(report["stock_differences"])
+            call("finish_draft", verified=report["verified"], differences=differences)
+        print("preview", task_id, "checked", report["verified"], "stock differences", differences)
+        return 2 if differences else 0
+
     with sync_playwright() as pw:
-        browser = pw.chromium.connect_over_cdp("http://127.0.0.1:" + str(int(info["WebDriverPort"])), timeout=12000)
-        page = browser.contexts[0].new_page()
+        page = open_browser(pw)
         try:
             if args.claim:
                 plan = call("claim")

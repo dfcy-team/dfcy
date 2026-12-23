@@ -59,3 +59,18 @@ class LazadaWorkspaceTests(TestCase):
         response = self.view.get(self.request)
         self.assertEqual(response.status_code, 502)
         self.assertNotIn("internal diagnostic", str(response.data))
+
+    def test_status_and_id_are_filtered_by_provider(self):
+        call = self.client.return_value._request
+        self.request.query_params.update(status="FINISH", page="2")
+        call.return_value = {"success": True, "data": {"total": 0, "data_list": []}}
+        self.view.get(self.request)
+        call.assert_called_once_with("/rest/promotion/storeflashsale/list",
+                                     {"cur_page": "2", "page_size": "10", "status": "FINISH"})
+        self.request.query_params.update(activity_id="456")
+        call.return_value = {"success": True, "data": {"id": 456, "status": "SUSPEND"}}
+        self.assertEqual(self.view.get(self.request).data["data"]["total"], 0)
+        call.assert_called_with("/rest/promotion/storeflashsale/get", {"id": "456"})
+        self.request.query_params.update(status="other")
+        with self.assertRaises(ValidationError):
+            self.view.get(self.request)

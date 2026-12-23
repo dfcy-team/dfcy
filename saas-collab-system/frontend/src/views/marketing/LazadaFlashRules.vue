@@ -56,6 +56,7 @@ import { computed, ref } from 'vue';
 import { useAuthStore } from '../../stores/auth';
 import { flashRequest } from '../../api/lazadaFlash';
 
+const emit = defineEmits(['saved']);
 const props = defineProps({ storeId: { type: Number, required: true } });
 const auth = useAuthStore();
 const execution = ref(null);
@@ -93,6 +94,7 @@ function save() {
   return run(async () => {
     setRule(await flashRequest(path + 'rules/', 'put', rule.value));
     saved.value = true;
+    emit('saved');
   });
 }
 function preview() {

@@ -5,9 +5,13 @@
     <el-table v-if="tasks.length" :data="tasks">
       <el-table-column label="任务号" prop="id" width="100" />
       <el-table-column label="店铺开始时间" prop="start" min-width="165" />
-      <el-table-column label="活动 ID" prop="activity_id" min-width="160" />
+      <el-table-column label="活动 ID" min-width="160">
+        <template #default="{row}">{{ row.preview ? '来源 ' + row.source : row.activity_id }}</template>
+      </el-table-column>
       <el-table-column label="执行结果" min-width="180">
-        <template #default="{row}">{{ states[row.status] || row.status }}</template>
+        <template #default="{row}">{{ row.preview ? '复制预览 · ' + (previewStates[row.status] || row.status) : states[row.status] || row.status }}
+          <span v-if="row.preview && row.differences"> · {{ row.differences }} 条库存差异，请重新预览</span>
+          <span v-if="row.preview && row.verified"> · {{ row.verified }} SKU</span></template>
       </el-table-column>
     </el-table>
     <el-dialog v-model="open" title="站斧正式执行" width="min(780px, 94vw)" append-to-body
@@ -36,13 +40,14 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, ref } from 'vue';
+import { onBeforeUnmount, onMounted, ref } from 'vue';
 import { flashRequest } from '../../api/lazadaFlash';
 
-const props = defineProps({storeId: {type: Number, required: true}});
+const props = defineProps({historyOnly:Boolean, storeId: {type: Number, required: true}});
 const emit = defineEmits(['queued']);
 const path = 'lazada/' + props.storeId + '/execution/';
 const labels = {ready:'复制新建', check:'编辑待开始活动', review:'激活并编辑'};
+const previewStates = {pending:'等待站斧',running:'核对中',success:'核对一致，未提交',failed:'核对未通过，未提交',cancelled:'已过期'};
 const states = {pending:'等待站斧领取', running:'执行中', success:'已核实待开始', failed:'失败并已暂停',
   cancelled:'已取消', manual_required:'需人工核对，请勿重复提交'};
 const open = ref(false), busy = ref(false), confirmed = ref(false), reading = ref(false);
@@ -104,5 +109,6 @@ async function enqueue() {
   }
 }
 onBeforeUnmount(() => { disposed = true; clearTimeout(timer); });
+onMounted(() => { if (props.historyOnly) refresh(); });
 defineExpose({show});
 </script>
