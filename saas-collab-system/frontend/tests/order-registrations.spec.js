@@ -208,6 +208,17 @@ describe('local order registration pages', () => {
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
   });
 
+  it('displays promotion totals from the full filtered response', async () => {
+    state.requestApi.mockResolvedValue({ success: true, data: {
+      stores: [], results: [], count: 839, summary: { registered: 839, unlinked: 165, total_cny: '98617.59' },
+    } });
+    const wrapper = mount(OrderRegistrations, { global: { stubs } });
+    await flushPromises();
+    const metrics = wrapper.find('.metrics').text();
+    expect(metrics).toContain('待关联165');
+    expect(metrics).toContain('人民币总支出¥98,617.59');
+  });
+
   it('keeps promotion history read-only and allows audited correction of registered expenses', async () => {
     state.permissions.add('sales_management.promotion.edit');
     state.permissions.add('sales_management.promotion.submit');

@@ -230,3 +230,30 @@ def test_import_cannot_bypass_edit_or_import_permission():
     data["orders"] = api.post(URL + "import-preview/", data, format="json").json()["data"]["items"]
     assert api.post(URL + "import-confirm/", data, format="json").status_code == 403
     assert not OrderRegistration.objects.exists()
+
+
+def test_promotion_filtered_totals_before_pagination():
+    from django.utils import timezone
+
+    tenant, _, store, _ = create_scope("metrics", "PHP", "PH")
+    user = user_for(tenant, "metrics")
+    grant(user, "sales_management.promotion.view")
+    api = client_for(user)
+    order = create_order(tenant, store, "linked", "915")
+    for key, amount in (("linked", "108.10"), ("pending", "8.20"), ("void", "50"), ("deleted", "60")):
+        OrderRegistration.objects.create(
+            tenant=tenant, store=store, kind="promotion", requested_by=user, idempotency_key=key,
+            order=order if key == "linked" else None, status="void" if key == "void" else "registered",
+            deleted_at=timezone.now() if key == "deleted" else None, payload={"cost_cny": amount},
+        )
+
+    def totals(**filters):
+        data = api.get(URL, {"page_size": 1, **filters}).json()["data"]
+        assert len(data["results"]) <= 1
+        return data["count"], data["summary"]["unlinked"], data["summary"]["total_cny"]
+
+    assert totals() == totals(page=2) == (3, 1, "116.30")
+    assert totals(status="registered") == (2, 1, "116.30")
+    assert totals(order_number=order.external_order_id) == (1, 0, "108.10")
+    assert totals(status="void") == totals(deleted="true") == (1, 0, "0.00")
+    assert totals(order_number="absent") == (0, 0, "0.00")

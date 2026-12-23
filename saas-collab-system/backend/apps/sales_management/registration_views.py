@@ -4,7 +4,9 @@ import csv
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from django.db.models import Count
+from django.db.models import Count, DecimalField, Q, Sum
+from django.db.models.fields.json import KT
+from django.db.models.functions import Cast
 from django.http import FileResponse, HttpResponse
 from django.shortcuts import get_object_or_404
 from rest_framework.views import APIView
@@ -218,8 +220,20 @@ class RegistrationView(APIView):
             qs = qs.filter(deleted_at__isnull=not deleted_view(request))
         qs = filtered_registrations(qs, request, self.kind)
         summary = {row["status"]: row["total"] for row in qs.values("status").annotate(total=Count("id"))}
+        count = sum(summary.values())
+        if self.kind == "promotion":
+            totals = qs.filter(status="registered", deleted_at__isnull=True).aggregate(
+                unlinked=Count("id", filter=Q(order_id__isnull=True)),
+                active=Count("id"),
+                priced=Count(KT("payload__cost_cny")),
+                amount=Sum(Cast(KT("payload__cost_cny"), DecimalField(max_digits=24, decimal_places=2))),
+            )
+            summary["unlinked"] = totals["unlinked"]
+            summary["total_cny"] = (
+                f"{totals['amount'] or 0:.2f}" if totals["priced"] == totals["active"] else None
+            )
         page, size = _pagination(request)
-        return success_response({"count": sum(summary.values()), "summary": summary, "results": [representation(row, request.user) for row in qs.order_by("-id")[(page - 1) * size:page * size]]})
+        return success_response({"count": count, "summary": summary, "results": [representation(row, request.user) for row in qs.order_by("-id")[(page - 1) * size:page * size]]})
 
     def post(self, request, pk=None):
         if self.kind == "promotion" and not pk and self.operation in ("", "import-preview", "import-confirm"):
