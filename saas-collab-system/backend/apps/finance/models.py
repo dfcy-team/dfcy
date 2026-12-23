@@ -3,7 +3,7 @@ from django.db import models
 
 from apps.tenants.models import Tenant
 
-from .warehouse_fee_models import WarehouseFee, WarehouseFeeImportBatch, WarehouseBillUpload, WarehouseBillRow  # noqa: F401
+from .warehouse_fee_models import WarehouseFee, WarehouseFeeImportBatch, WarehouseBillUpload, WarehouseBillRow, WarehouseBillFormatRule  # noqa: F401
 from .business_sync_models import BusinessSyncSource, BusinessSyncBatch, BusinessSyncIdentity, validate_business_origin  # noqa: F401
 
 
@@ -141,6 +141,7 @@ class PlatformFinanceTransaction(models.Model):
             models.Index(fields=["tenant", "-occurred_at_utc", "-id"], name="idx_fin_tx_tenant_time"),
             models.Index(fields=["tenant", "business_date"], name="idx_fin_tx_tenant_date"),
             models.Index(fields=["tenant", "store", "business_date"], name="idx_fin_tx_store_date"),
+            models.Index(fields=["store", "updated_at"], name="idx_fin_tx_store_stamp"),
             models.Index(fields=["tenant", "external_order_id"], name="idx_fin_tx_order"),
             models.Index(fields=["tenant", "fee_code", "business_date"], name="idx_fin_tx_fee_date"),
             models.Index(fields=["source_run"], name="idx_fin_tx_run"),
@@ -356,4 +357,5 @@ class FinanceAuditLog(models.Model):
 
 from .platform_wallet_models import PlatformApiWithdrawal, PlatformWalletSync, PlatformWalletCursor  # noqa: E402,F401
 
-from .summary_models import FinanceSummaryDataset, FinanceSummaryState, FinanceSummaryInput, FinanceSummaryCalculation  # noqa: E402,F401
+from .summary_models import FinanceSummaryDataset, FinanceSummaryState, FinanceSummaryInput, FinanceSummaryCalculation, FinanceSummaryAutomationCheck  # noqa: E402,F401
+from .summary_models import FinanceSummarySnapshot, FinanceSummaryBuildLease  # noqa: E402,F401
