@@ -122,7 +122,7 @@ function issue(row) {
   if (props.importing && !validRate(row.exchange_rate)) return '请填写有效汇率';
   if (!row.unit_price || !row.empty_fee) return '请填写单价和空包费';
   if (['unit_price', 'empty_fee', 'order_amount'].some(key => row[key] !== '' && !/^\d+(\.\d{1,2})?$/.test(row[key]))) return '金额最多两位小数';
-  if (row.order_amount !== '' && Number(row.order_amount) <= 0) return '实付须大于零';
+  if (row.order_id && row.order_amount !== '' && Number(row.order_amount) <= 0) return '实付须大于零';
   return '';
 }
 const issues = computed(() => items.value.filter(issue).length);

@@ -47,11 +47,6 @@ def unmatched_store(user, item, number, operation, preview, checked_stores):
             store_for(user, "promotion", action, store.pk)
         checked_stores[code] = store
     store = checked_stores[code]
-    orders = SalesOrder.objects.filter(tenant=user.tenant, external_order_id=number)
-    if not preview:
-        orders = orders.select_for_update()
-    if orders.exists():
-        raise ValidationError("订单匹配存在冲突，请重新核对。")
     key = pending_key(user.tenant_id, store.pk, number)
     if OrderRegistration.objects.filter(transaction_key=key).exists():
         raise ValidationError("已登记，请勿重复登记。")
@@ -99,6 +94,12 @@ def promotion_expenses(user, data, *, operation=""):
     if not preview:
         existing = existing.select_for_update()
     registered = set(existing.values_list("order_id", flat=True))
+    missing = [n for n in numbers if len(matches[n]) != 1]
+    conflicts = {n.casefold() for n in SalesOrder.objects.filter(
+        tenant=user.tenant, external_order_id__in=missing).values_list("external_order_id", flat=True)}
+    pending = set(OrderRegistration.objects.filter(transaction_key__in=[
+        pending_key(user.tenant_id, order.store_id, order.external_order_id) for order in orders
+    ]).values_list("transaction_key", flat=True))
     batch = uuid4().hex
     checked_stores = {}
     result, entries = [], []
@@ -111,13 +112,15 @@ def promotion_expenses(user, data, *, operation=""):
         rate = item.get("exchange_rate") if operation else data.get("exchange_rate")
         try:
             if not order:
+                if number.casefold() in conflicts:
+                    raise ValidationError("订单匹配存在冲突，请重新核对。")
                 store, key = unmatched_store(user, item, number, operation, preview, checked_stores)
                 if operation and store.country_code != data["country"]:
                     raise ValidationError("店铺与所选国家不一致。")
                 payload = unlinked_expense(store, item, rate, number)
             else:
                 store = order.store
-                if order.pk in registered:
+                if order.pk in registered or pending_key(user.tenant_id, store.pk, number) in pending:
                     raise ValidationError("已登记，请勿重复登记。")
                 if operation and store.country_code != data["country"]:
                     raise ValidationError("订单与所选国家不一致。")

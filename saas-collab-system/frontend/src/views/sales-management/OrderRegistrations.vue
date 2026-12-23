@@ -234,7 +234,7 @@ function validate() {
   const amount = (key, currency) => { const value = String(payload[key] ?? ''), digits = ['JPY', 'VND', 'KRW'].includes(currency) ? 0 : 2; if (!/^\d+(\.\d+)?$/.test(value) || value.split('.')[0].length > 16 || (value.split('.')[1]?.length || 0) > digits) errors[key] = `请输入非负金额，${currency}最多${digits}位小数。`; };
   if (payload.expense_date) {
     amount('order_amount', selected.value.payload.currency);
-    if (Number(payload.order_amount) <= 0) errors.order_amount = '登记实付须大于零。';
+    if (!selected.value.payload.unlinked_number && Number(payload.order_amount) <= 0) errors.order_amount = '登记实付须大于零。';
     amount('unit_price', 'CNY'); amount('empty_fee', 'CNY');
   }
   else if (kind.value === 'promotion') { amount('order_amount', storeCurrency.value); amount('fee_amount', payload.fee_currency); if (crossCurrency.value) { if (!/^\d+(\.\d{1,10})?$/.test(String(payload.exchange_rate)) || Number(payload.exchange_rate) <= 0) errors.exchange_rate = '汇率必须大于0，最多10位小数。'; if (!payload.rate_date) errors.rate_date = '跨币种请填写汇率日期。'; if (!payload.rate_source?.trim()) errors.rate_source = '跨币种请填写汇率来源。'; } }

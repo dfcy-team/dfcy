@@ -390,3 +390,18 @@ def test_unlinked_thai_batch(context):
     assert rows.count() == 4
     assert all(row.payload["currency"] == "CNY" for row in rows)
     assert sum(Decimal(row.payload["cost"]) for row in rows) == Decimal("463.80")
+
+
+def test_unlinked_fee_only(context):
+    from apps.sales_management.promotion_expenses import promotion_expenses
+    user, _, store, _, _ = context
+    item = dict(number="FEE", line=53, store_code=store.code, expense_date="2025-12-17",
+                order_amount="0", unit_price="6", empty_fee="0", exchange_rate="4.37")
+    data = dict(country="PH", orders=[item], file_name="fee.xlsx")
+    preview = promotion_expenses(user, data, operation="import-preview")["items"][0]
+    assert preview["cost_cny"] == "6.00"
+    item.update(preview)
+    promotion_expenses(user, data, operation="import-confirm")
+    assert OrderRegistration.objects.get(kind="promotion").payload["cost"] == "6.00"
+    item.update(number="EMPTY", unit_price="0")
+    assert promotion_expenses(user, data, operation="import-preview")["items"][0]["error"]

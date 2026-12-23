@@ -106,10 +106,10 @@ def unlinked_expense(store, item, rate, number):
     except (ValueError, TypeError):
         raise ValidationError("未匹配订单须填写登记日期 YYYY-MM-DD。") from None
     amount = money(item.get("order_amount"), currency, "order_amount")
-    if not amount:
-        raise ValidationError("请填写大于零的登记实付。")
     unit = money(item.get("unit_price", price), "CNY", "unit_price")
     empty = money(item.get("empty_fee", "1"), "CNY", "empty_fee")
+    if not (amount or unit or empty):
+        raise ValidationError("登记支出须大于零。")
     data = _expense_amounts(currency, amount, unit, empty, rate, day.isoformat(), "登记汇率", "manual", None)
     return {**data, "unlinked_number": number}
 
