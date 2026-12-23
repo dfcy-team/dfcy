@@ -147,3 +147,24 @@ assert _priority_ids(pool,[30],False,start)==batch[:8]
 Lookup.objects.filter(pk=batch[0]).update(lease_until=now+timedelta(minutes=10))
 assert _priority_ids(pool,[30],False,start)==batch[1:]
 print('bounded expired lease retry passed')
+
+if '--retry' in sys.argv:
+ for field in ('next_query_at','polling_until'):
+  with connection.schema_editor() as editor:
+   Lookup.add_to_class(field,models.DateTimeField(null=True))
+   editor.add_field(Lookup,Lookup._meta.get_field(field))
+ def partial(age,due=-1,until=1):
+  order=Order.objects.create(store_id=30,created_at_utc=now-timedelta(days=age))
+  return Lookup.objects.create(order=order,status='partial',checked_at=now,
+      next_query_at=now+timedelta(minutes=due),polling_until=now+timedelta(minutes=until)).pk
+ old=partial(8)
+ recent=partial(2)
+ partial(15)
+ partial(8,due=1)
+ partial(8,until=0)
+ permitted=Lookup.objects.all()
+ window_start=now-timedelta(days=7)
+ for daily in (True,False):
+  exec(Path('candidate/retry.py').read_text())
+  assert set(retry.values_list('pk',flat=True))==({old,recent} if daily else {recent})
+ print('due retry, history scope and deadlines passed')
