@@ -408,7 +408,8 @@ def test_unlinked_fee_only(context):
 
 
 def test_unlinked_background_reconciliation(context):
-    from apps.sales_management.promotion_expenses import promotion_expenses, reconcile_expenses
+    from apps.sales_management.promotion_expenses import promotion_expenses
+    from apps.sales_management.scheduled_links import reconcile_expenses
     from apps.commerce.models import SalesOrder
     user, _, store, _, _ = context
     item = dict(number="ORDER-recovered", store_code=store.code, expense_date="2026-04-11", order_amount="915")
@@ -419,10 +420,31 @@ def test_unlinked_background_reconciliation(context):
     original = row.payload.copy()
     order = create_order(store.tenant, store, "before-recovery")
     SalesOrder.objects.filter(pk=order.pk).update(external_order_id=item["number"], normalized_status="cancelled")
-    assert reconcile_expenses() == 0
+    assert reconcile_expenses(order.created_at_utc) == 0
     SalesOrder.objects.filter(pk=order.pk).update(normalized_status="completed")
-    assert reconcile_expenses() == 1
-    assert reconcile_expenses() == 0
+    from datetime import timedelta
+    assert reconcile_expenses(order.created_at_utc + timedelta(days=150)) == 0
+    assert reconcile_expenses(order.created_at_utc) == 1
+    assert reconcile_expenses(order.created_at_utc) == 0
     row.refresh_from_db()
     assert row.order_id == order.pk and row.payload == original
     assert row.version == 2
+
+
+def test_unlinked_gcash_calendar_boundary(context):
+    from datetime import datetime, timezone
+    from apps.sales_management.scheduled_links import reconcile_gcash, cutoff
+    user, _, store, order, _ = context
+    now = datetime(2026, 6, 30, 8, tzinfo=timezone.utc)
+    assert cutoff("Asia/Manila", now).date().isoformat() == "2026-02-28"
+    row = OrderRegistration.objects.create(tenant=user.tenant, store=store, kind="gcash", status="registered",
+        requested_by=user, payload={"type": "refund"}, snapshot={"daily_refund": True,
+        "pending_order_number": order.external_order_id}, idempotency_key="gcash-test")
+    order.created_at_utc = datetime(2026, 2, 27, 15, 59, tzinfo=timezone.utc)
+    order.save()
+    assert reconcile_gcash(now) == 0
+    order.created_at_utc = datetime(2026, 2, 27, 16, tzinfo=timezone.utc)
+    order.save()
+    assert reconcile_gcash(now) == 1
+    row.refresh_from_db()
+    assert row.order_id == order.pk and reconcile_gcash(now) == 0

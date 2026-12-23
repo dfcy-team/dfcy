@@ -48,19 +48,6 @@ def link_expense(sender, instance, created, raw=False, **kwargs):
         bind_expense(instance)
 
 
-def reconcile_expenses():
-    groups = defaultdict(set)
-    for tenant, store, payload in pending_expenses().values_list("tenant_id", "store_id", "payload").iterator():
-        if payload.get("unlinked_number"):
-            groups[tenant, store].add(payload["unlinked_number"])
-    count = 0
-    for (tenant, store), numbers in groups.items():
-        orders = SalesOrder.objects.filter(tenant_id=tenant, store_id=store, external_order_id__in=numbers)
-        for order in orders.iterator():
-            count += int(bind_expense(order))
-    return count
-
-
 def unmatched_store(user, item, number, operation, preview, checked_stores):
     code = item.get("store_code") or item.get("store_hint")
     if not isinstance(code, str) or not code.strip():
