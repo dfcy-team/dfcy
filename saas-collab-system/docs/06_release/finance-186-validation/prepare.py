@@ -16,7 +16,7 @@ for role in ('web', 'worker'):
         'git', '-C', str(here), 'show',
         f'4cb5c6a270f175783a8fc5c2f62e5f670eca1f69:saas-collab-system/docs/06_release/{name}',
     ])
-    for prefix, patch in [('previous-', old), ('', (here.parent / name).read_bytes())]:
+    for prefix, patch in [('previous-', old), ('', (here.parent / name).read_bytes().replace(b'\r\n', b'\n'))]:
         folder = output / (prefix + role)
         folder.mkdir()
         originals = {}
