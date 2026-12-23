@@ -111,11 +111,18 @@ def claim_existing(*, user, task, target, influencer, owner, store, product, dat
     return row
 
 
+def _bd_deadline(row):
+    from .services import sample_video_overdue_days
+
+    # Warehouse corrections must not restart a BD's fulfillment window.
+    return row.video_deadline_at or row.sample_sent_at + timedelta(days=sample_video_overdue_days(row.tenant_id))
+
+
 @transaction.atomic
 def reconcile_verified(*, tenant, store, creator, product, order, sent_at, shipped_at, warehouse,
                        checked, actor, apply):
     """Called only by the warehouse-verified runner with the tenant lock already held."""
-    from .services import _audit, _cas_state_update, _recalculate_sample_costs, sample_video_overdue_days
+    from .services import _audit, _cas_state_update, _recalculate_sample_costs
     from .models import FulfillmentStatusEvent
 
     rows = SampleFulfillment.objects.filter(tenant=tenant, store=store)
@@ -152,7 +159,7 @@ def reconcile_verified(*, tenant, store, creator, product, order, sent_at, shipp
     pending = row.status == "pending"
     _cas_state_update(row, tenant=tenant, expected_status=row.status, expected_version=row.version,
                       sample_order_no=order, shipped_at=shipped_at, status="shipped" if pending else row.status,
-                      video_deadline_at=shipped_at + timedelta(days=sample_video_overdue_days(tenant.pk)),
+                      video_deadline_at=_bd_deadline(row),
                       version=row.version + 1, updated_at=timezone.now())
     if pending:
         FulfillmentStatusEvent.objects.create(tenant=tenant, fulfillment=row, actor=actor,
@@ -212,7 +219,7 @@ def merge_reviewed_pair(*, actor, keep_no, import_no, versions, apply=False):
               "deadline": str(keep.video_deadline_at), "videos": [v.pk for v in videos]}
     _cas_state_update(keep, tenant=actor.tenant, expected_status=keep.status, expected_version=keep.version,
                       status=old.status, shipped_at=old.shipped_at, finalized_at=old.finalized_at,
-                      video_deadline_at=old.video_deadline_at, version=keep.version + 1, updated_at=now)
+                      video_deadline_at=_bd_deadline(keep), version=keep.version + 1, updated_at=now)
     for video in videos:
         video.sample_fulfillment = keep
         video.outreach_task_id = keep.outreach_task_id
