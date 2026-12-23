@@ -159,3 +159,19 @@ def test_preview_worker_never_claims_production(monkeypatch, tmp_path, scenario)
         assert [x["op"] for x in ops] == ["claim_draft", "finish_draft"]
         assert ops[-1]["verified"] == (0 if scenario == "failure" else 5)
         assert ops[-1]["differences"] == len(differences)
+
+def test_login_redirect_and_english_list():
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page()
+        login = "https://sellercenter.lazada.com.ph/apps/seller/login"
+        page.route(BASE + "list", lambda r: r.fulfill(content_type="text/html", body=f"""
+            <script>history.replaceState(null, '', '{login}')</script>
+            <input type="password" value="fixture"><button onclick="location.href='{BASE}list?back'">Login</button>"""))
+        page.route(BASE + "list?back", lambda r: r.fulfill(content_type="text/html", body="""
+            <meta charset="UTF-8"><button>English</button><input placeholder="Promotion Id">
+            <button onclick="document.querySelector('input').placeholder='营销ID'">简体中文</button>
+            <table><tr><td>ID: 8</td></tr></table>"""))
+        seller = Seller(page, {"slot": {"activity_ids": []}}, None)
+        assert seller.row("8").inner_text() == "ID: 8"
+        browser.close()

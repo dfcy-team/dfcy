@@ -24,7 +24,7 @@
         <el-input-number v-model="bulk.limit" :min="0" :precision="0" placeholder="限购，0 不限" />
         <el-button @click="applyBulk">应用到筛选内已选规格</el-button>
       </div>
-      <el-table :data="filtered" max-height="420">
+      <el-table :data="filtered.slice((page-1)*20,page*20)" max-height="420">
         <el-table-column v-if="slot" label="参加" width="70">
           <template #default="{row}"><el-checkbox v-model="row.selected" :disabled="!!row.reason" /></template>
         </el-table-column>
@@ -52,6 +52,8 @@
           <template #default="{row}">{{ row.reason || '可用' }}</template>
         </el-table-column>
       </el-table>
+      <el-pagination v-if="filtered.length > 20" v-model:current-page="page" :total="filtered.length"
+        :page-size="20" layout="total, prev, pager, next" />
       <p v-if="invalid" role="alert">所选闪购价须低于促销价，活动库存不得超过可用库存，限购须在 0 至活动库存之间。</p>
       <p v-if="slot">手工修改只用于本次预览。只核对复制页的价格和库存，核对后自动关闭，不会提交或激活。</p>
       <p v-if="slot && !bound">该店铺未绑定可用的站斧执行端，仅显示 API 预览。</p>
@@ -62,13 +64,15 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { flashRequest } from '../../api/lazadaFlash';
 
 const props = defineProps({ bound: Boolean, storeId: {type: Number, required: true} });
 const open = ref(false), loading = ref(false), activity = ref(''), error = ref(''), data = ref(null);
 const emit = defineEmits(['queued']);
 const query = ref(''), scope = ref('all'), slot = ref(null), sending = ref(false);
+const page = ref(1);
+watch([scope, query], () => { page.value = 1; });
 const filtered = computed(() => (data.value?.rows || []).filter(r =>
   (scope.value === 'all' || (scope.value === 'excluded') === Boolean(r.reason))
   && [r.item_id, r.sku_id, r.seller_sku].some(v => String(v || '').toLowerCase().includes(query.value.toLowerCase()))));
@@ -103,6 +107,7 @@ async function queueDraft() {
   } finally { sending.value = false; }
 }
 async function show(id, target = null, version) {
+  page.value = 1;
   query.value = '';
   scope.value = 'all';
   slot.value = target;

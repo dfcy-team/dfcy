@@ -46,3 +46,24 @@ it('discards stale activity responses after a store switch', async () => {
   expect(w.getComponent({name: 'ElTable'}).props('data')).toEqual([{id: 'new'}]);
   expect(flashRequest).toHaveBeenLastCalledWith('lazada/', 'get', undefined, {store_id: 2, page: 1});
 });
+
+it('reads all pages by local start date and only offers free copy slots', async () => {
+  const rows = Array.from({length:10},(_,i)=>({id:String(i),start:'2030-01-01 18:00:00'}));
+  const match = {id:'11',start:'2030-01-02 00:00:00'};
+  flashRequest.mockReset().mockResolvedValueOnce({stores:[{id:50}]})
+    .mockResolvedValueOnce({total:11,rows}).mockResolvedValueOnce({total:11,rows})
+    .mockResolvedValueOnce({total:11,rows:[match]})
+    .mockResolvedValueOnce({scheduled:[],slots:[{start:'occupied',action:'conflict'},
+      {start:'free',action:'ready',recommended:true}]});
+  const w = mount(LazadaFlashWorkspace,{shallow:true});
+  await flushPromises();
+  w.vm.tab = '活动管理';
+  w.vm.day = '2030-01-02';
+  await w.vm.load(1);
+  expect(w.vm.rows).toEqual([match]);
+  await w.vm.nearest(50,'11');
+  expect(w.vm.target).toBe('free');
+  expect(w.vm.copyOpen).toBe(true);
+  expect(flashRequest.mock.calls.some(c=>c[1]==='post')).toBe(false);
+  w.unmount();
+});

@@ -2,7 +2,20 @@
   <div>
     <el-button link @click="refresh" :loading="reading">刷新站斧执行记录</el-button>
     <p v-if="historyError" role="alert">{{ historyError }}</p>
-    <el-table v-if="tasks.length" :data="tasks">
+    <div v-if="tasks.length" class="history-filter">
+      <el-input v-model.trim="lookup" clearable placeholder="任务号、活动 ID 或日期" style="width:240px" />
+      <el-select v-model="result" clearable placeholder="全部结果" style="width:170px">
+        <el-option v-for="s in statuses" :key="s" :value="s" :label="s" />
+      </el-select>
+      当前记录匹配 {{ matches.length }} / {{ tasks.length }} 条
+    </div>
+    <el-table v-if="tasks.length" :data="matches">
+      <el-table-column type="expand">
+        <template #default="{row}">
+          <p>任务 #{{ row.id }} · {{ row.preview ? '只读预览' : '正式执行' }} · 来源 {{ row.source || '—' }} · 目标 {{ row.activity_id || '—' }}</p>
+          <p>创建时间 {{ row.created_at || '—' }} · 状态 {{ row.status }} · 核对 SKU {{ row.verified ?? '—' }} · 库存差异 {{ row.differences ?? '—' }}</p>
+        </template>
+      </el-table-column>
       <el-table-column label="触发方式" width="100"><template #default="{row}">{{ row.scheduled ? '定时' : '手动' }}</template></el-table-column>
       <el-table-column label="飞书通知" width="145"><template #default="{row}">{{ row.notification || '—' }}</template></el-table-column>
       <el-table-column label="任务号" prop="id" width="100" />
@@ -42,7 +55,7 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { flashRequest } from '../../api/lazadaFlash';
 
 const props = defineProps({historyOnly:Boolean, storeId: {type: Number, required: true}});
@@ -53,6 +66,11 @@ const previewStates = {pending:'等待站斧',running:'核对中',success:'核�
 const states = {pending:'等待站斧领取', running:'执行中', success:'已核实待开始', failed:'失败并已暂停',
   cancelled:'已取消', manual_required:'需人工核对，请勿重复提交'};
 const open = ref(false), busy = ref(false), confirmed = ref(false), reading = ref(false);
+const lookup = ref(''), result = ref('');
+const statusLabel = t => (t.preview ? previewStates : states)[t.status] || t.status;
+const statuses = computed(() => [...new Set(tasks.value.map(statusLabel))]);
+const matches = computed(() => tasks.value.filter(t => (!result.value || statusLabel(t) === result.value)
+  && [t.id,t.source,t.activity_id,t.start].some(v => String(v ?? '').includes(lookup.value))));
 const slot = ref({activity_ids:[]}), source = ref(''), plan = ref(null), tasks = ref([]);
 const error = ref(''), historyError = ref('');
 let timer, disposed = false;
