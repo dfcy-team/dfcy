@@ -2395,5 +2395,37 @@ class FeishuBusinessReminder(models.Model):
         indexes = [models.Index(fields=["tenant", "actor", "id"], name="idx_fs_reminder_actor"), models.Index(fields=["tenant", "id"], name="idx_fs_reminder_tenant")]
 
 
+class VideoSubmitterBinding(models.Model):
+    tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE)
+    video_user_id = models.CharField(max_length=32)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    identity_digest = models.CharField(max_length=64)
+    version = models.PositiveIntegerField(default=1)
+    enabled = models.BooleanField(default=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["tenant", "video_user_id"], name="uniq_video20_submitter"),
+        ]
+
+
+class VideoNotification(models.Model):
+    """Only video_dashboard_20 can use this namespace. Preserve receipts across key rotation."""
+    tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE)
+    event_id = models.UUIDField()
+    incident_id = models.UUIDField()
+    phase = models.CharField(max_length=10)
+    request_hash = models.CharField(max_length=64)
+    subject_hash = models.CharField(max_length=64)
+    delivery = models.OneToOneField(FeishuDelivery, on_delete=models.PROTECT, related_name="video_event")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["tenant", "event_id"], name="uniq_video20_event"),
+            models.UniqueConstraint(fields=["tenant", "incident_id", "phase"], name="uniq_video20_phase"),
+        ]
+
+
 from .warehouse_api_models import WarehouseApiAttempt  # noqa: E402,F401
 from .lazada_api_models import LazadaApiSnapshot, LazadaAdvertisingDailySpend  # noqa: E402,F401

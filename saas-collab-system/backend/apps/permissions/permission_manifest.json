@@ -32330,6 +32330,89 @@
       "risk": "normal"
     },
     {
+      "route": "api/internal/integrations/feishu/video-bindings/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsFeishuIdentityUser"
+      ],
+      "owner": "integrations"
+    },
+    {
+      "route": "api/internal/integrations/feishu/video-bindings/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "feishu.identity.manage",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsFeishuIdentityUser"
+      ],
+      "owner": "integrations",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "20a6e15e22eeb88509c7ac6c25941ee1afa32bbec975285c3d9a3addd208f277",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/integrations/feishu/video-notifications/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "VideoServicePermission"
+      ],
+      "owner": "integrations"
+    },
+    {
+      "route": "api/internal/integrations/feishu/video-notifications/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "VideoServicePermission"
+      ],
+      "owner": "integrations",
+      "guard_source_sha256": "e5e929fe8cabe1b38754e70876eb5a9058a5ba2c1446be7e6d538808cb232d7b"
+    },
+    {
+      "route": "api/internal/integrations/feishu/video-notifications/<uuid:event_id>/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "VideoServicePermission"
+      ],
+      "owner": "integrations",
+      "guard_source_sha256": "5c19fac57c2091ec6dc9883d833150fbf2b84b663b5871f0ff49c279b88f352d"
+    },
+    {
+      "route": "api/internal/integrations/feishu/video-notifications/<uuid:event_id>/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "VideoServicePermission"
+      ],
+      "owner": "integrations",
+      "guard_source_sha256": "5c19fac57c2091ec6dc9883d833150fbf2b84b663b5871f0ff49c279b88f352d"
+    },
+    {
+      "route": "api/internal/integrations/feishu/video-notifications/<uuid:event_id>/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "VideoServicePermission"
+      ],
+      "owner": "integrations"
+    },
+    {
       "route": "api/internal/integrations/history-batches/",
       "method": "GET",
       "action": "read",
@@ -55591,5 +55674,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "9197d716c7fd493a17ff06bc38ed182ebff7029e035f7763d156b14d07ea88b2"
+  "catalog_hash": "ffc6a2fe9a133a2dcee78fa5d7c9adc33c1501dc6e9daab840169cb842764920"
 }
