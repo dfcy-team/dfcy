@@ -23,6 +23,8 @@ class Lookup(Row):
  order=models.ForeignKey(Order,on_delete=models.CASCADE)
  status=models.CharField(max_length=20)
  lease_until=models.DateTimeField(null=True)
+class WarehouseOutboundLine(Row):
+ lookup_id=models.IntegerField()
 class WarehouseCostPosting(Row):
  order_id=models.IntegerField()
  event=models.CharField(max_length=20,default='outbound')
@@ -33,7 +35,7 @@ class ShopeeSettlementPosting(Row):
  external_order_id=models.CharField(max_length=30)
  business_date=models.DateField()
 with connection.schema_editor() as e:
- for t in (Order,Lookup,WarehouseCostPosting,ShopeeSettlementPosting):e.create_model(t)
+ for t in (Order,Lookup,WarehouseOutboundLine,WarehouseCostPosting,ShopeeSettlementPosting):e.create_model(t)
 for name in ['warehouse_order_admission','warehouse_unified']:
  tree=ast.parse(Path('candidate',name+'.py').read_text(encoding='utf8'))
  for f in tree.body:
@@ -41,6 +43,7 @@ for name in ['warehouse_order_admission','warehouse_unified']:
    exec(ast.unparse(f),globals())
 import sys
 sys.modules['apps.finance.models']=sys.modules[__name__]
+sys.modules['apps.sales_management.outbound_movements']=sys.modules[__name__]
 now=timezone.now()
 for i in range(1,14):
  o=Order.objects.create(store_id=30,external_order_id=str(i))
@@ -50,6 +53,11 @@ for i in range(1,14):
  if i in [8,9,10,11,12]:WarehouseCostPosting.objects.create(order_id=i,void=i==9,event='return' if i==10 else 'outbound',amount=None if i==11 else 0 if i==12 else -8)
 eligible=Lookup.objects.exclude(pk=13).filter(Q(lease_until=None)|Q(lease_until__lte=now))
 assert set(_november_ids(eligible,[30]))=={1,3,9,10,11,12}
+WarehouseOutboundLine.objects.create(lookup_id=12)
+Lookup.objects.filter(pk=11).update(snapshot_at=now)
+assert set(_november_ids(eligible,[30]))=={1,3,9,10}
+WarehouseOutboundLine.objects.all().delete()
+Lookup.objects.filter(pk=11).update(snapshot_at=None)
 assert _priority_ids(eligible,[30],True,now-timedelta(days=30))[:2]==[2,3]
 assert _priority_ids(eligible,[30],False)==[2,3]
 assert _second_slot(('PH',21),[('MY',30)],4096)

@@ -18,7 +18,8 @@ with connection.cursor() as c:
         'finance_shopeesettlementposting': 'store_id int, external_order_id varchar(20), business_date date, currency char(3)',
         'masterdata_storemaster': 'id int, tenant_id int, platform_id int',
         'sales_order': 'id int, tenant_id int, platform_id int, store_id int, external_order_id varchar(20), created_at_utc datetime',
-        'sales_order_warehouse_lookup': 'id int, order_id int, status varchar(20), lease_until datetime',
+        'sales_order_warehouse_lookup': 'id int, order_id int, status varchar(20), lease_until datetime, snapshot_at datetime',
+        'sales_management_warehouseoutboundline': 'lookup_id int',
         'finance_warehousecostposting': 'order_id int, event varchar(20), void int, amount int',
     }.items():
         c.execute(f'CREATE TEMPORARY TABLE {table} ({columns})')
@@ -35,6 +36,10 @@ with connection.cursor() as c:
     c.execute("INSERT INTO sales_order VALUES (1,1,2,30,'1','2026-10-01')")
     c.execute("INSERT INTO finance_shopeesettlementposting VALUES (30,'1','2026-11-30','PHP')")
     assert page(0) == [1, 2]
-    c.execute("INSERT INTO sales_order_warehouse_lookup VALUES (108,8,'pending',NULL),(105,5,'pending',NULL)")
+    c.execute("INSERT INTO sales_order_warehouse_lookup VALUES (108,8,'pending',NULL,NULL),(105,5,'pending',NULL,NULL)")
     assert _booked_ids(connection, 30, False, 2, 0) == [105, 108]
+    c.execute("INSERT INTO sales_management_warehouseoutboundline VALUES (105)")
+    assert _booked_ids(connection, 30, False, 1, 0) == [108]
+    c.execute("UPDATE sales_order_warehouse_lookup SET snapshot_at=UTC_TIMESTAMP() WHERE id=108")
+    assert not _booked_ids(connection, 30, False, 2, 0)
 print('MySQL unordered settlements, duplicate lines and wrap passed')

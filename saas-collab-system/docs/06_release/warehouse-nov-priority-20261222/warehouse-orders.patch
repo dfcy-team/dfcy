@@ -85,7 +85,7 @@
 
 --- a/apps/sales_management/warehouse_unified.py
 +++ b/apps/sales_management/warehouse_unified.py
-@@ -142,6 +142,92 @@
+@@ -142,6 +142,98 @@
          if chosen:
              return chosen
      return None
@@ -95,7 +95,9 @@
 +    # Start at the store/date index. The optimizer otherwise scans old orders
 +    # in primary-key order to satisfy LIMIT, even for empty settlement ranges.
 +    match = "l.id IS NULL AND o.created_at_utc < %s AND o.id > %s" if discovery else (
-+        "o.created_at_utc < %s AND (l.status = 'pending' AND "
++        "o.created_at_utc < %s AND l.snapshot_at IS NULL AND NOT EXISTS "
++        "(SELECT 1 FROM sales_management_warehouseoutboundline a WHERE a.lookup_id=l.id) "
++        "AND (l.status = 'pending' AND "
 +        "(l.lease_until IS NULL OR l.lease_until <= UTC_TIMESTAMP()) OR "
 +        "l.status = 'running' AND l.lease_until <= UTC_TIMESTAMP())")
 +    key = "o.id" if discovery else "l.id"
@@ -152,7 +154,11 @@
 +
 +
 +def _november_ids(eligible, stores):
-+    pool = eligible.filter(status__in=['pending', 'running'])
++    from django.db.models import Exists, OuterRef
++    from apps.sales_management.outbound_movements import WarehouseOutboundLine
++    # Only the finance priority lane skips existing evidence. Ordinary retries retain their policy.
++    lines = WarehouseOutboundLine.objects.filter(lookup_id=OuterRef('pk'))
++    pool = eligible.filter(~Exists(lines), snapshot_at__isnull=True, status__in=['pending', 'running'])
 +    return _november_candidates(pool, stores)
 +
 +
@@ -178,7 +184,7 @@
 
 
  def process_next_lookup(job, *, run_guard=None, readiness=None, permission_cache=None,
-@@ -170,11 +256,12 @@
+@@ -170,11 +262,12 @@
      window_start, window_end, window_allowed = lookup_window((job.sync_scope or {}).get('warehouse_window', {}), now)
      if not window_allowed:
          return None
@@ -193,7 +199,7 @@
      # Preserve older pending states; this window only limits eligibility.
      scoped = scoped.exclude(status='cancelled')
      if cleanup_expired_polling:
-@@ -203,15 +290,39 @@
+@@ -203,15 +296,46 @@
              older_first = ((daily_slot + 1) * quota // 90 > daily_slot * quota // 90)
          if older_first:
              layers.reverse()
@@ -213,6 +219,13 @@
 -        if daily and adaptive and daily_slot in (9, 39, 69):
 +        while priority and lookup_pk is None:
 +            candidate = priority_pool.filter(pk=priority.pop(0))
++            if november:
++                # A cached ID may have acquired evidence or a new lease since selection.
++                from apps.sales_management.outbound_movements import WarehouseOutboundLine
++                from django.db.models import Exists, OuterRef
++                lines = WarehouseOutboundLine.objects.filter(lookup_id=OuterRef('pk'))
++                candidate = candidate.filter(Q(status='running', order__created_at_utc__gte=window_start) |
++                                             Q(~Exists(lines), snapshot_at__isnull=True))
 +            chosen = candidate.select_for_update(skip_locked=True, of=('self',)).values_list(
 +                'pk', 'order__created_at_utc').first()
 +            if chosen:
@@ -236,7 +249,7 @@
              if candidate_ids is not None and 'partial_due' not in candidate_ids:
                  candidate_ids['partial_due'] = list(retry.order_by('next_query_at','pk').values_list('pk', flat=True)[:3])
              due_ids = (candidate_ids or {}).get('partial_due', [])
-@@ -220,7 +331,8 @@
+@@ -220,7 +344,8 @@
                      skip_locked=True, of=('self',)).values_list('pk', 'order__created_at_utc').first()
                  if chosen:
                      lookup_pk, created = chosen
@@ -246,7 +259,7 @@
                      candidate_ids['retry_count'] = candidate_ids.get('retry_count', 0) + 1
          for age_bucket, condition in (layers if lookup_pk is None else []):
              pool = eligible.filter(condition)
-@@ -289,8 +401,10 @@
+@@ -289,8 +414,10 @@
          from apps.commerce.models import SalesOrder
          from .warehouse_orders import request_lookup
          with transaction.atomic():
@@ -259,7 +272,7 @@
                  pk=row.pk, order_id=row.order_id, revision=row.revision, status=row.status,
                  polling_until__gt=timezone.now()).first()
              if current is None:
-@@ -351,13 +465,19 @@
+@@ -351,13 +478,19 @@
              from rest_framework.exceptions import ValidationError
              raise ValidationError('WAREHOUSE_DISCOVERY_SCOPE_CHANGED')
          last = int(state.get('last_pk', 0))
@@ -285,7 +298,7 @@
          ).select_for_update(of=('self',)).select_related('authorization__created_by', 'store').order_by('pk'))
          from django.contrib.auth import get_user_model
          from rest_framework.exceptions import PermissionDenied
-@@ -365,6 +485,9 @@
+@@ -365,6 +498,9 @@
          blocked = int(state.get('blocked_in_pass', 0))
          for order in batch:
              existing = OrderWarehouseLookup.objects.select_for_update().filter(order=order).first()
@@ -295,7 +308,7 @@
              terminal = existing and (existing.status == 'cancelled' or existing.status == 'matched' and complete_shipment((existing.snapshot or {}).get('packages', [])))
              if not is_platform_cancelled(order) and not terminal and not unpaid(order):
                  try:
-@@ -384,12 +507,14 @@
+@@ -384,12 +520,14 @@
                          existing.polling_until = now + timedelta(days=7)
                          existing.requested_by = actor
                          existing.save(update_fields=['next_query_at', 'polling_until', 'requested_by'])
