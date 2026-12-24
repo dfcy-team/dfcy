@@ -7,6 +7,7 @@ from tests.test_discount_lazada_diagnostic import call_lz, FAKE
 
 
 @pytest.mark.parametrize("msg,expected", [
+    ("below the minimum price", "低于平台最低价"),
     ("SKU_PRICE is locked by campaign", "平台提示价格锁定"),
     ("SKU_PRICE cannot be updated", "SKU_PRICE"),
     ("SKU_PRICE is not locked", "SKU_PRICE"),
@@ -23,6 +24,8 @@ def test_lazada_codes(call_lz,msg,expected):
 
 
 @pytest.mark.parametrize("platform,payload,hint",[
+    ("shopee",'{"error":"error_param","message":"FAKE_RAW","error_message":"promotion conflict"}',"促销活动冲突"),
+    ("tiktok",'{"code":123456,"message":"FAKE_RAW","reason":"insufficient stock"}',"可用库存不足"),
     ("shopee",'{"error":"error_auth","message":"FAKE_RAW"}',"授权"),
     ("shopee",'{"error":"error_param","message":"invalid model_id FAKE_RAW"}',"model_id"),
     ("tiktok",'{"code":36009004,"message":"products is required FAKE_RAW"}',"products"),
@@ -53,3 +56,9 @@ def test_shopee_per_model():
         assert obj.write_prices(rows)=={("11","2")}
     assert "价格" in obj.price_errors[("11","2")] and ("11","1") not in obj.price_errors
     assert "FAKE" not in str(obj.price_errors)
+
+
+def test_detail_only_and_redaction():
+    assert provider._shopee_reason({"fail_error_code": 321, "fail_reason": "below the minimum price FAKE_RAW"}) == "code=321 低于平台最低价"
+    assert "FAKE" not in provider._shopee_reason({"error": "FAKE_RAW", "reason": "FAKE_RAW"})
+    assert not provider._platform_hint({"message": "not below the minimum price"})

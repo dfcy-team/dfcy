@@ -13,3 +13,15 @@ it('keeps unknown evidence, conflict rows and pre-submit rate limits separate',(
   expect(limit.stage).toContain('未提交');
   expect(limit.details).toContain('429');
 });
+
+
+it.each(['shopee','tiktok','lazada'])('%s distinguishes explicit causes and uncertain writes',platform=>{
+  for(const cause of ['低于平台最低价','促销活动冲突','可用库存不足','商品已删除','活动已结束']){
+    const message='写入被拒绝。code=123 '+cause;
+    const result=failureReason(platform,{status:'failed',message});
+    expect(result.reason).toBe(cause);
+    expect(result.details).toContain('123');
+    expect(result.retry).toContain('勿直接重试');
+    expect(failureReason(platform,{status:'uncertain',message}).retry).toContain('先回查');
+  }
+});

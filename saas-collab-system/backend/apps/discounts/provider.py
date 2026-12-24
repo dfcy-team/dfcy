@@ -49,24 +49,31 @@ _LZ_REASONS = {
 
 def _platform_hint(row):
     # Free text can contain credentials or customer data. Only return fixed labels.
-    text = next((row[k][:512].lower() for k in ("message", "msg", "fail_message", "error_msg", "fail_msg")
-                 if isinstance(row.get(k), str) and row[k]), "")
+    fields = ("message", "msg", "fail_message", "error_msg", "fail_msg", "error_message",
+              "error_description", "reason", "fail_reason", "error_reason", "description")
+    text = "\n".join(row[k][:512].lower() for k in fields if isinstance(row.get(k), str))
     for marker, label in (
-        ("seller_not_permitted", "卖家权限受限"), ("invalid signature", "签名无效"),
+        ("below the minimum price", "低于平台最低价"), ("lower than the minimum price", "低于平台最低价"),
+        ("exceeds the maximum price", "高于平台最高价"), ("discount exceeds the maximum", "折扣超过平台上限"),
+        ("promotion conflict", "促销活动冲突"), ("already participating in another promotion", "促销活动冲突"),
+        ("insufficient stock", "可用库存不足"), ("out of stock", "可用库存不足"),
+        ("product has been deleted", "商品已删除"), ("sku does not exist", "规格不存在"),
+        ("product does not exist", "商品不存在"), ("promotion has ended", "活动已结束"),
         ("price is locked", "平台提示价格锁定"), ("price has been locked", "平台提示价格锁定"),
+        ("seller_not_permitted", "卖家权限受限"), ("invalid signature", "签名无效"),
         ("specialprice must be lower than price", "促销价须低于原价"),
         ("invalid price", "价格无效"), ("invalid model_id", "规格标识无效 model_id"),
         ("invalid item_id", "商品标识无效 item_id"), ("too many requests", "接口限流"),
         ("permission denied", "接口权限不足"), ("access token expired", "授权已过期"),
         ("discount has ended", "活动已结束"), ("products is required", "缺少商品列表 products"),
     ):
-        if marker in text:
+        if marker in text and not any(neg + marker in text for neg in ("not ", "no ", "never ")):
             return label
     return ""
 
 
 def _shopee_reason(row):
-    code = row.get("error") or row.get("error_code") or row.get("fail_error")
+    code = row.get("error") or row.get("error_code") or row.get("fail_error") or row.get("fail_error_code") or row.get("code")
     reasons = {"error_auth": "授权校验失败", "error_sign": "签名无效", "error_param": "参数无效",
                "error_permission": "接口权限不足", "error_server": "平台服务异常",
                "error_limit": "接口限流", "error_token": "授权凭据无效"}
@@ -75,7 +82,11 @@ def _shopee_reason(row):
         return f"code={code} {reason or reasons[code]}"
     if type(code) in (str, int) and re.fullmatch("[0-9]{1,8}", str(code)):
         return f"code={code} {reason}"
-    return reason
+    if reason:
+        return reason
+    if isinstance(code, str) and code:
+        return "未分类#" + hashlib.sha256(code.encode(errors="replace")).hexdigest()[:12]
+    return "未识别逐项原因" if any(row.get(k) for k in ("message", "msg", "fail_message", "reason", "error_msg")) else "未取得具体错误信息"
 
 
 def _lazada_diagnostic(response, payload):
@@ -568,6 +579,8 @@ class DiscountAdapter:
             if response.status_code >= 400:
                 try:
                     payload = response.json()
+                    if isinstance(payload, dict):
+                        wire_diagnostic["reason"] = _platform_hint(payload)
                     message = str(payload.get("message") or "").lower()
                     request_id = payload.get("request_id")
                     if isinstance(request_id, str) and re.fullmatch(r"[0-9]{14}[A-Fa-f0-9]{8,50}", request_id):
@@ -580,7 +593,7 @@ class DiscountAdapter:
             return response
         transport = gateway_transport
         lz_http = ""
-        if self.platform == "lazada":
+        if self.platform in ("lazada", "shopee"):
             def transport(*args, **kwargs):
                 nonlocal lz_http
                 result = gateway_transport(*args, **kwargs)
@@ -589,7 +602,10 @@ class DiscountAdapter:
                         error = result.json()
                     except (TypeError, ValueError):
                         error = None
-                    lz_http = _lazada_diagnostic(result, error)
+                    if self.platform == "lazada":
+                        lz_http = _lazada_diagnostic(result, error)
+                    elif isinstance(error, dict):
+                        wire_diagnostic["reason"] = _shopee_reason(error)
                 return result
         request_start = time.monotonic()
         try:
@@ -636,6 +652,8 @@ class DiscountAdapter:
                 for key in ("wire_products", "wire_skus", "body_bytes", "json_content_type", "request_id"):
                     if key in wire_diagnostic:
                         diagnostic += " " + key + "=" + str(wire_diagnostic[key])
+            if wire_diagnostic.get("reason"):
+                diagnostic = " " + wire_diagnostic["reason"] + diagnostic
             if not write and self.platform == "tiktok" and getattr(exc, "http_status", None) == 429:
                 raise TikTokReadThrottled("TikTok 读取触发接口限流（HTTP 429），请稍后再试，避免连续同步。") from None
             message = "平台提交结果待核对，请勿直接重复提交。" if write else "平台读取失败，请稍后手动重试。"
@@ -659,7 +677,7 @@ class DiscountAdapter:
             # Do not persist arbitrary provider messages (may contain credentials or raw requests).
             diagnostic = ""
             if self.platform == "tiktok":
-                if type(code) is int and (17000000 <= code < 18000000 or code in {106001, 106013, 36004001, 36004004, 36009004}):
+                if type(code) in (str, int) and re.fullmatch(r"[0-9]{3,9}", str(code)):
                     diagnostic = f" code={code}"
                 message = str(payload.get("message") or "").lower()
                 fields = [field for field in ("activity_id", "quantity_limit", "quantity_per_user", "activity_price_amount", "product_level", "sku", "stock", "discount", "scope", "price", "increase", "decrease") if field in message]

@@ -1,5 +1,18 @@
 const failed = new Set(['skipped', 'failed', 'uncertain', 'dispatch_failed', 'changed', 'blocked', 'conflict']);
 
+const actions = [
+  [/低于平台最低价|高于平台最高价|折扣超过平台上限/, '请在卖家中心核对该规格允许的价格区间和折扣上限，调整目标价后重新预览。'],
+  [/促销活动冲突/, '请检查该规格同时参加的促销及活动时间，确认冲突解除后再预览。'],
+  [/可用库存不足/, '请核对该规格的可售库存及活动占用量，库存恢复后再预览。'],
+  [/商品已删除|商品不存在|规格不存在/, '请刷新店铺商品和活动，核对商品 ID 与规格 ID，移除已失效的配置。'],
+  [/活动已结束/, '请重新选择进行中的活动，核对起止时间。'],
+  [/平台服务异常/, '请等待平台服务恢复，先核对活动中的实际价格。'],
+  [/促销价须低于原价/, '请核对商品原价，填写低于原价的目标促销价。'],
+  [/规格标识无效|商品标识无效/, '请重新同步活动，核对平台商品和规格标识。'],
+  [/未识别逐项原因/, '平台返回的原因尚未识别，请凭活动和规格标识核查。'],
+  [/未取得具体错误信息/, '未取得具体错误信息，请核对卖家中心的活动状态和商品限制。'],
+];
+
 export function failureReason(platform, row) {
   if (!failed.has(row.status)) return null;
   const message = String(row.message || '').replace('未分类#fc7cecfa5ec2', 'code=E0501');
@@ -14,6 +27,7 @@ export function failureReason(platform, row) {
   const codes = Array.from(message.matchAll(/\bcode=([a-zA-Z0-9_]{1,32})\b/g), m => m[1]);
   const details = [message.match(/\bHTTP [1-5]\d\d\b/)?.[0], codes.join(' / '),
     message.includes('SKU_PRICE') ? 'SKU_PRICE' : '', message.match(/\breq-[a-f0-9]{16}\b/)?.[0]].filter(Boolean).join(' · ');
+  const action = actions.find(([pattern]) => pattern.test(message));
   if (row.status === 'conflict') {
     stage = '配置冲突';
     reason = row.target?.rows?.length ? '第 ' + row.target.rows.join('、') + ' 行同时命中，优先级相同' : '配置冲突，原行未知';
@@ -55,6 +69,9 @@ export function failureReason(platform, row) {
     stage = '写前核对';
     reason = '商品、活动或价格已变化';
     advice = '请刷新商品和活动，核实当前价格后重新预览。';
+  } else if (action) {
+    reason = message.match(action[0])[0];
+    advice = action[1];
   } else if (/价格锁定/.test(message)) {
     reason = '平台明确提示价格锁定';
     advice = '请在卖家中心核对锁价活动和结束时间。';
@@ -103,7 +120,11 @@ export function failureReason(platform, row) {
   if ([actual, target].every(v => v != null && String(v).trim() && Number.isFinite(Number(v))) && Number(actual) !== Number(target)) {
     reason += '。回读价 ' + actual + ' 与目标价 ' + target + ' 不一致';
   }
-  return {stage, reason, advice, details};
+  const retry = uncertain || readback ? '先回查，勿重复提交' :
+    /限流|HTTP 429/.test(message) && /未提交|写前核对|读取失败/.test(message) ? '限流解除后重新核对' :
+    /平台逐项拒绝|写入被拒绝/.test(message) ? '核实拒绝原因后重新预览，勿直接重试' :
+    '先处理原因，再重新核对';
+  return {stage, reason, advice, details, retry};
 }
 
 export function failureGroups(rows) {

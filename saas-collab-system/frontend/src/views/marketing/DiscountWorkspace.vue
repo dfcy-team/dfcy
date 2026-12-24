@@ -244,6 +244,7 @@
                   <details style="margin:4px 0;overflow-wrap:anywhere">
                     <summary style="cursor:pointer;color:#2457ad">{{ row.failure.details ? '处理建议与错误码' : '处理建议' }}</summary>
                     <div>{{ row.failure.advice }}</div>
+                    <div>重试建议：{{ row.failure.retry }}</div>
                     <small v-if="row.failure.details">{{ row.failure.details }}</small>
                   </details>
                 </template>
@@ -697,7 +698,7 @@ function exportRecord(failuresOnly){
     await eachDetail(id,filter,r=>{
       const t=r.target;
       const failure=r.result==='submitting'?null:failureReason(props.platform,r);
-      const explanation=failure?[failure.stage,failure.reason,failure.advice,failure.details].filter(Boolean).join(' · '):r.message;
+      const explanation=failure?[failure.stage,failure.reason,failure.advice,failure.details,failure.retry].filter(Boolean).join(' · '):r.message;
       write([id,r.store__code,t.external_id,t.product_id,t.sku_id,t.seller_sku,actualSpecs(t),t.warning,t.rows?.join(','),t.currency,t.before?.original_price,t.before?.price,t.after?.price??t.requested_price,t.readback_price,deltaText(r),label(r.result || r.status),explanation]);
     });
     parts.push('</Table></Worksheet></Workbook>');
