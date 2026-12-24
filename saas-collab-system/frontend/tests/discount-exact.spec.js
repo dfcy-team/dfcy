@@ -1,6 +1,16 @@
 import {expect, it} from 'vitest';
 import {failureReason} from '../src/views/marketing/discountFailure';
 
+it('only labels a confirmed unlisted item and keeps the status code',()=>{
+  const message='平台逐项拒绝。code=discount.item_status_invalid';
+  const row={status:'failed',message};
+  expect(failureReason('shopee',row).reason).toContain('商品状态无效');
+  const result=failureReason('shopee',{...row,message:message+' 商品已下架'});
+  expect(result.reason).toContain('商品已下架');
+  expect(result.details).toContain('discount.item_status_invalid');
+  expect(result.advice).toContain('上架');
+});
+
 it('distinguishes platform rejection from a readback discrepancy without guessing a lock',()=>{
   const result=failureReason('shopee',{status:'failed',message:'平台逐项拒绝',target:{after:{price:'239'},readback_price:'495'}});
   expect(result.reason).toContain('回读价 495 与目标价 239');

@@ -1,6 +1,7 @@
 import json
 import uuid
 
+from django.db.models import F
 from django.db.models import Case, Count, IntegerField, Q, Value, When
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
@@ -292,6 +293,28 @@ def record_summaries(batches, visible):
     return batches
 
 
+def annotate_shopee_status(tenant_id, rows):
+    from apps.listings.models import PlatformProductDetail
+
+    candidates = []
+    for row in rows:
+        if row["status"] != "failed" or "code=discount.item_status_invalid" not in (row["message"] or "").replace("。", " ").split():
+            continue
+        target = row["target"]
+        if target.get("product_id") and target.get("sku_id"):
+            candidates.append((row, (row["store_id"], str(target["product_id"]), str(target["sku_id"]))))
+    if not candidates:
+        return
+    unlisted = set(PlatformProductDetail.objects.filter(
+        tenant_id=tenant_id, store_id__in={key[0] for _, key in candidates},
+        platform_id=F("store__platform_id"), source="api", sales_status="UNLIST",
+        platform_variant_id__in={key[2] for _, key in candidates},
+    ).order_by().values_list("store_id", "platform_product_id", "platform_variant_id"))
+    for row, key in candidates:
+        if key in unlisted:
+            row["message"] += " 商品已下架"
+
+
 class Batches(APIView):
     permission_classes = [IsAuthenticated, DiscountViewPermission]
 
@@ -333,6 +356,8 @@ class Batches(APIView):
                         row["reversible"] = records.reversible(row["target"])
                     except ValueError:
                         row["reversible"] = False
+            if platform == "shopee":
+                annotate_shopee_status(obj.tenant_id, detail["rows"])
             # Direct retry links are paginated; parent navigation permits arbitrarily long chains.
             history = page(rows.filter(parent_id=obj.pk).order_by("created_at"), request, fields, page_key="history_page", page_size=20)
             record_summaries(history["rows"], visible)

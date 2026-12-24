@@ -69,6 +69,14 @@ export function failureReason(platform, row) {
     stage = '写前核对';
     reason = '商品、活动或价格已变化';
     advice = '请刷新商品和活动，核实当前价格后重新预览。';
+  } else if (platform === 'shopee' && codes.includes('discount.item_status_invalid')) {
+    if (message.includes('商品已下架')) {
+      reason = '商品已下架，无法修改折扣价（根据同步商品档案）';
+      advice = '请在 Shopee 卖家中心核对该商品 ID，重新上架后同步商品和活动，再重新预览。';
+    } else {
+      reason = 'Shopee 商品状态无效，无法修改折扣价';
+      advice = '请按商品 ID 核对上架和审核状态，同步商品后再核对。';
+    }
   } else if (action) {
     reason = message.match(action[0])[0];
     advice = action[1];

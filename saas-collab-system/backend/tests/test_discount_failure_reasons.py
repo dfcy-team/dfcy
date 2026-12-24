@@ -6,6 +6,25 @@ from apps.integrations.net_guard import HttpResponse
 from tests.test_discount_lazada_diagnostic import call_lz, FAKE
 
 
+def test_unlisted_status_is_scoped_to_rejected_item_and_variant():
+    from apps.discounts.views import annotate_shopee_status
+    msg = "平台逐项拒绝。code=discount.item_status_invalid"
+    rows = [dict(store_id=store, status="failed", message=msg,
+                 target={"product_id": pid, "sku_id": sku})
+            for store, pid, sku in [(1,"10","20"), (2,"10","20"), (1,"11","20"), (1,"10","21")]]
+    with patch("apps.listings.models.PlatformProductDetail.objects.filter") as lookup:
+        lookup.return_value.order_by.return_value.values_list.return_value = [(1, "10", "20")]
+        annotate_shopee_status(8, rows)
+        assert lookup.call_count == 1
+        assert lookup.call_args.kwargs["tenant_id"] == 8
+        assert lookup.call_args.kwargs["sales_status"] == "UNLIST"
+        assert lookup.call_args.kwargs["source"] == "api"
+        assert "商品已下架" in rows[0]["message"]
+        assert all(row["message"] == msg for row in rows[1:])
+        annotate_shopee_status(8, [dict(rows[0], message="平台逐项拒绝")])
+        assert lookup.call_count == 1
+
+
 @pytest.mark.parametrize("msg,expected", [
     ("below the minimum price", "低于平台最低价"),
     ("SKU_PRICE is locked by campaign", "平台提示价格锁定"),
