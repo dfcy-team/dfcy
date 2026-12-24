@@ -15,8 +15,8 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 
-IMPORT_HEAD = "8fe4ff114610c17e1d2e2148091e1d12787b2668"
-READER_HEAD = "ff1b7b40f4d67eb01d1f259c842b131a022f0ecb"
+IMPORT_HEAD = "0c58919ad84e24fc80a7facb7606f87d3b31d431"
+READER_HEAD = "d32fc178373c0d2afa0a4aef713abac40daf8b67"
 READER_SHA256 = "0c4f3a5a4c7f9dbb556415dfce66a05f3f42a8988da82e511739201f6b984d12"
 BASE = "f4026e067ef36f709188314931fbd05e66ec4dc42aaacbf7c65b2d31e38701b0"
 PATCH = "e9c1f501d4fd81b565ae4f23ebf52daf9ca9663d426597dd049e36e3d29f08f7"
