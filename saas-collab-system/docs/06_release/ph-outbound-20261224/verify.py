@@ -31,3 +31,20 @@ with tempfile.TemporaryDirectory() as tmp:
         assert cache['ph_stats']==expected
     print('OK: both SHA256, syntax, quota and fallback')
 
+
+# Exercise the actual audit loop without Django or a warehouse connection.
+from collections import Counter, defaultdict
+from decimal import Decimal
+audit = ast.parse((base/'audit_changes.py').read_text('utf8'))
+loop = next(n for n in ast.walk(audit) if isinstance(n,ast.For) and ast.unparse(n.target)=='(oid, p, wid, ts)')
+for parts, sku, qty, result in [
+    (None,'B',1,'verified'), ([], 'B',1,'bundle_review'),
+    ([{'component_sku_code':'A','quantity':2}], 'B',1,'same_keys_diff_qty'),
+    ([{'component_sku_code':'A','quantity':2}], 'A',2,'bundle_equal')]:
+    env=dict(Counter=Counter,Decimal=Decimal,aliases=defaultdict(list),maps={},inventory={},
+             batch=[(1,[dict(items=[dict(sku=sku,quantity=qty)])],3,None)],
+             lines={1:[('B',1,'B',parts,1)]},stats=Counter(),
+             _ph_integrity=lambda lines,p: 'verified' if sku=='B' else 'review_items')
+    exec(compile(ast.Module(body=[loop],type_ignores=[]),'audit','exec'),env)
+    assert env['stats']==Counter({result:1}),env['stats']
+print('OK: single SKU, empty snapshot, parent-only and expanded bundles')

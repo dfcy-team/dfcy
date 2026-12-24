@@ -48,7 +48,11 @@ for m in [11,12]:
      stats['void_only_review']+=1
      continue
    v=_ph_integrity([(x[0],x[1]) for x in lines[oid]],p)
-   if v=='review_items':
+   # Matching the parent SKU alone does not verify a bundle's components.
+   if v=='review_items' or (v=='verified' and any(x[3] is not None for x in lines[oid])):
+    if any(x[3] == [] for x in lines[oid]):
+     stats['bundle_review']+=1
+     continue
     inventory_actual=Counter();inventory_ok=wid==3;expected=Counter();actual=Counter();paid=Counter();bundle=False;zero=False;multi=len(p)>1
     for sku,n,code,parts,price in lines[oid]:
      if parts:bundle=True
