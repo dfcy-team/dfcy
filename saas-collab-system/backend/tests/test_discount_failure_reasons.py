@@ -62,3 +62,10 @@ def test_detail_only_and_redaction():
     assert provider._shopee_reason({"fail_error_code": 321, "fail_reason": "below the minimum price FAKE_RAW"}) == "code=321 低于平台最低价"
     assert "FAKE" not in provider._shopee_reason({"error": "FAKE_RAW", "reason": "FAKE_RAW"})
     assert not provider._platform_hint({"message": "not below the minimum price"})
+
+
+def test_unknown_platform_errors_do_not_create_identifiers():
+    row = {"error": "FAKE_RAW", "code": "FAKE_RAW", "request_id": "FAKE_RAW"}
+    assert provider._shopee_reason(row) == "未识别平台错误码"
+    assert provider._lazada_diagnostic(None, row) == "未识别平台错误码"
+    assert provider._shopee_reason({"fail_error": "discount.invalid_price"}) == "code=discount.invalid_price 价格无效"

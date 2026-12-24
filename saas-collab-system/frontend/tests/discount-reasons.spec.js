@@ -29,6 +29,7 @@ it.each([
     expect(body).toContain(advice);
     expect(body).toContain('2 项');
     expect(body).not.toContain('未分类#');
+    expect(body).not.toContain('req-37e269fff1b6ec88');
     expect(body).toContain('已回查确认');
     if(message.includes('fc7cecfa'))expect(body).not.toContain('已锁价');
     if (message.includes('fc7cecfa')) {

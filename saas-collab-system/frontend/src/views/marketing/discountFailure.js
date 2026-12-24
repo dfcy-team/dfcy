@@ -24,9 +24,9 @@ export function failureReason(platform, row) {
     /写入被拒绝|平台逐项拒绝/.test(message) ? '平台拒绝' : '执行失败';
   let reason = '';
   let advice = '请核对活动状态、商品规格和价格规则。';
-  const codes = Array.from(message.matchAll(/\bcode=([a-zA-Z0-9_]{1,32})\b/g), m => m[1]);
+  const codes = Array.from(message.matchAll(/\bcode=([a-zA-Z0-9_.]{1,32})\b/g), m => m[1]);
   const details = [message.match(/\bHTTP [1-5]\d\d\b/)?.[0], codes.join(' / '),
-    message.includes('SKU_PRICE') ? 'SKU_PRICE' : '', message.match(/\breq-[a-f0-9]{16}\b/)?.[0]].filter(Boolean).join(' · ');
+    message.includes('SKU_PRICE') ? 'SKU_PRICE' : ''].filter(Boolean).join(' · ');
   const action = actions.find(([pattern]) => pattern.test(message));
   if (row.status === 'conflict') {
     stage = '配置冲突';

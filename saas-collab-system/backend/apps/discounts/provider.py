@@ -82,24 +82,24 @@ def _shopee_reason(row):
         return f"code={code} {reason or reasons[code]}"
     if type(code) in (str, int) and re.fullmatch("[0-9]{1,8}", str(code)):
         return f"code={code} {reason}"
+    if isinstance(code, str) and re.fullmatch(r"(?:discount[.]|error_)(?:invalid_price|invalid_item_id|invalid_model_id|promotion_conflict|insufficient_stock|permission_denied)", code):
+        hint = _platform_hint({"message": code.replace("_", " ").replace("model id", "model_id").replace("item id", "item_id")})
+        return f"code={code} {reason or hint}"
     if reason:
         return reason
     if isinstance(code, str) and code:
-        return "未分类#" + hashlib.sha256(code.encode(errors="replace")).hexdigest()[:12]
+        return "未识别平台错误码"
     return "未识别逐项原因" if any(row.get(k) for k in ("message", "msg", "fail_message", "reason", "error_msg")) else "未取得具体错误信息"
 
 
 def _lazada_diagnostic(response, payload):
-    # Only emit fixed labels, short numeric codes and irreversible identifiers.
+    # Only emit known labels and bounded platform codes.
     parts = []
     status = getattr(response, "status_code", None)
     if type(status) is int and 100 <= status <= 599:
         parts.append(f"HTTP {status}")
     if not isinstance(payload, dict):
         return " ".join(parts)
-    request = payload.get("request_id")
-    if isinstance(request, str) and request:
-        parts.append("req-" + hashlib.sha256(request.encode(errors="replace")).hexdigest()[:16])
     data = payload.get("data")
     detail = payload.get("detail") or (data.get("detail") if isinstance(data, dict) else None)
     entries = detail[:8] if isinstance(detail, list) else [detail]
@@ -114,7 +114,7 @@ def _lazada_diagnostic(response, payload):
             elif re.fullmatch("(?:E)?[0-9]{1,8}", key):
                 label = "code=" + key
             else:
-                label = "未分类#" + hashlib.sha256(key.encode(errors="replace")).hexdigest()[:12]
+                label = "未识别平台错误码"
             if label not in parts:
                 parts.append(label)
         reason = _platform_hint(row)

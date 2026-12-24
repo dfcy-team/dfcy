@@ -47,14 +47,14 @@ def call_lz(settings, monkeypatch):
     (200, 500, True, False, "code=500"),
     (400, "MissingParameter", True, True, "MissingParameter"),
     (429, "ApiCallLimit", True, True, "限流"),
-    (503, FAKE, True, True, "未分类"),
-    (200, FAKE, True, False, "未分类"),
+    (503, FAKE, True, True, "未识别平台错误码"),
+    (200, FAKE, True, False, "未识别平台错误码"),
 ])
 def test_error_contract(call_lz, http, code, write, uncertain, reason):
     with pytest.raises(provider.PlatformFailure) as result:
         call_lz(http, {"code":code, "request_id":FAKE, "message":"https://invalid.test/?sign="+FAKE}, write)
     msg = str(result.value)
-    assert reason in msg and f"HTTP {http}" in msg and "req-" in msg
+    assert reason in msg and f"HTTP {http}" in msg and "req-" not in msg
     assert "https" not in msg and FAKE not in msg and len(msg) <= 200
     assert result.value.uncertain == uncertain
 
