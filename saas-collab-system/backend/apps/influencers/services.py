@@ -2361,6 +2361,11 @@ def create_sample_fulfillment(
         tenant=user.tenant, request_key=request_key
     ).first()
     if existing:
+        from .sample_reconcile import IMPORTS
+        if existing.source in IMPORTS and (existing.is_deleted or (
+            existing.link_type == "DRJL" and existing.owner_id != user.pk
+        )):
+            raise ValidationError({"idempotency_key": "Sample not available."}, code="conflict")
         if existing.request_hash != request_hash:
             raise ValidationError(
                 {"idempotency_key": "Key was already used with a different payload."},
@@ -2433,6 +2438,14 @@ def create_sample_fulfillment(
                 {"external_product_id": "Standalone samples require an external product ID."}
             )
         product_name = str(data.get("product_name_snapshot") or "").strip()
+
+    from .sample_reconcile import claim_existing
+
+    reused = claim_existing(user=user, task=task, target=target, influencer=influencer,
+                            store=store, owner=owner, product=product_id, data=data,
+                            request_key=request_key, request_hash=request_hash)
+    if reused is not None:
+        return reused, False
 
     fulfillment_data = dict(data)
     has_sample_order = bool(str(data.get("sample_order_no") or "").strip())
