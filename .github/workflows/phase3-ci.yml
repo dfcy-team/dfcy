@@ -29,6 +29,9 @@ jobs:
   repository-guard:
     name: Repository safety and forbidden file guard
     runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.scope.outputs.backend }}
+      frontend: ${{ steps.scope.outputs.frontend }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,6 +41,9 @@ jobs:
           python-version: "3.12"
       - name: Scan without printing suspected values
         run: python saas-collab-system/backend/scripts/ci_guard.py --root .
+      - name: Determine PR test scope
+        id: scope
+        run: python -B tools/ci/module_tests.py
       - name: Fetch and verify fixed provenance source
         shell: bash
         run: |
@@ -50,6 +56,7 @@ jobs:
 
   backend:
     name: Phase 3 Django, data quality, and pytest
+    needs: repository-guard
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -80,7 +87,9 @@ jobs:
           python manage.py sync_permissions --check
           python manage.py sync_permissions --check --strict-orphans --report-json
           python manage.py check_permission_manifest --check apps/permissions/permission_manifest.json
+      # Phase 2 runs the selected backend files, including related Phase 3 cases.
       - name: Phase 3 focused test suites
+        if: needs.repository-guard.outputs.backend == ''
         run: |
           python -m pytest -q \
             tests/test_phase3_bi_metrics.py \
@@ -94,10 +103,12 @@ jobs:
       - name: Phase 3 persisted data quality
         run: python manage.py check_phase3_data_quality
       - name: Full backend pytest suite
+        if: needs.repository-guard.outputs.backend == ''
         run: python -m pytest -q
 
   frontend-build:
     name: Frontend build without dependency lifecycle scripts
+    needs: repository-guard
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -119,7 +130,15 @@ jobs:
       - name: Frontend button and permission catalog gate
         run: npm run permissions:surface:check
       - name: Frontend behavioral regression suite
+        if: needs.repository-guard.outputs.frontend == ''
         run: npx vitest run --maxWorkers=2
+      - name: Module and related frontend tests
+        if: needs.repository-guard.outputs.frontend != ''
+        env:
+          MODULE_TESTS: ${{ needs.repository-guard.outputs.frontend }}
+        run: |
+          read -r -a files <<< "$MODULE_TESTS"
+          npx vitest run --maxWorkers=2 "${files[@]}"
 
   docker-config:
     name: Docker Compose placeholder configuration
