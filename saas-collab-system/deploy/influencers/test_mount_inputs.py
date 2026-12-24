@@ -60,6 +60,29 @@ class Bindings(unittest.TestCase):
             clock.now.return_value = self.now
             return m.prepare_sends(self.stage, self.db, "/opt/staging/review")
 
+    def test_independent_source_checks_for_each_mode(self):
+        with patch.object(m, "READER_SHA256", m.digest(self.source.read_bytes())):
+            sends = m.verify_sources(m.READER_HEAD, self.source)
+            self.assertNotIn("import_head", sends)
+            both = m.verify_sources(m.READER_HEAD, self.source, m.IMPORT_HEAD, self.patch)
+            self.assertEqual(both["patch_sha256"], m.PATCH)
+            self.assertEqual(both["status"], "SOURCE_VERIFIED_NOT_DEPLOYED")
+        self.assertFalse(self.stage.exists())
+
+    def test_stale_or_incomplete_source_evidence_fails(self):
+        with patch.object(m, "READER_SHA256", m.digest(self.source.read_bytes())):
+            for args in [
+                ("0" * 40, self.source),
+                (m.READER_HEAD, self.patch),
+                (m.READER_HEAD, self.source, m.IMPORT_HEAD),
+                (m.READER_HEAD, self.source, None, self.patch),
+                (m.READER_HEAD, self.source, "0" * 40, self.patch),
+                (m.READER_HEAD, self.source, m.IMPORT_HEAD, self.source),
+            ]:
+                with self.subTest(args=args), self.assertRaises(ValueError):
+                    m.verify_sources(*args)
+        self.assertFalse(self.stage.exists())
+
     def test_sends_only_does_not_require_an_import_candidate(self):
         with patch.object(m, "materialize", side_effect=AssertionError):
             result = self.prepare_sends()

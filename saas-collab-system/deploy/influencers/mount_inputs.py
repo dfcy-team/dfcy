@@ -15,8 +15,9 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 
-IMPORT_HEAD = "6e7821a291b9d53d3d4c09802943de057473b5d8"
-READER_HEAD = "434752d18fec65392155431b556e6d34af153550"
+IMPORT_HEAD = "8fe4ff114610c17e1d2e2148091e1d12787b2668"
+READER_HEAD = "ff1b7b40f4d67eb01d1f259c842b131a022f0ecb"
+READER_SHA256 = "0c4f3a5a4c7f9dbb556415dfce66a05f3f42a8988da82e511739201f6b984d12"
 BASE = "f4026e067ef36f709188314931fbd05e66ec4dc42aaacbf7c65b2d31e38701b0"
 PATCH = "e9c1f501d4fd81b565ae4f23ebf52daf9ca9663d426597dd049e36e3d29f08f7"
 RESULT = "55f3015df35e14dcfe979dff3b369a6dcc8d8979aa309bd755ff41b32c7df73c"
@@ -34,6 +35,19 @@ def require(ok, reason):
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def verify_sources(reader_head, reader, import_head=None, import_patch=None):
+    """Compare independently observed PR heads and source blobs, without opening a stage."""
+    require(reader_head == READER_HEAD, "reader revision changed")
+    require(digest(reader.read_bytes()) == READER_SHA256, "reader content changed")
+    require((import_head is None) == (import_patch is None), "incomplete import evidence")
+    result = dict(status="SOURCE_VERIFIED_NOT_DEPLOYED", reader_head=reader_head, reader_sha256=READER_SHA256)
+    if import_head is not None:
+        require(import_head == IMPORT_HEAD, "import revision changed")
+        require(digest(import_patch.read_bytes()) == PATCH, "import patch changed")
+        result.update(import_head=import_head, patch_sha256=PATCH)
+    return result
 
 
 def materialize(source, patch):
@@ -423,8 +437,18 @@ if __name__ == "__main__":
     rollback.add_argument("previous_digest")
     verify = sub.add_parser("verify-sends-config")
     verify.add_argument("mount_root")
+    sources = sub.add_parser("verify-sources")
+    sources.add_argument("reader_head")
+    sources.add_argument("reader", type=Path)
+    sources.add_argument("--import-head")
+    sources.add_argument("--import-patch", type=Path)
     args = parser.parse_args()
-    if args.action == "prepare":
+    if args.action == "verify-sources":
+        try:
+            result = verify_sources(args.reader_head, args.reader, args.import_head, args.import_patch)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+    elif args.action == "prepare":
         result = prepare(args.stage, args.source, args.patch, args.snapshot, args.mount_root)
     elif args.action == "prepare-sends":
         result = prepare_sends(args.stage, args.snapshot, args.mount_root)

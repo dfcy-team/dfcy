@@ -2,6 +2,15 @@
 
 本适配器只生成配置候选，不能授权、重建容器、修改生产挂载或分发数据。生产配置须独立审核。选择下列一种模式，每种模式使用独立的全新目录，不得混用。
 
+## 先核对来源版本
+
+在隔离目录内使用 GitHub 实时查询得到的完整 PR 提交号和对应提交的原始 Git 文件（不转换换行），不要从本工具常量回填观测值。单独统计只查 #774，联合准备必须同时核对 #756。
+
+    python -B mount_inputs.py verify-sources READER_HEAD outreach_sends.py
+    python -B mount_inputs.py verify-sources READER_HEAD outreach_sends.py --import-head IMPORT_HEAD --import-patch sample-import-identity.patch
+
+提交或内容变化须重新核对来源。该命令仅核对输入，不写配置或签发权限；不能代替实际运行版本、启动配置和回退验证。
+
 ## 单独接入建联发送统计（#774）
 
 使用下文约定的完整汇总快照、STAGE 和 MOUNT_ROOT。只为经核验包含 #774 固定读取器及对应接口、页面的应用制品准备输入，不需要导入补丁或更新 #756、#755、#768。不得覆盖 #767 的申请统计或改写去重人数。
