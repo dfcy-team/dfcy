@@ -252,3 +252,20 @@ def test_expanded_history_blocks_same_store_before_capacity_is_full(context, set
     assert admission.claim(context[3], "history")
     assert not admission.claim(another_job(context, SyncJob.ResourceType.REFUND_RETURN), "history")
     assert admission.occupied["history"] == 1
+
+
+def test_history_hold_only_queries_installed_flash_sales():
+    from apps.integrations.tasks import _flash_history_hold
+
+    now = timezone.now()
+    with patch("django.apps.apps.is_installed", return_value=False), patch("django.apps.apps.get_model") as model:
+        assert not _flash_history_hold(now)
+        model.assert_not_called()
+    with patch("django.apps.apps.is_installed", return_value=True), patch("django.apps.apps.get_model") as model:
+        plans = model.return_value.objects.filter.return_value
+        plans.filter.return_value.exists.return_value = True
+        assert _flash_history_hold(now)
+        model.assert_called_once_with("flash_sales", "Plan")
+        model.return_value.objects.filter.assert_called_once_with(enabled=True, deleted_at__isnull=True)
+        plans.filter.return_value.exists.return_value = False
+        assert not _flash_history_hold(now)
