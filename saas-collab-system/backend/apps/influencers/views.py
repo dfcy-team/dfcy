@@ -4,6 +4,7 @@ import re
 from io import StringIO
 from datetime import timedelta
 
+from django.core import signing
 from django.db import IntegrityError, models, transaction
 from django.db.models import BooleanField, Case, Exists, OuterRef, Prefetch, Q, When
 from django.http import HttpResponse
@@ -647,6 +648,26 @@ class InfluencerBlacklistHistoryView(ScopedInfluencerView):
         return success_response(InfluencerRestrictEventSerializer(rows, many=True).data)
 
 
+_SAMPLE_LINK_SALT = "influencers.empty-market.sample-create"
+
+
+def _sample_link_claim(user, store, creator, request_key):
+    # This capability only links an exact account to one authorized sample.
+    if not store or not creator or not request_key:
+        return None
+    if (store.tenant_id != user.tenant_id or creator.tenant_id != user.tenant_id
+            or store.status != StatusChoices.ACTIVE or getattr(creator, "is_deleted", False)
+            or creator.status != Influencer.Status.ACTIVE or creator.platform.lower() != "tiktok"):
+        return None
+    profile = getattr(creator, "profile", None)
+    if profile and (profile.tenant_id != user.tenant_id or (profile.market or "").strip()):
+        return None
+    identity = creator.handle or creator.name
+    if not identity or influencer_has_active_restriction(creator):
+        return None
+    return [user.tenant_id, user.pk, store.pk, creator.pk, identity, request_key]
+
+
 class InfluencerResolveView(ScopedInfluencerView):
     """Resolve creator accounts without exposing cross-tenant profile data."""
 
@@ -816,6 +837,15 @@ class InfluencerResolveView(ScopedInfluencerView):
                 from .models import InfluencerProfile
                 InfluencerProfile.objects.create(tenant=request.user.tenant, influencer=influencer, market=scope_store.country_code)
             else:
+                if nickname and allowed_countries(request.user, self.write_permission_code) is not None:
+                    claim = _sample_link_claim(request.user, scope_store, influencer, request_key)
+                    if (claim and len(exact_matches) == 1 and
+                            normalize_tiktok_username(nickname) == normalize_tiktok_username(claim[4])):
+                        return success_response({
+                            "id": influencer.pk, "name": nickname, "platform": "TikTok",
+                            "created": False, "is_blacklisted": False,
+                            "sample_link": signing.dumps(claim, salt=_SAMPLE_LINK_SALT),
+                        })
                 require_object(request.user, influencer, self.write_permission_code)
         if created:
             write_operation_log(
@@ -1528,8 +1558,19 @@ class SampleFulfillmentCollectionView(ScopedInfluencerView):
             raise ValidationError({"Idempotency-Key": "This header is required."})
         serializer = SampleFulfillmentSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
-        validate_relations(request.user, serializer.validated_data, self.write_permission_code)
         validated_data = dict(serializer.validated_data)
+        relations = validated_data.copy()
+        token = request.data.get("sample_link")
+        if token:
+            try:
+                claim = signing.loads(str(token), salt=_SAMPLE_LINK_SALT, max_age=3600)
+            except signing.BadSignature:
+                raise ValidationError({"influencer": "请重新选择达人后保存。"}) from None
+            expected = _sample_link_claim(request.user, relations.get("store"), relations.get("influencer"), request_key)
+            if not expected or expected != claim:
+                raise PermissionDenied("达人或店铺信息已变化，请重新选择达人。")
+            relations.pop("influencer")
+        validate_relations(request.user, relations, self.write_permission_code)
         items = validated_data.pop("items", [])
         try:
             fulfillment, created = create_sample_fulfillment(
