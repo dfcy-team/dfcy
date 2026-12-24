@@ -1,0 +1,10 @@
+--- a/runner.py
++++ b/runner.py
+@@ -540,6 +540,6 @@
+ def candidates():
+     # Include soft deletions and other stores in duplicate checks.
+-    recent = list(orders.filter(created_at_utc__gte=now-timedelta(days=7),
++    recent = list(orders.filter(created_at_utc__gte=now-timedelta(days=30),
+                                 created_at_utc__lt=now).order_by("-created_at_utc","id"))
+     ids = Counter(s.external_order_id for s in recent)
+     known = set(samples.filter(sample_order_no__in=list(ids)).values_list("sample_order_no",flat=True))

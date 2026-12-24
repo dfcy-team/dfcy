@@ -685,7 +685,6 @@ def _apply_source_chronology(
         if supplied_shipped_at is not None and (
             source_shipped_at is None or supplied_shipped_at > source_shipped_at
         ):
-            # A newer explicit source shipping fact becomes the deadline anchor.
             # Older/out-of-order snapshots must not move a known shipment back.
             source_shipped_at = supplied_shipped_at
     elif (
@@ -707,8 +706,7 @@ def _apply_source_chronology(
             raise ValidationError({"video_deadline_at": "An explicit historical deadline, including null, is required."})
         source_deadline = _source_datetime(video_deadline_at, field="video_deadline_at")
     else:
-        deadline_base = source_shipped_at or source_sample_sent_at
-        source_deadline = deadline_base + timedelta(days=sample_video_overdue_days(user.tenant_id))
+        source_deadline = source_sample_sent_at + timedelta(days=sample_video_overdue_days(user.tenant_id))
     desired = {
         "sample_sent_at": source_sample_sent_at,
         "shipped_at": source_shipped_at,
@@ -2454,7 +2452,6 @@ def create_sample_fulfillment(
     initial_status = SampleFulfillment.Status.PENDING
     sample_sent_at = timezone.now()
     initial_shipped_at = timezone.now() if has_sample_order else None
-    deadline_base = initial_shipped_at or sample_sent_at
     fulfillment_data.update(
         {
             "outreach_task": task,
@@ -2472,7 +2469,7 @@ def create_sample_fulfillment(
             "status": initial_status,
             "sample_sent_at": sample_sent_at,
             "shipped_at": None,
-            "video_deadline_at": deadline_base + timedelta(days=sample_video_overdue_days(user.tenant_id)),
+            "video_deadline_at": sample_sent_at + timedelta(days=sample_video_overdue_days(user.tenant_id)),
             "quick_tags": _normalize_quick_tags(data.get("quick_tags", [])),
             "is_deleted": False,
             "deleted_at": None,
@@ -4998,6 +4995,24 @@ def transition_sample_fulfillment(
             {"confirmation": "Explicit confirmation is required for terminal status changes."},
             code="confirmation_required",
         )
+    if status == SampleFulfillment.Status.BLACKLISTED:
+        from rest_framework.exceptions import PermissionDenied
+        from apps.permissions.services import check_user_permission
+        from apps.permissions.ui_p2_scopes import require_all_scope
+
+        for permission in ("influencers.manage", "influencers.fulfillment.manage"):
+            if not check_user_permission(user, permission):
+                raise PermissionDenied("拉黑需要达人档案及送样管理权限，且两项均为全量数据范围。")
+            require_all_scope(user, permission)
+        if fulfillment.status in SAMPLE_TERMINAL_STATUSES:
+            raise ValidationError({"status": "已完成、已取消或已拉黑的送样不能再次拉黑。"})
+        set_influencer_blacklist(
+            user=user, influencer=fulfillment.influencer_id, blacklisted=True,
+            selected_sample_id=fulfillment.pk,
+            reason=reason or f"sample_blacklist:{fulfillment.fulfillment_no}",
+        )
+        fulfillment.refresh_from_db()
+        return fulfillment
     allowed = {
         SampleFulfillment.Status.PENDING: {
             SampleFulfillment.Status.PROCESSING,
@@ -5050,9 +5065,10 @@ def transition_sample_fulfillment(
     }
     if status == SampleFulfillment.Status.SHIPPED and fulfillment.shipped_at is None:
         changes["shipped_at"] = now
-        changes["video_deadline_at"] = now + timedelta(
-            days=sample_video_overdue_days(user.tenant_id)
-        )
+        if fulfillment.sample_sent_at:
+            changes["video_deadline_at"] = fulfillment.sample_sent_at + timedelta(
+                days=sample_video_overdue_days(user.tenant_id)
+            )
     if status in SAMPLE_TERMINAL_STATUSES:
         changes["finalized_at"] = now
     _cas_state_update(
@@ -5132,7 +5148,7 @@ def update_sample_fulfillment(
         items_mode = "append"
         item_payloads = append_item_payloads
     has_item_change = item_payloads is not None
-    identifier_only = bool(data) and set(data) <= {"fulfillment_no", "type_no"} and not has_item_change
+    metadata_only = bool(data) and set(data) <= {"fulfillment_no", "type_no", "sample_sent_at"} and not has_item_change
     if not data and not has_item_change:
         raise ValidationError({"detail": "At least one editable fulfillment field is required."})
 
@@ -5146,6 +5162,13 @@ def update_sample_fulfillment(
     for field_name in ("sample_order_no", "notes"):
         if field_name in data:
             changes[field_name] = str(data[field_name] or "").strip()
+    if "sample_sent_at" in data:
+        sent_at = data["sample_sent_at"]
+        if not sent_at or timezone.is_naive(sent_at) or sent_at > timezone.now():
+            raise ValidationError({"sample_sent_at": "送样时间须包含时区且不能晚于当前时间。"})
+        if fulfillment.shipped_at and sent_at > fulfillment.shipped_at:
+            raise ValidationError({"sample_sent_at": "送样时间不能晚于已记录的发货时间。"})
+        changes["sample_sent_at"] = sent_at
     if "link_type" in data:
         if data["link_type"] not in dict(SampleFulfillment.LINK_TYPE_CHOICES):
             raise ValidationError({"link_type": "Unsupported link type."})
@@ -5166,6 +5189,7 @@ def update_sample_fulfillment(
         "fulfillment_no": fulfillment.fulfillment_no,
         "type_no": fulfillment.type_no,
         "sample_order_no": fulfillment.sample_order_no,
+        "sample_sent_at": fulfillment.sample_sent_at.isoformat() if fulfillment.sample_sent_at else None,
         "notes": fulfillment.notes,
         "link_type": fulfillment.link_type,
         "quick_tags": fulfillment.quick_tags,
@@ -5175,18 +5199,20 @@ def update_sample_fulfillment(
     }
     now = timezone.now()
     auto_ship = (
-        not identifier_only
+        not metadata_only
         and fulfillment.status == SampleFulfillment.Status.PENDING
         and bool(str(changes.get("sample_order_no", fulfillment.sample_order_no) or "").strip())
     )
     before_status = fulfillment.status
     if auto_ship:
-        shipped_at = now
         changes.update(
             status=SampleFulfillment.Status.SHIPPED,
-            shipped_at=shipped_at,
-            video_deadline_at=shipped_at
-            + timedelta(days=sample_video_overdue_days(user.tenant_id)),
+            shipped_at=now,
+        )
+    sent_at = changes.get("sample_sent_at", fulfillment.sample_sent_at)
+    if sent_at and (auto_ship or sent_at != fulfillment.sample_sent_at):
+        changes["video_deadline_at"] = sent_at + timedelta(
+            days=sample_video_overdue_days(user.tenant_id)
         )
     changes.update(version=fulfillment.version + 1, updated_at=now)
     try:
@@ -5234,7 +5260,7 @@ def update_sample_fulfillment(
         )
     else:
         fulfillment.refresh_from_db()
-        if not identifier_only:
+        if not metadata_only:
             _refresh_existing_sample_costs(user=user, fulfillment=fulfillment)
 
     _audit(
@@ -5247,6 +5273,7 @@ def update_sample_fulfillment(
             "fulfillment_no": fulfillment.fulfillment_no,
             "type_no": fulfillment.type_no,
             "sample_order_no": fulfillment.sample_order_no,
+            "sample_sent_at": fulfillment.sample_sent_at.isoformat() if fulfillment.sample_sent_at else None,
             "notes": fulfillment.notes,
             "link_type": fulfillment.link_type,
             "quick_tags": fulfillment.quick_tags,
@@ -5255,7 +5282,7 @@ def update_sample_fulfillment(
             "calculated_cost": str(fulfillment.calculated_cost) if fulfillment.calculated_cost is not None else None,
         },
     )
-    if not identifier_only:
+    if not metadata_only:
         _recompute_related_task(user=user, fulfillment=fulfillment)
     return fulfillment
 
@@ -5568,7 +5595,7 @@ def soft_delete_import_source(
 
 
 @transaction.atomic
-def set_influencer_blacklist(*, user, influencer, blacklisted, reason=""):
+def set_influencer_blacklist(*, user, influencer, blacklisted, reason="", selected_sample_id=None):
     # Identity edits use this same tenant lock, so the canonical handle group
     # cannot change between reading the selected profile and locking its peers.
     Tenant.objects.select_for_update().get(pk=user.tenant_id)
@@ -5589,6 +5616,15 @@ def set_influencer_blacklist(*, user, influencer, blacklisted, reason=""):
     restriction = None
     event = None
     for profile in identity_profiles:
+        # A second selected sample may belong to an already blocked creator.
+        if selected_sample_id is not None and blacklisted:
+            existing = InfluencerRestriction.objects.filter(
+                tenant=user.tenant, influencer=profile, is_blacklisted=True,
+            ).first()
+            if existing:
+                if profile.pk == influencer.pk:
+                    restriction = existing
+                continue
         current_restriction, _ = InfluencerRestriction.objects.update_or_create(
             tenant=user.tenant,
             influencer=profile,
@@ -5609,15 +5645,20 @@ def set_influencer_blacklist(*, user, influencer, blacklisted, reason=""):
             restriction = current_restriction
             event = current_event
 
-    if restriction is None or event is None:
+    if restriction is None or (event is None and selected_sample_id is None):
         raise ValidationError({"influencer": "Influencer identity group is empty."})
     if blacklisted:
         affected_task_ids = set()
+        # Only a direct archive action may cascade to every open sample.
+        sample_scope = {} if selected_sample_id is None else {
+            "pk": selected_sample_id, "influencer_id": influencer.pk,
+        }
         rows = list(
             SampleFulfillment.objects.select_for_update().filter(
                 tenant=user.tenant,
                 influencer_id__in=identity_ids,
                 is_deleted=False,
+                **sample_scope,
             ).exclude(
                 status__in={
                     SampleFulfillment.Status.COMPLETED,
@@ -5626,6 +5667,8 @@ def set_influencer_blacklist(*, user, influencer, blacklisted, reason=""):
                 }
             ).order_by("id")
         )
+        if selected_sample_id is not None and not rows:
+            raise ValidationError({"fulfillment": "Selected sample is unavailable."})
         now = timezone.now()
         for fulfillment in rows:
             before_status = fulfillment.status
