@@ -365,6 +365,7 @@
               <div><span>建联时间</span><b>{{ formatTaskTime(detailTask.outreach_at) }}</b></div>
               <div><span>任务完成时间</span><b>{{ formatTaskTime(detailTask.finalized_at) }}</b></div>
             </div>
+            <OutreachCoreMetrics v-if="detailTask.outreach_core" :metrics="detailTask.outreach_core" />
             <div class="detail-validation">
               <b>送样记录进度</b>
               <span>{{ sampledInfluencerCount(detailTask) }} / {{ detailTask.target_count || 0 }}</span>
@@ -406,6 +407,7 @@
 </template>
 
 <script setup>
+import OutreachCoreMetrics from './OutreachCoreMetrics.vue';
 import { computed, onMounted, reactive, ref } from 'vue';
 import { taskProgressNotice, recordSourceLabel, publishedEvidenceNotice } from './recordEvidence';
 import { ElMessage, ElMessageBox } from 'element-plus';
