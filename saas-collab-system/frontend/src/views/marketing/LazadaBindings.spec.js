@@ -22,3 +22,16 @@ it('loads binding status without writing, then requests matching only on explici
   expect(wrapper.text()).toContain('关闭自动绑定');
   wrapper.unmount();
 });
+
+it('shows the active device and offers migration without generating a code on open', async () => {
+  flashRequest.mockReset();
+  flashRequest.mockResolvedValueOnce({device:'Office',paired:true,online:true,enabled:true,stores:[]});
+  const wrapper=mount(LazadaBindings,{global:{plugins:[ElementPlus],stubs:{teleport:true}}});
+  await wrapper.find('button').trigger('click');
+  await flushPromises();
+  expect(wrapper.text()).toContain('Office');
+  expect(wrapper.text()).toContain('迁移到新电脑');
+  expect(wrapper.text()).toContain('停用设备');
+  expect(flashRequest.mock.calls).toEqual([['lazada/bindings/']]);
+  wrapper.unmount();
+});

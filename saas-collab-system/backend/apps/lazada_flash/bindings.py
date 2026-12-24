@@ -13,7 +13,8 @@ from apps.permissions.api_permissions import IsRPAAgent
 from apps.rpa.models import RPAAgent, RPATool, RPATask
 from .common import FlashView, audit, authorized_stores, visible_stores
 
-POLICY = "lazada-discovery"
+from .devices import POLICY, StationAuthentication, check_device
+
 STATES = {"missing", "duplicate", "unverified"}
 
 
@@ -82,7 +83,11 @@ class Bindings(FlashView):
             rows.append(dict(id=store.pk, code=store.code, shop=entry.get("shop", ""),
                              state=result.get("state", "pending"), checked=result.get("checked")))
         online = bool(policy and config.get("heartbeat", 0) > timezone.now().timestamp() - 180)
-        return success_response(dict(stores=rows, online=online, enabled=bool(config.get("enabled"))))
+        device = config.get("device", {})
+        return success_response(dict(stores=rows, online=online, enabled=bool(config.get("enabled")),
+                                     device=device.get("name", ""), disabled=device.get("active") is False,
+                                     heartbeat=config.get("heartbeat"), paired=bool(device.get("active")),
+                                     pairing=config.get("pair", {}).get("until", 0) > timezone.now().timestamp()))
 
     @transaction.atomic
     def post(self, request):
@@ -108,6 +113,7 @@ class Bindings(FlashView):
 
 
 class Discovery(FlashView):
+    authentication_classes = [StationAuthentication, *FlashView.authentication_classes]
     permission_classes = [IsRPAAgent]
 
     @transaction.atomic
@@ -115,6 +121,7 @@ class Discovery(FlashView):
         user, data = request.user, request.data
         policy = get_object_or_404(RPATool.objects.select_for_update(), tenant_id=user.tenant_id,
                                    code=POLICY, status="active")
+        check_device(request, policy)
         conf = policy.config
         agent = get_object_or_404(RPAAgent, user=user, tenant_id=user.tenant_id, status="active",
                                   execution_mode="production", pk=conf["agent"])
@@ -126,6 +133,8 @@ class Discovery(FlashView):
         results = conf.setdefault("results", {})
         stores = scope(owner)
         if data.get("op") == "poll":
+            if data.get("rescan") is True and isinstance(getattr(request, "successful_authenticator", None), StationAuthentication):
+                conf["scan"] = True
             jobs = []
             conf["revision"] += 1
             pending = set(RPATask.objects.filter(
@@ -145,7 +154,7 @@ class Discovery(FlashView):
             conf["pending"] = [s["id"] for s in jobs]
             conf["issued"] = now.timestamp()
             policy.save()
-            return success_response(dict(stores=jobs, revision=conf["revision"]))
+            return success_response(dict(stores=jobs, revision=conf["revision"], enabled=bool(conf.get("enabled"))))
         pk = data.get("id")
         if (data.get("op") != "report" or data.get("revision") != conf["revision"]
                 or type(pk) is not int or pk not in conf.get("pending", [])

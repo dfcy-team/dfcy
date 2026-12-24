@@ -17,6 +17,7 @@ from apps.integrations.readonly_clients import LazadaReadonlyClient
 from apps.rpa.models import RPATask, RPAAgent, RPATool
 from apps.masterdata.models import StoreMaster
 from apps.permissions.api_permissions import IsRPAAgent
+from .devices import POLICY, StationAuthentication, check_device
 from .automation import policy, recipients, notify, reserve_due
 from .common import FlashView, audit, visible_stores
 from .lazada_preview import preview, snapshot
@@ -329,6 +330,7 @@ def scheduled_preview(agent, shop, store_id, code):
 
 
 class LazadaWorker(LazadaExecution):
+    authentication_classes = [StationAuthentication, *FlashView.authentication_classes]
     permission_classes = [IsRPAAgent]
     http_method_names = ["post"]
 
@@ -340,6 +342,9 @@ class LazadaWorker(LazadaExecution):
         tasks = executions(agent.tenant_id, store_id).filter(
             payload__binding__agent=agent.pk, payload__binding__shop=shop, payload__store=data.get("store"))
         op = data.get("op")
+        if isinstance(getattr(request, "successful_authenticator", None), StationAuthentication):
+            if op not in ("claim_draft", "finish_draft") or data.get("poll_schedule"):
+                raise PermissionDenied("该设备仅允许核对预览。")
         if op in ("claim", "claim_draft"):
             config = RPATool.objects.get(tenant_id=agent.tenant_id, code=f"lazada-flash-{store_id}").config
             if "mall" in config:
@@ -349,14 +354,27 @@ class LazadaWorker(LazadaExecution):
                 if (not auth or config["seller"] != auth.platform_store_id
                         or data.get("seller") != config["seller"] or data.get("mall") != config["mall"]):
                     raise PermissionDenied("请重新核验站斧环境及卖家身份。")
-        if op == "claim_draft" and data.get("poll_schedule") is True:
-            scheduled_preview(agent, shop, store_id, data.get("store"))
         if op in ("claim_draft", "finish_draft"):
-            return draft_worker(agent, shop, store_id, data)
+            return self.preview_task(request, agent, shop, store_id, data)
+        return self.production_task(request, store_id, tasks, agent, op, data)
+
+    @transaction.atomic
+    def preview_task(self, request, agent, shop, store_id, data):
+        policy = RPATool.objects.select_for_update().filter(tenant_id=agent.tenant_id, code=POLICY).first()
+        if policy:
+            check_device(request, policy)
+        if data["op"] == "claim_draft" and data.get("poll_schedule") is True:
+            scheduled_preview(agent, shop, store_id, data.get("store"))
+        return draft_worker(agent, shop, store_id, data)
+
+    def production_task(self, request, store_id, tasks, agent, op, data):
         if op == "claim":
             if not (settings.FLASH_SALES_LIVE_ENABLED and settings.LAZADA_FLASH_LIVE_ENABLED):
                 raise PermissionDenied
             with transaction.atomic():
+                policy = RPATool.objects.select_for_update().filter(tenant_id=agent.tenant_id, code=POLICY).first()
+                if policy:
+                    check_device(request, policy)
                 task = tasks.select_for_update().filter(status="pending").first()
                 if not task:
                     return success_response({"status": "empty"})
