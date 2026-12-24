@@ -77,6 +77,31 @@ def test_operational_records_keep_platform_store_and_warehouse_limits(scoped):
     assert [row['fulfillment_no'] for row in r.data['data']['results']] == ['f0']
 
 
+def test_sample_orders_exact_scoped_filter(scoped):
+    from apps.influencers.services import soft_delete_sample_fulfillment
+    d = scoped
+    numbers = ['00587094321098765432', 'TK-AB_12', '005870943210987654321', 'outside', 'deleted']
+    for n, number in enumerate(numbers):
+        f = SampleFulfillment.objects.create(
+            tenant=d['tenant'], fulfillment_no=f'F{n}', request_key=f'R{n}', request_hash='test',
+            sample_order_no=number, external_product_id=numbers[0],
+            influencer=d['creators'][0], store=d['store'], owner=d['user'],
+        )
+        SampleItem.objects.create(tenant=d['tenant'], fulfillment=f, site_code='PH', requested_sku='SKU',
+                                  quantity=1, warehouse=d['outside_warehouse'] if n == 3 else d['warehouse'])
+        if n == 4:
+            soft_delete_sample_fulfillment(user=d['user'], fulfillment=f, expected_version=f.version)
+    url = ROOT + 'sample-fulfillments/'
+    query = ','.join([numbers[0], numbers[1], numbers[0], 'outside', 'deleted', 'F2'])
+    response = d['client'].get(url, {'sample_order_nos': query, 'page_size': 1})
+    assert response.status_code == 200, response.data
+    data = response.data['data']
+    assert data['count'] == 2
+    assert data['unmatched_order_nos'] == ['outside', 'deleted', 'F2']
+    for invalid in ('', '1,,2', '5.87094E+17', ','.join(map(str, range(101)))):
+        assert d['client'].get(url, {'sample_order_nos': invalid}).status_code == 400
+
+
 def test_profile_write_requires_authorized_market_and_cannot_reassign(scoped):
     d = scoped
     for market in ('', 'TH', 'PH、TH'):
