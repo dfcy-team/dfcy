@@ -175,3 +175,27 @@ def test_login_redirect_and_english_list():
         seller = Seller(page, {"slot": {"activity_ids": []}}, None)
         assert seller.row("8").inner_text() == "ID: 8"
         browser.close()
+
+
+def test_register_redirects_only_to_official_login_then_returns_to_settings():
+    from lazada_bindings import HOME, LOGIN, REGISTER, read_seller
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page()
+        visited = []
+
+        def route(r):
+            url = r.request.url.split("?")[0]
+            visited.append(url)
+            if url == LOGIN:
+                r.fulfill(content_type="text/html; charset=utf-8", body=f"""<input type="password" value="fixture">
+                    <button onclick="location.href='{HOME}apps/setting/index'">登录</button>""")
+            elif len(visited) == 1:
+                r.fulfill(content_type="text/html; charset=utf-8", body=f"""<script>history.replaceState(null, '', '{REGISTER}')</script>
+                    <button>注册</button>""")
+            else:
+                r.fulfill(content_type="text/html; charset=utf-8", body="<div>卖家 ID: 12345</div>")
+        page.route("**/*", route)
+        assert read_seller(page) == "12345"
+        assert visited == [HOME + "apps/setting/index", LOGIN, HOME + "apps/setting/index"]
+        browser.close()

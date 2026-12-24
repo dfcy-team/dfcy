@@ -15,6 +15,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from apps.common.responses import success_response
 from apps.integrations.readonly_clients import LazadaReadonlyClient
 from apps.rpa.models import RPATask, RPAAgent, RPATool
+from apps.masterdata.models import StoreMaster
 from apps.permissions.api_permissions import IsRPAAgent
 from .automation import policy, recipients, notify, reserve_due
 from .common import FlashView, audit, visible_stores
@@ -339,6 +340,15 @@ class LazadaWorker(LazadaExecution):
         tasks = executions(agent.tenant_id, store_id).filter(
             payload__binding__agent=agent.pk, payload__binding__shop=shop, payload__store=data.get("store"))
         op = data.get("op")
+        if op in ("claim", "claim_draft"):
+            config = RPATool.objects.get(tenant_id=agent.tenant_id, code=f"lazada-flash-{store_id}").config
+            if "mall" in config:
+                from .bindings import authorized
+                auth = authorized(get_object_or_404(StoreMaster, tenant_id=agent.tenant_id,
+                                                    pk=store_id, code=data.get("store"), status="active"))
+                if (not auth or config["seller"] != auth.platform_store_id
+                        or data.get("seller") != config["seller"] or data.get("mall") != config["mall"]):
+                    raise PermissionDenied("请重新核验站斧环境及卖家身份。")
         if op == "claim_draft" and data.get("poll_schedule") is True:
             scheduled_preview(agent, shop, store_id, data.get("store"))
         if op in ("claim_draft", "finish_draft"):

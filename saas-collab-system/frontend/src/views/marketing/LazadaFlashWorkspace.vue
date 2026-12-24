@@ -4,6 +4,7 @@
     <div class="overview-head">
       <div><h1>Lazada 店内闪购</h1><small>活动按店铺当地时间展示，计划、同步和执行记录为北京时间。</small></div>
       <div><el-tag type="success">站斧执行端 · 已绑定 {{ stores.filter(s=>s.bound).length }} 家</el-tag>
+        <LazadaBindings v-if="canConfigure" @updated="refreshBindings" />
         <el-button :loading="busy || syncing" @click="storeId ? refresh() : loadStores()">↻　刷新</el-button></div>
     </div>
     <nav aria-label="闪购管理">
@@ -202,6 +203,7 @@ import LazadaSkuPreview from './LazadaSkuPreview.vue';
 import LazadaFlashChecks from './LazadaFlashChecks.vue';
 import LazadaFlashRules from './LazadaFlashRules.vue';
 import { computed, nextTick, onMounted, ref } from 'vue';
+import LazadaBindings from './LazadaBindings.vue';
 import LazadaStoreSettings from './LazadaStoreSettings.vue';
 import LazadaBatchPreview from './LazadaBatchPreview.vue';
 import LazadaAutomation from './LazadaAutomation.vue';
@@ -337,6 +339,12 @@ function showHistory() { switchTab(tabs[2]); historyKey.value++; }
 const historyKey = ref(0);
 function checkActivity(id) { showHistory(); checks.value.enqueue(id); }
 
+async function refreshBindings() {
+  try {
+    const updated = (await flashRequest('lazada/')).stores;
+    for (const row of stores.value) row.bound = !!updated.find(s=>s.id===row.id)?.bound;
+  } catch(e) { error.value = e.message; }
+}
 async function loadStores() {
   busy.value = true;
   error.value = '';

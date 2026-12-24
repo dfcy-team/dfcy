@@ -56,17 +56,12 @@ class Seller:
     def row(self, key):
         p = self.page
         p.goto(BASE + "list", wait_until="domcontentloaded")
-        if p.url.split("?")[0] == "https://sellercenter.lazada.com.ph/apps/seller/login":
-            password = p.locator('input[type=password]:visible')
-            password.wait_for()
-            if not password.evaluate("e => !!e.value"):
-                raise ValueError("Seller Center login required")
-            button(p, "Login").click()
-            p.wait_for_url(re.compile("^" + re.escape(BASE + "list") + r"(?:\?|$)"))
-        if p.url.split("?")[0] != BASE + "list" or not re.fullmatch("[0-9]{1,24}", key):
-            raise ValueError
+        from lazada_bindings import ensure_login
         search = p.get_by_placeholder("营销ID", exact=True)
         english = p.get_by_placeholder("Promotion Id", exact=True)
+        ensure_login(p, BASE + "list", search.or_(english))
+        if not re.fullmatch("[0-9]{1,24}", key):
+            raise ValueError
         search.or_(english).first.wait_for()
         if english.is_visible():
             p.get_by_text("English", exact=True).click()
