@@ -1,0 +1,62 @@
+--- a/backend/apps/sales_management/aftersales_api.py
++++ b/backend/apps/sales_management/aftersales_api.py
+@@ -170,12 +170,18 @@
+
+
++ROUTE_STATES = {
++    'none': ('not_required', 'waived'),
++    'closed': ('cancelled',),
++    'returned': ('received', 'arrived'),
++    'partial': ('partial',),
++    'waiting': ('pending',),
++}
++STATE_ROUTE = {state: route for route, states in ROUTE_STATES.items() for state in states}
++
++
+ def with_route(qs):
+     return qs.annotate(route=Case(
+         When(case_type='platform_validation', then=Value('validation')),
+-        When(stock_state__in=['not_required', 'waived'], then=Value('none')),
+-        When(stock_state='cancelled', then=Value('closed')),
+-        When(stock_state__in=['received', 'arrived'], then=Value('returned')),
+-        When(stock_state='partial', then=Value('partial')),
+-        When(stock_state='pending', then=Value('waiting')),
++        *(When(stock_state__in=states, then=Value(route)) for route, states in ROUTE_STATES.items()),
+         default=Value('unknown'), output_field=CharField()))
+
+@@ -183,5 +189,7 @@
+ def list_counts(groups):
+     from collections import Counter
+-    fields = ('store_id','case_type','normalized_status','stock_state','route')
++    # Route depends only on these grouped values. Grouping by the CASE as well
++    # would repeat the correlated warehouse lookup for every WHEN branch.
++    fields = ('store_id', 'case_type', 'normalized_status', 'stock_state')
+     counts = {}
+     for group in groups:
+@@ -189,7 +197,10 @@
+             platform = row['platform__platform_type']
+             if platform not in counts:
+-                counts[platform] = {k: Counter() for k in fields}
++                counts[platform] = {k: Counter() for k in (*fields, 'route')}
+             for key in fields:
+                 counts[platform][key][str(row[key])] += row['n']
++            route = ('validation' if row['case_type'] == 'platform_validation'
++                     else STATE_ROUTE.get(row['stock_state'], 'unknown'))
++            counts[platform]['route'][route] += row['n']
+     return counts
+
+--- a/frontend/src/views/sales-management/OrderAftersales.vue
++++ b/frontend/src/views/sales-management/OrderAftersales.vue
+@@ -502,5 +502,11 @@
+   return action(async () => { await api({ method: 'post', url: BASE + `allocations/${item.id}/unlink/`, data: { expected_version: row.version, reason } }); feedback.value = '关联已解除，实收记录和操作历史均保留。'; await load(); });
+ }
+-onMounted(() => { loadStats(); load(); loadSettings(); loadOptions(); });
++onMounted(async () => {
++  const firstPage = load();
++  loadSettings();
++  loadOptions();
++  await firstPage;
++  if (!disposed && statsSeq === 0) loadStats();
++});
+ onUnmounted(() => { disposed = true; ++sequence; ++detailSequence; ++matchingSequence; });
+ </script>
