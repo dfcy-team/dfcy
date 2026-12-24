@@ -830,7 +830,7 @@ def test_sample_creation_uses_configured_video_overdue_days(monkeypatch):
     assert fulfillment.video_deadline_at - fulfillment.sample_sent_at == timedelta(days=45)
 
 
-def test_shipping_reanchors_video_deadline_to_actual_shipping_time(monkeypatch):
+def test_shipping_keeps_video_deadline_based_on_sample_sent_time(monkeypatch):
     _, user, store, influencer = _records("shipping-reanchors-deadline")
     task = _task(user, store, influencer, target_count=1)
     monkeypatch.setattr(influencer_services, "sample_video_overdue_days", lambda tenant_id: 45)
@@ -855,11 +855,11 @@ def test_shipping_reanchors_video_deadline_to_actual_shipping_time(monkeypatch):
     )
 
     assert fulfillment.shipped_at is not None
-    assert fulfillment.video_deadline_at - fulfillment.shipped_at == timedelta(days=45)
+    assert fulfillment.video_deadline_at - fulfillment.sample_sent_at == timedelta(days=45)
     assert fulfillment.video_deadline_at != creation_deadline
 
 
-def test_sample_order_auto_ship_reanchors_video_deadline(monkeypatch):
+def test_sample_order_auto_ship_uses_edited_sample_time(monkeypatch):
     _, user, store, influencer = _records("auto-ship-reanchors-deadline")
     task = _task(user, store, influencer, target_count=1)
     monkeypatch.setattr(influencer_services, "sample_video_overdue_days", lambda tenant_id: 30)
@@ -880,11 +880,12 @@ def test_sample_order_auto_ship_reanchors_video_deadline(monkeypatch):
         user=user,
         fulfillment=fulfillment,
         expected_version=fulfillment.version,
-        validated_data={"sample_order_no": "ORDER-REANCHOR-1"},
+        validated_data={"sample_order_no": "ORDER-REANCHOR-1", "sample_sent_at": creation_deadline - timedelta(days=5)},
     )
 
     assert fulfillment.status == SampleFulfillment.Status.SHIPPED
-    assert fulfillment.video_deadline_at - fulfillment.shipped_at == timedelta(days=30)
+    assert fulfillment.sample_sent_at == creation_deadline - timedelta(days=5)
+    assert fulfillment.video_deadline_at - fulfillment.sample_sent_at == timedelta(days=30)
     assert fulfillment.video_deadline_at != creation_deadline
 
 
@@ -919,7 +920,7 @@ def test_source_shipping_chronology_uses_newer_fact_and_ignores_older_snapshot(m
         shipped_at=existing_shipped_at - timedelta(days=2),
     )
     assert fulfillment.shipped_at == existing_shipped_at
-    assert fulfillment.video_deadline_at == existing_deadline
+    assert fulfillment.video_deadline_at == fulfillment.sample_sent_at + timedelta(days=20)
 
     newer_shipped_at = existing_shipped_at + timedelta(days=2)
     influencer_services._apply_source_chronology(
@@ -930,7 +931,7 @@ def test_source_shipping_chronology_uses_newer_fact_and_ignores_older_snapshot(m
         shipped_at=newer_shipped_at,
     )
     assert fulfillment.shipped_at == newer_shipped_at
-    assert fulfillment.video_deadline_at == newer_shipped_at + timedelta(days=20)
+    assert fulfillment.video_deadline_at == fulfillment.sample_sent_at + timedelta(days=20)
 
 
 def test_lowering_target_recomputes_completion_from_existing_sample_records():
@@ -1140,6 +1141,47 @@ def test_sample_edit_can_mark_pending_record_completed_atomically():
     assert fulfillment.notes == "edited"
     assert fulfillment.status == SampleFulfillment.Status.COMPLETED
     assert fulfillment.finalized_at is not None
+
+
+def test_sample_time_edit_recalculates_deadline_preserving_shipment_and_cost(monkeypatch):
+    tenant, user, store, influencer = _records("sample-edit-time")
+    monkeypatch.setattr(influencer_services, "sample_video_overdue_days", lambda tenant_id: 30)
+    role = user.user_roles.get().role
+    _grant_all_scope(role, "influencers.fulfillment.manage")
+    _grant_all_scope(role, "influencers.fulfillment.view")
+    fulfillment, _ = create_sample_fulfillment(
+        user=user, request_key="sample-edit-time",
+        validated_data={"influencer": influencer, "store": store, "link_type": "YYJL",
+                        "external_product_id": "TIME-PRODUCT", "sample_order_no": "TIME-ORDER"},
+        item_payloads=[],
+    )
+    client = APIClient()
+    client.force_authenticate(user)
+    url = f"/api/internal/influencers/sample-fulfillments/{fulfillment.pk}/"
+    fields = ("created_at", "shipped_at", "status", "calculated_cost")
+    before = {field: getattr(fulfillment, field) for field in fields}
+    original_version = fulfillment.version
+    sent_at = (fulfillment.sample_sent_at - timedelta(days=1)).replace(microsecond=0)
+
+    def save(value, version):
+        return client.patch(url, {"sample_sent_at": value}, format="json", HTTP_IF_MATCH=f'"{version}"')
+
+    def unexpected_refresh(**kwargs):
+        pytest.fail("Time-only edit should not refresh costs.")
+
+    monkeypatch.setattr(influencer_services, "_refresh_existing_sample_costs", unexpected_refresh)
+    response = save(sent_at.isoformat(), original_version)
+    assert response.status_code == 200, response.data
+    fulfillment.refresh_from_db()
+    assert fulfillment.sample_sent_at == sent_at
+    assert fulfillment.video_deadline_at == sent_at + timedelta(days=30)
+    assert {field: getattr(fulfillment, field) for field in fields} == before
+    assert fulfillment.version == original_version + 1
+    assert save(sent_at.isoformat(), original_version).status_code == 409
+    assert save("2026-11-19", fulfillment.version).status_code == 400
+    assert save((timezone.now() + timedelta(days=1)).isoformat(), fulfillment.version).status_code == 400
+    fulfillment.refresh_from_db()
+    assert fulfillment.sample_sent_at == sent_at
 
 
 def test_sample_edit_rejects_manual_intermediate_status():
@@ -2664,6 +2706,25 @@ def test_fulfillment_account_resolve_rejects_display_name_as_tiktok_handle():
 
     assert response.status_code == 400
     assert not Influencer.objects.filter(tenant=user.tenant, name="She deserve ✨").exists()
+
+
+def test_sample_ambiguous_nickname_requires_selection_instead_of_another_draft():
+    tenant, user, _, existing = _records("resolve-ambiguous")
+    _grant_all_scope(user.user_roles.get().role, "influencers.fulfillment.manage")
+    existing.name = "Shared Creator"
+    existing.status = Influencer.Status.INACTIVE
+    existing.save(update_fields=["name", "status"])
+    client = APIClient()
+    client.force_authenticate(user)
+    assert client.post("/api/internal/influencers/resolve/", {"nickname": existing.name}, format="json").status_code == 400
+    existing.status = Influencer.Status.ACTIVE
+    existing.save(update_fields=["status"])
+    Influencer.objects.create(tenant=tenant, code="draft-shared", platform="TikTok", name=existing.name)
+    for key in ("dialog-1", "dialog-2"):
+        response = client.post("/api/internal/influencers/resolve/",
+                               {"nickname": "shared creator", "request_key": key}, format="json")
+        assert response.status_code == 400
+    assert Influencer.objects.filter(tenant=tenant, name__iexact=existing.name).count() == 2
 
 
 def test_fulfillment_can_create_nickname_only_profile_without_platform_id():

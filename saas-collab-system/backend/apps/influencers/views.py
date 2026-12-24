@@ -1,8 +1,10 @@
 import csv
 import hashlib
+import re
 from io import StringIO
 from datetime import timedelta
 
+from django.core import signing
 from django.db import IntegrityError, models, transaction
 from django.db.models import BooleanField, Case, Exists, OuterRef, Prefetch, Q, When
 from django.http import HttpResponse
@@ -646,6 +648,26 @@ class InfluencerBlacklistHistoryView(ScopedInfluencerView):
         return success_response(InfluencerRestrictEventSerializer(rows, many=True).data)
 
 
+_SAMPLE_LINK_SALT = "influencers.empty-market.sample-create"
+
+
+def _sample_link_claim(user, store, creator, request_key):
+    # This capability only links an exact account to one authorized sample.
+    if not store or not creator or not request_key:
+        return None
+    if (store.tenant_id != user.tenant_id or creator.tenant_id != user.tenant_id
+            or store.status != StatusChoices.ACTIVE or getattr(creator, "is_deleted", False)
+            or creator.status != Influencer.Status.ACTIVE or creator.platform.lower() != "tiktok"):
+        return None
+    profile = getattr(creator, "profile", None)
+    if profile and (profile.tenant_id != user.tenant_id or (profile.market or "").strip()):
+        return None
+    identity = creator.handle or creator.name
+    if not identity or influencer_has_active_restriction(creator):
+        return None
+    return [user.tenant_id, user.pk, store.pk, creator.pk, identity, request_key]
+
+
 class InfluencerResolveView(ScopedInfluencerView):
     """Resolve creator accounts without exposing cross-tenant profile data."""
 
@@ -732,10 +754,17 @@ class InfluencerResolveView(ScopedInfluencerView):
                 .order_by("-is_blacklisted", "id")[:2]
             )
             blacklisted_match = next((item for item in exact_matches if item.is_blacklisted), None)
+            if len(exact_matches) > 1 and blacklisted_match is None:
+                raise ValidationError({"nickname": "匹配到多个同名达人，请从下拉列表选择已有档案，不要重复创建。"})
             if blacklisted_match is not None or len(exact_matches) == 1:
                 influencer = blacklisted_match or exact_matches[0]
 
             if influencer is None:
+                if Influencer.objects.filter(
+                    identity_filter, tenant=request.user.tenant, platform__iexact="TikTok",
+                    status=Influencer.Status.INACTIVE, **({"is_deleted": False} if hasattr(Influencer, "is_deleted") else {}),
+                ).exists():
+                    raise ValidationError({"nickname": "已有同名停用档案，请先核对原档案，不能重复创建。"})
                 # A dialog-scoped key keeps retries idempotent when no existing identity matches.
                 nickname_identity = request_key or f"nickname:{nickname.casefold()}"
                 digest = hashlib.sha256(
@@ -808,6 +837,15 @@ class InfluencerResolveView(ScopedInfluencerView):
                 from .models import InfluencerProfile
                 InfluencerProfile.objects.create(tenant=request.user.tenant, influencer=influencer, market=scope_store.country_code)
             else:
+                if nickname and allowed_countries(request.user, self.write_permission_code) is not None:
+                    claim = _sample_link_claim(request.user, scope_store, influencer, request_key)
+                    if (claim and len(exact_matches) == 1 and
+                            normalize_tiktok_username(nickname) == normalize_tiktok_username(claim[4])):
+                        return success_response({
+                            "id": influencer.pk, "name": nickname, "platform": "TikTok",
+                            "created": False, "is_blacklisted": False,
+                            "sample_link": signing.dumps(claim, salt=_SAMPLE_LINK_SALT),
+                        })
                 require_object(request.user, influencer, self.write_permission_code)
         if created:
             write_operation_log(
@@ -1400,6 +1438,18 @@ class SampleFulfillmentCollectionView(ScopedInfluencerView):
 
     def get(self, request):
         require_scope(request.user, self.read_permission_code)
+        order_numbers = []
+        if "sample_order_nos" in request.query_params:
+            raw = request.query_params.getlist("sample_order_nos")
+            if len(raw) != 1 or len(raw[0]) > 3500:
+                raise ValidationError({"sample_order_nos": "订单号列表过长或参数重复。"})
+            order_numbers = list(dict.fromkeys(raw[0].split(",")))
+            if len(order_numbers) > 100 or any(
+                not re.fullmatch(r"[A-Za-z0-9_./-]{1,120}", number)
+                or re.fullmatch(r"\d+(?:\.\d+)?[eE][+-]?\d+", number)
+                for number in order_numbers
+            ):
+                raise ValidationError({"sample_order_nos": "请提供最多 100 个完整样品订单号。"})
         queryset = SampleFulfillment.objects.filter(tenant=request.user.tenant).select_related(
             "outreach_task", "influencer", "influencer__profile", "store", "owner", "deleted_by"
         ).prefetch_related(
@@ -1498,7 +1548,13 @@ class SampleFulfillmentCollectionView(ScopedInfluencerView):
             queryset = queryset.order_by(*fields)
         queryset = filter_queryset(request.user, queryset, self.read_permission_code)
         page, page_size = _pagination(request)
-        return success_response(paginated_data(request, queryset, SampleFulfillmentSerializer, page=page, page_size=page_size))
+        if order_numbers:
+            queryset = queryset.filter(sample_order_no__in=order_numbers)
+        data = paginated_data(request, queryset, SampleFulfillmentSerializer, page=page, page_size=page_size)
+        if order_numbers:
+            matched = set(queryset.order_by().values_list("sample_order_no", flat=True).distinct())
+            data["unmatched_order_nos"] = [number for number in order_numbers if number not in matched]
+        return success_response(data)
 
     def post(self, request):
         require_scope(request.user, self.write_permission_code)
@@ -1507,8 +1563,19 @@ class SampleFulfillmentCollectionView(ScopedInfluencerView):
             raise ValidationError({"Idempotency-Key": "This header is required."})
         serializer = SampleFulfillmentSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
-        validate_relations(request.user, serializer.validated_data, self.write_permission_code)
         validated_data = dict(serializer.validated_data)
+        relations = validated_data.copy()
+        token = request.data.get("sample_link")
+        if token:
+            try:
+                claim = signing.loads(str(token), salt=_SAMPLE_LINK_SALT, max_age=3600)
+            except signing.BadSignature:
+                raise ValidationError({"influencer": "请重新选择达人后保存。"}) from None
+            expected = _sample_link_claim(request.user, relations.get("store"), relations.get("influencer"), request_key)
+            if not expected or expected != claim:
+                raise PermissionDenied("达人或店铺信息已变化，请重新选择达人。")
+            relations.pop("influencer")
+        validate_relations(request.user, relations, self.write_permission_code)
         items = validated_data.pop("items", [])
         try:
             fulfillment, created = create_sample_fulfillment(
@@ -1582,6 +1649,8 @@ class SampleFulfillmentDetailView(ScopedInfluencerView):
         validate_relations(request.user, serializer.validated_data, self.write_permission_code)
         validated = dict(serializer.validated_data)
         requested_status = validated.pop("status", None)
+        if requested_status == SampleFulfillment.Status.BLACKLISTED:
+            _require_blacklist_scope(request.user)
         confirm_terminal = validated.pop("confirm_terminal", False)
         item_payloads = validated.pop("items", None)
         append_item_payloads = validated.pop("append_items", None)
@@ -1600,12 +1669,12 @@ class SampleFulfillmentDetailView(ScopedInfluencerView):
                         append_item_payloads=append_item_payloads,
                         items_mode=items_mode,
                     )
-                if requested_status and requested_status != initial_status:
+                if requested_status and (requested_status != initial_status or requested_status == SampleFulfillment.Status.BLACKLISTED):
                     fulfillment = transition_sample_fulfillment(
                         user=request.user,
                         fulfillment=fulfillment,
                         status=requested_status,
-                        expected_version=fulfillment.version,
+                        expected_version=fulfillment.version if has_fact_changes else expected_version,
                         reason="manual_edit",
                         confirm_terminal=confirm_terminal,
                     )
@@ -1688,9 +1757,10 @@ class SampleFulfillmentStatusView(ScopedInfluencerView):
         if requested_status not in {
             SampleFulfillment.Status.COMPLETED,
             SampleFulfillment.Status.CANCELLED,
+            SampleFulfillment.Status.BLACKLISTED,
         }:
             raise ValidationError(
-                {"status": "Manual status changes only support completed or cancelled."}
+                {"status": "Manual status changes only support completed, cancelled or blacklisted."}
             )
         fulfillment = self.scoped_object(request,
             SampleFulfillment, tenant=request.user.tenant, pk=pk, is_deleted=False
