@@ -321,7 +321,37 @@ def rollback_sends(stage, mount_root, current_digest, previous_digest, now):
         return dict(status="FEED_RESTORED_HELD", digest=previous_digest, captured=older.isoformat(), rows=rows)
 
 
-def verify_sends_config(mount_root, before, candidate, recovery):
+def verify_running_backend(before, live):
+    """Reject stale launch inputs even if the proposed delta is internally reversible."""
+    require(isinstance(live, dict) and isinstance(live.get("mounts"), list)
+            and all(isinstance(live.get(field), str) for field in (
+                "container_id", "config_hash", "rendered_hash", "image_id", "resolved_image_id"
+            )), "missing running backend evidence")
+    expected, actual = {}, {}
+    for item in before["services"]["backend"]["volumes"]:
+        target, kind, source = item["target"], item["type"], item["source"]
+        readonly = item.get("read_only", False)
+        require(kind in ("volume", "bind") and type(readonly) is bool, "unsupported mount")
+        if kind == "volume":
+            source = before.get("volumes", {}).get(source, {}).get("name")
+        require(isinstance(source, str) and source and target.startswith("/") and target not in expected,
+                "unnamed volume or duplicate target")
+        expected[target] = (kind, source, readonly)
+    for item in live["mounts"]:
+        target, kind = item["Destination"], item["Type"]
+        require(target not in actual and type(item["RW"]) is bool, "invalid running mount")
+        source = item["Name"] if kind == "volume" else item["Source"]
+        actual[target] = (kind, source, not item["RW"])
+    require(actual == expected, "running mount layout differs from launch configuration")
+    require(re.fullmatch(r"[0-9a-f]{64}", live["container_id"]), "invalid container identity")
+    require(re.fullmatch(r"[0-9a-f]{64}", live["config_hash"])
+            and live["config_hash"] == live["rendered_hash"], "running configuration hash mismatch")
+    require(re.fullmatch(r"sha256:[0-9a-f]{64}", live["image_id"])
+            and live["image_id"] == live["resolved_image_id"], "image drift")
+    return digest(json.dumps(actual, sort_keys=True, separators=(",", ":")).encode())
+
+
+def verify_sends_config(mount_root, before, candidate, recovery, live):
     """Compare rendered Compose inputs without writing expanded secrets to disk."""
     require(before == recovery, "recovery configuration drift")
     expected = copy.deepcopy(before)
@@ -345,7 +375,9 @@ def verify_sends_config(mount_root, before, candidate, recovery):
     require(feed == overlay["volumes"][0] and feed["read_only"] is True, "unsafe feed mount")
     mounts.remove(feed)
     require(actual == expected, "unexpected service or mount change")
+    mounts_digest = verify_running_backend(before, live)
     return dict(status="CONFIG_ROUNDTRIP_VERIFIED", reader_head=READER_HEAD,
+                container_id=live["container_id"], mounts_digest=mounts_digest,
                 overlay=digest(sends_overlay(mount_root)))
 
 
@@ -402,9 +434,14 @@ if __name__ == "__main__":
         result = rollback_sends(args.stage, args.mount_root, args.current_digest,
                                 args.previous_digest, datetime.now(BJ))
     elif args.action == "verify-sends-config":
-        rendered = json.load(sys.stdin)
-        result = verify_sends_config(args.mount_root, rendered["before"], rendered["candidate"],
-                                     rendered["recovery"])
+        try:
+            rendered = json.load(sys.stdin)
+            result = verify_sends_config(args.mount_root, rendered["before"], rendered["candidate"],
+                                         rendered["recovery"], rendered.get("live"))
+        except (KeyError, TypeError, AttributeError, json.JSONDecodeError):
+            parser.error("invalid service configuration or running backend evidence")
+        except ValueError as error:
+            parser.error(str(error))
     else:
         result = refresh(args.stage, args.snapshot, datetime.now(BJ))
     print(json.dumps(result, sort_keys=True))

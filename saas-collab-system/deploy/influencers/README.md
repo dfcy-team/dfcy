@@ -13,7 +13,11 @@
 
 ### 只读挂载核验与回退
 
-执行器在同一发布锁内分别渲染原配置、原配置叠加 sends-bindings.json 及独立保留的回退配置。通过内存管道交给下面命令，标准输入是含 before、candidate、recovery 三个 Compose JSON 对象的 JSON，不落盘、不记录展开内容。检查与 /run/saas-outreach 重叠的挂载、只读属性、环境变量及其他服务是否有偏差，保留核验结果。CONFIG_ROUNDTRIP_VERIFIED 仅表示配置对比通过，并非容器或业务回退证明。
+执行器在同一发布锁内分别渲染原配置（before）、原配置叠加 sends-bindings.json（candidate）及独立保留的回退配置（recovery）。将三个 Compose JSON 对象和 live 对象放入同一 JSON，经内存管道交给下面命令，不落盘、不记录展开内容。不能仅凭容器标签中的旧文件路径重建，也不能用同一份渲染结果充当运行证据。
+
+- live.container_id、image_id、mounts 分别取当前 backend 容器 inspect 的 Id、Image、Mounts。挂载需包含 Type、Destination、RW 及 bind 的 Source 或命名卷的 Name；不传完整检查结果或环境变量。
+- live.config_hash 取同一容器的 com.docker.compose.config-hash 标签。rendered_hash 取与 before 同项目、同文件和同环境的 compose config --hash backend 输出的哈希字段。resolved_image_id 取 before 的 backend 镜像引用在本机解析出的镜像 ID。缺少证据或不一致时停止，不得手工补值。
+- 对比真实挂载目标、来源、类型及读写属性，再检查统计目录、环境变量和其他服务的差异。切换前须在锁内重新核对容器 ID 和挂载摘要，另外核实实际启动命令、环境、可写层热修和恢复点。CONFIG_ROUNDTRIP_VERIFIED 仅表示配置对比通过，并非容器或业务回退证明。
 
     python -B mount_inputs.py verify-sends-config MOUNT_ROOT
 

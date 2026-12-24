@@ -167,19 +167,67 @@ class Bindings(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "held after rollback"):
             m.refresh_sends(self.stage, self.db, root, self.now)
 
+    def running_backend(self):
+        return dict(container_id="1" * 64, config_hash="a" * 64, rendered_hash="a" * 64,
+                    image_id="sha256:" + "b" * 64, resolved_image_id="sha256:" + "b" * 64,
+                    mounts=[dict(Type="bind", Destination=m.TARGET, Source="/opt/keep.py", RW=False)])
+
+    def test_missing_running_evidence_cannot_fall_back_to_rendered_config(self):
+        for live in (None, {}, {"mounts": []}, dict(self.running_backend(), config_hash=None)):
+            with self.assertRaisesRegex(ValueError, "missing running backend evidence"):
+                m.verify_running_backend({}, live)
+
+    def test_running_configuration_must_match_before_even_when_render_is_reversible(self):
+        root = "/opt/staging/review"
+        volumes = [dict(type="bind", target=m.TARGET, source="/opt/keep.py", read_only=True)]
+        orig = {"services": {"backend": {"volumes": volumes}}}
+        desired = m.compose(root, sends_only=True)
+        desired["services"]["backend"]["volumes"][:0] = volumes
+        for change in (
+            lambda live: live["mounts"].append(dict(Type="bind", Destination="/app/other.py", Source="/work", RW=False)),
+            lambda live: live["mounts"].clear(),
+            lambda live: live["mounts"].append(live["mounts"][0]),
+            lambda live: live["mounts"][0].update(RW=True),
+            lambda live: live["mounts"][0].update(Source="/different.py"),
+            lambda live: live.update(container_id="short"),
+            lambda live: live.update(rendered_hash="f" * 64),
+            lambda live: live.update(resolved_image_id="sha256:" + "c" * 64),
+        ):
+            live = self.running_backend()
+            change(live)
+            with self.assertRaises(ValueError):
+                m.verify_sends_config(root, orig, desired, orig, live)
+
+    def test_named_volume_uses_docker_name_and_order_is_irrelevant(self):
+        orig = {"services": {"backend": {"volumes": [
+            dict(type="bind", target=m.TARGET, source="/opt/keep.py", read_only=True),
+            dict(type="volume", target="/cache", source="cache"),
+        ]}}, "volumes": {"cache": {"name": "prod_cache"}}}
+        live = self.running_backend()
+        live["mounts"].insert(0, dict(Type="volume", Destination="/cache", Name="prod_cache", RW=True))
+        original = m.verify_running_backend(orig, live)
+        live["mounts"].reverse()
+        self.assertEqual(original, m.verify_running_backend(orig, live))
+        live["mounts"][1]["Name"] = "other_cache"
+        with self.assertRaises(ValueError):
+            m.verify_running_backend(orig, live)
+
     def test_compose_roundtrip_and_unrelated_changes(self):
         root = "/opt/staging/review"
         orig = {"services": {"backend": {"image": "test", "volumes": [
-            {"target": m.TARGET, "source": "/opt/keep.py", "read_only": True}
+            {"type": "bind", "target": m.TARGET, "source": "/opt/keep.py", "read_only": True}
         ]}, "web": {"image": "test-web"}}}
+        live = self.running_backend()
         desired = copy.deepcopy(orig)
         delta = m.compose(root, sends_only=True)["services"]["backend"]
         desired["services"]["backend"]["environment"] = delta["environment"]
         desired["services"]["backend"]["volumes"].extend(delta["volumes"])
-        result = m.verify_sends_config(root, orig, desired, orig)
+        result = m.verify_sends_config(root, orig, desired, orig, live)
         self.assertEqual(result["status"], "CONFIG_ROUNDTRIP_VERIFIED")
+        self.assertEqual(result["container_id"], live["container_id"])
+        self.assertNotIn("/opt/keep.py", json.dumps(result))
         with self.assertRaises(ValueError):
-            m.verify_sends_config(root, orig, desired, desired)
+            m.verify_sends_config(root, orig, desired, desired, live)
         for change in (
             lambda b: b["volumes"][0].update(read_only=False),
             lambda b: b["volumes"][1].update(read_only=False),
@@ -191,10 +239,10 @@ class Bindings(unittest.TestCase):
             drift = copy.deepcopy(desired)
             change(drift["services"]["backend"])
             with self.assertRaises(ValueError):
-                m.verify_sends_config(root, orig, drift, orig)
+                m.verify_sends_config(root, orig, drift, orig, live)
         orig["services"]["backend"]["volumes"][0]["target"] = "/run"
         with self.assertRaisesRegex(ValueError, "overlapping"):
-            m.verify_sends_config(root, orig, desired, orig)
+            m.verify_sends_config(root, orig, desired, orig, live)
 
     def test_only_backend_read_only_mounts(self):
         fragment = m.compose("/opt/staging/review")
