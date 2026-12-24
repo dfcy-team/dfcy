@@ -1,6 +1,6 @@
 --- a/backend/apps/sales_management/aftersales_api.py
 +++ b/backend/apps/sales_management/aftersales_api.py
-@@ -170,12 +170,18 @@
+@@ -170,27 +170,63 @@
 
 
 +ROUTE_STATES = {
@@ -23,8 +23,26 @@
 -        When(stock_state='pending', then=Value('waiting')),
 +        *(When(stock_state__in=states, then=Value(route)) for route, states in ROUTE_STATES.items()),
          default=Value('unknown'), output_field=CharField()))
++
++
++def facet_batches(group, cancelled):
++    # Bound each MySQL cancellation scan. Resolve platform labels after grouping
++    # so the optimizer cannot start at platform and walk every order for it.
++    if connections[group.db].vendor != 'mysql' or not cancelled:
++        yield group
++        return
++    ids = group.values_list('pk', flat=True)
++    low = ids.order_by('pk').first()
++    if low is None:
++        return
++    high = ids.order_by('-pk').first()
++    if high is None:
++        return
++    width = max(100000, (high - low) // 32 + 1)
++    for start in range(low, high + 1, width):
++        yield group.filter(pk__gte=start, pk__lt=min(start + width, high + 1))
 
-@@ -183,5 +189,7 @@
+
  def list_counts(groups):
      from collections import Counter
 -    fields = ('store_id','case_type','normalized_status','stock_state','route')
@@ -32,21 +50,43 @@
 +    # would repeat the correlated warehouse lookup for every WHEN branch.
 +    fields = ('store_id', 'case_type', 'normalized_status', 'stock_state')
      counts = {}
-     for group in groups:
-@@ -189,7 +197,10 @@
-             platform = row['platform__platform_type']
-             if platform not in counts:
+-    for group in groups:
+-        for row in group.order_by().values('platform__platform_type', *fields).annotate(n=Count('pk', distinct=True)).iterator(chunk_size=256):
+-            platform = row['platform__platform_type']
+-            if platform not in counts:
 -                counts[platform] = {k: Counter() for k in fields}
-+                counts[platform] = {k: Counter() for k in (*fields, 'route')}
-             for key in fields:
-                 counts[platform][key][str(row[key])] += row['n']
-+            route = ('validation' if row['case_type'] == 'platform_validation'
-+                     else STATE_ROUTE.get(row['stock_state'], 'unknown'))
-+            counts[platform]['route'][route] += row['n']
-     return counts
+-            for key in fields:
+-                counts[platform][key][str(row[key])] += row['n']
+-    return counts
++    for index, group in enumerate(groups):
++        for batch in facet_batches(group, index == 0):
++            for row in batch.order_by().values('platform_id', *fields).annotate(n=Count('pk', distinct=True)).iterator(chunk_size=256):
++                platform = row['platform_id']
++                if platform not in counts:
++                    counts[platform] = {k: Counter() for k in (*fields, 'route')}
++                for key in fields:
++                    counts[platform][key][str(row[key])] += row['n']
++                route = ('validation' if row['case_type'] == 'platform_validation'
++                         else STATE_ROUTE.get(row['stock_state'], 'unknown'))
++                counts[platform]['route'][route] += row['n']
++    model = SalesOrder._meta.get_field('platform').remote_field.model
++    result = {}
++    for pk, label in model.objects.using(groups[0].db).filter(pk__in=counts).values_list('pk', 'platform_type'):
++        target = result.setdefault(label, {k: Counter() for k in (*fields, 'route')})
++        for key, totals in counts[pk].items():
++            target[key].update(totals)
++    return result
+
 
 --- a/frontend/src/views/sales-management/OrderAftersales.vue
 +++ b/frontend/src/views/sales-management/OrderAftersales.vue
+@@ -346,5 +346,5 @@
+   statsFailed.value=false;
+   try {
+-    const data=await api({url:BASE,params:{facets:1}});
++    const data=await api({url:BASE,params:{facets:1},timeout:25000});
+     if (!disposed && id===statsSeq) stats.value=data;
+   } catch { if (!disposed && id===statsSeq) { stats.value=null; statsFailed.value=true; } }
 @@ -502,5 +502,11 @@
    return action(async () => { await api({ method: 'post', url: BASE + `allocations/${item.id}/unlink/`, data: { expected_version: row.version, reason } }); feedback.value = '关联已解除，实收记录和操作历史均保留。'; await load(); });
  }
