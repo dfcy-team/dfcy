@@ -365,6 +365,7 @@
               <div><span>建联时间</span><b>{{ formatTaskTime(detailTask.outreach_at) }}</b></div>
               <div><span>任务完成时间</span><b>{{ formatTaskTime(detailTask.finalized_at) }}</b></div>
             </div>
+            <OutreachSendCounts v-if="detailTask.send_counts" :sends="detailTask.send_counts" />
             <div class="detail-validation">
               <b>送样记录进度</b>
               <span>{{ sampledInfluencerCount(detailTask) }} / {{ detailTask.target_count || 0 }}</span>
@@ -407,6 +408,7 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue';
+import OutreachSendCounts from './OutreachSendCounts.vue';
 import { taskProgressNotice, recordSourceLabel, publishedEvidenceNotice } from './recordEvidence';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useAuthStore } from '../../stores/auth';
