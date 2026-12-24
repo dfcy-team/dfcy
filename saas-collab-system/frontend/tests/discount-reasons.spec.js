@@ -7,6 +7,10 @@ vi.mock('../src/stores/auth',()=>({useAuthStore:()=>({hasPermission:()=>true})})
 import Workspace from '../src/views/marketing/DiscountWorkspace.vue';
 
 it.each([
+  ['shopee','failed','平台逐项拒绝。code=discount.item_ineligible Shopee: This item is already in another discount promotion.','This item is already','discount.item_ineligible'],
+  ['shopee','failed','平台逐项拒绝。code=-10001','错误码 -10001','平台标识'],
+  ['shopee','failed','平台逐项拒绝。code=discount.price-rule_not_met_for_this_product','平台拒绝','discount.price-rule_not_met_for_this_product'],
+  ['shopee','failed','平台逐项拒绝。未识别平台错误码','未保留原始错误码','平台标识'],
   ['shopee','failed','Readonly discount sync execution budget exhausted; incomplete cache is not marked successful.','同步读取超时','未标为成功'],
   ['lazada','failed','Lazada 写入被拒绝。 HTTP 200 req-37e269fff1b6ec88 code=501 未分类#fc7cecfa5ec2 SKU_PRICE','价格更新被拒绝','E0501'],
   ['tiktok','uncertain','平台提交结果待核对，请勿直接重复提交。 HTTP 400 code=36009004 fields=products hints=required','商品列表','先只读回查'],

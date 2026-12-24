@@ -69,3 +69,37 @@ def test_unknown_platform_errors_do_not_create_identifiers():
     assert provider._shopee_reason(row) == "未识别平台错误码"
     assert provider._lazada_diagnostic(None, row) == "未识别平台错误码"
     assert provider._shopee_reason({"fail_error": "discount.invalid_price"}) == "code=discount.invalid_price 价格无效"
+
+
+def test_shopee_preserves_item_codes_and_hints():
+    adapter = provider.DiscountAdapter(None, "shopee")
+    rows = [{"external_id": "10", "product_id": "11", "sku_id": str(i), "after": {"price": "19"}} for i in (1, 2)]
+    errors = [
+        {"item_id": 11, "model_id": 1, "error": "unknown", "fail_error_code": "discount.price-rule_not_met_for_this_product", "fail_message": "promotion conflict"},
+        {"item_id": 11, "model_id": 2, "fail_error": "invalid price", "error_code": "00123456789"},
+    ]
+    with patch.object(adapter, "call", return_value={"error_list": errors}):
+        assert adapter.write_prices(rows) == {("11", "1"), ("11", "2")}
+    assert adapter.price_errors[("11", "1")] == "code=discount.price-rule_not_met_for_this_product 促销活动冲突"
+    assert adapter.price_errors[("11", "2")] == "code=00123456789 价格无效"
+
+
+def test_shopee_suppresses_sensitive_text_without_masking_valid_code():
+    for bad in ("discount.access_token_FAKE", "https://example.invalid/?secret=FAKE", "error_FAKE="):
+        assert provider._shopee_reason({"fail_error": bad, "code": "D-405"}) == "code=D-405"
+        assert "FAKE" not in provider._shopee_reason({"fail_error": bad})
+    assert provider._shopee_reason({"fail_error": "discount.model_not_eligible"}) == "code=discount.model_not_eligible"
+
+
+@pytest.mark.parametrize("code", ["-10001", "shop.price_range.invalid", "PRICE_RANGE_EXCEEDED", "model.not_eligible"])
+def test_shopee_structured_code_formats(code):
+    assert provider._shopee_reason({"fail_error_code": code}) == "code=" + code
+
+
+def test_shopee_item_message_kept_only_for_business_language():
+    reason = "This item is already in another discount promotion."
+    row = {"fail_error": "discount.item_ineligible", "fail_message": reason}
+    assert provider._shopee_reason(row) == "code=discount.item_ineligible Shopee: " + reason
+    assert provider._shopee_reason({"fail_error": reason}) == "Shopee: " + reason
+    for unsafe in (" FAKE_RAW", " token", " 123456", " https://example.invalid"):
+        assert provider._shopee_reason({**row, "fail_message": reason + unsafe}) == "code=discount.item_ineligible"

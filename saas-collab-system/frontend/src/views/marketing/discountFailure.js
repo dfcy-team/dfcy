@@ -24,7 +24,7 @@ export function failureReason(platform, row) {
     /写入被拒绝|平台逐项拒绝/.test(message) ? '平台拒绝' : '执行失败';
   let reason = '';
   let advice = '请核对活动状态、商品规格和价格规则。';
-  const codes = Array.from(message.matchAll(/\bcode=([a-zA-Z0-9_.]{1,32})\b/g), m => m[1]);
+  const codes = Array.from(message.matchAll(/\bcode=([a-zA-Z0-9_.-]{1,96})(?![a-zA-Z0-9_.-])/g), m => m[1]);
   const details = [message.match(/\bHTTP [1-5]\d\d\b/)?.[0], codes.join(' / '),
     message.includes('SKU_PRICE') ? 'SKU_PRICE' : ''].filter(Boolean).join(' · ');
   const action = actions.find(([pattern]) => pattern.test(message));
@@ -102,6 +102,15 @@ export function failureReason(platform, row) {
     reason = '本次请求涉及 SKU 价格，具体原因未确认';
     if (!read && !before && !readback && !uncertain) reason = '本次请求的价格更新被拒绝，具体原因未确认';
     advice = '请在卖家中心核对活动锁价、促销价限制和商品编辑权限。';
+  } else if (platform === 'shopee' && /Shopee: [A-Za-z ,.!-]{1,96}$/.test(message)) {
+    reason = message.slice(message.lastIndexOf('Shopee: '));
+    advice = '请按平台提示核对所选活动和对应规格。';
+  } else if (platform === 'shopee' && /未识别平台错误码/.test(message)) {
+    reason = 'Shopee 返回错误，执行记录未保留原始错误码';
+    advice = '请按平台标识和执行时间查询 Shopee 接口日志，核实前勿重复提交。';
+  } else if (platform === 'shopee' && codes.length && /平台逐项拒绝|写入被拒绝/.test(message)) {
+    reason = 'Shopee 拒绝请求，错误码 ' + codes.join(' / ');
+    advice = '请按错误码、平台标识和执行时间核查 Shopee 接口日志。';
   } else if (/平台拒绝本次操作|写入被拒绝|平台逐项拒绝|读取被拒绝|平台读取失败|待核对|回查未确认/.test(message)) {
     reason = readback ? '未确认平台最终价格' : read || before ? '未能读取平台数据' :
       uncertain ? '未收到可确认的执行结果' : '平台拒绝请求，未记录更具体的原因';

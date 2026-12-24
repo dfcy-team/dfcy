@@ -72,22 +72,65 @@ def _platform_hint(row):
     return ""
 
 
+_SP_BUSINESS_WORDS = frozenset("""
+    a an the this these your and or at in on of to for from with by is are has have been be
+    can cannot not could must should only already another other currently due please try again later
+    item items product products model models sku variation variations seller shop price prices
+    discount discounts promotion promotions campaign campaigns activity flash sale deal voucher
+    min max minimum maximum original current promotional discounted special base lowest highest
+    range limit limited purchase quantity stock amount percentage rate ratio value required
+    lower higher less more greater than too low high exceeds exceed below above between
+    invalid valid unavailable eligible ineligible locked restricted active ongoing upcoming
+    ended expired deleted disabled participating joined under review conflict failed error
+    update updated change changed add added edit edited allow allowed support supported
+""".split())
+
+
+def _shopee_business_message(row):
+    # Whole-message allowlist: never forward arbitrary response text or identifiers.
+    for key in ("fail_message", "fail_msg", "fail_error", "message", "error_msg", "reason"):
+        value = row.get(key)
+        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z ,.!-]{1,96}", value):
+            continue
+        words = re.findall("[a-z]+", value.lower())
+        if len(words) >= 3 and set(words) <= _SP_BUSINESS_WORDS:
+            return "Shopee: " + value.strip()
+    return ""
+
+
 def _shopee_reason(row):
-    code = row.get("error") or row.get("error_code") or row.get("fail_error") or row.get("fail_error_code") or row.get("code")
     reasons = {"error_auth": "授权校验失败", "error_sign": "签名无效", "error_param": "参数无效",
                "error_permission": "接口权限不足", "error_server": "平台服务异常",
                "error_limit": "接口限流", "error_token": "授权凭据无效"}
-    reason = _platform_hint(row)
-    if isinstance(code, str) and code in reasons:
-        return f"code={code} {reason or reasons[code]}"
-    if type(code) in (str, int) and re.fullmatch("[0-9]{1,8}", str(code)):
-        return f"code={code} {reason}"
-    if isinstance(code, str) and re.fullmatch(r"(?:discount[.]|error_)(?:invalid_price|invalid_item_id|invalid_model_id|promotion_conflict|insufficient_stock|permission_denied)", code):
-        hint = _platform_hint({"message": code.replace("_", " ").replace("model id", "model_id").replace("item id", "item_id")})
-        return f"code={code} {reason or hint}"
+    # A generic envelope error must not hide a model-specific code.
+    fields = ("fail_error_code", "error_code", "fail_error", "code", "error")
+    reason = _platform_hint(row) or _platform_hint({"message": row.get("fail_error"), "msg": row.get("error")})
+    reason = reason or _shopee_business_message(row)
+    for field in fields:
+        value = row.get(field)
+        if type(value) not in (str, int) or not value:
+            continue
+        code = str(value).strip()
+        if code in reasons:
+            return f"code={code} {reason or reasons[code]}"
+        # Accept structured business identifiers only, never raw response text.
+        if len(code) > 96 or re.search(
+            r"token|secret|password|cookie|sign(?:ature)?(?:[._-]|$)|credential|authorization|api[_-]?key|[a-z0-9]{24,}",
+            code, re.I,
+        ):
+            continue
+        if not re.fullmatch(
+            r"-?[0-9]{1,12}|[A-Za-z]{1,10}-?[0-9]{1,10}|"
+            r"[A-Za-z][A-Za-z0-9_]{0,20}(?:[.][A-Za-z0-9_-]+)+|"
+            r"(?i:discount|error|item|model|product|promotion|price|shop|sku)_[A-Za-z0-9_-]+",
+            code,
+        ):
+            continue
+        hint = _platform_hint({"message": code.lower().replace("_", " ").replace("model id", "model_id").replace("item id", "item_id")})
+        return f"code={code} {reason or hint}".rstrip()
     if reason:
         return reason
-    if isinstance(code, str) and code:
+    if any(row.get(k) for k in fields):
         return "未识别平台错误码"
     return "未识别逐项原因" if any(row.get(k) for k in ("message", "msg", "fail_message", "reason", "error_msg")) else "未取得具体错误信息"
 
