@@ -1,5 +1,6 @@
 import csv
 import hashlib
+import re
 from io import StringIO
 from datetime import timedelta
 
@@ -1402,6 +1403,18 @@ class SampleFulfillmentCollectionView(ScopedInfluencerView):
 
     def get(self, request):
         require_scope(request.user, self.read_permission_code)
+        order_numbers = []
+        if "sample_order_nos" in request.query_params:
+            raw = request.query_params.getlist("sample_order_nos")
+            if len(raw) != 1 or len(raw[0]) > 3500:
+                raise ValidationError({"sample_order_nos": "订单号列表过长或参数重复。"})
+            order_numbers = list(dict.fromkeys(raw[0].split(",")))
+            if len(order_numbers) > 100 or any(
+                not re.fullmatch(r"[A-Za-z0-9_./-]{1,120}", number)
+                or re.fullmatch(r"\d+(?:\.\d+)?[eE][+-]?\d+", number)
+                for number in order_numbers
+            ):
+                raise ValidationError({"sample_order_nos": "请提供最多 100 个完整样品订单号。"})
         queryset = SampleFulfillment.objects.filter(tenant=request.user.tenant).select_related(
             "outreach_task", "influencer", "influencer__profile", "store", "owner", "deleted_by"
         ).prefetch_related(
@@ -1500,7 +1513,13 @@ class SampleFulfillmentCollectionView(ScopedInfluencerView):
             queryset = queryset.order_by(*fields)
         queryset = filter_queryset(request.user, queryset, self.read_permission_code)
         page, page_size = _pagination(request)
-        return success_response(paginated_data(request, queryset, SampleFulfillmentSerializer, page=page, page_size=page_size))
+        if order_numbers:
+            queryset = queryset.filter(sample_order_no__in=order_numbers)
+        data = paginated_data(request, queryset, SampleFulfillmentSerializer, page=page, page_size=page_size)
+        if order_numbers:
+            matched = set(queryset.order_by().values_list("sample_order_no", flat=True).distinct())
+            data["unmatched_order_nos"] = [number for number in order_numbers if number not in matched]
+        return success_response(data)
 
     def post(self, request):
         require_scope(request.user, self.write_permission_code)
@@ -1584,6 +1603,8 @@ class SampleFulfillmentDetailView(ScopedInfluencerView):
         validate_relations(request.user, serializer.validated_data, self.write_permission_code)
         validated = dict(serializer.validated_data)
         requested_status = validated.pop("status", None)
+        if requested_status == SampleFulfillment.Status.BLACKLISTED:
+            _require_blacklist_scope(request.user)
         confirm_terminal = validated.pop("confirm_terminal", False)
         item_payloads = validated.pop("items", None)
         append_item_payloads = validated.pop("append_items", None)
@@ -1602,12 +1623,12 @@ class SampleFulfillmentDetailView(ScopedInfluencerView):
                         append_item_payloads=append_item_payloads,
                         items_mode=items_mode,
                     )
-                if requested_status and requested_status != initial_status:
+                if requested_status and (requested_status != initial_status or requested_status == SampleFulfillment.Status.BLACKLISTED):
                     fulfillment = transition_sample_fulfillment(
                         user=request.user,
                         fulfillment=fulfillment,
                         status=requested_status,
-                        expected_version=fulfillment.version,
+                        expected_version=fulfillment.version if has_fact_changes else expected_version,
                         reason="manual_edit",
                         confirm_terminal=confirm_terminal,
                     )
@@ -1690,9 +1711,10 @@ class SampleFulfillmentStatusView(ScopedInfluencerView):
         if requested_status not in {
             SampleFulfillment.Status.COMPLETED,
             SampleFulfillment.Status.CANCELLED,
+            SampleFulfillment.Status.BLACKLISTED,
         }:
             raise ValidationError(
-                {"status": "Manual status changes only support completed or cancelled."}
+                {"status": "Manual status changes only support completed, cancelled or blacklisted."}
             )
         fulfillment = self.scoped_object(request,
             SampleFulfillment, tenant=request.user.tenant, pk=pk, is_deleted=False

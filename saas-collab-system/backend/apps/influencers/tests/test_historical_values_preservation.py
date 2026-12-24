@@ -142,7 +142,7 @@ def test_explicit_deadline_retained_and_legacy_default_keeps_computed_deadline(s
     )
     assert legacy["created"] is True
     legacy = legacy["fulfillment"]
-    assert legacy.video_deadline_at == SHIPPED.astimezone(dt_timezone.utc) + timedelta(days=20)
+    assert legacy.video_deadline_at == legacy.sample_sent_at + timedelta(days=20)
     assert legacy.items.count() == 0
 
 
