@@ -49,5 +49,33 @@ class Safety(unittest.TestCase):
             with patch.dict(obj,{key:bad}), self.assertRaises(ValueError):
                 validate()
 
+    def test_pinned_stack(self):
+        MAIN, PARENT, HEAD, BRANCH, AUTHOR = "a"*40, delta.PARENT, delta.HEAD, delta.BRANCH, delta.AUTHOR
+        api={'git/ref/heads/main':{'object':{'sha':MAIN}}}
+        for n,head,base,ref in [(778,PARENT,'48c26e8551aa818283a0e3b68c334b673c930e56','fix/discount-live-reconciliation-20261212'),(779,HEAD,PARENT,BRANCH)]:
+            repo=dict(full_name=delta.REPO)
+            api['pulls/'+str(n)]=dict(number=n,user=dict(login=AUTHOR),state='open',draft=False,auto_merge=None,
+              head=dict(sha=head,repo=repo,ref=BRANCH if n==778 else 'fix/discount-runtime-recovery-20261218'),
+              base=dict(sha=base,repo=repo,ref=ref),changed_files=3 if n==778 else 25)
+            api['pulls/'+str(n)+'/reviews?per_page=100']=[]
+            api['commits/'+head+'/status']=dict(total_count=0)
+            api['commits/'+head+'/check-runs?per_page=100']=dict(total_count=10,check_runs=[
+              dict(name=k,app=dict(slug='github-actions'),head_sha=head,conclusion='success') for k in delta.CHECKS])
+        def verify():
+            delta.verify_chain(api.__getitem__, MAIN, "A")
+        verify()
+        for obj, key, value in [
+            (api["pulls/778"]["head"], "sha", MAIN),
+            (api["pulls/779"]["base"], "ref", "main"),
+            (api["pulls/779"]["user"], "login", "unexpected"),
+            (api["git/ref/heads/main"]["object"], "sha", HEAD),
+            (api["commits/"+PARENT+"/check-runs?per_page=100"]["check_runs"][0], "conclusion", "failure"),
+        ]:
+            with patch.dict(obj, {key:value}), self.assertRaises(ValueError):
+                verify()
+        with self.assertRaises(ValueError):
+            delta.verify_chain(api.__getitem__, MAIN, "B")
+
+
 if __name__ == "__main__":
     unittest.main()
