@@ -17,7 +17,7 @@ const stubs = {
   ElButton: { emits: ['click'], props: ['disabled'], template: '<button :disabled="disabled" type="button" @click="$emit(\'click\')"><slot /></button>' },
   ElForm: { template: '<form><slot /></form>' }, ElFormItem: { template: '<div><slot /></div>' },
   ElDialog: { name: 'ElDialog', props: ['modelValue', 'title', 'closeOnClickModal'], emits: ['update:modelValue'], template: '<div v-if="modelValue" role="dialog" :aria-label="title"><button aria-label="关闭弹窗" @click="$emit(\'update:modelValue\', false)">关闭</button><slot /></div>' },
-  ElDrawer: { name: 'ElDrawer', props: ['modelValue', 'title'], template: '<aside v-if="modelValue" aria-label="登记详情抽屉"><slot /></aside>' },
+  ElDrawer: { name: 'ElDrawer', props: ['modelValue', 'title'], template: '<aside v-if="modelValue" aria-label="登记详情抽屉"><slot /><slot name="footer" /></aside>' },
   ElDescriptions: { template: '<dl><slot /></dl>' }, ElDescriptionsItem: { template: '<div><slot /></div>' },
   ElInput: true, ElSelect: true, ElOption: true, ElInputNumber: true, ElCheckbox: true,
   ElTable: true, ElTableColumn: true, ElPagination: true, RegistrationImportPanel: true,
@@ -54,7 +54,7 @@ describe('local order registration pages', () => {
     expect(action.label).toBe('确认已付款并登记');
     wrapper.vm.requestAction(action);
     await flushPromises();
-    expect(wrapper.text()).toContain('草稿尚未确认付款');
+    if(kind==='gcash') expect(wrapper.text()).not.toContain('核对与处理'); else expect(wrapper.text()).toContain('草稿尚未确认付款');
     expect(wrapper.text()).not.toContain('（不付款）');
     expect(state.requestApi.mock.calls.every(([config]) => config.method !== 'post')).toBe(true);
     state.requestApi.mockImplementation(async config => ({ success: true, data: config.method === 'post' ? { ...wrapper.vm.selected, status: 'registered', version: 2 } : { results: [], count: 0 } }));
@@ -68,12 +68,28 @@ describe('local order registration pages', () => {
     state.permissions.add(`${prefix[kind]}.submit`);
     const wrapper = mount(OrderRegistrations, { global: { stubs } });
     await flushPromises();
-    wrapper.vm.selected = { id: 1, status: 'draft', requested_by: 1, payload: {}, snapshot: {}, evidence_count: 0, evidence: [], audit: [] };
-    wrapper.vm.editing = true;
+    wrapper.vm.selected = { id: 1, status: 'draft', requested_by: 1, payload: {}, snapshot: {}, can_view_evidence:true, evidence_count: 0, evidence: [], audit: [] };
+    wrapper.vm.editing = true;wrapper.vm.dialogMode = kind==='gcash';
     await flushPromises();
     expect(wrapper.find('input[type="file"]').exists()).toBe(kind === 'gcash');
-    expect(wrapper.text().includes('截图凭证')).toBe(kind === 'gcash');
-    expect(wrapper.vm.registrationIssues.includes('付款截图')).toBe(kind === 'gcash');
+    expect(wrapper.text()).not.toContain('截图凭证');
+    if(kind==='gcash'){
+      expect(wrapper.findAll('.gc-media')).toHaveLength(1);
+      expect(wrapper.findAll('input[type=file]')).toHaveLength(2);
+      expect(wrapper.findAll('input[type=file]:not([hidden])')).toHaveLength(0);
+      wrapper.vm.selected.status='registered';wrapper.vm.dialogMode=false;
+      await flushPromises();
+      expect(wrapper.findAll('.gc-media')).toHaveLength(1);
+      expect(wrapper.find('input[type=file]').exists()).toBe(false);
+      expect(wrapper.text()).toContain('更正登记');
+      wrapper.vm.selected.can_view_evidence=false;
+      await flushPromises();
+      expect(wrapper.find('input[type=file]').exists()).toBe(false);
+      wrapper.vm.selected.status='draft';
+      wrapper.vm.selected.can_view_evidence=true;
+      await flushPromises();
+    }
+    expect(wrapper.vm.actions.some(action => action.code === (state.route.meta.registrationKind === 'exchange' ? 'submit' : 'register'))).toBe(true);
     if (kind !== 'gcash') {
       expect(wrapper.vm.actions.some(action => action.code === (kind === 'exchange' ? 'submit' : 'register'))).toBe(true);
       wrapper.vm.selected.evidence_count = 1;
@@ -84,6 +100,52 @@ describe('local order registration pages', () => {
       expect(wrapper.find('input[type="file"]').exists()).toBe(false);
     }
   });
+  it('shows GCash category tabs and the prototype columns while keeping import and export', async () => {
+    state.route.meta.registrationKind = 'gcash';
+    for (const action of ['create','edit','import','export']) state.permissions.add('finance.gcash.'+action);
+    state.requestApi.mockImplementation(async () => ({success:true,data:{stores:[],count:2,results:[],
+      gcash_counts:{all:2,refund:1,commission:1},gcash_totals:{refund:{PHP:'1210.00'}},gcash_paid:{refund:1}}}));
+    const wrapper = mount(OrderRegistrations, { global: { stubs } });
+    await flushPromises();
+    expect(wrapper.findAll('.gc-tabs button')).toHaveLength(11);
+    expect(wrapper.findAll('.gc-metrics [role=button]')).toHaveLength(6);
+    expect(wrapper.findAll('.gc-more')[1].findAll('button').map(x=>x.text())).toEqual(['批量删除草稿']);
+    await wrapper.findAll('.gc-tabs button')[7].trigger('click');
+    await flushPromises();
+    expect(state.requestApi.mock.calls.at(-1)[0].params.type).toBe('brand');
+    expect(wrapper.findAll('.gc-table th').map(el=>el.text())).toEqual(['付款日期','店铺 / 品牌','费用项目','付款金额','平台订单号','付款凭证','登记人','状态','操作']);
+    expect(wrapper.find('.metrics').text()).toContain('₱1,210.00');
+    expect(wrapper.text()).toContain('批量登记');
+    expect(wrapper.text()).toContain('导出筛选结果');
+    await wrapper.findAll('.gc-tabs button')[5].trigger('click');
+    await flushPromises();
+    expect(state.requestApi.mock.calls.at(-1)[0].params.type).toBe('commission');
+    wrapper.vm.dateRange = ['2026-12-01','2026-12-16'];
+    await wrapper.vm.exportRecords();
+    const query = new URL(state.downloadApiFile.mock.calls.at(-1)[0], 'https://example.invalid').searchParams;
+    expect(query.get('type')).toBe('commission');
+    expect(query.get('date_field')).toBe('paid_at');
+    expect(query.get('created_from')).toBe('2026-12-01');
+    expect(query.get('created_to')).toBe('2026-12-16');
+    wrapper.unmount();
+  });
+
+  it('offers quick registration with multiple images and optional fields to authorized users', async () => {
+    state.route.meta.registrationKind = 'gcash';
+    state.permissions.add('finance.gcash.create');
+    state.permissions.add('finance.gcash.edit');
+    const wrapper = mount(OrderRegistrations, { global: { stubs } });
+    await flushPromises();
+    wrapper.vm.newRecord();
+    await flushPromises();
+    expect(wrapper.find('input[type=file]').element.multiple).toBe(true);
+    expect(wrapper.findAll('details label')).toHaveLength(7);
+    expect(wrapper.find('input[placeholder="输入或粘贴完整订单号"]').exists()).toBe(true);
+    await wrapper.findAll('button').find(b => b.text() === '达人佣金').trigger('click');
+    expect(wrapper.find('input[placeholder="输入或粘贴完整订单号"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it('uses a date-only input for GCash payments', async () => {
     state.route.meta.registrationKind = 'gcash';
     state.permissions.add('finance.gcash.create');
@@ -91,9 +153,9 @@ describe('local order registration pages', () => {
     await flushPromises();
     wrapper.vm.newRecord();
     await flushPromises();
-    expect(wrapper.find('el-input-stub[type="date"]').exists()).toBe(true);
-    expect(wrapper.find('[label="付款日期（中国时间，YYYY-MM-DD）"]').exists()).toBe(true);
-    expect(wrapper.findAll('[label="备注"]')).toHaveLength(1);
+    expect(wrapper.find('.gc-entry input[type=date]').exists()).toBe(true);
+    expect(wrapper.find('.gc-entry').text()).toContain('付款日期');
+    expect(wrapper.find('.gc-entry').text()).toContain('备注');
     expect(wrapper.find('[label="原因"]').exists()).toBe(false);
     expect(wrapper.vm.form.payload).not.toHaveProperty('reason');
   });
@@ -125,7 +187,7 @@ describe('local order registration pages', () => {
     await flushPromises();
     expect(wrapper.findComponent(AppPage).exists()).toBe(true);
     expect(wrapper.findAll('h1')).toHaveLength(1);
-    expect(wrapper.find('.app-page__actions').text()).toContain('新建登记');
+    expect(wrapper.find('.app-page__actions').text()).toContain(kind === 'gcash' ? '新增登记' : '新建登记');
     expect(wrapper.find('form[aria-label="登记筛选"]').exists()).toBe(true);
     expect(wrapper.find('section[aria-label="登记列表"]').exists()).toBe(true);
     wrapper.vm.filters.status = 'draft';
@@ -143,6 +205,15 @@ describe('local order registration pages', () => {
     await flushPromises();
     wrapper.vm.newRecord();
     await flushPromises();
+    if(kind==='gcash'){
+      expect(wrapper.find('.gc-entry').exists()).toBe(true);
+      expect(wrapper.find('.registration-dialog').exists()).toBe(false);
+      await wrapper.find('.gc-entry').findAll('button').find(b=>b.text()==='取消').trigger('click');
+      await flushPromises();
+      expect(wrapper.vm.quick).toBe(false);
+      expect(state.requestApi.mock.calls.every(([config]) => config.method !== 'post')).toBe(true);
+      return;
+    }
     expect(wrapper.find('[role="dialog"]').exists()).toBe(true);
     expect(wrapper.find('section.registration-editor').exists()).toBe(false);
     expect(wrapper.findComponent({ name: 'ElDialog' }).props('closeOnClickModal')).toBe(false);
@@ -311,15 +382,38 @@ describe('registration import preview', () => {
     expect(wrapper.vm.busy).toBe(false);
   });
 
-  it('requires GCash attachments and validates file selection before any upload', async () => {
+  it('allows GCash without attachments and validates spreadsheet selection', async () => {
     const wrapper = mount(RegistrationImportPanel, { props: { kind: 'gcash' }, global: { stubs } });
     wrapper.vm.file = new File(['test'], 'gcash.xlsx');
+    state.requestApi.mockResolvedValueOnce({ success: true, data: { results: [] } });
     await wrapper.vm.run(false);
-    expect(state.requestApi).not.toHaveBeenCalled();
-    expect(wrapper.vm.error).toContain('附件');
+    expect(state.requestApi.mock.calls.at(-1)[0].data.has('attachments')).toBe(false);
     wrapper.vm.setFile({ target: { files: [new File(['test'], 'wrong.csv')], value: 'wrong.csv' } }, 'file');
     expect(wrapper.vm.file).toBeNull();
     expect(wrapper.vm.error).toContain('xlsx');
+  });
+
+  it('previews all financial pages and sends the backfill choice', async () => {
+    const wrapper = mount(RegistrationImportPanel, { props: { kind: 'gcash' }, global: { stubs } });
+    wrapper.vm.file = new File(['test'], 'gcash.xlsx');
+    wrapper.vm.backfill = true;
+    await flushPromises();
+    state.requestApi.mockResolvedValueOnce({ success: true, data: { file_hash: 'same', next_offset: 20, results: [{ valid: true, group: 'one' }] } });
+    state.requestApi.mockResolvedValueOnce({ success: true, data: { file_hash: 'same', next_offset: null, results: [{ valid: true, group: 'two' }] } });
+    await wrapper.vm.run(false);
+    expect(wrapper.vm.preview.results).toHaveLength(2);
+    expect(state.requestApi.mock.calls.map(([request]) => request.data.get('offset'))).toEqual(['0', '20']);
+    expect(state.requestApi.mock.calls[0][0].data.get('backfill')).toBe('true');
+  });
+
+  it('clears an incomplete preview when a later page fails', async () => {
+    const wrapper = mount(RegistrationImportPanel, { props: { kind: 'promotion' }, global: { stubs } });
+    wrapper.vm.file = new File(['test'], 'promotion.xlsx');
+    state.requestApi.mockResolvedValueOnce({ success: true, data: { file_hash: 'same', next_offset: 20, results: [{ valid: true }] } });
+    state.requestApi.mockRejectedValueOnce(new Error('timeout'));
+    await wrapper.vm.run(false);
+    expect(wrapper.vm.preview).toBeNull();
+    expect(wrapper.vm.error).toContain('timeout');
   });
 
   it('does not claim success when downloading a template fails', async () => {
@@ -423,7 +517,7 @@ describe('registration workspace safeguards', () => {
     wrapper.vm.selected = { id: 1, status: 'draft', payload: {}, evidence_count: 1, evidence: [], audit: [] };
     wrapper.vm.editing = true;
     await flushPromises();
-    expect(wrapper.vm.registrationIssues).toEqual([]);
+    expect(wrapper.vm.actions.some(action => action.code === (state.route.meta.registrationKind === 'exchange' ? 'submit' : 'register'))).toBe(true);
     wrapper.vm.requestAction({ code: 'register', label: '确认正式登记' });
     expect(wrapper.vm.pendingAction.code).toBe('register');
     expect(wrapper.text()).not.toContain('正式登记还需补齐');
