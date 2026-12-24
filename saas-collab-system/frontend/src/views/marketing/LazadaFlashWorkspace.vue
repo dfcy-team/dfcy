@@ -272,7 +272,8 @@ function selectStore(id) {
   filter.value = search.value = notice.value = '';
   load(1);
 }
-function refresh() {
+async function refresh() {
+  if (!await refreshBindings() || !stores.value.length) return;
   if (tab.value === tabs[0]) return syncSelected(stores.value);
   if (tab.value === tabs[2]) return showHistory();
   return load(page.value);
@@ -342,8 +343,21 @@ function checkActivity(id) { showHistory(); checks.value.enqueue(id); }
 async function refreshBindings() {
   try {
     const updated = (await flashRequest('lazada/')).stores;
-    for (const row of stores.value) row.bound = !!updated.find(s=>s.id===row.id)?.bound;
-  } catch(e) { error.value = e.message; }
+    if (updated.length !== stores.value.length || updated.some((s,i)=>s.id!==stores.value[i].id)) {
+      chosen.value = [];
+      stores.value = updated;
+      if (!updated.some(s=>s.id===storeId.value)) {
+        storeId.value = updated[0]?.id ?? null;
+        rows.value = [];
+        picked.value = [];
+        total.value = 0;
+        page.value = 1;
+      }
+    } else {
+      for (const [i,row] of stores.value.entries()) row.bound = updated[i].bound;
+    }
+    return true;
+  } catch(e) { error.value = e.message; return false; }
 }
 async function loadStores() {
   busy.value = true;

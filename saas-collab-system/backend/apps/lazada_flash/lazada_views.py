@@ -11,7 +11,7 @@ from apps.common.responses import error_response, success_response
 from apps.integrations.models import MarketplaceStoreAuthorization
 from apps.integrations.readonly_clients import LazadaReadonlyClient
 from apps.rpa.models import RPAAgent, RPATool
-from .common import FlashView, audit, visible_stores
+from .common import FlashView, audit, authorized_stores, visible_stores
 from .models import LazadaRule, LazadaAutomation
 from .automation import settings_data, save_settings
 
@@ -30,6 +30,7 @@ class LazadaWorkspace(FlashView):
         stores = visible_stores(request.user).filter(platform__platform_type="lazada", status="active")
         params = request.query_params
         if "store_id" not in params:
+            stores = authorized_stores(stores, request.user.tenant_id)
             rows = list(stores.order_by("code").values("id", "code", "name", "timezone"))
             if rows:
                 add_configurations(rows, request.user.tenant_id)

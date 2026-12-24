@@ -1,10 +1,13 @@
 from django.core.exceptions import ObjectDoesNotExist, ValidationError as ModelValidationError
+from django.db.models import Q
+from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 
 from apps.audit.services import write_operation_log
 from apps.common.responses import error_response
+from apps.integrations.models import MarketplaceStoreAuthorization
 from apps.masterdata.models import StoreMaster
 from apps.permissions.services import check_user_permission, get_permission_data_scopes
 
@@ -30,6 +33,14 @@ def visible_stores(user, action="view"):
         if isinstance(values, list):
             ids.update(value for value in values if type(value) is int and value > 0)
     return queryset.filter(pk__in=ids)
+
+
+def authorized_stores(stores, tenant_id):
+    valid = MarketplaceStoreAuthorization.objects.filter(
+        tenant_id=tenant_id, platform="lazada", status="active", revoked_at__isnull=True,
+        integration_config__tenant_id=tenant_id, integration_config__status="verified",
+    ).filter(Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now()))
+    return stores.filter(pk__in=valid.values("store_id"))
 
 
 def audit(user, action, record, detail=None):

@@ -36273,7 +36273,7 @@
         "IsAuthenticated"
       ],
       "owner": "lazada_flash",
-      "guard_source_sha256": "a5ec8d6624c7721ef1990eed8268bb1f49a3a688f8580cce9f0c118229d4e62b"
+      "guard_source_sha256": "ef407d856296643304d012eeb998daaed825c1072e0e1a0bc9c0c4ac73ca5b3a"
     },
     {
       "route": "api/internal/marketing/flash-sales/lazada/",
@@ -36285,7 +36285,7 @@
         "IsAuthenticated"
       ],
       "owner": "lazada_flash",
-      "guard_source_sha256": "a5ec8d6624c7721ef1990eed8268bb1f49a3a688f8580cce9f0c118229d4e62b"
+      "guard_source_sha256": "ef407d856296643304d012eeb998daaed825c1072e0e1a0bc9c0c4ac73ca5b3a"
     },
     {
       "route": "api/internal/marketing/flash-sales/lazada/",
@@ -55973,5 +55973,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "13507407d6d626383a57bcc00b23f5029404699edf1ae044015031e7d90556b3"
+  "catalog_hash": "ef0adc4356fe1d1696c11d209ef2e972da295407a3a76c1621bb4513fa59a438"
 }

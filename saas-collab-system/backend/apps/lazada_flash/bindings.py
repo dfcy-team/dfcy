@@ -11,16 +11,17 @@ from apps.common.responses import success_response
 from apps.integrations.models import MarketplaceStoreAuthorization
 from apps.permissions.api_permissions import IsRPAAgent
 from apps.rpa.models import RPAAgent, RPATool, RPATask
-from .common import FlashView, audit, visible_stores
+from .common import FlashView, audit, authorized_stores, visible_stores
 
 POLICY = "lazada-discovery"
 STATES = {"missing", "duplicate", "unverified"}
 
 
 def scope(user):
-    return visible_stores(user, "configure").filter(
+    stores = visible_stores(user, "configure").filter(
         status="active", platform__platform_type="lazada", code__iregex=r"^LZ[1-9][0-9]*PH$",
         pk__in=visible_stores(user).values("pk"))
+    return authorized_stores(stores, user.tenant_id)
 
 
 def tools(tenant):
