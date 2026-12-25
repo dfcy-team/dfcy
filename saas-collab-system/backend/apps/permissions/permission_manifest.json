@@ -6123,6 +6123,22 @@
       "owner": "reports"
     },
     {
+      "code": "rpa.bindings.manage",
+      "name": "管理 RPA 店铺绑定",
+      "module": "rpa",
+      "action": "bindings.manage",
+      "permission_type": "action",
+      "description": "查看和维护执行端的店铺绑定及接管状态。",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "",
+      "menu_code": "rpa.bindings.manage",
+      "resource_code": "legacy_resource",
+      "scope_adapter": "existing_business_adapter",
+      "allowed_dimensions": [],
+      "owner": "rpa"
+    },
+    {
       "code": "rpa.devices.dry_run",
       "name": "Run RPA device dry-run checks",
       "module": "rpa",
@@ -6139,6 +6155,22 @@
       "owner": "rpa"
     },
     {
+      "code": "rpa.devices.manage",
+      "name": "管理 RPA 执行端",
+      "module": "rpa",
+      "action": "devices.manage",
+      "permission_type": "action",
+      "description": "管理授权范围内的执行端配对和停用。",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "",
+      "menu_code": "rpa.devices.manage",
+      "resource_code": "legacy_resource",
+      "scope_adapter": "existing_business_adapter",
+      "allowed_dimensions": [],
+      "owner": "rpa"
+    },
+    {
       "code": "rpa.devices.view",
       "name": "View RPA devices",
       "module": "rpa",
@@ -6149,6 +6181,54 @@
       "lifecycle": "active",
       "menu_path": "",
       "menu_code": "rpa.devices.view",
+      "resource_code": "legacy_resource",
+      "scope_adapter": "existing_business_adapter",
+      "allowed_dimensions": [],
+      "owner": "rpa"
+    },
+    {
+      "code": "rpa.dispatch.manage",
+      "name": "管理 RPA 派发策略",
+      "module": "rpa",
+      "action": "dispatch.manage",
+      "permission_type": "action",
+      "description": "设置模块默认或指定店铺的派发策略。",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "",
+      "menu_code": "rpa.dispatch.manage",
+      "resource_code": "legacy_resource",
+      "scope_adapter": "existing_business_adapter",
+      "allowed_dimensions": [],
+      "owner": "rpa"
+    },
+    {
+      "code": "rpa.modules.manage",
+      "name": "管理 RPA 模块",
+      "module": "rpa",
+      "action": "modules.manage",
+      "permission_type": "action",
+      "description": "配置模块启用状态和执行端授权。",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "",
+      "menu_code": "rpa.modules.manage",
+      "resource_code": "legacy_resource",
+      "scope_adapter": "existing_business_adapter",
+      "allowed_dimensions": [],
+      "owner": "rpa"
+    },
+    {
+      "code": "rpa.modules.view",
+      "name": "查看 RPA 模块",
+      "module": "rpa",
+      "action": "modules.view",
+      "permission_type": "action",
+      "description": "查看授权范围内的模块、执行端和派发策略。",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "",
+      "menu_code": "rpa.modules.view",
       "resource_code": "legacy_resource",
       "scope_adapter": "existing_business_adapter",
       "allowed_dimensions": [],
@@ -42392,7 +42472,8 @@
       "permission_code": "rpa.stability.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42404,7 +42485,8 @@
       "permission_code": "rpa.stability.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42416,9 +42498,61 @@
       "permission_code": null,
       "policy": "framework_options_exemption",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa"
+    },
+    {
+      "route": "api/internal/rpa/actions/<int:action_id>/policies/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "rpa.modules.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/rpa/actions/<int:action_id>/policies/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "rpa.modules.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/rpa/actions/<int:action_id>/policies/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa"
+    },
+    {
+      "route": "api/internal/rpa/actions/<int:action_id>/policies/",
+      "method": "PATCH",
+      "action": "update",
+      "permission_code": "rpa.dispatch.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa",
+      "risk": "normal"
     },
     {
       "route": "api/internal/rpa/devices/",
@@ -42427,7 +42561,8 @@
       "permission_code": "rpa.devices.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42439,7 +42574,8 @@
       "permission_code": "rpa.devices.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42451,7 +42587,8 @@
       "permission_code": null,
       "policy": "framework_options_exemption",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa"
     },
@@ -42462,7 +42599,8 @@
       "permission_code": "rpa.devices.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42474,7 +42612,8 @@
       "permission_code": "rpa.devices.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42486,9 +42625,61 @@
       "permission_code": null,
       "policy": "framework_options_exemption",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa"
+    },
+    {
+      "route": "api/internal/rpa/devices/<int:device_id>/bindings/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "rpa.bindings.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/rpa/devices/<int:device_id>/bindings/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "rpa.bindings.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/rpa/devices/<int:device_id>/bindings/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa"
+    },
+    {
+      "route": "api/internal/rpa/devices/<int:device_id>/bindings/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "rpa.bindings.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa",
+      "risk": "normal"
     },
     {
       "route": "api/internal/rpa/devices/<int:device_id>/dry-run/",
@@ -42497,7 +42688,8 @@
       "permission_code": null,
       "policy": "framework_options_exemption",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa"
     },
@@ -42508,7 +42700,33 @@
       "permission_code": "rpa.devices.dry_run",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/rpa/devices/<int:device_id>/pairings/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa"
+    },
+    {
+      "route": "api/internal/rpa/devices/<int:device_id>/pairings/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "rpa.devices.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42520,7 +42738,8 @@
       "permission_code": "rpa.tasks.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42532,7 +42751,8 @@
       "permission_code": "rpa.tasks.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42544,9 +42764,61 @@
       "permission_code": null,
       "policy": "framework_options_exemption",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa"
+    },
+    {
+      "route": "api/internal/rpa/modules/lazada_flash/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "rpa.modules.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/rpa/modules/lazada_flash/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "rpa.modules.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/rpa/modules/lazada_flash/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa"
+    },
+    {
+      "route": "api/internal/rpa/modules/lazada_flash/",
+      "method": "PATCH",
+      "action": "update",
+      "permission_code": "rpa.modules.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa",
+      "risk": "normal"
     },
     {
       "route": "api/internal/rpa/page-signatures/",
@@ -42555,7 +42827,8 @@
       "permission_code": "rpa.stability.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42567,7 +42840,8 @@
       "permission_code": "rpa.stability.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42579,7 +42853,8 @@
       "permission_code": null,
       "policy": "framework_options_exemption",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa"
     },
@@ -42590,7 +42865,8 @@
       "permission_code": "rpa.tasks.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42602,7 +42878,8 @@
       "permission_code": "rpa.tasks.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42614,7 +42891,8 @@
       "permission_code": null,
       "policy": "framework_options_exemption",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa"
     },
@@ -42625,7 +42903,8 @@
       "permission_code": "rpa.tasks.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42637,7 +42916,8 @@
       "permission_code": "rpa.tasks.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42649,7 +42929,8 @@
       "permission_code": null,
       "policy": "framework_options_exemption",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa"
     },
@@ -42660,7 +42941,8 @@
       "permission_code": "rpa.stability.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42672,7 +42954,8 @@
       "permission_code": "rpa.stability.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42684,7 +42967,8 @@
       "permission_code": null,
       "policy": "framework_options_exemption",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa"
     },
@@ -42695,7 +42979,8 @@
       "permission_code": "rpa.tasks.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42707,7 +42992,8 @@
       "permission_code": "rpa.tasks.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42719,7 +43005,8 @@
       "permission_code": null,
       "policy": "framework_options_exemption",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa"
     },
@@ -42730,7 +43017,8 @@
       "permission_code": "rpa.tasks.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42742,7 +43030,8 @@
       "permission_code": "rpa.tasks.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42754,7 +43043,8 @@
       "permission_code": null,
       "policy": "framework_options_exemption",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa"
     },
@@ -42765,7 +43055,8 @@
       "permission_code": null,
       "policy": "framework_options_exemption",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa"
     },
@@ -42776,7 +43067,33 @@
       "permission_code": "rpa.tasks.manage",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/rpa/tasks/<int:task_id>/resolve/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa"
+    },
+    {
+      "route": "api/internal/rpa/tasks/<int:task_id>/resolve/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "rpa.tasks.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42788,7 +43105,8 @@
       "permission_code": null,
       "policy": "framework_options_exemption",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa"
     },
@@ -42799,7 +43117,8 @@
       "permission_code": "rpa.tasks.manage",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -56199,6 +56518,167 @@
       "guard_source_sha256": "3127f0cfd63efdd5d0c240cdbc5a2e80f3561eb64ff132e7614a4443f835606c"
     },
     {
+      "route": "api/rpa/v2/attempts/<int:attempt_id>/events/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa"
+    },
+    {
+      "route": "api/rpa/v2/attempts/<int:attempt_id>/events/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa",
+      "guard_source_sha256": "d138793528c6da32687b71701c0e8e5c89ab1ad11af4619c377131d488b3a91e"
+    },
+    {
+      "route": "api/rpa/v2/attempts/<int:attempt_id>/finish/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa"
+    },
+    {
+      "route": "api/rpa/v2/attempts/<int:attempt_id>/finish/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa",
+      "guard_source_sha256": "d138793528c6da32687b71701c0e8e5c89ab1ad11af4619c377131d488b3a91e"
+    },
+    {
+      "route": "api/rpa/v2/attempts/<int:attempt_id>/heartbeat/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa"
+    },
+    {
+      "route": "api/rpa/v2/attempts/<int:attempt_id>/heartbeat/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa",
+      "guard_source_sha256": "d138793528c6da32687b71701c0e8e5c89ab1ad11af4619c377131d488b3a91e"
+    },
+    {
+      "route": "api/rpa/v2/discovery/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa"
+    },
+    {
+      "route": "api/rpa/v2/discovery/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa",
+      "guard_source_sha256": "d138793528c6da32687b71701c0e8e5c89ab1ad11af4619c377131d488b3a91e"
+    },
+    {
+      "route": "api/rpa/v2/heartbeat/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa"
+    },
+    {
+      "route": "api/rpa/v2/heartbeat/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa",
+      "guard_source_sha256": "d138793528c6da32687b71701c0e8e5c89ab1ad11af4619c377131d488b3a91e"
+    },
+    {
+      "route": "api/rpa/v2/pair/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa"
+    },
+    {
+      "route": "api/rpa/v2/pair/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa",
+      "guard_source_sha256": "d138793528c6da32687b71701c0e8e5c89ab1ad11af4619c377131d488b3a91e"
+    },
+    {
+      "route": "api/rpa/v2/tasks/claim/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa"
+    },
+    {
+      "route": "api/rpa/v2/tasks/claim/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa",
+      "guard_source_sha256": "d138793528c6da32687b71701c0e8e5c89ab1ad11af4619c377131d488b3a91e"
+    },
+    {
       "route": "api/supply-notifications/files/<int:attempt_id>/<str:token>/",
       "method": "GET",
       "action": "read",
@@ -56311,5 +56791,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "71f578e681a3d0b7ead2f3e00a36f3d8e980896b47ac7d099dfb13bd8eb6dbf0"
+  "catalog_hash": "b491794a436cdc49f6a52b0aaa866fad4f571b06f5e5bfa31707613474af502c"
 }

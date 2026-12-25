@@ -285,6 +285,15 @@ PERMISSION_DEFINITIONS = (
         "action": "tasks.manage",
         "description": "Assign manual review and authorize mock-only retries without executing platform actions.",
     },
+    *({"code": f"rpa.{action}", "name": name, "module": "rpa",
+       "action": action, "description": description}
+      for action, name, description in (
+          ("modules.view", "查看 RPA 模块", "查看授权范围内的模块、执行端和派发策略。"),
+          ("modules.manage", "管理 RPA 模块", "配置模块启用状态和执行端授权。"),
+          ("dispatch.manage", "管理 RPA 派发策略", "设置模块默认或指定店铺的派发策略。"),
+          ("devices.manage", "管理 RPA 执行端", "管理授权范围内的执行端配对和停用。"),
+          ("bindings.manage", "管理 RPA 店铺绑定", "查看和维护执行端的店铺绑定及接管状态。"),
+      )),
     {
         "code": "rpa.devices.view",
         "name": "View RPA devices",
