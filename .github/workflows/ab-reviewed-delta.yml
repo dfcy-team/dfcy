@@ -37,6 +37,8 @@ jobs:
           PR: ${{ inputs.pr }}
           HEAD_SHA: ${{ inputs.head }}
           APPLICATION_BUNDLE: ${{ inputs.application_bundle }}
+      - name: Verify GCash hotfix baseline before publication
+        run: python3 -I saas-collab-system/deploy/gcash/verify.py --delta reviewed-delta.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: reviewed-delta-${{ github.run_id }}
