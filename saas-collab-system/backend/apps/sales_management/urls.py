@@ -5,6 +5,7 @@ from . import operating_api as oa
 from . import operating_reference as orf
 from . import decision_api as da
 from . import aftersales_api as aa
+from .review_api import Reviews
 from .realtime_board import RealtimeBoardView
 from .board_declines import BoardDeclinesView
 from .sales_operations import SalesOperationsView
@@ -29,6 +30,9 @@ from .views import (
 
 
 urlpatterns = [
+    path("reviews/", Reviews.as_view(http_method_names=["get", "head", "options"])),
+    path("reviews/<int:store_id>/", Reviews.as_view(http_method_names=["get", "head", "options"])),
+    path("reviews/<int:store_id>/<str:action>/", Reviews.as_view(http_method_names=["post", "options"])),
     path('aftersales/', aa.AftersalesCollection.as_view(), name='order-aftersales'),
     path('aftersales/options/', aa.AftersalesOptions.as_view(), name='order-aftersales-options'),
     path('aftersales/matching-orders/', aa.MatchingOrders.as_view(), name='order-aftersales-matching-orders'),

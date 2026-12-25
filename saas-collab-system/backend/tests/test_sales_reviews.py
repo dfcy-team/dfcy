@@ -1,0 +1,150 @@
+from unittest.mock import patch, Mock
+
+import pytest
+from django.utils import timezone
+
+from apps.sales_management.review_models import ProductReview, ReviewSettings, ReviewReply
+from apps.sales_management.review_service import READ, MANAGE, decision
+from tests.test_sales_management import create_scope, user_for, grant, client_for
+
+pytestmark = pytest.mark.django_db
+BASE = "/api/internal/sales-management/reviews/"
+
+
+@pytest.fixture
+def shop():
+    tenant, _, store, _ = create_scope("reviews")
+    user = user_for(tenant, "reviewer")
+    grant(user, READ)
+    return user, store, client_for(user), f"{BASE}{store.pk}/"
+
+
+def test_scope_and_no_write(shop):
+    user, store, client, url = shop
+    other = create_scope("other")[2]
+    assert [s["id"] for s in client.get(BASE).data["data"]["stores"]] == [store.pk]
+    assert client.get(f"{BASE}{other.pk}/").status_code == 404
+    assert client.post(url+"sync/").status_code == 403
+    assert not ReviewSettings.objects.exists()
+
+
+def test_rules_and_backlog(shop):
+    user, store, client, url = shop
+    grant(user, MANAGE)
+    old = timezone.now()
+    data = dict(scheduled=True, auto_enabled=True, templates=[dict(name="EN", language="en", content="Thanks")],
+                rules=[dict(template="EN", stars=[4, 5], priority=1, enabled=True, include=[], exclude=[])])
+    assert client.post(url+"settings/", data, format="json").status_code == 200
+    config = ReviewSettings.objects.get()
+    review = ProductReview(store=store, platform="shopee", stars=5, posted=old, replied=False)
+    assert decision(review, config) == ("confirm", "Thanks")
+    review.posted = timezone.now()
+    assert decision(review, config) == ("auto", "Thanks")
+    data["templates"] = []
+    assert client.post(url+"settings/", data, format="json").status_code == 400
+    assert client.get(url).data["data"]["settings"]["templates"][0]["name"] == "EN"
+
+
+@pytest.mark.parametrize("status", ["sent", "unknown", "rejected"])
+def test_single_attempt(shop, status):
+    user, store, client, url = shop
+    grant(user, MANAGE)
+    row = ProductReview.objects.create(store=store, platform="shopee", shop="1", external_id="12",
+                                       stars=5, posted=timezone.now(), replied=False)
+    payload = dict(id=row.pk, content="Thanks")
+    with patch("apps.sales_management.review_service.client_for") as factory, patch("apps.sales_management.review_service.post_reply") as post:
+        factory.return_value.authorization = Mock(platform_store_id="1", platform="shopee")
+        post.return_value = status
+        if status == "unknown":
+            post.side_effect = TimeoutError
+        assert client.post(url+"reply/", payload, format="json").data["data"]["status"] == status
+        assert client.post(url+"reply/", payload, format="json").status_code == 400
+        post.assert_called_once()
+    assert ReviewReply.objects.get().status == status
+    assert client.get(url+"?state=history").data["data"]["count"] == 1
+
+
+def test_repeated_shopee_sync_and_pagination(shop):
+    from apps.sales_management.review_service import synchronize
+    user, store, _, _ = shop
+    config = ReviewSettings.objects.create(store=store, editor=user)
+    row = dict(comment_id=15, item_id=34, rating_star=5, comment="Great", create_time=1700000000)
+    pages = [{"response": {"more": True, "next_cursor": "next", "item_comment_list": [row]}},
+             {"response": {"more": False, "item_comment_list": []}}]
+    with patch("apps.sales_management.review_service.client_for") as factory:
+        client = factory.return_value
+        client.authorization = Mock(platform="shopee", platform_store_id="123", store_id=store.pk)
+        client._request.side_effect = pages * 2
+        synchronize(config)
+        synchronize(config)
+        assert client._request.call_args_list[1].args[1]["cursor"] == "next"
+    assert ProductReview.objects.get().text == "Great"
+    assert not ReviewReply.objects.exists()
+
+
+def test_lazada_detail_and_sku(shop):
+    from apps.sales_management.review_platforms import lazada_rows
+    from tests.test_sales_management import create_order
+    _, store, _, _ = shop
+    create_order(store.tenant, store, "review")
+    client = Mock()
+    review = dict(id=18, product_id="PRODUCT-review", order_id="ORDER-review", review_type="PRODUCT_REVIEW",
+                  ratings={"product_rating": 4}, review_content="Nice", submit_time=1700000000000,
+                  seller_reply="", can_reply=False)
+    client._request.side_effect = [{"data": {"id_list": [18], "page_size": 10, "total": 1}},
+                                   {"data": {"review_list": [review]}}]
+    (key, data), = lazada_rows(client, store, None)
+    assert key == "18" and data["replied"] is None and data["sku"] == "SKU-review"
+
+
+@pytest.mark.parametrize("platform,payload,expected", [
+    ("shopee", {"response": {"result_list": [{"comment_id": 27, "fail_error": ""}]}}, "sent"),
+    ("shopee", {"response": {"result_list": [{"comment_id": 27, "fail_error": "invalid"}]}}, "rejected"),
+    ("shopee", {"response": {"result_list": [{"comment_id": 28, "fail_error": ""}]}}, "unknown"),
+    ("lazada", {"success": True, "data": True}, "sent"),
+    ("lazada", {"success": False}, "rejected"),
+    ("lazada", {}, "unknown"),
+])
+def test_reply_receipt(platform, payload, expected):
+    from apps.sales_management.review_platforms import post_reply
+    client = Mock(platform_config={"partner_id": 10, "app_key": "example"})
+    client.authorization = Mock(platform=platform, platform_store_id="14", store_id=9, status="active",
+                                expires_at=None, region="PH")
+    client.custody.retrieve_secret.return_value = "example"
+    client.custody.retrieve_access_token.return_value = "example"
+    client.http.request.return_value.json.return_value = payload
+    row = ProductReview(platform=platform, shop="14", store_id=9, external_id="27")
+    with patch("apps.sales_management.review_platforms.get_runtime_platform_config", return_value={"api_host": "https://example.invalid"}):
+        assert post_reply(client, row, "Thanks") == expected
+    assert client.http.request.call_count == 1
+    assert client.http.request.call_args.kwargs["retry"] is False
+
+
+def test_automatic_replies_only_for_new_eligible_reviews(shop):
+    from datetime import timedelta
+    from apps.sales_management.review_service import synchronize
+    user, store, _, _ = shop
+    grant(user, MANAGE)
+    now = timezone.now()
+    config = ReviewSettings.objects.create(
+        store=store, editor=user, auto_enabled=True, enabled_since=now-timedelta(minutes=1),
+        templates=[dict(name="EN", language="en", content="Thanks")],
+        rules=[dict(template="EN", stars=[4, 5], priority=1, enabled=True, include=[], exclude=["late"])],
+    )
+    base = dict(item_id=34, rating_star=5, comment="Great", create_time=int(now.timestamp()))
+    rows = [dict(base, comment_id=1), dict(base, comment_id=2, rating_star=4),
+            dict(base, comment_id=3, comment="refund"), dict(base, comment_id=4, comment="late"),
+            dict(base, comment_id=5, comment_reply={"reply": "Done"}),
+            dict(base, comment_id=6, create_time=1700000000)]
+    with patch("apps.sales_management.review_service.client_for") as factory, patch("apps.sales_management.review_service.post_reply") as post:
+        client = factory.return_value
+        client.authorization = Mock(platform="shopee", platform_store_id="123", store_id=store.pk)
+        client._request.return_value = {"response": {"more": False, "item_comment_list": rows}}
+        post.return_value = "sent"
+        synchronize(config)
+        synchronize(config)
+        post.assert_called_once()
+    assert ProductReview.objects.count() == 6
+    reply = ReviewReply.objects.get()
+    assert reply.automatic and reply.review.external_id == "1" and reply.content == "Thanks"
+    assert reply.review.replied is True

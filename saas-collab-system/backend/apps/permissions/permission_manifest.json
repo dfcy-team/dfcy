@@ -4460,6 +4460,22 @@
       "owner": "sales_management"
     },
     {
+      "code": "menu.sales_management.sales_management_reviews.view",
+      "name": "评论管理",
+      "module": "sales_management",
+      "action": "sales_management_reviews.view",
+      "permission_type": "menu",
+      "description": "显示评论管理入口",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "/sales-management/reviews",
+      "menu_code": "menu.sales_management.sales_management_reviews.view",
+      "resource_code": "sales_management_reviews",
+      "scope_adapter": "existing_business_adapter",
+      "allowed_dimensions": [],
+      "owner": "sales_management"
+    },
+    {
       "code": "menu.sales_management.sales_management_skus.view",
       "name": "SKU销售",
       "module": "sales_management",
@@ -6519,6 +6535,42 @@
       "lifecycle": "active",
       "menu_path": "",
       "menu_code": "sales_management.returns.view",
+      "resource_code": "sales_management.sales",
+      "scope_adapter": "resource_policy_v1",
+      "allowed_dimensions": [
+        "store_ids"
+      ],
+      "owner": "sales_management"
+    },
+    {
+      "code": "sales_management.reviews.manage",
+      "name": "管理商品评论",
+      "module": "sales_management",
+      "action": "reviews.manage",
+      "permission_type": "action",
+      "description": "同步评论、发送回复及配置自动回复规则。",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "",
+      "menu_code": "sales_management.reviews.manage",
+      "resource_code": "sales_management.sales",
+      "scope_adapter": "resource_policy_v1",
+      "allowed_dimensions": [
+        "store_ids"
+      ],
+      "owner": "sales_management"
+    },
+    {
+      "code": "sales_management.reviews.view",
+      "name": "查看商品评论",
+      "module": "sales_management",
+      "action": "reviews.view",
+      "permission_type": "action",
+      "description": "查看授权店铺的商品评论和回复记录。",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "",
+      "menu_code": "sales_management.reviews.view",
       "resource_code": "sales_management.sales",
       "scope_adapter": "resource_policy_v1",
       "allowed_dimensions": [
@@ -27082,6 +27134,147 @@
       "owner": "sales_management"
     },
     {
+      "route": "api/internal/commerce/reviews/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "sales_management.reviews.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/commerce/reviews/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "sales_management.reviews.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/commerce/reviews/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management"
+    },
+    {
+      "route": "api/internal/commerce/reviews/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "sales_management.reviews.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/commerce/reviews/<int:store_id>/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "sales_management.reviews.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/commerce/reviews/<int:store_id>/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "sales_management.reviews.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/commerce/reviews/<int:store_id>/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management"
+    },
+    {
+      "route": "api/internal/commerce/reviews/<int:store_id>/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "sales_management.reviews.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/commerce/reviews/<int:store_id>/<str:action>/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "sales_management.reviews.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/commerce/reviews/<int:store_id>/<str:action>/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "sales_management.reviews.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/commerce/reviews/<int:store_id>/<str:action>/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management"
+    },
+    {
+      "route": "api/internal/commerce/reviews/<int:store_id>/<str:action>/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "sales_management.reviews.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
       "route": "api/internal/commerce/sales-nine-snapshots/",
       "method": "GET",
       "action": "read",
@@ -44936,6 +45129,147 @@
       "owner": "sales_management"
     },
     {
+      "route": "api/internal/sales-management/reviews/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "sales_management.reviews.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/sales-management/reviews/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "sales_management.reviews.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/sales-management/reviews/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management"
+    },
+    {
+      "route": "api/internal/sales-management/reviews/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "sales_management.reviews.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/sales-management/reviews/<int:store_id>/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "sales_management.reviews.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/sales-management/reviews/<int:store_id>/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "sales_management.reviews.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/sales-management/reviews/<int:store_id>/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management"
+    },
+    {
+      "route": "api/internal/sales-management/reviews/<int:store_id>/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "sales_management.reviews.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/sales-management/reviews/<int:store_id>/<str:action>/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "sales_management.reviews.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/sales-management/reviews/<int:store_id>/<str:action>/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "sales_management.reviews.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/sales-management/reviews/<int:store_id>/<str:action>/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management"
+    },
+    {
+      "route": "api/internal/sales-management/reviews/<int:store_id>/<str:action>/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "sales_management.reviews.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_management",
+      "risk": "normal"
+    },
+    {
       "route": "api/internal/sales-management/sales-nine-snapshots/",
       "method": "GET",
       "action": "read",
@@ -55591,5 +55925,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "9197d716c7fd493a17ff06bc38ed182ebff7029e035f7763d156b14d07ea88b2"
+  "catalog_hash": "b206ee4cffb37691acc325ab4043464dfe9fc501b5432ebd020d26e4fcbb5a65"
 }

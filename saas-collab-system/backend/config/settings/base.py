@@ -471,6 +471,9 @@ CELERY_BEAT_SCHEDULE = {
         'schedule': 60.0,
         'options': {'queue': 'platform-wallet', 'expires': 55},
     },
+    'dispatch-review-sync': {
+        'task': 'apps.sales_management.tasks.dispatch_review_sync', 'schedule': 3600.0,
+    },
     'dispatch-order-aftersales-sync': {
         'task': 'apps.sales_management.tasks.dispatch_aftersales_sync',
         'schedule': 60.0,
