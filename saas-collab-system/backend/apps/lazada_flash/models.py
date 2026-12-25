@@ -2,8 +2,8 @@ from django.db import models
 
 
 class LazadaRule(models.Model):
-    run_count = models.PositiveSmallIntegerField(default=4)
-    run_state = models.CharField(max_length=12, default="enabled")
+    run_count = models.PositiveSmallIntegerField(default=4, db_default=4)
+    run_state = models.CharField(max_length=12, default="enabled", db_default="enabled")
     tenant = models.ForeignKey("tenants.Tenant", on_delete=models.PROTECT)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

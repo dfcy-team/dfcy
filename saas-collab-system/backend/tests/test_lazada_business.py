@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
+from django.db import connection
 from django.test import TestCase, override_settings
 
 from apps.lazada_flash import batches, plans, rpa_adapter as adapter, tasks
@@ -266,3 +267,24 @@ class BusinessTests(TestCase):
                          ["passed","failed","skipped","skipped"])
         row=batches.describe(batch,list(batch.tasks.all()),False)
         self.assertEqual((row["stores"],row["slots"],row["returned"],row["pending"]),(1,4,1,0))
+
+
+class LegacyRuleDefaultsTests(TestCase):
+    def test_legacy_writer_can_omit_run_fields(self):
+        with connection.cursor() as cursor:
+            if connection.vendor == "sqlite":
+                cursor.execute("PRAGMA table_info(lazada_flash_lazadarule)")
+                defaults = {row[1]: row[4] for row in cursor.fetchall()}
+                self.assertEqual(defaults["run_state"], "'enabled'")
+                self.assertEqual(defaults["run_count"], "4")
+                return
+            cursor.execute("CREATE TEMPORARY TABLE legacy_rule LIKE lazada_flash_lazadarule")
+            try:
+                cursor.execute(
+                    "INSERT INTO legacy_rule (tenant_id, store_id, created_at, updated_at, "
+                    "discount_percent, stock, hours, version) VALUES (1, 1, NOW(), NOW(), 5, 5, '[]', 0)"
+                )
+                cursor.execute("SELECT run_count, run_state FROM legacy_rule")
+                self.assertEqual(cursor.fetchone(), (4, "enabled"))
+            finally:
+                cursor.execute("DROP TEMPORARY TABLE legacy_rule")

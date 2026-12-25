@@ -232,6 +232,7 @@ def test_controller_helper_imports_from_repo_root_and_fingerprints_business_tree
             "apps/lazada_flash/migrations/0003_business_preview.py",
             "apps/lazada_flash/migrations/0004_store_run_state.py",
             "apps/lazada_flash/migrations/0005_sequential_previews.py",
+            "apps/lazada_flash/migrations/0006_legacy_rule_defaults.py",
             "apps/rpa/migrations/0007_preview_protocol.py",
             "apps/integrations/migrations/0060_gmv_max_audit_lookup_index.py",
             # The fee and warehouse dependency chain postdates this archive.
