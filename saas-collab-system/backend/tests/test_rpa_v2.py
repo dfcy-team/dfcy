@@ -241,7 +241,8 @@ def test_invalid_steps_and_partial_success(env):
     assert not env.adapter.apply_result.called
 
 
-def test_single_store_takeover_and_release(env):
+@pytest.mark.parametrize("early", [False, True])
+def test_single_store_takeover_and_release(env, early):
     from apps.integrations.models import (MarketplaceStoreAuthorization, PlatformIntegrationConfig,
         authorization_service_write, marketplace_identity_key, marketplace_store_binding_key)
     from apps.masterdata.models import PlatformMaster, StoreMaster
@@ -268,6 +269,8 @@ def test_single_store_takeover_and_release(env):
                 tenant.pk, "lazada", shop.pk), merchant_subject_id="demo", credential_id="fixture",
             token_id="fixture", status="active", authorized_at=timezone.now(), created_by=owner, updated_by=owner)
     original = dict(agent_id=agent.pk, shop="LAZADA9号店PH(运动)", mall="mall9", seller="100")
+    if early:
+        original = dict(agent_id=agent.pk, shop=original["shop"])
     tool = RPATool.objects.create(tenant=tenant, code="lazada-flash-101", name="Test", config=original)
     agent.rpastorebinding_set.filter(store_id="101").delete()
     others = list(agent.rpastorebinding_set.order_by("pk").values())
@@ -287,6 +290,26 @@ def test_single_store_takeover_and_release(env):
     assert client.post(path, payload, format="json").status_code == 400
     tool.config = original
     tool.save()
+    if early:
+        from apps.rpa.device_services import stage_legacy_binding
+        assert client.post(path, payload, format="json").status_code == 400
+        row = dict(mall_id="mall9", mall_name=original["shop"], platform_name="lazada后台-菲律宾")
+        def stage(pages, actor=owner):
+            return stage_legacy_binding(actor=actor, agent_id=agent.pk, store_id="101", pages=pages)
+        for pages in ([], [[row]*100], [[row, dict(row, mall_id="other")]],
+                      [[row, dict(row, mall_name="LZ9PH", mall_id="other")]],
+                      [[row, dict(row, mall_name="other")]], [[dict(row, platform_name="other")]],
+                      [[dict(row, mall_name="LZ9PH")]]):
+            with pytest.raises(api.IntegrationError):
+                stage(pages)
+        for actor in (limited, outsider):
+            with pytest.raises(api.IntegrationError):
+                stage([[row]], actor)
+        assert not agent.rpastorebinding_set.filter(store_id="101").exists()
+        staged = stage([[row]])
+        assert not staged["takeover"] and staged["status"] == "pending"
+        assert stage([[row]]) == staged
+        payload["version"] = staged["version"]
     grant_row = RPAAgentGrant.objects.get(agent=agent, action=env.action)
     grant_row.enabled = False
     grant_row.save()
