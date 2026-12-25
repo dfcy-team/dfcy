@@ -10,7 +10,7 @@ from rest_framework.exceptions import ValidationError
 
 from apps.common.responses import error_response, success_response
 from apps.integrations.readonly_clients import LazadaReadonlyClient
-from .lazada_views import authorization, lazada_store, rule_for
+from .lazada_views import FlashReadRejected, authorization, flash_read, lazada_store, rule_for
 from .common import FlashView
 
 
@@ -18,7 +18,7 @@ def catalog(client, wanted):
     seen, found = set(), {}
     total = None
     while total is None or len(seen) < total:
-        response = client._request("/rest/products/get", {"filter": "all", "limit": 10, "offset": len(seen)})
+        response = flash_read(client, "/rest/products/get", {"filter": "all", "limit": 10, "offset": len(seen)})
         if str(response.get("code", "0")) != "0" or str(response.get("success", True)).lower() != "true":
             raise ValueError
         data = response["data"]
@@ -70,7 +70,7 @@ def exclusion(state, sku, rule, now, row):
 
 
 def preview(client, key, rule, now, *, require_finished=False):
-    response = client._request("/rest/promotion/storeflashsale/get", {"id": key})
+    response = flash_read(client, "/rest/promotion/storeflashsale/get", {"id": key})
     if str(response["success"]).lower() != "true" or str(response["data"]["id"]) != key:
         raise ValueError
     if require_finished and response["data"].get("status") != "FINISH":
@@ -106,6 +106,8 @@ class LazadaSkuPreview(FlashView):
         try:
             client = LazadaReadonlyClient(auth.integration_config, authorization=auth)
             result = preview(client, key, rule_for(store), timezone.now().astimezone(ZoneInfo(store.timezone)))
+        except FlashReadRejected:
+            raise
         except (ValidationError, KeyError, ValueError, TypeError, AttributeError, OSError):
             return error_response("LAZADA_SKU_FAILED", "活动或商品数据不完整，未生成预览。", status=502)
         return success_response(dict(result, snapshot=snapshot(result)))

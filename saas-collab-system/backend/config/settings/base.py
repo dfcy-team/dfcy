@@ -1,5 +1,6 @@
 """Base settings shared by all backend environments."""
 from pathlib import Path
+import json
 import os
 
 from celery.schedules import crontab
@@ -537,6 +538,14 @@ CELERY_BEAT_SCHEDULE = {
         "args": (50,),
     },
 }
+LAZADA_FLASH_PREVIEW_ROUTES = json.loads(os.getenv("LAZADA_FLASH_PREVIEW_ROUTES") or "{}")
+LAZADA_FLASH_SUMMARY_ENABLED = env_bool("LAZADA_FLASH_SUMMARY_ENABLED", False)
+if LAZADA_FLASH_PREVIEW_ROUTES:
+    CELERY_BEAT_SCHEDULE["lazada-flash-preview-scan"] = {
+        "task": "apps.lazada_flash.tasks.scan",
+        "schedule": 60.0,
+    }
+
 if REPLENISHMENT_MAINTENANCE_ENABLED:
     CELERY_BEAT_SCHEDULE.update({
         "purge-expired-replenishment-calculations": {

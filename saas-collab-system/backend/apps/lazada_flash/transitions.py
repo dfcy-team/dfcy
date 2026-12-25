@@ -1,5 +1,5 @@
 """Seller-confirmed state changes. Never create, copy or update an activity here."""
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
@@ -35,6 +35,10 @@ def values(rows):
                    Decimal(str(x["sku_quantity"]))) for x in rows)
 
 
+def fingerprint(rows):
+    return snapshot(sorted(rows, key=lambda x: (str(x["item_id"]), str(x["sku_id"]))))
+
+
 def review(client, store, key, action):
     item = detail(client, key)
     now = timezone.now().astimezone(ZoneInfo(store.timezone))
@@ -55,14 +59,14 @@ def review(client, store, key, action):
         raise ValidationError("仅能暂停待开始或进行中的活动。")
     return dict(id=key, store=store.pk, code=store.code, action=action, status=state,
                 start=item["period_start_time"], end=item["period_end_time"], count=len(rows),
-                fingerprint=snapshot(rows), future=start > local)
+                fingerprint=fingerprint(rows), future=start > local)
 
 
 def verified(client, plan):
     item = detail(client, plan["id"])
     expected = ("NOT_START", "ONGOING") if plan["action"] == "activate" else ("SUSPEND",)
     if (item["status"] not in expected or item["period_start_time"] != plan["start"]
-            or item["period_end_time"] != plan["end"] or snapshot(item["sku_model_list"]) != plan["fingerprint"]):
+            or item["period_end_time"] != plan["end"] or fingerprint(item["sku_model_list"]) != plan["fingerprint"]):
         return False
     found = [(a, b, state) for a, b, state, key in scheduled_activities(client) if key == plan["id"]]
     return found == [(datetime.strptime(plan["start"], DATE), datetime.strptime(plan["end"], DATE), item["status"])]
@@ -73,7 +77,7 @@ def send_once(client, plan):
     path = "/rest/promotion/storeflashsale/" + plan["action"]
     app = client.platform_config.get("app_key") or get_runtime_platform_config("lazada").get("app_id")
     ref = auth.credential_id or client.config.credential_id or client.platform_config.get("app_secret_reference")
-    if not app or not ref or auth.region.upper() != "PH":
+    if plan["action"] not in ("activate", "deactivate") or not app or not ref or auth.region.upper() != "PH":
         raise ValidationError("请核对站点授权。")
     params = dict(id=plan["id"], app_key=app, sign_method="sha256",
                   access_token=client.custody.retrieve_access_token(auth.token_id),
@@ -85,7 +89,7 @@ def send_once(client, plan):
 
 
     body = response.json()
-    return str(body.get("success")).lower() == "false" and bool(body.get("error_code") or body.get("code"))
+    return str(body.get("success")).lower() == "false"
 
 
 def changes(store):
@@ -113,6 +117,10 @@ def last_change(store):
     return changes(store).order_by("-pk").first()
 
 
+def activity_version(store, key):
+    return changes(store).filter(after_data__id=key).order_by("-pk").values_list("pk", flat=True).first() or 0
+
+
 def ensure_clear(store):
     last = last_change(store)
     if last and last.action == "lz_state_intent":
@@ -122,7 +130,9 @@ def ensure_clear(store):
 
 class ActivityTransition(FlashView):
     def post(self, request, store_id):
-        from .lazada_execution import executions
+        from .lazada_execution import executions, drafts
+        from .models import LazadaFlashStoreTask
+        from .plans import route
         user, data = request.user, request.data
         scope = authorized_stores(visible_stores(user).filter(
             pk__in=visible_stores(user, "execute").values("pk"), platform__platform_type="lazada",
@@ -139,16 +149,18 @@ class ActivityTransition(FlashView):
             if not last or last.action != "lz_state_intent" or last.after_data["id"] != key:
                 raise ValidationError("没有该场次待核对的切换。")
             return self.confirm(user, store, client, last.after_data, last.pk)
+        if route(store.tenant_id, store.pk) == "drain":
+            raise ValidationError("店铺正在切换执行通道。")
         action = serializers.ChoiceField(["activate", "deactivate"]).run_validation(data.get("action"))
         pending = last_change(store)
         if pending and pending.action == "lz_state_intent":
             return error_response("LAZADA_STATE_UNKNOWN", "上次操作尚未确认，请到执行记录重新核对。", status=409)
-        version = pending.pk if pending else 0
+        version = activity_version(store, key)
         try:
             plan = review(client, store, key, action)
         except (TypeError, KeyError, InvalidOperation, ValueError, OSError, AttributeError):
             raise ValidationError("未能核实活动或商品，未执行切换。") from None
-        approval = [user.pk, user.tenant_id, auth.pk, version, snapshot(plan)]
+        approval = [user.pk, user.tenant_id, auth.pk, version, data.get("batch") is True, snapshot(plan)]
         if op == "review":
             return success_response(dict(plan, ticket=signing.dumps(approval, salt=SALT)))
         if not (settings.FLASH_SALES_LIVE_ENABLED and settings.LAZADA_FLASH_LIVE_ENABLED):
@@ -161,9 +173,15 @@ class ActivityTransition(FlashView):
             raise ValidationError("批量仅支持未来场次，或预览已变化。")
         with transaction.atomic():
             get_object_or_404(scope.select_for_update(), pk=store.pk)
-            if ensure_clear(store) != version or executions(store.tenant_id, store.pk).filter(
+            ensure_clear(store)
+            if activity_version(store, key) != version or executions(store.tenant_id, store.pk).filter(
                     status__in=["pending", "running", "manual_required"]).exists():
                 raise ValidationError("该店铺仍有任务或活动已变化。")
+            if (drafts(store.tenant_id,store.pk).filter(status__in=["pending","running"],
+                    created_at__gt=timezone.now()-timedelta(minutes=5)).exists()
+                    or LazadaFlashStoreTask.objects.filter(tenant_id=store.tenant_id,store_id=store.pk,
+                        state__in=["deferred","preparing","waiting","running","manual_required"]).exists()):
+                raise ValidationError("店铺有未决预览任务。")
             audit(user, "lz_state_intent", store, plan)
             intent = last_change(store).pk
         try:

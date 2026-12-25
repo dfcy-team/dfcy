@@ -35,3 +35,19 @@ it.each([['lazada/50/execution/','post',502],['lazada/50/rules/','put',502],
     await expect(flashRequest(url,method)).rejects.toBe(error);
     expect(request).toHaveBeenCalledTimes(1);
   });
+
+it.each([[400,'库存、商品或规则已变化，请重新预览。'],[502,'Lazada 读取商品库存失败，平台拒绝了只读请求。']])(
+  'shows the server draft rejection %i without retrying the POST',async(status,message)=>{
+  request.mockRejectedValueOnce({response:{status,data:{success:false,message}}});
+  await expect(flashRequest('lazada/50/execution/','post',{op:'draft'})).rejects.toThrow(message);
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it('does not restart the catalog after a classified platform rejection',async()=>{
+  const message='Lazada 读取商品库存失败，请检查店铺授权。';
+  request.mockRejectedValueOnce({response:{status:502,data:{success:false,code:'LAZADA_FLASH_READ_REJECTED',message}}});
+  const failed=expect(flashRequest(path)).rejects.toThrow(message);
+  await vi.advanceTimersByTimeAsync(2000);
+  await failed;
+  expect(request).toHaveBeenCalledTimes(1);
+});

@@ -12,8 +12,8 @@ class RulesTests(TestCase):
     def test_defaults_and_bad_inputs(self):
         row = api.LazadaRule(hours=[0, 6, 12, 18])
         defaults = api.RuleFields(row).data
-        self.assertEqual(defaults, dict(discount_percent=5, stock=5, hours=[0, 6, 12, 18], version=0))
-        for invalid in (dict(stock=0), dict(discount_percent=91), dict(hours=[]), dict(hours=[6, 6]), dict(hours=[3])):
+        self.assertEqual(defaults, dict(discount_percent=5, stock=5, hours=[0, 6, 12, 18], version=0, run_count=4))
+        for invalid in (dict(stock=0), dict(discount_percent=100), dict(hours=[]), dict(hours=[6, 6]), dict(hours=[3])):
             self.assertFalse(api.RuleFields(data={**defaults, **invalid}).is_valid())
 
     def test_save_requires_configure_scope(self):
@@ -32,7 +32,7 @@ class RulesTests(TestCase):
             put = api.LazadaRules.put.__wrapped__
             result = put(api.LazadaRules(), req, 7)
             store.assert_called_once_with(req.user, 7, lock=True)
-            self.assertEqual(result.data["data"], {**data, "version": 1, "hours": [6, 18]})
+            self.assertEqual(result.data["data"], {**data, "version": 1, "hours": [6, 18], "run_count": 4})
             self.assertEqual(put(api.LazadaRules(), req, 7).status_code, 409)
             save.assert_called_once()
             audit.assert_called_once()

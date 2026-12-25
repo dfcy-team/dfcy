@@ -1,13 +1,15 @@
 <template>
   <el-dialog v-model="open" title="运行已选 · 站斧复制预览" width="min(840px,95vw)" :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy">
-    <p>每店只核对最近一个空档。先检查来源、时段与商品，再确认下发。不会创建或激活活动。</p>
+    <p>已接管店铺按计划场次逐场核对，前一场通过后再处理下一场。旧通道仅核对单场。遇暂停场次需核对原编号，不会创建或启用活动。</p>
     <el-table :data="jobs">
       <el-table-column prop="code" label="店铺" width="100" />
       <el-table-column label="来源 / 当地开始时间" min-width="190"><template #default="{row}">{{ row.source || '—' }}<br>{{ row.start }}</template></el-table-column>
+      <el-table-column label="计划场次" prop="runCount" width="88" />
       <el-table-column label="可用 / 总 SKU" width="130"><template #default="{row}">{{ row.count || '—' }}</template></el-table-column>
       <el-table-column prop="state" label="核对结果" min-width="160" />
       <el-table-column label="操作" width="100"><template #default="{row}">
-        <el-button link type="primary" :disabled="busy" @click="open=false; $emit('history',row.id)">查看结果</el-button>
+        <el-button v-if="row.paused" link type="primary" :disabled="busy" @click="open=false;$emit('paused',row.id,row.source)">核对暂停活动</el-button>
+        <el-button v-else link type="primary" :disabled="busy" @click="open=false; $emit('history',row.id)">查看结果</el-button>
       </template></el-table-column>
     </el-table>
     <template #footer>
@@ -19,24 +21,32 @@
 <script setup>
 import {ref} from 'vue';
 import {flashRequest} from '../../api/lazadaFlash';
-defineEmits(['history']);
+import {batchRequest} from './lazadaBatchRequest';
+const submit=batchRequest();
+const emit=defineEmits(['history','created','paused']);
 const open=ref(false), busy=ref(false), jobs=ref([]);
 async function show(stores) {
   if (busy.value) return;
   open.value=busy.value=true;
-  jobs.value=stores.map(({id,code,bound})=>({id,code,bound,state:'等待核对'}));
+  jobs.value=stores.map(({id,code,bound,preview_route})=>({id,code,bound,managed:preview_route==='v1',state:'等待核对'}));
   try {
+    if (jobs.value.some(j=>j.managed) && jobs.value.some(j=>!j.managed)) {
+      jobs.value.forEach(j=>{j.state='请将已接管和旧流程店铺分开预览';});
+      return;
+    }
     for (const j of jobs.value) {
-      if (!j.bound) { j.state='未绑定，跳过'; continue; }
+      if (!j.managed && !j.bound) { j.state='未绑定，跳过'; continue; }
       try {
         j.state='读取活动与库存';
         const path='lazada/'+j.id+'/';
-        const {rows}=await flashRequest(path+'execution/');
+        const {rows}=j.managed ? {rows:[]} : await flashRequest(path+'execution/');
         if (rows.some(t=>['pending','running','manual_required'].includes(t.status))) { j.state='有未完成任务，跳过'; continue; }
         const data=await flashRequest(path+'slots/','get',undefined,{overview:'1'});
+        j.runCount=j.managed ? data.rule?.run_count || 1 : 1;
         j.source=data.source;
         const next=data.slots.find(s=>s.recommended);
         if (next?.action==='review') {
+          j.paused=true;
           j.start=next.start;
           j.source=next.activity_ids[0];
           j.state='已暂停 · 请按原编号核对并恢复';
@@ -58,6 +68,15 @@ async function queue() {
   if (busy.value) return;
   busy.value=true;
   try {
+    if (jobs.value.every(j=>j.managed)) {
+      const stores=jobs.value.map(j=>({store_id:j.id,...(j.ready ? {source:j.source,start:j.start,snapshot:j.snapshot,run_count:j.runCount} : {skip:true})}));
+      try {
+        const id=await submit({stores});
+        open.value=false;
+        emit('created',id);
+      } catch(e) { jobs.value.forEach(j=>{j.state=e.message || '未确认，可重试原请求';}); }
+      return;
+    }
     for (const j of jobs.value.filter(j=>j.ready)) {
       j.ready=false;
       j.state='下发中';

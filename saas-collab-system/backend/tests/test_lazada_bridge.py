@@ -6,6 +6,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.lazada_flash import lazada_execution as bridge
 from apps.tenants.models import Tenant
+from apps.lazada_flash.lazada_execution import plan as original_plan
 
 
 class BridgeTests(TestCase):
@@ -166,3 +167,60 @@ class BridgeTests(TestCase):
         second = self.post(**dict(self.begin, op="draft"))
         send("claim_draft")
         self.assertEqual(send("finish_draft", task_id=second["id"], verified=292, differences=0).data["data"]["verified"], 292)
+
+    @override_settings(FLASH_SALES_LIVE_ENABLED=False, LAZADA_FLASH_LIVE_ENABLED=False)
+    def test_draft_recovers_read_before_station_poll(self):
+        from pathlib import Path
+        from runpy import run_path
+        from unittest.mock import Mock
+        from apps.accounts.models import CustomUser
+        from apps.lazada_flash.lazada_preview import snapshot
+        from rest_framework.test import APIRequestFactory, force_authenticate
+
+        cycle = run_path(str(Path(__file__).resolve().parents[2] / "rpa-agent/agents/lazada_bindings.py"))["cycle"]
+        tenant = Tenant.objects.get(pk=self.store.tenant_id)
+        worker = CustomUser.objects.create_user(username="station", tenant=tenant, user_type="rpa")
+        agent = bridge.RPAAgent.objects.create(tenant=tenant, user=worker, name="station", execution_mode="production")
+        shop = dict(platform_name="lazada后台-菲律宾", mall_name="LZ9PH", mall_id="9")
+        bridge.RPATool.objects.create(tenant=tenant, code="lazada-flash-3", name="flash",
+                                      config={"agent_id": agent.pk, "shop": shop["mall_name"]})
+        self.store.code, self.store.timezone = "LZ9PH", "Asia/Manila"
+        rule = SimpleNamespace(hours=[12], stock=5, discount_percent=5, version=1)
+        skus = [dict(SkuId=i, SellerSku=str(i), Available=6 if i < 280 else 4,
+                     Status="active", special_price="100") for i in range(292)]
+        source = {"success": True, "data": {"id": "8", "status": "FINISH",
+                  "sku_model_list": [dict(item_id=1, sku_id=i) for i in range(292)]}}
+        products = {"data": {"total_products": 1, "products": [dict(item_id=1, status="Active", skus=skus)]}}
+        client = self.LazadaReadonlyClient.return_value
+        rejected = ValidationError("Lazada rejected the readonly request.")
+        rejected.controlled_code = "ApiCallLimit"
+        client._request.side_effect = [source, products, source, rejected, products]
+        initial = bridge.preview(client, "8", rule, bridge.timezone.now())
+        self.scheduled_activities.return_value = []
+        with patch.object(bridge, "rule_for", return_value=rule), patch("time.sleep"):
+            self.plan.side_effect = original_plan
+            task = self.post(op="draft", source="8", start=self.slot["start"], snapshot=snapshot(initial))
+
+        operations = []
+
+        def post(path, op, **data):
+            operations.append(op)
+            if op == "poll":
+                return dict(stores=[dict(code="LZ9PH", id=3, preview=True)], revision=1)
+            if op == "report":
+                return dict(state="verified" if data["seller"] == "123" else "mismatch")
+            req = APIRequestFactory().post("/", dict(data, op=op), format="json")
+            force_authenticate(req, user=worker)
+            return bridge.LazadaWorker.as_view()(req, store_id=3).data["data"]
+
+        page = Mock(url="https://sellercenter.lazada.com.ph/apps/setting/index")
+        preview = Mock(return_value=dict(verified=280, stock_differences=[]))
+        with patch.dict(cycle.__globals__, read_seller=Mock(return_value="123")):
+            cycle(post, [shop], Mock(return_value=page), preview)
+        self.assertEqual(operations, ["poll", "report", "claim_draft", "finish_draft"])
+        rows = preview.call_args.args[1]["rows"]
+        self.assertEqual(len(rows), 280)
+        self.assertTrue(all(r["price"] == "95.00" and r["sku_quantity"] == 5 for r in rows))
+        saved = bridge.drafts(tenant.pk, 3).get(pk=task["id"])
+        self.assertEqual((saved.status, saved.result), ("success", {"verified": 280, "differences": 0}))
+        self.assertFalse(bridge.executions(tenant.pk, 3).exists())

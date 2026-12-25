@@ -9,12 +9,20 @@ export async function flashRequest(path, method = 'get', data, params) {
   try {
     result = await send();
   } catch (error) {
+    const response = error.response;
+    const draft = method === 'post' && data?.op === 'draft' && /^lazada\/\d+\/execution\/$/.test(path);
+    if ((draft || response?.data?.code === 'LAZADA_FLASH_READ_REJECTED')
+        && [400, 502].includes(response?.status) && response.data?.success === false
+        && typeof response.data.message === 'string' && response.data.message.trim()) {
+      throw new Error(response.data.message);
+    }
     if (!readSku || ![502, 503, 504].includes(error.response?.status)) throw error;
     await new Promise(resolve => setTimeout(resolve, 1000));
     try {
       result = await send();
     } catch (retryError) {
       const response = retryError.response;
+      if (response?.data?.code === 'LAZADA_FLASH_READ_REJECTED') throw new Error(response.data.message);
       if (response?.data?.code === 'LAZADA_SKU_FAILED') {
         throw new Error('活动或商品数据不完整，已重试一次，未下发任务。请核对来源活动和商品库存。');
       }

@@ -70,12 +70,15 @@ class TransitionTests(TestCase):
                      "LazadaReadonlyClient", "last_change", "audit"):
             setattr(self, name, self.enterContext(patch.object(api, name)))
         self.enterContext(patch.object(api.transaction, "atomic", side_effect=nullcontext))
+        self.enterContext(patch("apps.lazada_flash.lazada_execution.drafts")).return_value.filter.return_value.exists.return_value = False
+        self.enterContext(patch("apps.lazada_flash.models.LazadaFlashStoreTask.objects.filter")).return_value.exists.return_value = False
         self.tasks = self.enterContext(patch("apps.lazada_flash.lazada_execution.executions"))
         self.tasks.return_value.filter.return_value.exists.return_value = False
         self.store.tenant_id = 7
         self.get_object_or_404.return_value = self.store
         self.authorization.return_value = SimpleNamespace(pk=18, region="PH", integration_config=None)
         self.LazadaReadonlyClient.return_value = self.client
+        self.version = self.enterContext(patch.object(api, "activity_version", return_value=0))
         self.last_change.return_value = None
         self.item["status"] = "NOT_START"
         self.view = api.ActivityTransition()
@@ -120,3 +123,29 @@ class TransitionTests(TestCase):
                 self.request.data["op"] = op
                 self.assertEqual(self.view.post(self.request, 3).status_code,409)
         self.send.assert_called_once()
+
+    def test_other_activity_receipt_does_not_invalidate_approval_but_same_id_does(self):
+        self.setup_endpoint()
+        self.request.data["batch"] = True
+        ticket = self.view.post(self.request, 3).data["data"]["ticket"]
+        self.request.data.update(op="apply", ticket=ticket)
+        self.last_change.return_value = SimpleNamespace(action="lz_state_verified",pk=23,after_data={"id":"90023"})
+        with patch.object(api.ActivityTransition, "confirm", return_value=True):
+            self.assertTrue(self.view.post(self.request,3))
+        self.version.assert_called_with(self.store,"90022")
+        self.version.return_value = 24
+        with self.assertRaises(ValidationError):
+            self.view.post(self.request,3)
+        self.send.assert_called_once()
+
+    def test_official_activate_form_uses_original_id(self):
+        self.client.authorization.region = "PH"
+        self.client.platform_config = {"app_key":"example"}
+        self.client.custody.retrieve_secret.return_value = "example"
+        self.client.custody.retrieve_access_token.return_value = "example"
+        self.client.http.request.return_value.json.return_value = {"success":"true"}
+        self.assertFalse(api.send_once(self.client,dict(id="90022",action="activate")))
+        args, kw = self.client.http.request.call_args
+        self.assertEqual(args, ("POST","https://api.lazada.com.ph/rest/promotion/storeflashsale/activate"))
+        self.assertFalse(kw["retry"])
+        self.assertEqual(kw["form_body"]["id"],"90022")

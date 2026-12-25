@@ -85,3 +85,39 @@ def test_draft_requires_finished_source(state):
     with pytest.raises(ValueError):
         preview(client, "9", None, None, require_finished=True)
     client._request.assert_called_once_with("/rest/promotion/storeflashsale/get", {"id": "9"})
+
+
+def test_retry_only_rejected_read_page(monkeypatch):
+    from rest_framework.exceptions import ValidationError
+    from apps.lazada_flash.lazada_preview import catalog
+
+    monkeypatch.setattr("time.sleep", Mock())
+    client = Mock()
+    error = ValidationError("Lazada rejected the readonly request.")
+    error.controlled_code = "ApiCallLimit"
+    first = dict(item_id=1, status="Active", skus=[])
+    last = dict(item_id=2, status="Active", skus=[dict(SkuId=3)])
+    client._request.side_effect = [
+        {"data": {"total_products": 2, "products": [first]}}, error,
+        {"data": {"total_products": 2, "products": [last]}},
+    ]
+    assert ("2", "3") in catalog(client, {("2", "3")})
+    assert [c.args[1]["offset"] for c in client._request.call_args_list] == [0, 1, 1]
+
+
+@pytest.mark.parametrize("code,count", [("InvalidAccessToken", 1), ("ApiCallLimit", 2), ("unknown", 1)])
+def test_rejected_read_stops_before_task_creation(monkeypatch, code, count):
+    from rest_framework.exceptions import ValidationError
+    from apps.lazada_flash.lazada_views import scheduled_activities
+
+    monkeypatch.setattr("time.sleep", Mock())
+    client = Mock()
+    error = ValidationError("Lazada rejected the readonly request.")
+    error.controlled_code = code
+    client._request.side_effect = error
+    with pytest.raises(ValidationError, match="活动列表") as caught:
+        list(scheduled_activities(client))
+    assert client._request.call_count == count
+    assert caught.value.status_code == 502
+    assert caught.value.error_code == "LAZADA_FLASH_READ_REJECTED"
+    assert "unknown" not in str(caught.value)

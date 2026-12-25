@@ -1,4 +1,3 @@
-from rest_framework import serializers
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
@@ -11,6 +10,7 @@ from django.conf import settings
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.common.responses import success_response
@@ -19,11 +19,12 @@ from apps.rpa.models import RPATask, RPAAgent, RPATool
 from apps.masterdata.models import StoreMaster
 from apps.permissions.api_permissions import IsRPAAgent
 from .transitions import change_history, ensure_clear
+from .plans import route
 from .devices import POLICY, StationAuthentication, check_device
 from .automation import policy, recipients, notify, reserve_due
 from .common import FlashView, audit, visible_stores
 from .lazada_preview import preview, snapshot
-from .lazada_views import nearest_slots, overview, authorization, lazada_store, preview_slots, rule_for, scheduled_activities
+from .lazada_views import require_running, nearest_slots, overview, authorization, lazada_store, preview_slots, rule_for, scheduled_activities
 
 
 def plan(client, store, data, *, draft=False):
@@ -194,6 +195,8 @@ class LazadaExecution(FlashView):
         client = LazadaReadonlyClient(auth.integration_config, authorization=auth)
         data = request.data
         op = data.get("op")
+        if op in ("draft", "begin", "enqueue", "preview") and route(store.tenant_id, store_id) != "legacy":
+            raise PermissionDenied("请通过执行批次发起预览。")
         tasks = executions(store.tenant_id, store.pk)
         if op in ("begin", "enqueue", "guard") and not (settings.FLASH_SALES_LIVE_ENABLED and settings.LAZADA_FLASH_LIVE_ENABLED):
             raise PermissionDenied("正式执行未启用。")
@@ -205,6 +208,7 @@ class LazadaExecution(FlashView):
                     raise ValidationError("只读复制预览仅支持空闲场次。")
                 with transaction.atomic():
                     get_object_or_404(scoped.select_for_update(), pk=store.pk)
+                    require_running(store)
                     pending = drafts(store.tenant_id, store_id).filter(status__in=["pending", "running"])
                     if pending.filter(created_at__gt=timezone.now() - timedelta(minutes=5)).exists():
                         raise ValidationError("店铺已有站斧预览，请查看执行记录。")
@@ -239,6 +243,7 @@ class LazadaExecution(FlashView):
                     raise ValidationError("时段、目标、规则或数量已变化，请重新核对。")
                 with transaction.atomic():
                     get_object_or_404(scoped.select_for_update(), pk=store.pk)
+                    require_running(store)
                     ensure_clear(store)
                     now = timezone.now()
                     tasks.filter(status="pending", created_at__lt=now - timedelta(minutes=5)).update(
@@ -310,6 +315,8 @@ class LazadaExecution(FlashView):
 
 
 def scheduled_preview(agent, shop, store_id, code):
+    if route(agent.tenant_id, store_id) != "legacy":
+        return
     config = reserve_due(agent.tenant_id, store_id)
     if not config:
         return
@@ -338,6 +345,7 @@ def scheduled_preview(agent, shop, store_id, code):
         return
     with transaction.atomic():
         lazada_store(operator, store_id, lock=True)
+        require_running(store)
         if policy(store).version != config.version or drafts(agent.tenant_id, store_id).filter(
                 status__in=["pending", "running"], created_at__gt=timezone.now()-timedelta(minutes=5)).exists():
             return
@@ -378,6 +386,8 @@ class LazadaWorker(LazadaExecution):
 
     @transaction.atomic
     def preview_task(self, request, agent, shop, store_id, data):
+        if data["op"] == "claim_draft" and route(agent.tenant_id, store_id) != "legacy":
+            return success_response({"task": None})
         policy = RPATool.objects.select_for_update().filter(tenant_id=agent.tenant_id, code=POLICY).first()
         if policy:
             check_device(request, policy)

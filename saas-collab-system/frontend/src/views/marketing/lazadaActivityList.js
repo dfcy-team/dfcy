@@ -3,6 +3,7 @@ import {flashRequest} from '../../api/lazadaFlash';
 
 export function useActivityList({stores,storeId,current,rows,total,busy,error,page,filter,search,notice,day,picked,dated,labels,across}) {
   let generation=0;
+  const pageSize=ref(25), activityTable=ref(null);
   const logs=ref([]), synced=ref({}), readTime=ref(''), sourceMode=ref(false);
   const logOpen=ref(false), rangeOpen=ref(false), syncRange=ref(null);
   function record(scope,count) {
@@ -38,10 +39,10 @@ export function useActivityList({stores,storeId,current,rows,total,busy,error,pa
     } finally { if (turn === generation) busy.value = false; }
   }
   async function load(next, cached = false) {
-    picked.value = [];
+    if (!cached) { activityTable.value?.clearSelection?.(); picked.value=[]; }
     if ((day.value || across.value) && cached && !busy.value) {
       page.value = next;
-      rows.value = dated.value.slice((next-1)*10,next*10);
+      rows.value = dated.value.slice((next-1)*pageSize.value,next*pageSize.value);
       return;
     }
     const turn = ++generation;
@@ -55,15 +56,26 @@ export function useActivityList({stores,storeId,current,rows,total,busy,error,pa
       const combined=[];
       const collect=Boolean(day.value || across.value);
       for (const store of scope) {
-        const params={store_id:store.id,page:collect?1:next};
+        const first=(next-1)*pageSize.value;
+        const params={store_id:store.id,page:collect?1:Math.floor(first/10)+1};
         if (filter.value) params.status=filter.value;
         if (search.value) params.activity_id=search.value;
         const data=await flashRequest('lazada/','get',undefined,{...params});
         if (turn!==generation) return;
         if (!collect) {
+          const chunk=[...data.rows];
+          const offset=first%10;
+          while (chunk.length<offset+pageSize.value && first-offset+chunk.length<data.total) {
+            const more=await flashRequest('lazada/','get',undefined,{...params,page:++params.page});
+            if(turn!==generation) return;
+            if (!more.rows.length || more.total!==data.total) throw new Error('活动列表已变化，请重新同步');
+            chunk.push(...more.rows);
+          }
+          if (new Set(chunk.map(r=>r.id)).size!==chunk.length) throw new Error('活动列表已变化，请重新同步');
+          const visible=chunk.slice(offset,offset+pageSize.value);
           synced.value={};
-          readTime.value=record(search.value || (labels[filter.value] || '全部')+' · 第 '+next+' 页',data.rows.length);
-          rows.value=data.rows;
+          readTime.value=record(search.value || (labels[filter.value] || '全部')+' · 第 '+next+' 页',visible.length);
+          rows.value=visible;
           total.value=data.total;
           return;
         }
@@ -87,13 +99,13 @@ export function useActivityList({stores,storeId,current,rows,total,busy,error,pa
       synced.value={};
       readTime.value=record(day.value?.join(' 至 ') || labels[filter.value] || '全部场次',combined.length);
       total.value=combined.length;
-      page.value=Math.min(next,Math.ceil(total.value/10) || 1);
-      rows.value=dated.value.slice((page.value-1)*10,page.value*10);
+      page.value=Math.min(next,Math.ceil(total.value/pageSize.value) || 1);
+      rows.value=dated.value.slice((page.value-1)*pageSize.value,page.value*pageSize.value);
     } catch (e) {
       if (turn === generation) error.value = e.message || '读取闪购失败';
     } finally {
       if (turn === generation) busy.value = false;
     }
   }
-  return {logs,synced,readTime,sourceMode,logOpen,rangeOpen,syncRange,future,syncPicked,load};
+  return {pageSize,activityTable,logs,synced,readTime,sourceMode,logOpen,rangeOpen,syncRange,future,syncPicked,load};
 }

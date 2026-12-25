@@ -1,25 +1,24 @@
 <template>
   <el-collapse v-model="panels" @change="open">
     <el-collapse-item title="店铺规则与场次预览" name="rules">
-      <p>每场 6 小时，按店铺当地时间计算。保存规则和预览均不会修改平台活动。</p>
+      <p>每日按店铺当地时间 00、06、12、18 点开场，每场 6 小时，支持跨日。保存规则和预览均不会修改平台活动。</p>
       <el-form v-if="rule" label-position="top" :disabled="busy">
+        <el-alert v-if="rule.run_state==='deleted'" title="重新添加后默认停用，需在店铺运行中手动启用。" type="info" :closable="false" />
         <div class="fields">
-          <el-form-item label="促销价优惠幅度（%）">
-            <el-input-number v-model="rule.discount_percent" :min="1" :max="90" :precision="0" :disabled="!canEdit" />
+          <el-form-item label="闪购折扣（%）">
+            <el-input-number  :model-value="100-rule.discount_percent" @update:model-value="n=>rule.discount_percent=n?100-n:null" :min="1" :max="99" :precision="0" :disabled="!canEdit" />
           </el-form-item>
           <el-form-item label="每个 SKU 活动库存（件）">
             <el-input-number v-model="rule.stock" :min="1" :max="999999" :precision="0" :disabled="!canEdit" />
           </el-form-item>
-          <el-form-item label="每日开始时间">
-            <el-checkbox-group v-model="rule.hours" :disabled="!canEdit">
-              <el-checkbox v-for="hour in [0, 6, 12, 18]" :key="hour" :value="hour">{{ String(hour).padStart(2, '0') }}:00</el-checkbox>
-            </el-checkbox-group>
+          <el-form-item label="每次开启时段数">
+            <el-input-number v-model="rule.run_count" :min="1" :max="28" :precision="0" :disabled="!canEdit" />
           </el-form-item>
         </div>
         <p v-if="valid">闪购价为促销价的 {{ 100 - rule.discount_percent }}%，可用库存少于 {{ rule.stock }} 件的 SKU 将被排除。</p>
-        <p v-else>请填写优惠幅度、库存并至少选择一个场次。</p>
+        <p v-else>请填写折扣、库存和每次开启时段数。</p>
         <div class="actions">
-          <el-button v-if="canEdit" type="primary" :disabled="!valid || (!dirty && rule.version > 0)" @click="save">保存规则</el-button>
+          <el-button v-if="canEdit" type="primary" :disabled="!valid || (!dirty && rule.version > 0 && rule.run_state!=='deleted')" @click="save">保存规则</el-button>
           <el-date-picker v-model="day" type="date" value-format="YYYY-MM-DD" placeholder="留空查最近空档" @change="slots = []" />
           <el-button :disabled="dirty" @click="preview">{{ day ? '预览指定日期' : '查找下一场' }}</el-button>
           <span v-if="dirty">请先保存修改再预览</span>
@@ -69,7 +68,7 @@ const actions = { ready: '可补建', past: '已到开始时间，跳过', confl
 const rule = ref(null), original = ref(''), slots = ref([]), day = ref('');
 const busy = ref(false), error = ref(''), saved = ref(false);
 const dirty = computed(() => rule.value && JSON.stringify(rule.value) !== original.value);
-const valid = computed(() => rule.value?.hours.length && rule.value.stock && rule.value.discount_percent);
+const valid = computed(() => rule.value?.hours.length && (rule.value.run_count===undefined || (rule.value.run_count>=1 && rule.value.run_count<=28)) && rule.value.stock && rule.value.discount_percent);
 const path = 'lazada/' + props.storeId + '/';
 
 function open(names) {
@@ -94,7 +93,7 @@ function reload() {
 }
 function save() {
   return run(async () => {
-    setRule(await flashRequest(path + 'rules/', 'put', rule.value));
+    setRule(await flashRequest(path + 'rules/', 'put', {...rule.value,hours:[0,6,12,18]}));
     saved.value = true;
     emit('saved');
   });

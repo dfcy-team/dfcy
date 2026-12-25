@@ -1,3 +1,4 @@
+import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -74,7 +75,8 @@ class LazadaWorkspace(FlashView):
 
 
 class RuleFields(serializers.Serializer):
-    discount_percent = serializers.IntegerField(min_value=1, max_value=90)
+    run_count = serializers.IntegerField(min_value=1, max_value=28, required=False)
+    discount_percent = serializers.IntegerField(min_value=1, max_value=99)
     stock = serializers.IntegerField(min_value=1, max_value=999999)
     hours = serializers.ListField(child=serializers.ChoiceField(choices=(0, 6, 12, 18)),
                                   allow_empty=False, max_length=4)
@@ -87,6 +89,7 @@ class RuleFields(serializers.Serializer):
 
 
 def add_configurations(rows, tenant_id):
+    from .plans import route
     ids = [row["id"] for row in rows]
     rules = {r.store_id: r for r in LazadaRule.objects.filter(tenant_id=tenant_id, store_id__in=ids)}
     tools = dict(RPATool.objects.filter(
@@ -97,7 +100,9 @@ def add_configurations(rows, tenant_id):
     ).values_list("id", flat=True))
     policies = {x.store_id: x for x in LazadaAutomation.objects.filter(tenant_id=tenant_id, store_id__in=ids)}
     for row in rows:
+        row["preview_route"] = route(tenant_id, row["id"])
         policy = policies.get(row["id"])
+        row["run_state"] = rules[row["id"]].run_state if row["id"] in rules else "enabled"
         row["scheduled"] = bool(policy and policy.enabled)
         row["notification"] = policy.mode if policy else "disabled"
         config = tools.get("lazada-flash-" + str(row["id"])) or {}
@@ -119,18 +124,67 @@ def lazada_store(user, store_id, *, lock=False):
     return get_object_or_404(stores, pk=store_id)
 
 
+def require_running(store):
+    if LazadaRule.objects.filter(store_id=store.pk, tenant_id=store.tenant_id).exclude(run_state="enabled").exists():
+        raise ValidationError("该店铺配置已停用，请先启用。")
+
+
 class LazadaRules(FlashView):
+    @transaction.atomic
+    def patch(self, request, store_id):
+        from .lazada_execution import drafts, executions
+        from .models import LazadaFlashStoreTask, LazadaFlashPlanStore
+        from .transitions import ensure_clear
+        store = lazada_store(request.user, store_id, lock=True)
+        action = serializers.ChoiceField(["enable", "disable", "delete"]).run_validation(request.data.get("action"))
+        rule = rule_for(store)
+        if request.data.get("version") != rule.version:
+            raise ValidationError("配置已更新，请刷新。")
+        if action == "enable":
+            get_object_or_404(visible_stores(request.user, "execute"), pk=store_id)
+        expected = "enabled" if action == "disable" else "disabled"
+        if rule.run_state != expected:
+            raise ValidationError("请先核对配置状态。")
+        ensure_clear(store)
+        tenant = store.tenant_id
+        if (executions(tenant, store.pk).filter(status__in=["pending","running","manual_required"]).exists()
+                or drafts(tenant, store.pk).filter(status__in=["pending","running"],
+                    created_at__gt=timezone.now()-timedelta(minutes=5)).exists()
+                or LazadaFlashStoreTask.objects.filter(tenant_id=tenant,store_id=store.pk,
+                    state__in=["deferred","preparing","waiting","running","manual_required"]).exists()):
+            raise ValidationError("请先完成或停止该店铺的未决任务。")
+        if action == "delete":
+            if LazadaFlashPlanStore.objects.filter(store_id=store.pk, plan__tenant_id=tenant).exists():
+                raise ValidationError("请先从关联计划移除该店铺。")
+            rule.discount_percent, rule.stock, rule.hours, rule.run_count = 5, 5, [0,6,12,18], 4
+            LazadaAutomation.objects.filter(tenant_id=tenant, store_id=store.pk).delete()
+        elif action == "disable":
+            from django.db.models import F
+            LazadaAutomation.objects.filter(tenant_id=tenant, store_id=store.pk, enabled=True).update(
+                enabled=False,version=F("version")+1)
+        rule.run_state = {"enable":"enabled", "disable":"disabled", "delete":"deleted"}[action]
+        rule.version += 1
+        rule.save()
+        audit(request.user, "lz_config_"+action, rule, {"store_id":store.pk, "version":rule.version})
+        return success_response({"state":rule.run_state, "version":rule.version})
+
     def get(self, request, store_id):
         store = lazada_store(request.user, store_id)
         if request.query_params.get("automation") == "1":
             get_object_or_404(visible_stores(request.user, "configure"), pk=store_id)
             return success_response(settings_data(store))
-        return success_response(RuleFields(rule_for(store)).data)
+        rule = rule_for(store)
+        return success_response(dict(RuleFields(rule).data, run_state=rule.run_state))
 
     @transaction.atomic
     def put(self, request, store_id):
         store = lazada_store(request.user, store_id, lock=True)
         if request.data.get("automation") is True:
+            from .plans import Conflict, route
+            if route(store.tenant_id, store_id) != "legacy":
+                raise Conflict("已接管的店铺请通过执行计划配置自动预览。")
+            if request.data.get("enabled"):
+                require_running(store)
             return success_response(save_settings(request, store))
         rule = rule_for(store)
         fields = RuleFields(data=request.data)
@@ -138,9 +192,12 @@ class LazadaRules(FlashView):
         values = fields.validated_data
         if values["version"] != rule.version:
             return error_response("CONFLICT", "规则已更新，请重新加载。", status=409)
+        if rule.run_state == "deleted" or (not rule.pk and "run_count" in values):
+            rule.run_state = "disabled"
         rule.discount_percent = values["discount_percent"]
         rule.stock = values["stock"]
         rule.hours = values["hours"]
+        rule.run_count = values.get("run_count", rule.run_count)
         rule.version += 1
         rule.save()
         data = RuleFields(rule).data
@@ -148,12 +205,42 @@ class LazadaRules(FlashView):
         return success_response(data)
 
 
+class FlashReadRejected(ValidationError):
+    status_code = 502
+    error_code = "LAZADA_FLASH_READ_REJECTED"
+
+
+def flash_read(client, path, params):
+    stage = {
+        "/rest/promotion/storeflashsale/list": "活动列表",
+        "/rest/promotion/storeflashsale/get": "来源活动",
+        "/rest/products/get": "商品库存",
+    }[path]
+    for attempt in range(2):
+        try:
+            return client._request(path, params)
+        except ValidationError as exc:
+            code = getattr(exc, "controlled_code", None)
+            if not code:
+                raise
+            if code in {"ApiCallLimit", "Throttling", "ServiceUnavailable", "InternalError"}:
+                if not attempt:
+                    time.sleep(2)
+                    continue
+                reason = f"平台暂时不可用（{code}），请稍后重新预览"
+            elif code in {"InvalidAccessToken", "IllegalAccessToken"}:
+                reason = "请检查店铺授权"
+            else:
+                reason = "平台拒绝了只读请求"
+            raise FlashReadRejected(f"Lazada 读取{stage}失败，{reason}。") from None
+
+
 def scheduled_activities(client):
     for state in ("NOT_START", "ONGOING", "SUSPEND"):
         seen = set()
         page = 1
         while True:
-            result = client._request("/rest/promotion/storeflashsale/list", {
+            result = flash_read(client, "/rest/promotion/storeflashsale/list", {
                 "status": state, "cur_page": str(page), "page_size": "10",
             })
             if str(result["success"]).lower() != "true":

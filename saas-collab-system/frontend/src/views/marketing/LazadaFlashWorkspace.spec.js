@@ -51,7 +51,7 @@ it('reads all pages by local start date and only offers free copy slots', async 
   const rows = Array.from({length:10},(_,i)=>({id:String(i),start:'2030-01-01 18:00:00'}));
   const match = {id:'11',start:'2030-01-02 00:00:00'};
   flashRequest.mockReset().mockResolvedValueOnce({stores:[{id:50}]})
-    .mockResolvedValueOnce({total:11,rows}).mockResolvedValueOnce({total:11,rows})
+    .mockResolvedValueOnce({total:11,rows}).mockResolvedValueOnce({total:11,rows:[match]}).mockResolvedValueOnce({total:11,rows})
     .mockResolvedValueOnce({total:11,rows:[match]})
     .mockResolvedValueOnce({scheduled:[],slots:[{start:'occupied',action:'conflict'},
       {start:'free',action:'ready',recommended:true}]});

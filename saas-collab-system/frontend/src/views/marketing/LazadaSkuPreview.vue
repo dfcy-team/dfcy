@@ -79,9 +79,11 @@
 import { computed, ref, watch } from 'vue';
 import { flashRequest } from '../../api/lazadaFlash';
 
-const props = defineProps({ code:String, bound: Boolean, storeId: {type: Number, required: true} });
+import {batchRequest} from './lazadaBatchRequest';
+const submit=batchRequest();
+const props = defineProps({ managed:Boolean, code:String, bound: Boolean, storeId: {type: Number, required: true} });
 const open = ref(false), loading = ref(false), activity = ref(''), error = ref(''), data = ref(null);
-const emit = defineEmits(['queued','transition']);
+const emit = defineEmits(['queued','created','transition']);
 const query = ref(''), scope = ref('all'), slot = ref(null), sending = ref(false);
 const page = ref(1), item=ref(null);
 const items=computed(()=>[...new Set((data.value?.rows || []).map(r=>r.item_id))]);
@@ -111,6 +113,13 @@ async function queueDraft() {
       String(r.price)!==r.originalPrice || Number(r.quantity)!==Number(data.value.stock) || Number(r.limit)!==0);
     const selection=selected.value.map(r=>({item_id:r.item_id,sku_id:r.sku_id,price:String(r.price),
       quantity:Number(r.quantity),limit:Number(r.limit)}));
+    if (props.managed) {
+      if (selection.some(r=>r.limit)) throw new Error('批次预览暂不支持限购设置');
+      const id=await submit({stores:[{store_id:props.storeId,source:activity.value,start:slot.value.start,
+        snapshot:data.value.snapshot,...(edited ? {selection} : {})}]});
+      if (turn===generation) { open.value=false; emit('created',id); }
+      return;
+    }
     await flashRequest('lazada/' + props.storeId + '/execution/', 'post', {
       op:'draft', ...(edited ? {selection} : {}), source:activity.value, start:slot.value.start, snapshot:data.value.snapshot,
     });

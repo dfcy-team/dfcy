@@ -1,22 +1,46 @@
 <template>
   <section class="lazada-flash">
     <LazadaExecution v-if="storeId && canExecute" dialog-only :key="'original-'+storeId" ref="original" :store-id="storeId" :code="current?.code" @queued="showHistory" />
+    <el-dialog v-model="confirmConfig" title="店铺运行配置" width="min(480px,95vw)" :close-on-click-modal="false">
+      <p>{{configTarget?.code}} · {{configText[configAction]}}</p>
+      <el-alert v-if="configError" type="error" :title="configError" :closable="false" />
+      <template #footer>
+        <el-button :disabled="busy" @click="confirmConfig=false">取消</el-button>
+        <el-button :loading="busy" :type="configAction==='delete'?'danger':'primary'" @click="saveConfig">确认{{configLabel[configAction]}}</el-button>
+      </template>
+    </el-dialog>
     <LazadaTransition ref="transitionDialog" @changed="refreshActivities" />
     <div class="crumb"><el-button link type="primary" @click="$emit('back')">← 返回平台活动</el-button>　 /　 Lazada　 /　 店内闪购</div>
     <div class="overview-head">
       <div><h1>Lazada 店内闪购</h1><small>活动按店铺当地时间展示，计划、同步和执行记录为北京时间。</small></div>
-      <div><el-tag type="success">站斧执行端 · 已绑定 {{ stores.filter(s=>s.bound).length }} 家</el-tag>
-        <LazadaBindings v-if="canConfigure" @updated="refreshBindings" />
+      <div><el-tag v-if="legacy.length" type="success">站斧执行端 · 已绑定 {{ legacy.filter(s=>s.bound).length }} 家</el-tag>
+        <LazadaBindings v-if="canConfigure && legacy.length" @updated="refreshBindings" />
+        <el-button v-if="stores.some(s=>s.preview_route==='v1') && auth.hasPermission('rpa.devices.view')"
+          @click="$router.push('/rpa/devices')">执行端管理</el-button>
         <el-button :loading="busy || syncing" @click="storeId ? refresh() : loadStores()">↻　刷新</el-button></div>
     </div>
     <nav aria-label="闪购管理">
       <button v-for="name in tabs" :key="name" :class="{active: tab === name}" @click="switchTab(name)">{{ name }}</button>
     </nav>
+    <el-dialog v-model="plansOpen" title="定时计划" width="min(1150px,95vw)" destroy-on-close>
+    <LazadaPlans ref="planPanel" :stores="stores" :configure="canConfigure" :execute="canExecute" @created="openBatch" />
+    </el-dialog>
+    <div v-if="tab===tabs[2] && (managed || batchId)" class="controls">
+      <el-radio-group v-model="recordsMode"><el-radio-button value="batch">批次记录</el-radio-button><el-radio-button value="activity">活动与单场记录</el-radio-button></el-radio-group>
+    </div>
+    <LazadaBatches v-if="(managed || batchId) && (recordsMode==='batch' || batchId)" v-show="tab===tabs[2] && recordsMode==='batch'" ref="batchPanel"
+      :key="batchId || 'list'" :initial="batchId" :stores="stores" :execute="canExecute" @track="trackBatch" />
+    <aside v-if="tracked && (tab!==tabs[2] || recordsMode!=='batch' || tracked.minimized)" class="lz-track">
+      <span>批次 FL-{{tracked.id}} · {{tracked.pending ? '待处理 '+tracked.pending+' 场' : '处理结束'}} · 已返回 {{tracked.returned}} / {{tracked.stores}} 场</span>
+      <el-button link type="primary" @click="openBatch(tracked.id)">查看详情</el-button>
+      <el-button v-if="!tracked.pending" link @click="tracked=null">关闭</el-button>
+    </aside>
     <LazadaAutomation ref="automation" />
     <div v-if="tab === tabs[0]" class="overview">
       <div class="overview-head">
         <div><h3>店铺运行总览</h3><small>{{ stores.length }} 家店铺 · 点击场次查看商品明细</small></div>
         <div class="tools">
+          <el-button v-if="managed" @click="plansOpen=true">定时计划</el-button>
           <el-button link type="primary" @click="resultsOpen = true">查看同步结果</el-button>
           <el-dropdown trigger="click" @command="syncSelected($event === 'all' ? stores : chosen)">
             <el-button :loading="syncing">同步当前及未来活动 ▾</el-button>
@@ -26,8 +50,8 @@
             </el-dropdown-menu></template>
           </el-dropdown>
           <template v-if="canConfigure">
-            <el-button @click="settings.show('飞书通知设置')">飞书通知设置</el-button>
-            <el-button @click="settings.show('定时计划')">定时计划</el-button>
+            <el-button v-if="legacy.length" @click="settings.show('飞书通知设置')">飞书通知设置</el-button>
+            <el-button v-if="legacy.length" @click="settings.show('定时计划')">{{managed?'原店铺定时计划':'定时计划'}}</el-button>
             <el-button type="primary" @click="settings.show('新增店铺配置')">＋ 新增店铺配置</el-button>
           </template>
         </div>
@@ -36,10 +60,10 @@
         已选 {{ chosen.length }} 家店铺
         <el-button v-if="canExecute" type="primary" :disabled="!chosen.length || syncing" @click="runBatch">运行已选 {{ chosen.length }}</el-button>
         <el-button link type="primary" @click="chosen.length===1 && selectStore(chosen[0].id);showHistory()">查看运行结果</el-button>
-        <small>按店铺顺序预览最近空档，跳过未绑定店铺。运行仅下发预览，不提交。</small>
+        <small>优先核对原暂停场次，跳过停用店铺。运行仅下发预览，不提交。</small>
       </div>
       <LazadaStoreSettings ref="settings" :stores="stores" :modes="modes" @choose="configure" />
-      <LazadaBatchPreview ref="batch" @history="id=>{selectStore(id);showHistory()}" />
+      <LazadaBatchPreview ref="batch" @paused="showActivity" @created="openBatch" @history="id=>{selectStore(id);showHistory()}" />
       <el-dialog v-model="resultsOpen" title="同步结果" width="min(660px,94vw)" destroy-on-close>
         <el-table :data="stores">
           <el-table-column prop="code" label="店铺" />
@@ -48,17 +72,19 @@
           <el-table-column label="最近同步（北京）"><template #default="{row}">{{ summary[row.id]?.time || '—' }}</template></el-table-column>
         </el-table>
       </el-dialog>
-      <el-table :data="stores" row-key="id" @selection-change="chosen = $event">
-        <el-table-column type="selection" width="44" />
+      <el-table :data="stores.filter(s=>s.run_state!=='deleted')" row-key="id" @selection-change="chosen = $event">
+        <el-table-column type="selection" width="44" :selectable="s=>s.run_state!=='disabled' && s.preview_route!=='drain'" />
         <el-table-column label="店铺 / 站斧" min-width="105" fixed>
           <template #default="{row}">
-            <b>{{ row.code }}</b><br>
-            <el-tag :type="row.bound ? 'success' : 'info'">{{ row.bound ? '已绑定' : '未绑定' }}</el-tag>
+            <b>{{ row.code }}</b><small v-if="row.run_state==='disabled'"> · 已停用</small><br>
+            <el-tag v-if="row.preview_route==='v1'">批次预览</el-tag>
+            <el-tag v-else-if="row.preview_route==='drain'" type="warning">切换中</el-tag>
+            <el-tag v-else :type="row.bound ? 'success' : 'info'">{{ row.bound ? '已绑定' : '未绑定' }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="活动库存" width="88"><template #default="{row}">{{ row.rule ? row.rule.stock + ' 件' : '—' }}</template></el-table-column>
         <el-table-column label="折扣" width="66"><template #default="{row}">{{ row.rule ? (100 - row.rule.discount_percent) + '%' : '—' }}</template></el-table-column>
-        <el-table-column label="每天开启时段数" width="91"><template #default="{row}">{{ row.rule?.hours?.length ?? '—' }}</template></el-table-column>
+        <el-table-column label="每次开启时段数" width="91"><template #default="{row}">{{ row.rule?.run_count ?? '—' }}</template></el-table-column>
         <el-table-column label="同步状态" width="107"><template #default="{row}">
           <el-tag size="small" :type="summary[row.id]?.scheduled ? 'success' : 'info'">{{ summary[row.id]?.state || '未运行' }}</el-tag>
           <small>{{ row.scheduled ? '定时已启用' : '计划关闭' }}</small>
@@ -78,10 +104,12 @@
         <el-table-column label="操作" fixed="right" width="124">
           <template #default="{row}">
             <div class="ops">
-            <el-button link @click="syncStore(row.id)" :loading="summary[row.id]?.busy">同步</el-button>
-            <el-button link type="primary" @click="edit(row.id)">编辑</el-button>
-            <el-button v-if="canExecute" link type="primary" @click="nearest(row.id)" :disabled="summary[row.id]?.busy">预览</el-button>
-            <el-button v-if="canExecute" link type="primary" @click="batch.show([row])" :disabled="!row.bound || syncing">运行</el-button>
+            <el-button v-if="canConfigure" link type="primary" @click="edit(row.id)">编辑</el-button>
+            <el-button v-if="canExecute" link type="primary" @click="batch.show([row])"
+              :disabled="row.run_state==='disabled' || row.preview_route==='drain' || (row.preview_route!=='v1' && !row.bound) || syncing">运行</el-button>
+            <el-button v-if="canConfigure" link :disabled="busy || (row.run_state==='disabled' && !canExecute)"
+              @click="configChange(row,row.run_state==='disabled'?'enable':'disable')">{{row.run_state==='disabled'?'启用':'停用'}}</el-button>
+            <el-button v-if="canConfigure" link type="danger" :disabled="busy || row.run_state!=='disabled'" @click="configChange(row,'delete')">删除配置</el-button>
             </div>
           </template>
         </el-table-column>
@@ -90,10 +118,10 @@
     </div>
     <el-alert v-if="notice" :title="notice" type="warning" :closable="false" />
     <el-dialog v-model="rulesOpen" :title="current?.code+' · 店铺规则与场次'" width="min(930px,95vw)" destroy-on-close>
-      <LazadaFlashRules expanded v-if="storeId" :key="storeId" :store-id="storeId" @saved="syncStore(storeId)" />
+      <LazadaFlashRules expanded v-if="storeId" :key="storeId" :store-id="storeId" @saved="refreshBindings();syncStore(storeId)" />
     </el-dialog>
-    <LazadaSkuPreview v-if="storeId" :key="'preview-' + storeId" ref="skuPreview" :code="current?.code" :store-id="storeId" :bound="!!stores.find(s => s.id === storeId)?.bound" @queued="showHistory" @transition="row=>changeActivities([row],row.status==='SUSPEND')" />
-    <div v-if="tab === tabs[2] && storeId" class="overview">
+    <LazadaSkuPreview v-if="storeId" :key="'preview-' + storeId" ref="skuPreview" :code="current?.code" :store-id="storeId" :managed="current?.preview_route==='v1'" :bound="current?.preview_route==='v1' || !!current?.bound" @created="openBatch" @queued="showHistory" @transition="row=>changeActivities([row],row.status==='SUSPEND')" />
+    <div v-if="tab === tabs[2] && recordsMode==='activity' && storeId" class="overview">
       <div class="overview-head"><h3>执行记录</h3><el-button @click="showHistory">刷新记录</el-button></div>
       <div class="controls">
         <el-select v-model="storeId" filterable aria-label="执行店铺" @change="selectStore">
@@ -102,7 +130,7 @@
       </div>
       <LazadaExecution :key="storeId + '-' + historyKey" :store-id="storeId" :code="stores.find(s=>s.id===storeId)?.code" history-only />
     </div>
-    <div v-show="tab === tabs[2]" class="overview checks">
+    <div v-show="tab === tabs[2] && recordsMode==='activity'" class="overview checks">
       <LazadaFlashChecks v-if="storeId" :key="'checks-' + storeId" ref="checks" :store-id="storeId" />
     </div>
     <el-alert v-if="error && (tab === tabs[1] || !stores.length)" :title="error" type="error" :closable="false" />
@@ -165,8 +193,8 @@
           <el-button type="primary" :disabled="!target" @click="previewCopy">预览商品</el-button>
         </template>
       </el-dialog>
-      <el-table @selection-change="picked=$event" :data="rows" :empty-text="busy ? '正在读取闪购…' : '暂无闪购活动'">
-        <el-table-column type="selection" width="44" />
+      <el-table ref="activityTable" :row-key="r=>(r.storeId||storeId)+'-'+r.id" @selection-change="picked=$event" :data="rows" :empty-text="busy ? '正在读取闪购…' : '暂无闪购活动'">
+        <el-table-column type="selection" reserve-selection width="44" />
         <el-table-column label="活动时间（当地）" min-width="210"><template #default="{row}">
           {{ row.start?.slice(5,16) }} – {{ row.end?.slice(0,10)===row.start?.slice(0,10) ? row.end?.slice(11,16) : row.end?.slice(5,16) }}
         </template></el-table-column>
@@ -192,8 +220,8 @@
           </template>
         </el-table-column>
       </el-table>
-      <el-pagination v-if="total > 10" layout="total, prev, pager, next" :total="total" :current-page="page"
-        :page-size="10" :disabled="busy" @current-change="load($event,true)" />
+      <el-pagination v-if="total > 25" layout="total, sizes, prev, pager, next" :page-sizes="[25,50,100]" @size-change="n=>{pageSize=n;load(1)}" :total="total" :current-page="page"
+        :page-size="pageSize" :disabled="busy" @current-change="load($event,true)" />
     </div>
   </section>
 </template>
@@ -201,7 +229,10 @@
 <script setup>
 import LazadaTransition from './LazadaTransition.vue';
 import {useActivityList} from './lazadaActivityList';
+import { useRoute } from 'vue-router';
 import { useAuthStore } from '../../stores/auth';
+import LazadaPlans from './LazadaPlans.vue';
+import LazadaBatches from './LazadaBatches.vue';
 import LazadaSkuPreview from './LazadaSkuPreview.vue';
 import LazadaFlashChecks from './LazadaFlashChecks.vue';
 import LazadaFlashRules from './LazadaFlashRules.vue';
@@ -231,6 +262,8 @@ const types = { NOT_START: 'primary', ONGOING: 'success', SUSPEND: 'warning' };
 const stores = ref([]), storeId = ref(null), rows = ref([]), total = ref(0);
 const busy = ref(false), error = ref(''), page = ref(1);
 const tabs = ['店铺运行', '活动管理', '执行记录'];
+const plansOpen=ref(false), recordsMode=ref('activity');
+const managed=computed(()=>stores.value.some(s=>s.preview_route==='v1'));
 const tab = ref(tabs[0]), filter = ref(''), search = ref('');
 const canExecute = computed(() => auth.hasPermission('marketing.flash_sales.execute'));
 const summary = ref({}), chosen = ref([]), syncing = ref(false), rulesOpen = ref(false), notice = ref('');
@@ -244,10 +277,34 @@ function previewCopy() {
 }
 let previewTurn = 0;
 const across=ref(false);
+const legacy=computed(()=>stores.value.filter(s=>!s.preview_route || s.preview_route==='legacy'));
 const current=computed(()=>stores.value.find(s=>s.id===storeId.value));
-const {logs,synced,readTime,sourceMode,logOpen,rangeOpen,syncRange,future,syncPicked,load}=
+const {pageSize,activityTable,logs,synced,readTime,sourceMode,logOpen,rangeOpen,syncRange,future,syncPicked,load}=
   useActivityList({stores,storeId,current,rows,total,busy,error,page,filter,search,notice,day,picked,dated,labels,across});
 const transitionDialog=ref(null), original=ref(null);
+const confirmConfig=ref(false),configTarget=ref(null),configAction=ref(''),configError=ref('');
+const configLabel={enable:'启用',disable:'停用',delete:'删除配置'};
+const configText={enable:'启用后可运行，已有启用的关联计划可再次处理此店。不会直接启用平台活动。',
+  disable:'停止新的运行并关闭单店定时计划。平台活动和执行记录保留。',
+  delete:'删除店铺规则与单店通知配置，保留授权、站斧绑定、平台活动和执行历史。'};
+function configChange(row,action){
+  configTarget.value={id:row.id,code:row.code,version:row.rule.version};
+  configAction.value=action;
+  configError.value='';
+  confirmConfig.value=true;
+}
+async function saveConfig(){
+  if(busy.value) return;
+  busy.value=true;
+  const {id,version}=configTarget.value;
+  try{
+    await flashRequest('lazada/'+id+'/rules/','patch',{version,action:configAction.value});
+    confirmConfig.value=false;
+    chosen.value=[];
+    await refreshBindings();
+  }catch(e){configError.value=e.response?.data?.message || e.message || '结果未确认，请刷新店铺配置。';}
+  finally{busy.value=false;}
+}
 function changeActivities(selection,on) {
   if (!canExecute.value || busy.value) return;
   transitionDialog.value.show(selection.map(r=>({...r,storeId:r.storeId||storeId.value,code:r.code||current.value?.code})),on);
@@ -255,7 +312,7 @@ function changeActivities(selection,on) {
 async function refreshActivities() {
   summary.value={};
   picked.value=[];
-  await load(page.value,true);
+  await load(1);
 }
 async function openRow(row,action) {
   if (row.storeId && row.storeId!==storeId.value) {
@@ -268,7 +325,19 @@ async function openRow(row,action) {
   skuPreview.value.show(row.id,null,null,{...row,storeId:row.storeId||storeId.value});
 }
 
+const batchId = ref(null);
+const tracked=ref(null);
+function trackBatch(info) { tracked.value=info; }
+function openBatch(id) {
+  plansOpen.value=false;
+  recordsMode.value='batch';
+  switchTab(tabs[2]);
+  if(batchPanel.value && batchId.value===id) batchPanel.value.show(id);
+  else batchId.value=id;
+}
 function switchTab(name) {
+  if(name!==tabs[2]) batchPanel.value?.minimize();
+  if(name===tabs[2] && managed.value && !legacy.value.length) recordsMode.value='batch';
   if (tab.value===name) return;
   previewTurn++;
   chosen.value=[];
@@ -285,7 +354,10 @@ function selectStore(id) {
   filter.value = search.value = notice.value = '';
   load(1);
 }
+const planPanel=ref(null), batchPanel=ref(null);
 async function refresh() {
+  if (plansOpen.value) return planPanel.value?.load();
+  if (tab.value===tabs[2] && recordsMode.value==='batch') return batchPanel.value?.load();
   if (!await refreshBindings() || !stores.value.length) return;
   if (tab.value === tabs[0]) return syncSelected(stores.value);
   if (tab.value === tabs[2]) return showHistory();
@@ -326,9 +398,10 @@ async function showActivity(id,key) {
   filter.value = '';
   search.value = key;
   switchTab(tabs[1]);
-  load(1);
+  await load(1);
   await nextTick();
-  if (canExecute.value && id === storeId.value && tab.value===tabs[1]) skuPreview.value.show(key);
+  const row=rows.value.find(r=>r.id===key);
+  if (row && canExecute.value && id === storeId.value && tab.value===tabs[1]) openRow(row,'details');
 }
 async function nearest(id, source = null) {
   const fromTab = tab.value;
@@ -339,6 +412,7 @@ async function nearest(id, source = null) {
   if (!data || id !== storeId.value || turn !== previewTurn || tab.value !== fromTab) return;
   const slot = data.slots.find(s => s.recommended);
   if (!source && slot?.action==='review') {
+    if (current.value?.preview_route==='v1') return showActivity(id,slot.activity_ids[0]);
     original.value.show(slot);
     return;
   }
@@ -353,7 +427,7 @@ async function nearest(id, source = null) {
   if (slot?.action!=='ready' || !(source || data.source)) { notice.value = '缺少可复制的已结束活动或空闲时段。'; return; }
   skuPreview.value.show(source || data.source, slot, data.version);
 }
-function showHistory() { switchTab(tabs[2]); historyKey.value++; }
+function showHistory() { switchTab(tabs[2]); recordsMode.value='activity'; historyKey.value++; }
 const historyKey = ref(0);
 function checkActivity(id) { showHistory(); checks.value.enqueue(id); }
 
@@ -371,7 +445,7 @@ async function refreshBindings() {
         page.value = 1;
       }
     } else {
-      for (const [i,row] of stores.value.entries()) row.bound = updated[i].bound;
+      for (const [i,row] of stores.value.entries()) Object.assign(row, updated[i]);
     }
     return true;
   } catch(e) { error.value = e.message; return false; }
@@ -392,7 +466,16 @@ async function loadStores() {
   }
 }
 
-onMounted(loadStores);
+const route=useRoute();
+onMounted(()=>{
+  const id=Number(route?.query?.batch);
+  if(Number.isSafeInteger(id) && id>0) openBatch(id);
+  loadStores();
+});
 </script>
 
 <style scoped src="./LazadaFlashWorkspace.css"></style>
+
+<style scoped>
+.lz-track{position:fixed;bottom:18px;right:24px;z-index:1000;display:flex;align-items:center;gap:14px;background:white;border:1px solid #cbd8e8;padding:12px 18px;box-shadow:0 5px 22px #1935501c;border-radius:8px}
+</style>
