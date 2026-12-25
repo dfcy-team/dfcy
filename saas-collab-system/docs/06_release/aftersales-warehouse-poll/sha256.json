@@ -1,0 +1,14 @@
+{
+  "apps/sales_management/return_lookup.py": [
+    "e6949a986c8232f13605513e7faae3781f3fd028c85ab2668a3b427d5cca24da",
+    "f2586558edaba11fc00b376ce3fb707568b125253dce0942eeb1d492090a6949"
+  ],
+  "apps/sales_management/tasks.py": [
+    "2b32e968e26d14239b60a7f486f746c380d2edb66db0f181ed259ee9f5db0181",
+    "8cc1de11c5b14d661d074f54333bc007dd35eb349c0a273d5f3738e644b4b0f3"
+  ],
+  "tests/test_aftersales_r17.py": [
+    null,
+    "9a5e20db65c91733a9b24c7cb75a14092a60a653676f95da87b96cb02ae9099f"
+  ]
+}
