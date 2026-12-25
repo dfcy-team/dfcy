@@ -131,6 +131,8 @@ def test_archive_migrations_cannot_reuse_registered_release():
         "apps/sales_management/migrations/0006_registration_and_aftersales.py",
         "apps/sales_management/migrations/0007_registration_and_aftersales_permissions.py",
         "apps/sales_management/migrations/0023_gcash_brand_scope.py",
+        "apps/sales_reviews/migrations/__init__.py",
+        "apps/sales_reviews/migrations/0001_initial.py",
         "apps/sales_management/migrations/0002_operating_permissions.py",
         "apps/sales_management/migrations/0003_operatingorder_campaign_operatingorder_demand_end_and_more.py",
         "apps/sales_management/migrations/0004_supply_summary_permission.py",
