@@ -44,7 +44,7 @@ def _get_agent_for_user(request):
 
 def _get_task_for_rpa_agent(request, task_id):
     agent = _get_agent_for_user(request)
-    task = get_object_or_404(RPATask, id=task_id, tenant=request.user.tenant)
+    task = get_object_or_404(RPATask, id=task_id, tenant=request.user.tenant, protocol_version__isnull=True)
     if task.claimed_by_id != agent.id:
         raise PermissionDenied("RPA task is not claimed by this agent.")
     return task, agent
@@ -69,8 +69,9 @@ def claim_task(request):
     agent = _get_agent_for_user(request)
     with transaction.atomic():
         tasks = RPATask.objects.select_for_update().filter(
-            tenant=request.user.tenant,
+            tenant=request.user.tenant, protocol_version__isnull=True,
             status__in=(RPATask.Status.PENDING, RPATask.Status.RETRYING),
+            execution_mode__in=("mock", "dry_run"),
             retry_count__lte=F("max_retry_count"),
         )
         if isinstance(queue_key, str) and queue_key.startswith("lazada-flash-check:"):
