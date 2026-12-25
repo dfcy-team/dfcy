@@ -365,6 +365,7 @@
               <div><span>建联时间</span><b>{{ formatTaskTime(detailTask.outreach_at) }}</b></div>
               <div><span>任务完成时间</span><b>{{ formatTaskTime(detailTask.finalized_at) }}</b></div>
             </div>
+            <OutreachSendCounts v-if="detailTask.send_counts" :sends="detailTask.send_counts" />
             <div class="detail-validation">
               <b>送样记录进度</b>
               <span>{{ sampledInfluencerCount(detailTask) }} / {{ detailTask.target_count || 0 }}</span>
@@ -392,6 +393,7 @@
                 <div><b>{{ displayValue(sample.fulfillment_no) }}</b><el-tag size="small">{{ statusLabel(FULFILLMENT_STATUS_LABELS, sample.status) }}</el-tag></div>
                 <p>样品订单：{{ displayValue(sample.sample_order_no) }}</p>
                 <p>达人：{{ displayValue(sampleInfluencerName(sample)) }}　成本：{{ displayValue(sample.calculated_cost) }}　视频匹配：{{ sample.video_match_count || 0 }}</p>
+                <p>送样人：{{ displayValue(sampleSenderName(sample)) }}</p>
                 <small>创建时间：{{ formatTaskTime(sample.created_at) }}（北京时间）</small>
                 <small v-if="publishedEvidenceNotice(sample)">{{ publishedEvidenceNotice(sample) }}</small>
               </article>
@@ -407,6 +409,7 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue';
+import OutreachSendCounts from './OutreachSendCounts.vue';
 import { taskProgressNotice, recordSourceLabel, publishedEvidenceNotice } from './recordEvidence';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useAuthStore } from '../../stores/auth';
@@ -542,6 +545,7 @@ const displayValue = (value) => hasValue(value) ? String(value) : '—';
 const formatTaskTime = (value) => formatTaskDateTime(value);
 const newRequestKey = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
 const sampleInfluencerName = (row) => creatorHandleFirst(row);
+const sampleSenderName = (row) => row?.owner_name?.trim() || row?.source_owner_name_snapshot?.trim();
 const taskOwnerNames = (row) => (row?.owner_names?.length ? row.owner_names : [row?.owner_name]).filter(hasValue).join('、');
 
 const filterStoreOptions = computed(() => {

@@ -1,0 +1,10 @@
+{
+  "apps/integrations/warehouse_order_job.py": [
+    "1c81df06efaae28c361284616ecc79a13eb9e886a61cf55b2232609b58ed8584",
+    "0ecba947603300190155084f749a275b99818760b05be8e9a513df41fa9522af"
+  ],
+  "apps/sales_management/warehouse_unified.py": [
+    "cf2457663c2a20efeb0a2c01a32c51340c6f634d9de89b9236320f52fcf662e4",
+    "db68308eaefeda0351ca435e0f160152d7254640311c5d39dcc38bcf64e5d4df"
+  ]
+}
