@@ -91,6 +91,9 @@ def test_archive_migrations_cannot_reuse_registered_release():
         "apps/lazada_flash/migrations/__init__.py",
         "apps/lazada_flash/migrations/0001_initial.py",
         "apps/lazada_flash/migrations/0002_automation.py",
+        "apps/lazada_flash/migrations/0003_business_preview.py",
+        "apps/lazada_flash/migrations/0004_store_run_state.py",
+        "apps/lazada_flash/migrations/0005_sequential_previews.py",
         "apps/integrations/migrations/0060_gmv_max_audit_lookup_index.py",
         # The fee and warehouse dependency chain postdates this archive.
         "apps/finance/migrations/0015_warehouse_bill_format_rule.py",
