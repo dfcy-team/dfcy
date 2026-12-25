@@ -1,5 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ElMessageBox } from 'element-plus';
 
 const request = vi.hoisted(() => vi.fn());
 const messages = vi.hoisted(() => ({ error: vi.fn(), warning: vi.fn(), success: vi.fn() }));
@@ -57,6 +58,52 @@ beforeEach(() => {
 });
 
 describe('editable task number and sample type', () => {
+  it('passes exact order text only and rejects responses without the exact filter', async () => {
+    const wrapper = render(SampleFulfillmentList);
+    await flushPromises();
+    wrapper.vm.filters.search = 'previous';
+    wrapper.vm.orderDraft = '00587094321098765432\nTK-12，TK-12 00587094321098765432';
+    wrapper.vm.applyOrderSearch();
+    await flushPromises();
+    const last = () => request.mock.calls.map(([c]) => c).findLast(c => c.url.endsWith('/sample-fulfillments/')).params;
+    expect(last()).toMatchObject({ search: '', sample_order_nos: '00587094321098765432,TK-12' });
+    expect(wrapper.vm.listFailed).toBe(true);
+    expect(wrapper.vm.rows).toEqual([]);
+    wrapper.vm.resetFilters();
+    await flushPromises();
+    expect(last().sample_order_nos).toBeUndefined();
+    wrapper.vm.orderDraft = '5.123E+17';
+    wrapper.vm.applyOrderSearch();
+    expect(messages.warning).toHaveBeenCalled();
+    expect(wrapper.vm.orderNumbers).toEqual([]);
+    wrapper.unmount();
+  });
+
+  it('targets each selected sample, including two for one creator, without retrying uncertain writes', async () => {
+    const wrapper = render(SampleFulfillmentList);
+    await flushPromises();
+    const blocked = { ...sample, id: 25, influencer: 8, fulfillment_no: 'failed', version: 6 };
+    wrapper.vm.rows = [sample, { ...sample, id: 24 }, blocked,
+      { ...sample, id: 26, influencer: 9, status: 'completed' }, { ...sample, id: 27, influencer: 10, is_deleted: true }];
+    wrapper.vm.selectedSamples = [...wrapper.vm.rows];
+    wrapper.vm.rows.push({ ...sample, id: 28 });
+    ElMessageBox.confirm.mockRejectedValueOnce('cancel');
+    await wrapper.vm.blacklistSelectedSamples();
+    expect(writes()).toHaveLength(0);
+    const fallback = request.getMockImplementation();
+    request.mockImplementation(c => {
+      if (c.method !== 'patch') return fallback(c);
+      if (c.url.endsWith('/25/')) return Promise.reject(new Error());
+      return Promise.resolve({ success: true, data: { status: 'blacklisted' } });
+    });
+    await wrapper.vm.blacklistSelectedSamples();
+    expect(writes().map(c => c.url.split('/').at(-2))).toEqual(['23', '24', '25']);
+    expect(writes()[2].headers['If-Match']).toBe('"6"');
+    expect(writes().every(c => c.data.status === 'blacklist_selected' && c.data.confirm_terminal)).toBe(true);
+    expect(messages.warning).toHaveBeenCalledWith(expect.stringContaining('failed'));
+    wrapper.unmount();
+  });
+
   it.each(['task', 'standalone'])('passes the selected store for country-scoped nickname creation (%s)', async (kind) => {
     const wrapper = render(kind === 'task' ? OutreachTaskList : SampleFulfillmentList);
     await flushPromises();

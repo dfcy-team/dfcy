@@ -4,6 +4,18 @@ from django.conf import settings
 from django.db import models
 
 
+class WarehouseBookingReference(models.Model):
+    """Verified original Shopee booking to order pairs, including conflicting candidates."""
+    store = models.ForeignKey('masterdata.StoreMaster', on_delete=models.CASCADE)
+    booking = models.CharField(max_length=19)
+    external_order_id = models.CharField(max_length=191)
+    envelope_id = models.PositiveBigIntegerField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(
+            fields=['booking', 'store', 'external_order_id'], name='fee_booking_store_order')]
+
+
 class WarehouseFee(models.Model):
     tenant = models.ForeignKey('tenants.Tenant', on_delete=models.PROTECT)
     kind = models.CharField(max_length=10, choices=[('order', '订单处理费'), ('other', '仓库其他处理费')])
@@ -85,3 +97,17 @@ class WarehouseBillRow(models.Model):
     class Meta:
         constraints = [models.UniqueConstraint(fields=['upload', 'number'], name='uniq_wh_bill_row')]
         indexes = [models.Index(fields=['upload', 'status', 'number'], name='idx_wh_bill_row_status')]
+
+
+class WarehouseBillFormatRule(models.Model):
+    is_active = models.BooleanField(default=True, db_default=True)
+    tenant = models.ForeignKey('tenants.Tenant', on_delete=models.PROTECT)
+    warehouse = models.ForeignKey('masterdata.WarehouseMaster', null=True, blank=True, on_delete=models.PROTECT)
+    name = models.CharField(max_length=100)
+    version = models.PositiveIntegerField(default=2)
+    config = models.JSONField(default=dict)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['tenant', 'warehouse', 'name'], name='uniq_wh_bill_format_name')]

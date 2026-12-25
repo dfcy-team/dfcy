@@ -1,0 +1,119 @@
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import module_tests as ci
+
+
+class SelectionTests(unittest.TestCase):
+    files = {
+        "backend/apps/influencers/tests/test_identity.py": "",
+        "backend/tests/test_bd_cost.py": "",
+        "backend/tests/test_query.py": "from apps.influencers.models import Influencer",
+        "backend/tests/test_other.py": "def test_bounded_sample(): pass",
+        "frontend/tests/bd-cost.mount.spec.js": "",
+        "frontend/tests/cross.spec.js": "import view from '@/views/influencers/Detail.vue'",
+        "frontend/src/views/influencers/taskDateTime.spec.js": "",
+        "frontend/tests/other.spec.js": "const sample = { creator: 'demo' }",
+    }
+
+    def select(self, *files):
+        return ci.select([ci.ROOT + p for p in files], self.files, self.files.__getitem__)
+
+    def test_frontend_and_backend_and_shared_tests(self):
+        name, suites = self.select(
+            "frontend/src/views/influencers/OutreachTaskList.vue",
+            "frontend/src/api/influencers.js",
+            "backend/apps/influencers/views.py",
+            "backend/tests/test_bd_cost.py",
+            "backend/apps/influencers/tests/test_identity.py",
+        )
+        self.assertEqual(name, "influencers")
+        self.assertEqual(suites["backend"], [
+            "apps/influencers/tests/test_identity.py", "tests/test_bd_cost.py", "tests/test_query.py",
+        ])
+        self.assertEqual(suites["frontend"], [
+            "src/views/influencers/taskDateTime.spec.js", "tests/bd-cost.mount.spec.js",
+            "tests/cross.spec.js",
+        ])
+
+    def test_not_limited_to_influencers(self):
+        files = ["backend/tests/test_gcash.py", "frontend/tests/sales-dashboard.spec.js"]
+        paths = ["backend/apps/sales_management/views.py", "frontend/src/views/sales-management/Orders.vue",
+                 "frontend/src/api/salesManagement.js"]
+        name, _ = ci.select([ci.ROOT + p for p in paths], files, lambda _: "")
+        self.assertEqual(name, "sales_management")
+
+    def test_fallback_on_ambiguous_scope(self):
+        self.assertIsNone(self.select())
+        for path in (
+            "backend/apps/influencers/models.py", "backend/apps/influencers/management/commands/import.py",
+            "backend/apps/influencers/apps.py", "backend/apps/influencers/__init__.py",
+            "backend/apps/influencers/migrations/0001.py", "backend/apps/influencers/country_scopes.py",
+            "backend/apps/influencers/tasks.py", "backend/apps/permissions/views.py",
+            "backend/apps/common/views.py", "frontend/src/views/influencers/checkPermissions.js",
+            "frontend/src/views/influencers/../test.js", "frontend/src/views/unknown/Page.vue",
+            "frontend/src/router/index.js", "frontend/package.json", "deploy/influencers/mount_inputs.py",
+            "backend/tests/test_other.py", "backend/tests/test_missing.py", "backend/tests/conftest.py",
+            "backend/apps/finance/views.py", "backend/tests/test_a\nb.py",
+        ):
+            with self.subTest(path=path):
+                self.assertIsNone(self.select("backend/apps/influencers/views.py", path))
+        self.assertIsNone(ci.select([".github/workflows/phase2-ci.yml"], [], lambda _: ""))
+
+    def test_no_empty_suite(self):
+        self.assertIsNone(self.select("backend/apps/suppliers/views.py"))
+        self.assertIsNone(ci.select(
+            [ci.ROOT + "backend/apps/influencers/views.py"],
+            ["backend/tests/test_bd_cost.py"], lambda _: "",
+        ))
+
+    def test_non_pr_always_full(self):
+        for event in ("push", "workflow_dispatch", "merge_group"):
+            with patch.dict(os.environ, GITHUB_EVENT_NAME=event):
+                self.assertIsNone(ci.plan())
+
+    def test_diff_uses_verified_parents_and_no_truncation(self):
+        event = {"pull_request": {"base": {"sha": "base"}, "head": {"sha": "head"}}}
+        with patch.object(ci, "git", return_value="stale head") as git:
+            self.assertEqual(ci.changed_files(event), [])
+            git.assert_called_once()
+        paths = [f"test{i}.py" for i in range(400)]
+        diff = "".join(f":100644 100644 a b M\0{p}\0" for p in paths)
+        with patch.object(ci, "git", side_effect=["base head", diff]):
+            self.assertEqual(ci.changed_files(event), paths)
+
+    def test_renames_deletions_modes_and_malformed_diff_force_full(self):
+        event = {"pull_request": {"base": {"sha": "base"}, "head": {"sha": "head"}}}
+        for diff in (
+            ":100644 000000 a b D\0old.py\0:000000 100644 a b A\0new.py\0",
+            ":100644 120000 a b T\0symlink.py\0",
+            ":000000 160000 a b A\0submodule\0",
+            ":100644 100644 a b M\0truncated",
+        ):
+            with patch.object(ci, "git", side_effect=["base head", diff]):
+                self.assertEqual(ci.changed_files(event), [])
+
+    def test_failed_diff_does_not_emit_scoped_outputs(self):
+        with patch.object(ci, "plan", side_effect=subprocess.TimeoutExpired("git", 30)):
+            with patch("builtins.open") as output:
+                ci.main()
+                output.assert_not_called()
+
+    def test_workflow_outputs_are_separate_safe_file_lists(self):
+        result = self.select("frontend/src/views/influencers/OutreachTaskList.vue")
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "outputs"
+            with patch.dict(os.environ, GITHUB_OUTPUT=str(output)), patch.object(ci, "plan", return_value=result):
+                ci.main()
+            rows = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual({key: value.split() for key, value in rows.items()}, result[1])
+        unsafe = {**self.files, "backend/tests/test_bd_bad name.py": ""}
+        self.assertIsNone(ci.select([ci.ROOT + "backend/apps/influencers/views.py"], unsafe, unsafe.__getitem__))
+
+
+if __name__ == "__main__":
+    unittest.main()

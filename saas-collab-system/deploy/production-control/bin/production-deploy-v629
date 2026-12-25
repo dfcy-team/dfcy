@@ -1,0 +1,458 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/../lib/production-common-v629.sh"
+
+usage() {
+  printf '%s\n' 'Usage: production-deploy --release-sha=SHA --backend-image=IMAGE --frontend-image=IMAGE --redis-image=IMAGE --migration-sha256=SHA --manifest-sha256=SHA --actor=NAME --registry-user=NAME --registry-token-stdin'
+}
+
+release_sha=""
+backend_image=""
+frontend_image=""
+redis_image=""
+migration_sha=""
+manifest_sha=""
+actor=""
+registry_user=""
+token_stdin=0
+candidate_compose_overlay=""
+expected_parent_metadata_sha='65659a738096c94991ca044977acdc303fdc50cadda2c1a0f3dcb04e7776f308'
+
+remove_candidate_compose_overlay() {
+  if [[ -n "${candidate_compose_overlay:-}" && -f "$candidate_compose_overlay" ]]; then
+    rm -f -- "$candidate_compose_overlay"
+  fi
+}
+
+create_candidate_compose_overlay() {
+  local compose_services service has_credentials=0 has_background=0 has_history=0 has_video=0 has_finance_summary=0 has_realtime_board=0 has_warehouse_fees=0 has_inventory_reports=0
+  compose_services=$("${COMPOSE[@]}" config --services) || die 'cannot parse production Compose services.'
+  [[ -n "$compose_services" ]] || die 'production Compose service list is empty.'
+  while IFS= read -r service; do
+    [[ "$service" =~ ^[A-Za-z0-9_.-]+$ ]] || die 'cannot parse production Compose services.'
+    [[ "$service" = celery-credentials ]] && has_credentials=1
+    [[ "$service" = celery-background ]] && has_background=1
+    [[ "$service" = celery-history ]] && has_history=1
+    [[ "$service" = celery-video ]] && has_video=1
+    [[ "$service" = celery-finance-summary ]] && has_finance_summary=1
+    [[ "$service" = celery-realtime-board ]] && has_realtime_board=1
+    [[ "$service" = celery-warehouse-fees ]] && has_warehouse_fees=1
+    [[ "$service" = celery-inventory-reports ]] && has_inventory_reports=1
+  done <<< "$compose_services"
+  candidate_compose_overlay=$(mktemp "$CONTROL_ROOT/.production-deploy-compose.XXXXXX.yml")
+  chmod 600 "$candidate_compose_overlay"
+  cat > "$candidate_compose_overlay" <<'EOF'
+# The release CLI values must be the last image definitions in the Compose
+# chain. This keeps a reviewed historical overlay from pinning an old release.
+services:
+  redis:
+    image: ${PRODUCTION_REDIS_IMAGE:?PRODUCTION_REDIS_IMAGE must be an immutable digest}
+  migrate:
+    image: ${PRODUCTION_BACKEND_IMAGE:?PRODUCTION_BACKEND_IMAGE must be an immutable digest}
+    restart: "no"
+    command:
+      - python
+      - manage.py
+      - migrate
+      - --noinput
+      - --verbosity
+      - "2"
+  backend:
+    image: ${PRODUCTION_BACKEND_IMAGE:?PRODUCTION_BACKEND_IMAGE must be an immutable digest}
+  celery:
+    image: ${PRODUCTION_BACKEND_IMAGE:?PRODUCTION_BACKEND_IMAGE must be an immutable digest}
+  celery-control:
+    image: ${PRODUCTION_BACKEND_IMAGE:?PRODUCTION_BACKEND_IMAGE must be an immutable digest}
+  celery-beat:
+    image: ${PRODUCTION_BACKEND_IMAGE:?PRODUCTION_BACKEND_IMAGE must be an immutable digest}
+  frontend:
+    image: ${PRODUCTION_FRONTEND_IMAGE:?PRODUCTION_FRONTEND_IMAGE must be an immutable digest}
+EOF
+  if (( has_credentials )); then
+    cat >> "$candidate_compose_overlay" <<'EOF'
+  celery-credentials:
+    image: ${PRODUCTION_BACKEND_IMAGE:?PRODUCTION_BACKEND_IMAGE must be an immutable digest}
+EOF
+  fi
+  if (( has_background )); then
+    cat >> "$candidate_compose_overlay" <<'EOF'
+  celery-background:
+    image: ${PRODUCTION_BACKEND_IMAGE:?PRODUCTION_BACKEND_IMAGE must be an immutable digest}
+EOF
+  fi
+  if (( has_history )); then
+    cat >> "$candidate_compose_overlay" <<'EOF'
+  celery-history:
+    image: ${PRODUCTION_BACKEND_IMAGE:?PRODUCTION_BACKEND_IMAGE must be an immutable digest}
+EOF
+  fi
+  if (( has_video )); then
+    cat >> "$candidate_compose_overlay" <<'EOF'
+  celery-video:
+    image: ${PRODUCTION_BACKEND_IMAGE:?PRODUCTION_BACKEND_IMAGE must be an immutable digest}
+EOF
+  fi
+  if (( has_finance_summary )); then
+    cat >> "$candidate_compose_overlay" <<'EOF'
+  celery-finance-summary:
+    image: ${PRODUCTION_BACKEND_IMAGE:?PRODUCTION_BACKEND_IMAGE must be an immutable digest}
+EOF
+  fi
+  if (( has_realtime_board )); then
+    cat >> "$candidate_compose_overlay" <<'EOF'
+  celery-realtime-board:
+    image: ${PRODUCTION_BACKEND_IMAGE:?PRODUCTION_BACKEND_IMAGE must be an immutable digest}
+EOF
+  fi
+  if (( has_warehouse_fees )); then
+    cat >> "$candidate_compose_overlay" <<'EOF'
+  celery-warehouse-fees:
+    image: ${PRODUCTION_BACKEND_IMAGE:?PRODUCTION_BACKEND_IMAGE must be an immutable digest}
+EOF
+  fi
+  if (( has_inventory_reports )); then
+    cat >> "$candidate_compose_overlay" <<'EOF'
+  celery-inventory-reports:
+    image: ${PRODUCTION_BACKEND_IMAGE:?PRODUCTION_BACKEND_IMAGE must be an immutable digest}
+    labels:
+      com.saas.production.v629-attempt: ${PRODUCTION_V629_ATTEMPT:?deployment attempt is required}
+EOF
+  fi
+  COMPOSE+=( -f "$candidate_compose_overlay" )
+  local joined= file
+  joined=$(IFS=:; printf '%s' "${COMPOSE_FILES[*]}")
+  export PRODUCTION_COMPOSE_FILES="${joined:+$joined:}$candidate_compose_overlay"
+}
+
+while (($#)); do
+  case "$1" in
+    --release-sha=*) release_sha=${1#*=} ;;
+    --backend-image=*) backend_image=${1#*=} ;;
+    --frontend-image=*) frontend_image=${1#*=} ;;
+    --redis-image=*) redis_image=${1#*=} ;;
+    --migration-sha256=*) migration_sha=${1#*=} ;;
+    --manifest-sha256=*) manifest_sha=${1#*=} ;;
+    --actor=*) actor=${1#*=} ;;
+    --registry-user=*) registry_user=${1#*=} ;;
+    --registry-token-stdin) token_stdin=1 ;;
+    --help) usage; exit 0 ;;
+    *) usage >&2; die 'unknown deployment option.' ;;
+  esac
+  shift
+done
+
+require_control_identity
+require_command jq
+require_command sha256sum
+require_command date
+require_command mktemp
+require_command timeout
+
+valid_sha40 "$release_sha" || die 'release SHA must be a full lowercase commit SHA.'
+validate_approved_images "$backend_image" "$frontend_image" "$redis_image"
+valid_sha256 "$migration_sha" || die 'migration digest must be a lowercase SHA-256.'
+valid_sha256 "$manifest_sha" || die 'release manifest digest must be a lowercase SHA-256.'
+validate_actor "$actor"
+validate_actor "$registry_user"
+[[ "$token_stdin" -eq 1 ]] || die 'the CI registry token must be supplied through standard input.'
+
+# Export the immutable CLI values before loading the operator environment or
+# constructing Compose. load_production_env preserves these values across its
+# dotenv sources, and the dynamic overlay below is appended after all reviewed
+# historical overlays.
+export PRODUCTION_BACKEND_IMAGE="$backend_image"
+export PRODUCTION_FRONTEND_IMAGE="$frontend_image"
+export PRODUCTION_REDIS_IMAGE="$redis_image"
+load_production_env
+init_compose
+
+[[ -x "$SCRIPT_DIR/production-baseline-check" ]] || die 'runtime baseline checker is not installed.'
+"$SCRIPT_DIR/production-baseline-check" --runtime >/dev/null
+
+ensure_control_dirs
+current_file=${PRODUCTION_CURRENT_FILE:-$CONTROL_ROOT/current.json}
+previous_file=${PRODUCTION_PREVIOUS_FILE:-$CONTROL_ROOT/previous.json}
+[[ "$current_file" = /* && "$previous_file" = /* ]] || die 'release metadata paths must be absolute.'
+[[ -f "$current_file" ]] || die 'no managed current release exists; an owner must adopt the current VM version first.'
+metadata_fields_are_valid "$current_file" || die 'the managed current release metadata is invalid.'
+
+acquire_release_lock
+[[ "$(sha256sum -- "$current_file" | cut -d' ' -f1)" = "$expected_parent_metadata_sha" ]] || die 'V629 requires the exact frozen V607 parent metadata.'
+[[ "$(json_field "$current_file" '.release_sha')" = dfcccd3bfb4e137da5488667e9dbd63f38e34edf ]] || die 'V629 parent is not V607.'
+
+now_epoch=$(date +%s)
+last_epoch=$(jq -er '.completed_at_epoch // .occurred_at_epoch' "$current_file" 2>/dev/null) || die 'current release metadata has no completion time.'
+[[ "$last_epoch" =~ ^[0-9]+$ ]] || die 'current release completion time is invalid.'
+if (( last_epoch > now_epoch || now_epoch - last_epoch < 600 )); then
+  die 'ordinary production releases must be at least 10 minutes apart.'
+fi
+
+release_id="$(date -u '+%Y%m%dT%H%M%SZ')-$release_sha"
+release_snapshot="$CONTROL_ROOT/releases/$release_id.before.json"
+copy_private_atomic "$current_file" "$release_snapshot" "$expected_parent_metadata_sha" || die 'durable parent snapshot failed.'
+previous_snapshot="$CONTROL_ROOT/releases/$release_id.previous-before.json"
+previous_existed=0
+if [[ -e "$previous_file" || -L "$previous_file" ]]; then
+  [[ -f "$previous_file" && ! -L "$previous_file" ]] || die 'unsafe previous metadata path.'
+  previous_snapshot_sha=$(sha256sum -- "$previous_file" | cut -d' ' -f1)
+  copy_private_atomic "$previous_file" "$previous_snapshot" "$previous_snapshot_sha" || die 'durable previous snapshot failed.'
+  previous_existed=1
+fi
+
+# Check frozen official artifact identity before pull or any candidate execution.
+python3 -I -B "$SCRIPT_DIR/../ci/v629_locked_backup_gate.py" --check-candidate \
+  --release-sha "$release_sha" --backend-image "$backend_image" \
+  --frontend-image "$frontend_image" --redis-image "$redis_image" --migration-sha256 "$migration_sha" \
+  --manifest-sha256 "$manifest_sha" >/dev/null 2>&1 || die 'V629 candidate differs from frozen official artifact.'
+
+new_docker_config
+trap 'remove_candidate_compose_overlay; remove_docker_config' EXIT
+PRODUCTION_V629_ATTEMPT="$(cat /proc/sys/kernel/random/uuid)"
+export PRODUCTION_V629_ATTEMPT
+create_candidate_compose_overlay
+inventory_project=$("${COMPOSE[@]}" config --format json | jq -er '.name | select(type == "string" and length > 0)') || die 'cannot determine Compose project.'
+inventory_name="$inventory_project-celery-inventory-reports-1"
+configured_inventory_name=$("${COMPOSE[@]}" config --format json | jq -er --arg fallback "$inventory_name" '.services["celery-inventory-reports"] | select(type == "object") | .container_name // $fallback') || die 'inventory service is missing.'
+[[ "$configured_inventory_name" = "$inventory_name" ]] || die 'unexpected inventory container name.'
+python3 -I -B "$SCRIPT_DIR/../ci/v629_worker_lifecycle.py" absent --project "$inventory_project" --name "$inventory_name" >/dev/null || die 'inventory role or name already exists.'
+configure_image_pull_timeout
+log_info 'authenticating to GHCR.'
+docker_login_from_stdin "$registry_user"
+
+# Pull exactly the digests built by CI. The target host never builds source.
+pull_immutable_image backend "$backend_image" || die 'backend image pull did not complete.'
+pull_immutable_image frontend "$frontend_image" || die 'frontend image pull did not complete.'
+inventory_candidate_image_id=$(docker image inspect --format '{{.Id}}' "$backend_image") || die 'cannot resolve inventory candidate image.'
+[[ "$inventory_candidate_image_id" =~ ^sha256:[a-f0-9]{64}$ ]] || die 'invalid inventory candidate image.'
+
+# Redis is retained in place; registry availability must not gate its reuse.
+docker image inspect "$redis_image" >/dev/null 2>&1 || die 'protected Redis image is not cached.'
+
+[[ "$(image_revision "$backend_image")" = "$release_sha" ]] || die 'backend OCI revision does not match the release SHA.'
+[[ "$(image_revision "$frontend_image")" = "$release_sha" ]] || die 'frontend OCI revision does not match the release SHA.'
+actual_migration_sha=$(runtime_migration_sha256 "$backend_image")
+[[ "$actual_migration_sha" = "$migration_sha" ]] || die 'runtime migration digest does not match the CI manifest.'
+
+# V629 never delegates this mandatory gate to overrideable dotenv hooks.
+python3 -I -B "$SCRIPT_DIR/../ci/v629_locked_backup_gate.py" \
+  --release-sha "$release_sha" --backend-image "$backend_image" \
+  --frontend-image "$frontend_image" --redis-image "$redis_image" --migration-sha256 "$migration_sha" \
+  --manifest-sha256 "$manifest_sha" >/dev/null 2>&1 || die 'V629 frozen artifact gate or pre-migration backup failed.'
+
+migration_service=${PRODUCTION_MIGRATION_SERVICE:-migrate}
+migration_timeout_seconds=${PRODUCTION_MIGRATION_TIMEOUT_SECONDS:-1200}
+redis_service=${PRODUCTION_REDIS_SERVICE:-redis}
+required_services=$(production_required_services "${PRODUCTION_REQUIRED_SERVICES:-redis,backend,celery,celery-control,celery-beat,frontend,celery-inventory-reports}")
+[[ "$migration_service" = migrate && "$redis_service" = redis ]] || die 'V629 requires the reviewed migrate and redis service identities.'
+IFS=, read -r -a reviewed_services <<< "$required_services"
+[[ ${#reviewed_services[@]} = 14 ]] || die 'V629 requires exactly fourteen required application services.'
+reviewed_seen=,
+for reviewed_service in "${reviewed_services[@]}"; do
+  case "$reviewed_service" in
+    redis|frontend|backend|celery|celery-control|celery-beat|celery-credentials|celery-background|celery-history|celery-video|celery-finance-summary|celery-realtime-board|celery-warehouse-fees|celery-inventory-reports) ;;
+    *) die 'V629 required services include an unreviewed or protected role.' ;;
+  esac
+  [[ "$reviewed_seen" != *",$reviewed_service,"* ]] || die 'V629 required services contain a duplicate.'
+  reviewed_seen+="$reviewed_service,"
+done
+application_services=()
+for reviewed_service in "${reviewed_services[@]}"; do
+  [[ "$reviewed_service" = redis || "$reviewed_service" = celery-inventory-reports ]] || application_services+=("$reviewed_service")
+done
+[[ ${#application_services[@]} = 12 ]] || die 'V629 parent rollback requires exactly twelve fixed application targets.'
+[[ "$migration_timeout_seconds" =~ ^[0-9]+$ ]] || die 'migration timeout must be an integer number of seconds.'
+(( migration_timeout_seconds >= 60 && migration_timeout_seconds <= 3600 )) || die 'migration timeout must be between 60 and 3600 seconds.'
+
+# Custody is an independent security service, never a deployment dependency.
+protected_custody_id=$("${COMPOSE[@]}" ps -q custody-sidecar) || die 'cannot locate protected custody service.'
+[[ "$protected_custody_id" =~ ^[a-f0-9]{64}$ ]] || die 'custody service must have exactly one container.'
+protected_custody_snapshot=$(docker inspect --format '{{.Id}} {{.Image}} {{.State.StartedAt}} {{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$protected_custody_id") || die 'cannot inspect protected custody service.'
+[[ "$protected_custody_snapshot" = *' true healthy' ]] || die 'protected custody service is not healthy.'
+verify_protected_custody() {
+  local current_id current_snapshot
+  current_id=$("${COMPOSE[@]}" ps -q custody-sidecar) || return 1
+  [[ "$current_id" = "$protected_custody_id" ]] || return 1
+  current_snapshot=$(docker inspect --format '{{.Id}} {{.Image}} {{.State.StartedAt}} {{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$current_id") || return 1
+  [[ "$current_snapshot" = "$protected_custody_snapshot" ]]
+}
+
+preview_snapshot() {
+  docker inspect saas-demo-runtime-backend saas-demo-runtime-preview | jq -e -S -c '
+    if length == 2 and all(.[]; .State.Running == true and .State.OOMKilled == false
+      and ((.State.Health.Status // "healthy") == "healthy"))
+    then sort_by(.Name) | map({Id,Name,Image,Config,HostConfig,Mounts:(.Mounts|sort_by(.Destination)),StartedAt:.State.StartedAt,Running:.State.Running,OOMKilled:.State.OOMKilled})
+    else error("protected preview runtime is not healthy") end'
+}
+protected_preview_snapshot=$(preview_snapshot) || die 'cannot bind both protected preview roles.'
+verify_protected_previews() {
+  local observed
+  observed=$(preview_snapshot) || return 1
+  [[ "$observed" = "$protected_preview_snapshot" ]]
+}
+
+# Redis is existing protected infrastructure. Its old effective configuration
+# may differ from today's Compose chain; never reconcile or recreate it here.
+protected_redis_id=$("${COMPOSE[@]}" ps -q "$redis_service") || die 'cannot locate protected Redis service.'
+[[ "$protected_redis_id" =~ ^[a-f0-9]{64}$ ]] || die 'Redis must have exactly one existing container.'
+protected_redis_image=$(docker image inspect "$redis_image" --format '{{.Id}}') || die 'cannot inspect verified Redis image.'
+if [[ -f "$release_snapshot" ]]; then
+  previous_redis=$(json_field "$release_snapshot" '.redis_image')
+  [[ "$(docker image inspect "$previous_redis" --format '{{.Id}}')" = "$protected_redis_image" ]] || die 'previous Redis does not resolve to protected local image.'
+fi
+redis_snapshot() {
+  docker inspect "$1" | jq -e -S -c --arg image "$protected_redis_image" '.[0] | select(.Image == $image and .State.Running == true and .State.OOMKilled == false and .State.Health.Status == "healthy") | {Id,Image,Config,HostConfig,Mounts:(.Mounts|sort_by(.Destination)),StartedAt:.State.StartedAt,Running:.State.Running,OOMKilled:.State.OOMKilled,Health:.State.Health.Status}'
+}
+protected_redis_snapshot=$(redis_snapshot "$protected_redis_id") || die 'protected Redis identity or health differs from its verified image.'
+verify_protected_redis() {
+  local current_id current_snapshot
+  current_id=$("${COMPOSE[@]}" ps -q "$redis_service") || return 1
+  [[ "$current_id" = "$protected_redis_id" ]] || return 1
+  current_snapshot=$(redis_snapshot "$current_id") || return 1
+  [[ "$current_snapshot" = "$protected_redis_snapshot" ]]
+}
+
+
+deployment_started=0
+rollback_attempted=0
+
+
+cleanup_inventory_attempt() {
+  python3 -I -B "$SCRIPT_DIR/../ci/v629_worker_lifecycle.py" cleanup \
+    --project "$inventory_project" --name "$inventory_name" \
+    --attempt "$PRODUCTION_V629_ATTEMPT" --image-id "$inventory_candidate_image_id" >/dev/null
+}
+
+rollback_previous() {
+  local old_backend old_frontend old_redis old_sha
+  [[ -f "$release_snapshot" ]] || return 1
+  [[ "$(sha256sum -- "$release_snapshot" | cut -d' ' -f1)" = "$expected_parent_metadata_sha" ]] || return 1
+  metadata_fields_are_valid "$release_snapshot" || return 1
+  old_backend=$(json_field "$release_snapshot" '.backend_image')
+  old_frontend=$(json_field "$release_snapshot" '.frontend_image')
+  old_redis=$(json_field "$release_snapshot" '.redis_image')
+  old_sha=$(json_field "$release_snapshot" '.release_sha')
+  export PRODUCTION_BACKEND_IMAGE="$old_backend"
+  export PRODUCTION_FRONTEND_IMAGE="$old_frontend"
+  export PRODUCTION_REDIS_IMAGE="$old_redis"
+  ensure_rollback_image backend "$old_backend" || return 1
+  ensure_rollback_image frontend "$old_frontend" || return 1
+  [[ "$(docker image inspect "$old_redis" --format '{{.Id}}')" = "$protected_redis_image" ]] || return 1
+  verify_protected_redis || return 1
+  cleanup_inventory_attempt || return 1
+  "${COMPOSE[@]}" up --no-build --no-deps -d --wait --wait-timeout 180 "${application_services[@]}" >/dev/null || return 1
+  "$SCRIPT_DIR/production-health-check-v629" --quiet --parent-607 >/dev/null || return 1
+  verify_protected_custody || return 1
+  verify_protected_redis || return 1
+  verify_protected_previews || return 1
+  cp -p -- "$current_file" "$CONTROL_ROOT/releases/$release_id.failed.json" || return 1
+  copy_private_atomic "$release_snapshot" "$current_file" "$expected_parent_metadata_sha" || return 1
+  chmod 600 "$CONTROL_ROOT/releases/$release_id.failed.json" "$current_file" || return 1
+  append_audit 'auto-rollback' 'success' "$old_sha" "$actor" 'health check failed; restored previous release' || return 1
+  return 0
+}
+
+on_exit() {
+  local status=$?
+  trap - EXIT
+  if (( status != 0 )); then
+    if (( deployment_started == 1 && rollback_attempted == 0 )); then
+      rollback_attempted=1
+      if rollback_previous; then
+        log_info 'failed release was automatically rolled back.'
+      else
+        append_audit 'deploy' 'failed-rollback' "$release_sha" "$actor" 'deployment failed and automatic rollback failed' || true
+        printf 'Production release blocked: automatic rollback failed; operator intervention is required.\n' >&2
+      fi
+    else
+      append_audit 'deploy' 'failed' "$release_sha" "$actor" 'deployment preflight or migration failed' || true
+    fi
+  fi
+  if (( status != 0 )); then
+    if (( previous_existed == 1 )); then
+      copy_private_atomic "$previous_snapshot" "$previous_file" "$previous_snapshot_sha" || {
+        printf 'Production release blocked: previous metadata restoration failed.\n' >&2
+        status=1
+      }
+    elif [[ -e "$previous_file" ]]; then
+      rm -f -- "$previous_file" || status=1
+    fi
+  fi
+  remove_docker_config
+  remove_candidate_compose_overlay
+  exit "$status"
+}
+trap on_exit EXIT
+
+# Durable recovery authority precedes the first service mutation. It remains
+# usable if current.json never reaches V629 or an audit append fails.
+migration_container="v629-migrate-$PRODUCTION_V629_ATTEMPT"
+attempt_file="$CONTROL_ROOT/releases/v629-attempt-$PRODUCTION_V629_ATTEMPT.json"
+[[ ! -e "$attempt_file" && ! -L "$attempt_file" ]] || die 'attempt recovery record already exists.'
+write_json_atomic "$attempt_file" \
+  --arg source "$release_sha" --arg attempt "$PRODUCTION_V629_ATTEMPT" \
+  --arg parent_snapshot "$release_snapshot" --arg parent_metadata_sha256 "$expected_parent_metadata_sha" \
+  --arg previous_snapshot "$previous_snapshot" --arg previous_sha256 "${previous_snapshot_sha:-}" --argjson previous_existed "$previous_existed" \
+  --arg migration_container "$migration_container" --arg migration_project "$inventory_project" --arg migration_image_id "$inventory_candidate_image_id" \
+  --arg backend_image "$backend_image" --arg frontend_image "$frontend_image" \
+  --arg redis_image "$redis_image" --arg migration_sha256 "$migration_sha" \
+  --arg manifest_sha256 "$manifest_sha" \
+  '{schema_version:1,source:$source,attempt:$attempt,parent_snapshot:$parent_snapshot,parent_metadata_sha256:$parent_metadata_sha256,previous_snapshot:$previous_snapshot,previous_sha256:$previous_sha256,previous_existed:$previous_existed,migration_container:$migration_container,migration_project:$migration_project,migration_image_id:$migration_image_id,backend_image:$backend_image,frontend_image:$frontend_image,redis_image:$redis_image,migration_sha256:$migration_sha256,manifest_sha256:$manifest_sha256}'
+write_json_atomic "$CONTROL_ROOT/active-v629-attempt.json" --slurpfile attempt "$attempt_file" '$attempt[0]'
+
+
+# Intent and original pointers are durable before even a non-atomic MySQL DDL.
+[[ "$migration_service" = migrate ]] || die 'unexpected V629 migration service.'
+"${COMPOSE[@]}" config --quiet >/dev/null
+verify_protected_redis || die 'protected Redis changed before migration.'
+migration_args=(--project "$inventory_project" --name "$migration_container" --attempt "$PRODUCTION_V629_ATTEMPT" --image-id "$inventory_candidate_image_id")
+python3 -I -B "$SCRIPT_DIR/../ci/v629_migration_state.py" absent "${migration_args[@]}" >/dev/null || die 'migration name is occupied or unknown.'
+migration_terminal="${attempt_file%.json}.migration-terminal.json"
+write_json_atomic "${attempt_file%.json}.migration-start.json" --arg attempt "$PRODUCTION_V629_ATTEMPT" --arg name "$migration_container" '{status:"MIGRATION_START_INTENT",attempt:$attempt,name:$name}'
+log_info "running database migrations with a ${migration_timeout_seconds}s timeout."
+migration_status=0
+timeout --foreground --signal=TERM --kill-after=30s "${migration_timeout_seconds}s" \
+  "${COMPOSE[@]}" run --no-deps --name "$migration_container" --label "com.saas.production.v629-migration-attempt=$PRODUCTION_V629_ATTEMPT" "$migration_service" || migration_status=$?
+if (( migration_status != 0 )); then
+  migration_observation=$(python3 -I -B "$SCRIPT_DIR/../ci/v629_migration_state.py" stop "${migration_args[@]}") || migration_observation=null
+  write_json_atomic "$migration_terminal" --arg attempt "$PRODUCTION_V629_ATTEMPT" --argjson cli_exit "$migration_status" --argjson observation "$migration_observation" '{status:"FAILED_OR_UNKNOWN_MANUAL_DB_DISPOSITION_REQUIRED",attempt:$attempt,cli_exit:$cli_exit,observation:$observation}'
+  die 'migration failed or timed out; retained container/evidence require manual database disposition, never automatic rerun or reverse migration.'
+fi
+if ! migration_observation=$(python3 -I -B "$SCRIPT_DIR/../ci/v629_migration_state.py" success "${migration_args[@]}"); then
+  write_json_atomic "$migration_terminal" --arg attempt "$PRODUCTION_V629_ATTEMPT" '{status:"FAILED_OR_UNKNOWN_MANUAL_DB_DISPOSITION_REQUIRED",attempt:$attempt,cli_exit:0,observation:null}' || true
+  die 'migration outcome unknown; manual database disposition required.'
+fi
+jq -e '.running == false and .state_status == "exited" and .exit_code == 0 and .oom_killed == false and (.started_at | startswith("0001") | not)' <<< "$migration_observation" >/dev/null || die 'migration container terminal is not successful.'
+write_json_atomic "$migration_terminal" --arg attempt "$PRODUCTION_V629_ATTEMPT" --argjson observation "$migration_observation" '{status:"MIGRATION_EXIT0_OBSERVED",attempt:$attempt,cli_exit:0,observation:$observation}'
+
+deployment_started=1
+"${COMPOSE[@]}" up --no-build --no-deps -d --wait --wait-timeout 180 "${application_services[@]}" >/dev/null
+"${COMPOSE[@]}" up --no-build --no-deps -d --wait --wait-timeout 180 celery-inventory-reports >/dev/null
+"$SCRIPT_DIR/production-health-check-v629" --quiet >/dev/null
+verify_protected_custody || die 'protected custody identity changed.'
+verify_protected_redis || die 'protected Redis identity changed.'
+verify_protected_previews || die 'protected preview identities changed.'
+
+copy_private_atomic "$release_snapshot" "$previous_file" "$expected_parent_metadata_sha" || die 'durable previous publication failed.'
+
+completed_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+write_json_atomic "$current_file" \
+  --argjson schema_version 1 \
+  --arg environment production \
+  --arg release_sha "$release_sha" \
+  --arg backend_image "$backend_image" \
+  --arg frontend_image "$frontend_image" \
+  --arg redis_image "$redis_image" \
+  --arg migration_sha256 "$migration_sha" \
+  --arg manifest_sha256 "$manifest_sha" \
+  --arg inventory_attempt "$PRODUCTION_V629_ATTEMPT" \
+  --arg actor "$actor" \
+  --arg action deploy \
+  --arg completed_at "$completed_at" \
+  --argjson completed_at_epoch "$now_epoch" \
+  '{schema_version:$schema_version,environment:$environment,release_sha:$release_sha,backend_image:$backend_image,frontend_image:$frontend_image,redis_image:$redis_image,migration_sha256:$migration_sha256,manifest_sha256:$manifest_sha256,inventory_attempt:$inventory_attempt,actor:$actor,action:$action,completed_at:$completed_at,completed_at_epoch:$completed_at_epoch}'
+append_audit 'deploy' 'success' "$release_sha" "$actor" 'CI digest deployment completed'
+deployment_started=0
+printf 'PRODUCTION_DEPLOY=PASS\n'
