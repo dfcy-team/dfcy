@@ -88,6 +88,7 @@ def test_archive_migrations_cannot_reuse_registered_release():
         "apps/integrations/migrations/0056_merge_lazada_ads_warehouse.py",
         "apps/integrations/migrations/0058_merge_local_increment_vm370.py",
         "apps/integrations/migrations/0059_shopee_advertising_order_index.py",
+        "apps/rpa/migrations/0007_preview_protocol.py",
         "apps/integrations/migrations/0060_gmv_max_audit_lookup_index.py",
         # The fee and warehouse dependency chain postdates this archive.
         "apps/finance/migrations/0015_warehouse_bill_format_rule.py",
