@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "catalog_hash": "a20304accd8deeeea554311d9ca9ffb0e3eafabed7523c7a6f86cfa109b7b407",
+  "catalog_hash": "71f578e681a3d0b7ead2f3e00a36f3d8e980896b47ac7d099dfb13bd8eb6dbf0",
   "references": [
     {
       "file": "src/components/HistorySyncBatches.vue",
@@ -1171,6 +1171,10 @@
       "permission_code": "influencers.fulfillment.manage"
     },
     {
+      "file": "src/views/influencers/SampleFulfillmentList.vue",
+      "permission_code": "influencers.manage"
+    },
+    {
       "file": "src/views/integrations/AuthorizationCenter.vue",
       "permission_code": "integrations.store.authorize"
     },
@@ -1333,6 +1337,10 @@
     {
       "file": "src/views/marketing/LazadaFlashWorkspace.vue",
       "permission_code": "marketing.flash_sales.execute"
+    },
+    {
+      "file": "src/views/marketing/LazadaFlashWorkspace.vue",
+      "permission_code": "rpa.devices.view"
     },
     {
       "file": "src/views/marketing/PlatformCampaigns.vue",
@@ -1827,5 +1835,5 @@
       "permission_code": "workflow.exceptions.view"
     }
   ],
-  "surface_hash": "433964c32c36c85a43c314481743f0f35c70221265b71166f0fee18f14b97cd6"
+  "surface_hash": "e6d36cbadeda1235aa1b8e03f1ba8587cbb6e304f772cfea931c702d0bc97282"
 }

@@ -1,0 +1,200 @@
+--- a/apps/integrations/warehouse_order_job.py
++++ b/apps/integrations/warehouse_order_job.py
+@@ -58,8 +58,9 @@
+                       'warehouse_country_code': auth.warehouse.country_code.upper()}
+ 
+     def bind_run(self, run):
++        self._effective_window = None
+         self.source_run = run
+-        self._candidate_ids = {}
++        self._candidate_ids = {'ph_stats':dict((run.masked_log or {}).get('ph_history_audit',{}))}
+         self._polling_cleanup_done = False
+         saved = (run.masked_log or {}).get('warehouse_order_lookup', {})
+         self.summary = Counter({key: value for key, value in saved.items()
+@@ -83,7 +84,35 @@
+             warehouse_authorization__warehouse__country_code__iexact=self.scope['warehouse_country_code'],
+         ).exists()
+ 
++    def _month_job(self, job):
++        from copy import copy
++        win = job.sync_scope.get('warehouse_window', {})
++        phase = job.sync_scope.get('december_phase')
++        if job.resource_type != 'warehouse_order_history_lookup' or win.get('mode') != 'history_november_2026' or phase not in ('alternate','waiting','december'):
++            return job
++        if self._effective_window is None:
++            window = dict(win, extended_history=True)
++            mode = (self.source_run.masked_log or {}).get('warehouse_cycle_month')
++            if not mode:
++                mode = win['mode']
++                if phase == 'alternate':
++                    from .models import SyncRun
++                    prev = SyncRun.objects.filter(sync_job=job,status='success',pk__lt=self.source_run.pk).order_by('-pk').values_list('masked_log__warehouse_coverage__mode',flat=True).first()
++                    if prev != 'history_december_2026':
++                        mode = 'history_december_2026'
++                elif phase == 'december':
++                    mode = 'history_december_2026'
++                self.source_run.masked_log = dict(self.source_run.masked_log or {}, warehouse_cycle_month=mode)
++            window['mode'] = mode
++            if mode == 'history_december_2026':
++                window['store_ids'] = job.sync_scope.get('december_stores',win['store_ids'])
++            self._effective_window = window
++        effective = copy(job)
++        effective.sync_scope = dict(job.sync_scope,warehouse_window=self._effective_window)
++        return effective
++
+     def fetch_page(self, job, cursor_value=None):
++        job = self._month_job(job)
+         if not self._still_allowed(job):
+             raise ValidationError('WAREHOUSE_LOOKUP_STOPPED_OR_SCOPE_CHANGED')
+         if sum(self.summary.values()) >= self.scope['warehouse_order_limit']:
+@@ -123,6 +152,7 @@
+ 
+     def after_page_persist(self, job, page, results):
+         self.source_run.masked_log = {**(self.source_run.masked_log or {}),
++            **({'ph_history_audit':dict(self._candidate_ids['ph_stats'])} if self._candidate_ids.get('ph_stats') else {}),
+             'warehouse_order_lookup': dict(self.summary),
+             **({'warehouse_age_buckets': dict(self.age_summary)}
+                if (job.sync_scope or {}).get('warehouse_window', {}).get('mode') == 'daily' else {}),
+@@ -137,8 +167,9 @@
+         self.source_run.failed_count = sum(self.summary[state] for state in self.FAILURE_STATES)
+ 
+     def completion_outcome(self, job):
++        job = self._month_job(job)
+         from .models import SyncCursor
+-        discovery = SyncCursor.objects.filter(sync_job=job, tenant_id=job.tenant_id, cursor_key='warehouse-discovery').first()
++        discovery = SyncCursor.objects.filter(sync_job=job, tenant_id=job.tenant_id, cursor_key=('warehouse-dec26' if job.sync_scope['warehouse_window']['mode'] == 'history_december_2026' else 'warehouse-discovery')).first()
+         self.source_run.masked_log['warehouse_discovery'] = dict(discovery.detail_state or {}) if discovery else {}
+         from apps.sales_management.warehouse_order_models import OrderWarehouseLookup
+         from apps.sales_management.warehouse_unified import lookup_window
+--- a/apps/sales_management/warehouse_unified.py
++++ b/apps/sales_management/warehouse_unified.py
+@@ -203,8 +203,13 @@
+             older_first = ((daily_slot + 1) * quota // 90 > daily_slot * quota // 90)
+         if older_first:
+             layers.reverse()
++    ph = _ph_history(job)
++    if ph:
++        eligible = eligible.filter(order__normalized_status__in=['fulfilled','completed'])
++        layers = []
+     with transaction.atomic():
+-        lookup_pk = None
++        age_bucket = None
++        lookup_pk = _ph_pick(eligible, candidate_ids if candidate_ids is not None else {}, daily_slot) if ph else None
+         if daily and adaptive and daily_slot in (9, 39, 69):
+             lookup_pk = _recover_first(job, window_start, candidate_ids)
+             if lookup_pk is not None:
+@@ -305,8 +310,66 @@
+         return {"lookup_id": lookup_id, "status": "blocked", "queried": False}
+     from .warehouse_orders import synchronize
+     result = synchronize(lookup_id, revision, run_guard=run_guard)
++    if ph and result == 'matched' and candidate_ids is not None:
++        packages = OrderWarehouseLookup.objects.filter(pk=lookup_id,status='matched').values_list('snapshot__packages',flat=True).first()
++        verdict = _ph_integrity(row.order.items.values_list('seller_sku','quantity'), packages)
++        stats = candidate_ids.setdefault('ph_stats',{})
++        stats[verdict] = stats.get(verdict,0)+1
+     return {"lookup_id": lookup_id, "status": result,
+             "queried": result not in {"superseded", "already_running", "cancelled"}, 'age_bucket': age_bucket}
++
++def _ph_history(job):
++    return (job.pk == 322 and job.tenant_id == 1 and job.resource_type == 'warehouse_order_history_lookup'
++            and job.warehouse_authorization.warehouse.country_code.upper() == 'PH'
++            and job.sync_scope['warehouse_window']['mode'] in ('history_november_2026','history_december_2026'))
++
++
++def _ph_pick(eligible, cache, slot):
++    groups = {
++        'first': Q(status='pending', checked_at__isnull=True),
++        'partial': Q(status='partial'),
++        'retry': Q(status__in=['not_found','failed','running']) | Q(status='pending',checked_at__isnull=False),
++    }
++    preferred = ('partial' if slot % 20 in (4,10,16) else 'retry' if slot % 20 == 19 else 'first')
++    for group in dict.fromkeys([preferred,'first','partial','retry']):
++        pool = eligible.filter(groups[group])
++        if group not in cache:
++            cache[group] = _indexed_values(pool.order_by('requested_at','pk').values_list('pk',flat=True)[:120])
++        while cache[group]:
++            pk = cache[group].pop(0)
++            selected = pool.filter(pk=pk).select_for_update(skip_locked=True,of=('self',)).values_list('pk',flat=True).first()
++            if selected is not None:
++                stats = cache.setdefault('ph_stats',{})
++                stats[group] = stats.get(group,0)+1
++                return selected
++    return None
++
++
++def _ph_integrity(lines, packages):
++    from collections import Counter
++    from decimal import Decimal, InvalidOperation
++    from .warehouse_order_policy import complete_shipment
++    def counts(pairs):
++        total = Counter()
++        for sku,qty in pairs:
++            n = Decimal(str(qty))
++            if not isinstance(sku,str) or not sku.strip() or not n.is_finite() or n <= 0 or n != n.to_integral_value():
++                raise ValueError
++            total[sku.strip()] += int(n)
++        return total
++    try:
++        if not complete_shipment(packages):
++            return 'incomplete'
++        if len({str(p['tracking_no']).strip() for p in packages}) != len(packages):
++            return 'review_tracking'
++        expected = counts(lines)
++        actual = counts((i.get('sku'),i.get('quantity')) for p in packages for i in p['items'])
++        return 'verified' if expected and expected == actual else 'review_items'
++    except (KeyError,TypeError,AttributeError,ValueError,InvalidOperation):
++        return 'unverified'
++
++
++
+ 
+ def lookup_window(policy, now):
+     from rest_framework.exceptions import ValidationError
+@@ -314,6 +377,9 @@
+     mode = policy.get('mode', 'daily')
+     if mode == 'daily':
+         return now - timedelta(days=7), now, True
++    if mode == 'history_december_2026':
++        zone = ZoneInfo('Asia/Shanghai')
++        return datetime(2026,12,1,tzinfo=zone), min(now,datetime(2027,1,1,tzinfo=zone)), policy.get('execution_mode') == 'anytime' or local.hour >= 20 or local.hour < 6
+     if mode not in {'history_september_2026', 'history_november_2026'}:
+         raise ValidationError('WAREHOUSE_LOOKUP_WINDOW_INVALID')
+     month = 11 if mode == 'history_november_2026' else 9
+@@ -335,11 +401,11 @@
+     if policy.get('mode', 'daily') == 'daily':
+         return _scan_daily_discovery(job, now, limit=200 if limit is None else limit)
+     if limit is None:
+-        limit = 50
++        limit = 100 if policy.get('extended_history') else 50
+     country = job.warehouse_authorization.warehouse.country_code
+     with transaction.atomic():
+         cursor, _ = SyncCursor.objects.select_for_update().get_or_create(
+-            tenant_id=job.tenant_id, sync_job=job, cursor_key='warehouse-discovery',
++            tenant_id=job.tenant_id, sync_job=job, cursor_key=('warehouse-dec26' if policy.get('mode') == 'history_december_2026' else 'warehouse-discovery'),
+             defaults={'cursor_value': '', 'detail_state': {}})
+         state = dict(cursor.detail_state or {})
+         mode = policy.get('mode', 'daily')
+@@ -354,6 +420,12 @@
+         orders = SalesOrder.objects.filter(tenant_id=job.tenant_id,
+             store__country_code__iexact=country, store_id__in=scope['store_ids'], created_at_utc__gte=start,
+             created_at_utc__lt=end, pk__gt=last).order_by('pk')
++        ph = _ph_history(job)
++        if ph:
++            from django.db.models import Exists, OuterRef
++            prior = OrderWarehouseLookup.objects.filter(order_id=OuterRef('pk'))
++            orders = orders.filter(normalized_status__in=['fulfilled','completed']).filter(
++                ~Exists(prior) | Exists(prior.filter(status__in=['partial','failed','not_found'],next_query_at__isnull=True)))
+         # No range locks on discovery scan. Lock scoped rows by primary key in consistent order.
+         page = list(orders.values_list('pk', flat=True)[:limit])
+         batch = list(SalesOrder.objects.filter(pk__in=page, tenant_id=job.tenant_id, store_id__in=scope['store_ids'],
+@@ -375,7 +447,9 @@
+                     if existing is None:
+                         request_lookup(order.pk, actor, manual=True)
+                     elif (existing.status not in {'pending', 'running'} and not existing.next_query_at
+-                          and mode in {'history_september_2026', 'history_november_2026'}
++                          and (mode in {'history_september_2026','history_november_2026'} or ph)
++                          and (not ph or (existing.status in {'partial','failed','not_found'}
++                               and not any(ch.get('status') == 'blocked' for ch in (existing.checks or []))))
+                           and not SyncCursor.objects.filter(sync_job=job, tenant_id=job.tenant_id, cursor_key=f'warehouse-recovered:{order.pk}').exists()):
+                         # Retain revision/retry state. A due scheduled request uses
+                         # the shared lookup lock; no direct broker fan-out.

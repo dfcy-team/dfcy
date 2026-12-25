@@ -29,16 +29,26 @@ jobs:
   repository-guard:
     name: Repository safety and file guard
     runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.scope.outputs.backend }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Scan tracked files without printing suspected values
         run: python saas-collab-system/backend/scripts/ci_guard.py --root .
+      - name: Test CI selection rules
+        run: python -B -m unittest discover -s tools/ci -p test_module_tests.py
+      - name: Determine PR test scope
+        id: scope
+        run: python -B tools/ci/module_tests.py
 
   backend:
     name: Django and pytest
+    needs: repository-guard
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -62,14 +72,26 @@ jobs:
         run: python manage.py check
       - name: Migration consistency
         run: python manage.py makemigrations --check --dry-run
+      # Phase 3 always applies migrations and validates the permission catalog.
       - name: Apply migrations to temporary SQLite database
+        if: needs.repository-guard.outputs.backend == ''
         run: python manage.py migrate --noinput
       - name: Synchronize application permission catalog
+        if: needs.repository-guard.outputs.backend == ''
         run: python manage.py sync_permissions
       - name: Validate application permission catalog
+        if: needs.repository-guard.outputs.backend == ''
         run: python manage.py sync_permissions --check
       - name: Phase 1 and Phase 2 pytest suite
+        if: needs.repository-guard.outputs.backend == ''
         run: python -m pytest -q
+      - name: Module and related backend tests
+        if: needs.repository-guard.outputs.backend != ''
+        env:
+          MODULE_TESTS: ${{ needs.repository-guard.outputs.backend }}
+        run: |
+          read -r -a files <<< "$MODULE_TESTS"
+          python -m pytest -q -- "${files[@]}"
 
   frontend-build:
     name: Frontend build observation gate
