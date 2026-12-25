@@ -5,7 +5,7 @@ from . import operating_api as oa
 from . import operating_reference as orf
 from . import decision_api as da
 from . import aftersales_api as aa
-from .review_api import Reviews
+from apps.sales_reviews.api import Reviews
 from .realtime_board import RealtimeBoardView
 from .board_declines import BoardDeclinesView
 from .sales_operations import SalesOperationsView

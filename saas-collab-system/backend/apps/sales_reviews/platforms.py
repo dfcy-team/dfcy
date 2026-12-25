@@ -56,9 +56,9 @@ def shopee_rows(client):
             yield str(row["comment_id"]), dict(
                 product=str(row["item_id"]), sku=row.get("model_sku") or order_sku(
                     client.authorization.store_id, row.get("order_sn"), row["item_id"]),
-                stars=int(row["rating_star"]), text=row["comment"],
-                images=row.get("image_url_list") or [], posted=datetime.fromtimestamp(row["create_time"], UTC),
-                replied=bool(reply) if not row.get("hidden") else None, response=reply,
+                stars=int(row["rating_star"]), text=row.get("comment") or "",
+                images=(row.get("media") or {}).get("image_url_list") or row.get("image_url_list") or [], posted=datetime.fromtimestamp(row["create_time"], UTC),
+                replied=True if reply else None if row.get("hidden") or row.get("editable") is False else False, response=reply,
             )
         if data["more"] is False:
             return
@@ -80,11 +80,11 @@ def lazada_rows(client, store, since):
                 for row in result["data"]["review_list"]:
                     if row["review_type"] != "PRODUCT_REVIEW":
                         continue
-                    reply = row["seller_reply"] or ""
+                    reply = row.get("seller_reply") or ""
                     yield str(row["id"]), dict(
                         product=str(row["product_id"]), stars=int(row["ratings"]["product_rating"]),
                         sku=order_sku(store.pk, row.get("order_id"), row["product_id"]),
-                        text=row["review_content"], images=row.get("review_images") or [],
+                        text=row.get("review_content") or "", images=row.get("review_images") or [],
                         posted=datetime.fromtimestamp(row["submit_time"]/1000, UTC),
                         replied=True if reply else False if row["can_reply"] is True else None, response=reply,
                     )

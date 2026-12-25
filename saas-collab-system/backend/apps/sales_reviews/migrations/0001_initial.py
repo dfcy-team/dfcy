@@ -7,9 +7,10 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
 
+    initial = True
+
     dependencies = [
         ('masterdata', '0028_alter_inventoryabcentry_evidence'),
-        ('sales_management', '0023_gcash_brand_scope'),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
@@ -41,7 +42,7 @@ class Migration(migrations.Migration):
                 ('status', models.CharField(default='pending', max_length=20)),
                 ('created', models.DateTimeField(auto_now_add=True)),
                 ('operator', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to=settings.AUTH_USER_MODEL)),
-                ('review', models.OneToOneField(on_delete=django.db.models.deletion.PROTECT, related_name='attempt', to='sales_management.productreview')),
+                ('review', models.OneToOneField(on_delete=django.db.models.deletion.PROTECT, related_name='attempt', to='sales_reviews.productreview')),
             ],
         ),
         migrations.CreateModel(

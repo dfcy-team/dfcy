@@ -27142,7 +27142,7 @@
       "permission_classes": [
         "DeclaredApplicationPermission"
       ],
-      "owner": "sales_management",
+      "owner": "sales_reviews",
       "risk": "normal"
     },
     {
@@ -27154,7 +27154,7 @@
       "permission_classes": [
         "DeclaredApplicationPermission"
       ],
-      "owner": "sales_management",
+      "owner": "sales_reviews",
       "risk": "normal"
     },
     {
@@ -27166,7 +27166,7 @@
       "permission_classes": [
         "DeclaredApplicationPermission"
       ],
-      "owner": "sales_management"
+      "owner": "sales_reviews"
     },
     {
       "route": "api/internal/commerce/reviews/",
@@ -27177,7 +27177,7 @@
       "permission_classes": [
         "DeclaredApplicationPermission"
       ],
-      "owner": "sales_management",
+      "owner": "sales_reviews",
       "risk": "normal"
     },
     {
@@ -27189,7 +27189,7 @@
       "permission_classes": [
         "DeclaredApplicationPermission"
       ],
-      "owner": "sales_management",
+      "owner": "sales_reviews",
       "risk": "normal"
     },
     {
@@ -27201,7 +27201,7 @@
       "permission_classes": [
         "DeclaredApplicationPermission"
       ],
-      "owner": "sales_management",
+      "owner": "sales_reviews",
       "risk": "normal"
     },
     {
@@ -27213,7 +27213,7 @@
       "permission_classes": [
         "DeclaredApplicationPermission"
       ],
-      "owner": "sales_management"
+      "owner": "sales_reviews"
     },
     {
       "route": "api/internal/commerce/reviews/<int:store_id>/",
@@ -27224,7 +27224,7 @@
       "permission_classes": [
         "DeclaredApplicationPermission"
       ],
-      "owner": "sales_management",
+      "owner": "sales_reviews",
       "risk": "normal"
     },
     {
@@ -27236,7 +27236,7 @@
       "permission_classes": [
         "DeclaredApplicationPermission"
       ],
-      "owner": "sales_management",
+      "owner": "sales_reviews",
       "risk": "normal"
     },
     {
@@ -27248,7 +27248,7 @@
       "permission_classes": [
         "DeclaredApplicationPermission"
       ],
-      "owner": "sales_management",
+      "owner": "sales_reviews",
       "risk": "normal"
     },
     {
@@ -27260,7 +27260,7 @@
       "permission_classes": [
         "DeclaredApplicationPermission"
       ],
-      "owner": "sales_management"
+      "owner": "sales_reviews"
     },
     {
       "route": "api/internal/commerce/reviews/<int:store_id>/<str:action>/",
@@ -27271,7 +27271,7 @@
       "permission_classes": [
         "DeclaredApplicationPermission"
       ],
-      "owner": "sales_management",
+      "owner": "sales_reviews",
       "risk": "normal"
     },
     {
@@ -45137,7 +45137,7 @@
       "permission_classes": [
         "DeclaredApplicationPermission"
       ],
-      "owner": "sales_management",
+      "owner": "sales_reviews",
       "risk": "normal"
     },
     {
@@ -45149,7 +45149,7 @@
       "permission_classes": [
         "DeclaredApplicationPermission"
       ],
-      "owner": "sales_management",
+      "owner": "sales_reviews",
       "risk": "normal"
     },
     {
@@ -45161,7 +45161,7 @@
       "permission_classes": [
         "DeclaredApplicationPermission"
       ],
-      "owner": "sales_management"
+      "owner": "sales_reviews"
     },
     {
       "route": "api/internal/sales-management/reviews/",
@@ -45172,7 +45172,7 @@
       "permission_classes": [
         "DeclaredApplicationPermission"
       ],
-      "owner": "sales_management",
+      "owner": "sales_reviews",
       "risk": "normal"
     },
     {
@@ -45184,7 +45184,7 @@
       "permission_classes": [
         "DeclaredApplicationPermission"
       ],
-      "owner": "sales_management",
+      "owner": "sales_reviews",
       "risk": "normal"
     },
     {
@@ -45196,7 +45196,7 @@
       "permission_classes": [
         "DeclaredApplicationPermission"
       ],
-      "owner": "sales_management",
+      "owner": "sales_reviews",
       "risk": "normal"
     },
     {
@@ -45208,7 +45208,7 @@
       "permission_classes": [
         "DeclaredApplicationPermission"
       ],
-      "owner": "sales_management"
+      "owner": "sales_reviews"
     },
     {
       "route": "api/internal/sales-management/reviews/<int:store_id>/",
@@ -45219,7 +45219,7 @@
       "permission_classes": [
         "DeclaredApplicationPermission"
       ],
-      "owner": "sales_management",
+      "owner": "sales_reviews",
       "risk": "normal"
     },
     {
@@ -45231,7 +45231,7 @@
       "permission_classes": [
         "DeclaredApplicationPermission"
       ],
-      "owner": "sales_management",
+      "owner": "sales_reviews",
       "risk": "normal"
     },
     {
@@ -45243,7 +45243,7 @@
       "permission_classes": [
         "DeclaredApplicationPermission"
       ],
-      "owner": "sales_management",
+      "owner": "sales_reviews",
       "risk": "normal"
     },
     {
@@ -45255,7 +45255,7 @@
       "permission_classes": [
         "DeclaredApplicationPermission"
       ],
-      "owner": "sales_management"
+      "owner": "sales_reviews"
     },
     {
       "route": "api/internal/sales-management/reviews/<int:store_id>/<str:action>/",
@@ -45266,7 +45266,7 @@
       "permission_classes": [
         "DeclaredApplicationPermission"
       ],
-      "owner": "sales_management",
+      "owner": "sales_reviews",
       "risk": "normal"
     },
     {
@@ -55925,5 +55925,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "b206ee4cffb37691acc325ab4043464dfe9fc501b5432ebd020d26e4fcbb5a65"
+  "catalog_hash": "1de2b8cd6f0481d18eff429ef358ae7e51eb1b304e3523c8771ef96bda57409b"
 }

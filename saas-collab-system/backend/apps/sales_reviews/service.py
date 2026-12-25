@@ -4,10 +4,10 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.masterdata.models import StoreMaster
 from apps.permissions.services import check_user_permission
-from .review_models import ProductReview, ReviewReply, ReviewSettings
-from .review_platforms import client_for, post_reply, lazada_rows, shopee_rows, ReviewUnavailable
-from .review_rules import ReplyRule, decide_reply
-from .scopes import filter_sales_queryset
+from .models import ProductReview, ReviewReply, ReviewSettings
+from .platforms import client_for, post_reply, lazada_rows, shopee_rows, ReviewUnavailable
+from .rules import ReplyRule, decide_reply
+from apps.sales_management.scopes import filter_sales_queryset
 
 READ = "sales_management.reviews.view"
 MANAGE = "sales_management.reviews.manage"

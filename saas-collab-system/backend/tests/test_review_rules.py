@@ -1,6 +1,6 @@
 from unittest import TestCase
 
-from apps.sales_management.review_rules import ReplyRule, decide_reply
+from apps.sales_reviews.rules import ReplyRule, decide_reply
 
 
 class ReviewRulesTest(TestCase):

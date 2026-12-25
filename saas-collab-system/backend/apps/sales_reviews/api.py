@@ -7,8 +7,8 @@ from rest_framework.views import APIView
 
 from apps.common.responses import success_response
 from apps.permissions.api_permissions import DeclaredApplicationPermission
-from .review_models import ProductReview, ReviewSettings
-from .review_service import READ, MANAGE, stores, may_manage, send, decision, ReviewUnavailable
+from .models import ProductReview, ReviewSettings
+from .service import READ, MANAGE, stores, may_manage, send, decision, ReviewUnavailable
 from .tasks import sync_reviews
 
 
