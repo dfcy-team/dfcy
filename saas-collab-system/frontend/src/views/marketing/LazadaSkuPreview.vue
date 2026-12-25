@@ -29,7 +29,13 @@
         <el-table-column v-if="slot" label="参加" width="70">
           <template #default="{row}"><el-checkbox v-model="row.selected" :disabled="!!row.reason" /></template>
         </el-table-column>
-        <el-table-column prop="item_id" label="商品编号" min-width="125" />
+        <el-table-column label="商品编号" min-width="155">
+          <template #default="{row,$index}">{{row.item_id}}
+            <div v-if="slot && (!$index || filtered[(page-1)*20+$index-1]?.item_id!==row.item_id) && eligibleFor(row.item_id).length">
+              <el-button type="primary" link @click="toggleItem(row.item_id)">{{allSelected(row.item_id)?'取消该商品全部规格':'全选该商品规格'}}</el-button>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column label="规格 / SKU" min-width="172"><template #default="{row}">{{ row.seller_sku }}<br><small>{{ row.sku_id }}</small></template></el-table-column>
         <el-table-column prop="available" label="可用库存" width="95" />
         <el-table-column prop="promotion" label="促销价 ₱" width="105" />
@@ -57,6 +63,9 @@
       <p v-if="invalid" role="alert">所选闪购价须低于促销价，活动库存不得超过可用库存，限购须在 0 至活动库存之间。</p>
       <p v-if="slot">手工修改只用于本次预览。只核对复制页的价格和库存，核对后自动关闭，不会提交或激活。</p>
       <p v-if="slot && !bound">该店铺未绑定可用的站斧执行端，仅显示 API 预览。</p>
+      <div v-if="detailRow && ['SUSPEND','ONGOING','NOT_START'].includes(detailRow.status)" class="footer">
+        <el-button :type="detailRow.status==='SUSPEND'?'success':'warning'" @click="open=false;emit('transition',detailRow)">{{detailRow.status==='SUSPEND'?'启用':'暂停'}}</el-button>
+      </div>
       <div v-if="slot" class="footer">
         <el-button :disabled="sending" @click="open=false">取消</el-button>
       <el-button v-if="bound" type="primary" :loading="sending" :disabled="!selected.length || invalid || !data.snapshot"
@@ -72,7 +81,7 @@ import { flashRequest } from '../../api/lazadaFlash';
 
 const props = defineProps({ code:String, bound: Boolean, storeId: {type: Number, required: true} });
 const open = ref(false), loading = ref(false), activity = ref(''), error = ref(''), data = ref(null);
-const emit = defineEmits(['queued']);
+const emit = defineEmits(['queued','transition']);
 const query = ref(''), scope = ref('all'), slot = ref(null), sending = ref(false);
 const page = ref(1), item=ref(null);
 const items=computed(()=>[...new Set((data.value?.rows || []).map(r=>r.item_id))]);
@@ -110,7 +119,15 @@ async function queueDraft() {
     if (turn === generation) error.value = (e.message || '预览任务未确认') + '，请先查看执行记录。';
   } finally { sending.value = false; }
 }
-async function show(id, target = null, version) {
+const detailRow=ref(null);
+function eligibleFor(itemId) { return data.value.rows.filter(r=>r.item_id===itemId && !r.reason); }
+function allSelected(itemId) { return eligibleFor(itemId).every(r=>r.selected); }
+function toggleItem(itemId) {
+  const on=!allSelected(itemId);
+  eligibleFor(itemId).forEach(r=>{r.selected=on;});
+}
+async function show(id, target = null, version, row=null) {
+  detailRow.value=row;
   page.value = 1;
   item.value=null;
   query.value = '';

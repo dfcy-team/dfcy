@@ -61,13 +61,16 @@ class RulesTests(TestCase):
             list(api.scheduled_activities(client))
 
 
-def test_nearest_skips_started_and_paused_across_midnight():
+def test_nearest_preserves_paused_slot_across_midnight():
     now = datetime(2026, 12, 21, 12)
     busy = [(datetime(2026, 12, 21, 18), datetime(2026, 12, 22), "SUSPEND", "1"),
             (datetime(2026, 12, 22), datetime(2026, 12, 22, 6), "NOT_START", "2")]
     slots = api.nearest_slots(now, [0, 6, 12, 18], busy)
-    assert slots[1]["start"] == "2026-12-22 06:00:00"
-    assert slots[1]["recommended"] and slots[0]["action"] == "check"
+    assert slots[3]["start"] == "2026-12-21 18:00:00"
+    assert slots[3]["end"] == "2026-12-22 00:00:00"
+    assert slots[3]["recommended"] and slots[3]["action"] == "review"
+    assert slots[3]["activity_ids"] == ["1"]
+    assert slots[2]["action"] == "past"
     assert sum(bool(s.get("recommended")) for s in slots) == 1
 
 

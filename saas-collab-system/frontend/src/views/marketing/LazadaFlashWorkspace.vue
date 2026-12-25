@@ -1,5 +1,7 @@
 <template>
   <section class="lazada-flash">
+    <LazadaExecution v-if="storeId && canExecute" dialog-only :key="'original-'+storeId" ref="original" :store-id="storeId" :code="current?.code" @queued="showHistory" />
+    <LazadaTransition ref="transitionDialog" @changed="refreshActivities" />
     <div class="crumb"><el-button link type="primary" @click="$emit('back')">← 返回平台活动</el-button>　 /　 Lazada　 /　 店内闪购</div>
     <div class="overview-head">
       <div><h1>Lazada 店内闪购</h1><small>活动按店铺当地时间展示，计划、同步和执行记录为北京时间。</small></div>
@@ -90,13 +92,13 @@
     <el-dialog v-model="rulesOpen" :title="current?.code+' · 店铺规则与场次'" width="min(930px,95vw)" destroy-on-close>
       <LazadaFlashRules expanded v-if="storeId" :key="storeId" :store-id="storeId" @saved="syncStore(storeId)" />
     </el-dialog>
-    <LazadaSkuPreview v-if="storeId" :key="'preview-' + storeId" ref="skuPreview" :code="current?.code" :store-id="storeId" :bound="!!stores.find(s => s.id === storeId)?.bound" @queued="showHistory" />
+    <LazadaSkuPreview v-if="storeId" :key="'preview-' + storeId" ref="skuPreview" :code="current?.code" :store-id="storeId" :bound="!!stores.find(s => s.id === storeId)?.bound" @queued="showHistory" @transition="row=>changeActivities([row],row.status==='SUSPEND')" />
     <div v-if="tab === tabs[2] && storeId" class="overview">
       <div class="overview-head"><h3>执行记录</h3><el-button @click="showHistory">刷新记录</el-button></div>
       <div class="controls">
         <el-select v-model="storeId" filterable aria-label="执行店铺" @change="selectStore">
           <el-option v-for="s in stores" :key="s.id" :value="s.id" :label="s.code" />
-        </el-select><small>当前店铺最近 20 条任务 · 北京时间</small>
+        </el-select><small>当前店铺 · 执行时间为北京时间</small>
       </div>
       <LazadaExecution :key="storeId + '-' + historyKey" :store-id="storeId" :code="stores.find(s=>s.id===storeId)?.code" history-only />
     </div>
@@ -136,8 +138,9 @@
       </div>
       <div class="controls">
         已选 {{ picked.length }} 场
-        <el-button disabled>批量开启</el-button><el-button disabled>批量关闭</el-button>
-        <small>平台开关仅显示状态，暂不支持批量切换或删除。暂停场次请在店铺规则中核对。</small>
+        <el-button v-if="canExecute" type="success" plain :disabled="busy || !picked.length || picked.some(r=>r.status!=='SUSPEND')" @click="changeActivities(picked,true)">批量启用</el-button>
+        <el-button v-if="canExecute" type="warning" plain :disabled="busy || !picked.length || picked.some(r=>r.status!=='NOT_START')" @click="changeActivities(picked,false)">批量暂停</el-button>
+        <small>批量操作仅限同一状态的未来活动。暂停保留原编号。</small>
       </div>
       <el-alert v-if="sourceMode" type="info" title="请选择已结束的来源活动，点击复制后选择空闲时段。" @close="sourceMode=false" />
       <el-dialog v-model="rangeOpen" title="按日期同步历史活动" width="min(520px,94vw)">
@@ -175,11 +178,10 @@
           </template>
         </el-table-column>
         <el-table-column label="最近同步（北京）" width="155"><template #default="{row}">{{ synced[row.id] || readTime }}</template></el-table-column>
-        <el-table-column label="平台开关" width="100"><template #default="{row}">
-          <el-switch disabled :model-value="['ONGOING','NOT_START'].includes(row.status)" />
-        </template></el-table-column>
-        <el-table-column label="操作" fixed="right" width="285">
+        <el-table-column label="操作" fixed="right" width="350">
           <template #default="{ row }">
+            <el-button v-if="canExecute && row.status==='SUSPEND'" plain type="success" size="small" :disabled="busy" @click="changeActivities([row],true)">启用</el-button>
+            <el-button v-if="canExecute && ['NOT_START','ONGOING'].includes(row.status)" plain type="warning" size="small" :disabled="busy" @click="changeActivities([row],false)">暂停</el-button>
             <el-button v-if="canExecute && row.status === 'FINISH'" link type="primary" :disabled="summary[storeId]?.busy"
               @click="openRow(row,'copy')">复制</el-button>
             <el-button v-if="canExecute" link type="primary" @click="openRow(row,'details')">商品详情</el-button>
@@ -197,6 +199,7 @@
 </template>
 
 <script setup>
+import LazadaTransition from './LazadaTransition.vue';
 import {useActivityList} from './lazadaActivityList';
 import { useAuthStore } from '../../stores/auth';
 import LazadaSkuPreview from './LazadaSkuPreview.vue';
@@ -244,6 +247,16 @@ const across=ref(false);
 const current=computed(()=>stores.value.find(s=>s.id===storeId.value));
 const {logs,synced,readTime,sourceMode,logOpen,rangeOpen,syncRange,future,syncPicked,load}=
   useActivityList({stores,storeId,current,rows,total,busy,error,page,filter,search,notice,day,picked,dated,labels,across});
+const transitionDialog=ref(null), original=ref(null);
+function changeActivities(selection,on) {
+  if (!canExecute.value || busy.value) return;
+  transitionDialog.value.show(selection.map(r=>({...r,storeId:r.storeId||storeId.value,code:r.code||current.value?.code})),on);
+}
+async function refreshActivities() {
+  summary.value={};
+  picked.value=[];
+  await load(page.value,true);
+}
 async function openRow(row,action) {
   if (row.storeId && row.storeId!==storeId.value) {
     previewTurn++;
@@ -252,7 +265,7 @@ async function openRow(row,action) {
   }
   if (action==='copy') return nearest(storeId.value,row.id);
   if (action==='check') return checkActivity(row.id);
-  skuPreview.value.show(row.id);
+  skuPreview.value.show(row.id,null,null,{...row,storeId:row.storeId||storeId.value});
 }
 
 function switchTab(name) {
@@ -324,16 +337,20 @@ async function nearest(id, source = null) {
   const turn = ++previewTurn;
   const data = await syncStore(id);
   if (!data || id !== storeId.value || turn !== previewTurn || tab.value !== fromTab) return;
-  const slot = data.slots.find(s => s.recommended && s.action === 'ready');
+  const slot = data.slots.find(s => s.recommended);
+  if (!source && slot?.action==='review') {
+    original.value.show(slot);
+    return;
+  }
   if (source && data.slots.some(s => s.action === 'ready')) {
     copySource.value = source;
     options.value = data.slots;
-    target.value = slot?.start || '';
+    target.value = slot?.action==='ready' ? slot.start : '';
     copyVersion.value = data.version;
     copyOpen.value = true;
     return;
   }
-  if (!slot || !(source || data.source)) { notice.value = '缺少可复制的已结束活动或空闲时段。'; return; }
+  if (slot?.action!=='ready' || !(source || data.source)) { notice.value = '缺少可复制的已结束活动或空闲时段。'; return; }
   skuPreview.value.show(source || data.source, slot, data.version);
 }
 function showHistory() { switchTab(tabs[2]); historyKey.value++; }

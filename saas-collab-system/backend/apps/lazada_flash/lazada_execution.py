@@ -1,3 +1,4 @@
+from rest_framework import serializers
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
@@ -17,6 +18,7 @@ from apps.integrations.readonly_clients import LazadaReadonlyClient
 from apps.rpa.models import RPATask, RPAAgent, RPATool
 from apps.masterdata.models import StoreMaster
 from apps.permissions.api_permissions import IsRPAAgent
+from .transitions import change_history, ensure_clear
 from .devices import POLICY, StationAuthentication, check_device
 from .automation import policy, recipients, notify, reserve_due
 from .common import FlashView, audit, visible_stores
@@ -147,7 +149,8 @@ def history(task):
     expired = task.status == "pending" and task.created_at < timezone.now() - timedelta(minutes=5)
     if task.task_type == DRAFT:
         expired = task.status in ("pending", "running") and task.created_at < timezone.now() - timedelta(minutes=5)
-    return {"notification": task.result.get("notification"), "scheduled": task.payload.get("scheduled", False),
+    return {"finished_at": task.finished_at, "planned": len(task.payload.get("rows", [])),
+            "end": task.payload["slot"].get("end"), "notification": task.result.get("notification"), "scheduled": task.payload.get("scheduled", False),
             "preview": task.task_type == DRAFT, "verified": task.result.get("verified"),
             "differences": task.result.get("differences"), "source": task.payload.get("source"),
             "id": task.pk, "status": "cancelled" if expired else task.status, "start": task.payload["slot"]["start"],
@@ -164,7 +167,19 @@ class LazadaExecution(FlashView):
     def get(self, request, store_id):
         store = lazada_store(request.user, store_id)
         tasks = executions(store.tenant_id, store.pk) | drafts(store.tenant_id, store.pk)
-        return success_response({"rows": [history(t) for t in tasks.order_by("-id")[:20]]})
+        params = request.query_params
+        if "snapshot" in params:
+            task = get_object_or_404(tasks, pk=serializers.IntegerField(min_value=1).run_validation(params["snapshot"]))
+            allowed = ("item_id", "sku_id", "seller_sku", "promotion", "price", "sku_quantity", "available", "limit")
+            return success_response({"rows": [{k: r[k] for k in allowed if k in r} for r in task.payload.get("rows", [])]})
+        if "page" not in params:
+            return success_response({"rows": [history(t) for t in tasks.order_by("-id")[:20]]})
+        page = serializers.IntegerField(min_value=1, max_value=10000).run_validation(params["page"])
+        end = page * 50
+        rows = [history(t) for t in tasks.order_by("-created_at", "-id")[:end+1]]
+        rows.extend(change_history(store, end+1))
+        rows.sort(key=lambda row: row["created_at"], reverse=True)
+        return success_response({"rows": rows[end-50:end], "more": len(rows) > end})
 
     def post(self, request, store_id):
         return self.process(request, store_id, request.user)
@@ -224,6 +239,7 @@ class LazadaExecution(FlashView):
                     raise ValidationError("时段、目标、规则或数量已变化，请重新核对。")
                 with transaction.atomic():
                     get_object_or_404(scoped.select_for_update(), pk=store.pk)
+                    ensure_clear(store)
                     now = timezone.now()
                     tasks.filter(status="pending", created_at__lt=now - timedelta(minutes=5)).update(
                         status="cancelled", finished_at=now)
@@ -314,6 +330,8 @@ def scheduled_preview(agent, shop, store_id, code):
     if not source:
         return
     slot = next(s for s in nearest_slots(now.replace(tzinfo=None), rule.hours, events) if s.get("recommended"))
+    if slot["action"] == "review":
+        return  # Never copy over a suspended activity or skip to a later slot.
     result = preview(client, source, rule, now, require_finished=True)
     current = plan(client, store, dict(start=slot["start"], source=source, snapshot=snapshot(result)), draft=True)
     if current["slot"]["action"] != "ready":

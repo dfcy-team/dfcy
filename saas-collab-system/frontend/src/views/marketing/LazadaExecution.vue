@@ -1,6 +1,6 @@
 <template>
   <div>
-    <el-button v-if="!historyOnly" link @click="refresh" :loading="reading">刷新站斧执行记录</el-button>
+    <el-button v-if="!historyOnly && !dialogOnly" link @click="refresh" :loading="reading">刷新站斧执行记录</el-button>
     <p v-if="historyError" role="alert">{{ historyError }}</p>
     <div v-if="historyOnly" class="history-filter">
       <el-select v-model="trigger" clearable placeholder="全部触发方式">
@@ -15,10 +15,10 @@
     </div>
     <el-table v-if="historyOnly || tasks.length" :data="matches" :empty-text="reading?'正在读取…':'暂无执行记录'">
       <el-table-column label="任务 / 创建时间（北京）" min-width="212"><template #default="{row}">
-        <el-button link type="primary" @click="detail=row">#{{ row.id }}</el-button>　{{ beijing(row.created_at) }}
+        <el-button link type="primary" @click="detailError='';detail=row">#{{ row.id }}</el-button>　{{ beijing(row.created_at) }}
       </template></el-table-column>
       <el-table-column label="触发方式" width="95"><template #default="{row}">{{ row.scheduled?'定时':'手动' }}</template></el-table-column>
-      <el-table-column label="操作类型" width="110"><template #default="{row}">{{ row.preview?'复制预览':'正式执行' }}</template></el-table-column>
+      <el-table-column label="操作类型" width="110"><template #default="{row}">{{ kind(row) }}</template></el-table-column>
       <el-table-column label="店铺" width="100"><template #default="{row}">{{ code || row.store || storeId }}</template></el-table-column>
       <el-table-column label="处理结果" min-width="200"><template #default="{row}">
         <el-tag :type="row.differences?'warning':tone[row.status] || 'info'">{{ statusLabel(row) }}</el-tag>
@@ -26,11 +26,19 @@
       </template></el-table-column>
       <el-table-column label="场次开始（当地）" prop="start" min-width="166" />
       <el-table-column label="操作" width="85"><template #default="{row}">
-        <el-button link type="primary" @click="detail=row">详情</el-button>
+        <el-button link type="primary" @click="detailError='';detail=row">详情</el-button>
       </template></el-table-column>
     </el-table>
+    <div v-if="historyOnly" class="history-filter">
+      <el-button :disabled="reading || page===1" @click="page--;refresh()">上一页</el-button>
+      第 {{page}} 页 · 每页 50 条
+      <el-button :disabled="reading || !more" @click="page++;refresh()">下一页</el-button>
+    </div>
     <el-dialog :model-value="!!detail" @close="detail=null" title="执行详情" width="min(690px,94vw)" append-to-body>
       <el-descriptions v-if="detail" :column="2" border>
+        <el-descriptions-item label="操作">{{ kind(detail) }}</el-descriptions-item>
+        <el-descriptions-item label="完成时间（北京）">{{ beijing(detail.finished_at) }}</el-descriptions-item>
+        <el-descriptions-item label="计划 SKU">{{ detail.planned ?? '—' }}</el-descriptions-item>
         <el-descriptions-item label="任务">#{{ detail.id }}</el-descriptions-item>
         <el-descriptions-item label="店铺">{{ code || storeId }}</el-descriptions-item>
         <el-descriptions-item label="创建时间（北京）">{{ beijing(detail.created_at) }}</el-descriptions-item>
@@ -42,14 +50,26 @@
         <el-descriptions-item label="结果">{{ statusLabel(detail) }}</el-descriptions-item>
         <el-descriptions-item label="飞书通知">{{ detail.notification || '—' }}</el-descriptions-item>
       </el-descriptions>
-      <template #footer><el-button @click="detail=null">关闭</el-button>
-        <el-button type="primary" :loading="reading" @click="refresh">重新核对原任务</el-button></template>
+      <el-alert v-if="detailError" :title="detailError" type="warning" :closable="false" />
+      <template #footer><el-button v-if="detail && !detail.transition" :loading="checking" @click="loadSnapshot">查看商品快照</el-button>
+        <el-button @click="detail=null">关闭</el-button>
+        <el-button type="primary" :loading="reading || checking" @click="recheck">{{detail?.transition && detail.status==="manual_required"?"重新核对原任务":"刷新记录"}}</el-button></template>
+    </el-dialog>
+    <el-dialog v-model="snapshotOpen" title="执行时商品快照" append-to-body width="min(890px,94vw)">
+      <el-table :data="snapshotRows" max-height="420">
+        <el-table-column prop="item_id" label="商品编号" />
+        <el-table-column prop="seller_sku" label="商家 SKU" />
+        <el-table-column prop="sku_id" label="SKU ID" />
+        <el-table-column prop="promotion" label="促销价 ₱" />
+        <el-table-column prop="price" label="计划闪购价 ₱" />
+        <el-table-column prop="sku_quantity" label="计划库存" />
+      </el-table>
     </el-dialog>
     <el-dialog v-model="open" title="站斧正式执行" width="min(780px, 94vw)" append-to-body
       :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy">
       <p>{{ labels[slot.action] }} · {{ slot.start }} 至 {{ slot.end }}</p>
       <p v-if="slot.activity_ids.length">目标活动 {{ slot.activity_ids[0] }}</p>
-      <el-input v-model.trim="source" placeholder="输入完整来源活动 ID，新建请使用已结束活动" :disabled="busy"
+      <el-input v-model.trim="source" placeholder="输入完整来源活动 ID，新建请使用已结束活动" :disabled="busy || slot.action==='review'"
         @input="plan = null; confirmed = false" />
       <el-button @click="preview" :disabled="busy || !/^[0-9]{1,24}$/.test(source)">核对商品与价格</el-button>
       <el-alert v-if="error" type="error" :title="error" :closable="false" />
@@ -74,7 +94,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { flashRequest } from '../../api/lazadaFlash';
 
-const props = defineProps({code:String, historyOnly:Boolean, storeId: {type: Number, required: true}});
+const props = defineProps({code:String, dialogOnly:Boolean, historyOnly:Boolean, storeId: {type: Number, required: true}});
 const emit = defineEmits(['queued']);
 const path = 'lazada/' + props.storeId + '/execution/';
 const labels = {ready:'复制新建', check:'编辑待开始活动', review:'激活并编辑'};
@@ -88,7 +108,31 @@ const tone={success:'success',pending:'warning',running:'primary',failed:'danger
 function beijing(value) {
   return value ? new Date(value).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}) : '—';
 }
-const statusLabel = t => t.preview && t.differences ? '库存差异 '+t.differences+' 条' : (t.preview ? previewStates : states)[t.status] || t.status;
+const page=ref(1),more=ref(false),snapshotOpen=ref(false),snapshotRows=ref([]),checking=ref(false),detailError=ref('');
+const kind=t=>t.transition ? (t.transition==='activate'?'启用活动':'暂停活动') : t.preview?'复制预览':'正式执行';
+async function loadSnapshot() {
+  const id=detail.value.id;
+  checking.value=true;
+  detailError.value='';
+  try {
+    const data=await flashRequest(path,'get',undefined,{snapshot:id});
+    if (id===detail.value?.id) {snapshotRows.value=data.rows; snapshotOpen.value=true;}
+  } catch { detailError.value='读取快照失败'; }
+  finally {checking.value=false;}
+}
+async function recheck() {
+  const row=detail.value;
+  if (!row?.transition || row.status!=='manual_required') return refresh();
+  if (checking.value) return;
+  checking.value=true;
+  detailError.value='';
+  try {
+    await flashRequest('lazada/'+props.storeId+'/transition/','post',{op:'verify',id:row.activity_id});
+    await refresh();
+  } catch { detailError.value='仍待确认，未重复提交。'; }
+  finally {checking.value=false;}
+}
+const statusLabel = t => t.transition ? (t.status==='success'?(t.transition==='activate'?'已启用':'已暂停'):t.status==='failed'?'平台拒绝':'待核对') : t.preview && t.differences ? '库存差异 '+t.differences+' 条' : (t.preview ? previewStates : states)[t.status] || t.status;
 const statuses = computed(() => [...new Set(tasks.value.map(statusLabel))]);
 const matches = computed(() => tasks.value.filter(t => (!result.value || statusLabel(t) === result.value)
   && (!trigger.value || Boolean(t.scheduled)===(trigger.value==='scheduled'))
@@ -98,7 +142,8 @@ const error = ref(''), historyError = ref('');
 let timer, disposed = false;
 function show(row) {
   slot.value = row;
-  source.value = error.value = '';
+  error.value = '';
+  source.value = row.action==='review' ? row.activity_ids[0] : '';
   confirmed.value = false;
   plan.value = null;
   open.value = true;
@@ -109,7 +154,9 @@ async function refresh() {
   reading.value = true;
   historyError.value = '';
   try {
-    tasks.value = (await flashRequest(path)).rows;
+    const response=props.historyOnly ? await flashRequest(path,'get',undefined,{page:page.value}) : await flashRequest(path);
+    tasks.value=response.rows;
+    more.value=!!response.more;
     if (detail.value) detail.value=tasks.value.find(t=>t.id===detail.value.id) || null;
     if (!disposed && tasks.value.some(t => ['pending','running'].includes(t.status))) timer = setTimeout(refresh, 5000);
   } catch (e) {

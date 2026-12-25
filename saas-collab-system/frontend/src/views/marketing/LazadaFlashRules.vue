@@ -21,7 +21,7 @@
         <div class="actions">
           <el-button v-if="canEdit" type="primary" :disabled="!valid || (!dirty && rule.version > 0)" @click="save">保存规则</el-button>
           <el-date-picker v-model="day" type="date" value-format="YYYY-MM-DD" placeholder="留空查最近空档" @change="slots = []" />
-          <el-button :disabled="dirty" @click="preview">{{ day ? '预览指定日期' : '查找最近空档' }}</el-button>
+          <el-button :disabled="dirty" @click="preview">{{ day ? '预览指定日期' : '查找下一场' }}</el-button>
           <span v-if="dirty">请先保存修改再预览</span>
           <span v-else-if="!rule.version">当前使用默认规则</span>
         </div>
@@ -33,7 +33,7 @@
         <el-table-column prop="start" label="开始时间" min-width="175" />
         <el-table-column prop="end" label="结束时间" min-width="175" />
         <el-table-column label="场次建议" min-width="160">
-          <template #default="{row}">{{ row.recommended ? '最近空档 · 建议补建' : actions[row.action] }}</template>
+          <template #default="{row}">{{ row.recommended && row.action==='ready' ? '最近空档 · 建议补建' : actions[row.action] }}</template>
         </el-table-column>
         <el-table-column label="相关活动 ID" min-width="175">
           <template #default="{row}">{{ row.activity_ids.join('、') || '—' }}</template>

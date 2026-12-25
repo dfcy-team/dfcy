@@ -35,7 +35,14 @@ async function show(stores) {
         if (rows.some(t=>['pending','running','manual_required'].includes(t.status))) { j.state='有未完成任务，跳过'; continue; }
         const data=await flashRequest(path+'slots/','get',undefined,{overview:'1'});
         j.source=data.source;
-        j.start=data.slots.find(s=>s.recommended && s.action==='ready')?.start;
+        const next=data.slots.find(s=>s.recommended);
+        if (next?.action==='review') {
+          j.start=next.start;
+          j.source=next.activity_ids[0];
+          j.state='已暂停 · 请按原编号核对并恢复';
+          continue;
+        }
+        j.start=next?.action==='ready'?next.start:undefined;
         if (!j.start || !j.source) { j.state='缺少来源或空档'; continue; }
         const plan=await flashRequest(path+'sku-preview/','get',undefined,{activity_id:j.source});
         j.count=plan.eligible+' / '+plan.rows.length;

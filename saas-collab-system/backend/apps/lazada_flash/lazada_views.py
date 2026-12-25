@@ -202,7 +202,7 @@ def nearest_slots(now, hours, activities):
     while True:
         slots = preview_slots(now, day, sorted(hours), activities)
         for slot in slots:
-            if slot["action"] == "ready":
+            if slot["action"] in ("review", "ready"):
                 slot["recommended"] = True
                 return slots
         day += timedelta(days=1)
