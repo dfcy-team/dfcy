@@ -70,7 +70,7 @@
 import {ref,onMounted,onBeforeUnmount} from 'vue';
 import {flashRequest} from '../../api/lazadaFlash';
 import {batchRequest} from './lazadaBatchRequest';
-const props=defineProps({initial:Number,execute:Boolean,stores:Array});
+const props=defineProps({initialStore:Number,initial:Number,execute:Boolean,stores:Array});
 const emit=defineEmits(['track']);
 const listPage=ref(1),minimized=ref(false);
 function track(){
@@ -92,7 +92,7 @@ const reasons={PREVIOUS_STOPPED:"前一场未通过，未继续执行",NO_BINDIN
   PREVIEW_UNAVAILABLE:'首次核对未通过，已跳过',DEADLINE_EXCEEDED:'已超过场次截止时间',NO_SOURCE:'无来源活动',NO_SKU:'无可用规格',STORE_DISABLED:'店铺运行已停用',PAUSED_ACTIVITY:'原场次已暂停，请在活动管理核对原编号',NO_SLOT:'无空闲场次',STALE_SNAPSHOT:'快照失效，请重新预览',
   SCOPE_CHANGED:'店铺授权或权限发生变化',ADAPTER_UNAVAILABLE:'预览服务暂不可用',READ_TIMEOUT:'读取超时',READ_FAILED:'读取失败',
   LOGIN_REQUIRED:'需要登录',RESULT_UNKNOWN:'结果待核实',PAGE_CHANGED:'后台页面变化'};
-const filters=ref({}),range=ref(null),plans=ref([]),rows=ref([]),detail=ref(null),chosen=ref([]),task=ref(null);
+const filters=ref(props.initialStore ? {store_id:props.initialStore} : {}),range=ref(null),plans=ref([]),rows=ref([]),detail=ref(null),chosen=ref([]),task=ref(null);
 const page=ref(1),diff=ref({}),error=ref(''),busy=ref(false);
 const submit=batchRequest();
 let timer, turn=0;

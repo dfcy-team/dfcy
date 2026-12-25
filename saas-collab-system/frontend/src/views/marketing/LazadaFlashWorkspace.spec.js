@@ -83,3 +83,30 @@ it('keeps each source attached to the correct store in the combined activity vie
   expect(flashRequest.mock.calls.some(c=>c[1]==='post')).toBe(false);
   w.unmount();
 });
+it('discovers takeover when opening records without reloading a mixed workspace', async () => {
+  const stores = [{id: 1, code: 'A'}, {id: 2, code: 'B'}];
+  flashRequest.mockResolvedValueOnce({stores}).mockResolvedValueOnce({rows: [], total: 0})
+    .mockResolvedValueOnce({stores: [stores[0], {...stores[1], preview_route: 'v1'}]});
+  const w = mount(LazadaFlashWorkspace, { shallow: true });
+  await flushPromises();
+  await w.findAll('nav button')[2].trigger('click');
+  await flushPromises();
+  expect(w.vm.managed).toBe(true);
+  expect(w.vm.recordsMode).toBe('batch');
+  w.unmount();
+});
+
+it('routes store results by the refreshed store and keeps legacy history accessible', async () => {
+  const stores=[{id:1,code:'A',preview_route:'legacy'},{id:50,code:'B',preview_route:'v1'}];
+  flashRequest.mockReset().mockResolvedValueOnce({stores}).mockResolvedValueOnce({rows:[],total:0})
+    .mockResolvedValue({stores});
+  const w=mount(LazadaFlashWorkspace,{shallow:true});
+  await flushPromises();
+  await w.vm.openRecords(50);
+  expect(w.getComponent({name:'LazadaBatches'}).props('initialStore')).toBe(50);
+  await w.vm.openRecords(1);
+  expect(w.vm.recordsMode).toBe('activity');
+  expect(w.vm.storeId).toBe(1);
+  expect(flashRequest.mock.calls.every(c=>!c[1] || c[1]==='get')).toBe(true);
+  w.unmount();
+});

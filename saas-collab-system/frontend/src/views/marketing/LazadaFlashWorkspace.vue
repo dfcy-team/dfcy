@@ -20,7 +20,7 @@
         <el-button :loading="busy || syncing" @click="storeId ? refresh() : loadStores()">↻　刷新</el-button></div>
     </div>
     <nav aria-label="闪购管理">
-      <button v-for="name in tabs" :key="name" :class="{active: tab === name}" @click="switchTab(name)">{{ name }}</button>
+      <button v-for="name in tabs" :key="name" :class="{active: tab === name}" @click="name===tabs[2] ? openRecords() : switchTab(name)">{{ name }}</button>
     </nav>
     <el-dialog v-model="plansOpen" title="定时计划" width="min(1150px,95vw)" destroy-on-close>
     <LazadaPlans ref="planPanel" :stores="stores" :configure="canConfigure" :execute="canExecute" @created="openBatch" />
@@ -29,7 +29,7 @@
       <el-radio-group v-model="recordsMode"><el-radio-button value="batch">批次记录</el-radio-button><el-radio-button value="activity">活动与单场记录</el-radio-button></el-radio-group>
     </div>
     <LazadaBatches v-if="(managed || batchId) && (recordsMode==='batch' || batchId)" v-show="tab===tabs[2] && recordsMode==='batch'" ref="batchPanel"
-      :key="batchId || 'list'" :initial="batchId" :stores="stores" :execute="canExecute" @track="trackBatch" />
+      :key="batchId || 'list-'+recordStore" :initial-store="recordStore" :initial="batchId" :stores="stores" :execute="canExecute" @track="trackBatch" />
     <aside v-if="tracked && (tab!==tabs[2] || recordsMode!=='batch' || tracked.minimized)" class="lz-track">
       <span>批次 FL-{{tracked.id}} · {{tracked.pending ? '待处理 '+tracked.pending+' 场' : '处理结束'}} · 已返回 {{tracked.returned}} / {{tracked.stores}} 场</span>
       <el-button link type="primary" @click="openBatch(tracked.id)">查看详情</el-button>
@@ -59,11 +59,11 @@
       <div class="controls">
         已选 {{ chosen.length }} 家店铺
         <el-button v-if="canExecute" type="primary" :disabled="!chosen.length || syncing" @click="runBatch">运行已选 {{ chosen.length }}</el-button>
-        <el-button link type="primary" @click="chosen.length===1 && selectStore(chosen[0].id);showHistory()">查看运行结果</el-button>
+        <el-button link type="primary" @click="openRecords(chosen.length===1 ? chosen[0].id : null)">查看运行结果</el-button>
         <small>优先核对原暂停场次，跳过停用店铺。运行仅下发预览，不提交。</small>
       </div>
       <LazadaStoreSettings ref="settings" :stores="stores" :modes="modes" @choose="configure" />
-      <LazadaBatchPreview ref="batch" @paused="showActivity" @created="openBatch" @history="id=>{selectStore(id);showHistory()}" />
+      <LazadaBatchPreview ref="batch" @paused="showActivity" @created="openBatch" @history="openRecords" />
       <el-dialog v-model="resultsOpen" title="同步结果" width="min(660px,94vw)" destroy-on-close>
         <el-table :data="stores">
           <el-table-column prop="code" label="店铺" />
@@ -88,7 +88,7 @@
         <el-table-column label="同步状态" width="107"><template #default="{row}">
           <el-tag size="small" :type="summary[row.id]?.scheduled ? 'success' : 'info'">{{ summary[row.id]?.state || '未运行' }}</el-tag>
           <small>{{ row.scheduled ? '定时已启用' : '计划关闭' }}</small>
-          <el-button link type="primary" @click="selectStore(row.id);showHistory()">查看结果</el-button>
+          <el-button link type="primary" @click="openRecords(row.id)">查看结果</el-button>
         </template></el-table-column>
         <el-table-column label="飞书通知" width="100"><template #default="{row}">{{ modes[row.notification] || '通知关闭' }}</template></el-table-column>
         <el-table-column label="最近同步（北京）" width="92"><template #default="{row}">{{ summary[row.id]?.time || '—' }}</template></el-table-column>
@@ -122,7 +122,7 @@
     </el-dialog>
     <LazadaSkuPreview v-if="storeId" :key="'preview-' + storeId" ref="skuPreview" :code="current?.code" :store-id="storeId" :managed="current?.preview_route==='v1'" :bound="current?.preview_route==='v1' || !!current?.bound" @created="openBatch" @queued="showHistory" @transition="row=>changeActivities([row],row.status==='SUSPEND')" />
     <div v-if="tab === tabs[2] && recordsMode==='activity' && storeId" class="overview">
-      <div class="overview-head"><h3>执行记录</h3><el-button @click="showHistory">刷新记录</el-button></div>
+      <div class="overview-head"><h3>执行记录</h3><el-button @click="openRecords(storeId)">刷新记录</el-button></div>
       <div class="controls">
         <el-select v-model="storeId" filterable aria-label="执行店铺" @change="selectStore">
           <el-option v-for="s in stores" :key="s.id" :value="s.id" :label="s.code" />
@@ -325,10 +325,24 @@ async function openRow(row,action) {
   skuPreview.value.show(row.id,null,null,{...row,storeId:row.storeId||storeId.value});
 }
 
-const batchId = ref(null);
+const batchId = ref(null), recordStore = ref(null);
+let recordTurn = 0;
+async function openRecords(id=null) {
+  const turn=++recordTurn;
+  if (!await refreshBindings() || turn!==recordTurn) return;
+  const store=stores.value.find(s=>s.id===id);
+  if (id && !store) return;
+  switchTab(tabs[2]);
+  if (store) storeId.value=id;
+  recordStore.value=id;
+  batchId.value=null;
+  if (store ? store.preview_route==='v1' : managed.value) recordsMode.value='batch';
+  else showHistory();
+}
 const tracked=ref(null);
 function trackBatch(info) { tracked.value=info; }
 function openBatch(id) {
+  recordStore.value=null;
   plansOpen.value=false;
   recordsMode.value='batch';
   switchTab(tabs[2]);
@@ -336,6 +350,7 @@ function openBatch(id) {
   else batchId.value=id;
 }
 function switchTab(name) {
+  recordTurn++;
   if(name!==tabs[2]) batchPanel.value?.minimize();
   if(name===tabs[2] && managed.value && !legacy.value.length) recordsMode.value='batch';
   if (tab.value===name) return;
@@ -357,10 +372,13 @@ function selectStore(id) {
 const planPanel=ref(null), batchPanel=ref(null);
 async function refresh() {
   if (plansOpen.value) return planPanel.value?.load();
-  if (tab.value===tabs[2] && recordsMode.value==='batch') return batchPanel.value?.load();
+  if (tab.value===tabs[2]) {
+    if (recordsMode.value==='batch') return batchPanel.value?.load();
+    return openRecords(storeId.value);
+  }
   if (!await refreshBindings() || !stores.value.length) return;
   if (tab.value === tabs[0]) return syncSelected(stores.value);
-  if (tab.value === tabs[2]) return showHistory();
+
   return load(page.value);
 }
 async function syncStore(id) {
@@ -431,9 +449,12 @@ function showHistory() { switchTab(tabs[2]); recordsMode.value='activity'; histo
 const historyKey = ref(0);
 function checkActivity(id) { showHistory(); checks.value.enqueue(id); }
 
+let bindingTurn=0;
 async function refreshBindings() {
+  const turn=++bindingTurn;
   try {
     const updated = (await flashRequest('lazada/')).stores;
+    if(turn!==bindingTurn) return false;
     if (updated.length !== stores.value.length || updated.some((s,i)=>s.id!==stores.value[i].id)) {
       chosen.value = [];
       stores.value = updated;
@@ -454,7 +475,10 @@ async function loadStores() {
   busy.value = true;
   error.value = '';
   try {
-    stores.value = (await flashRequest('lazada/')).stores;
+    const turn=++bindingTurn;
+    const initial=await flashRequest('lazada/');
+    if(turn!==bindingTurn) { busy.value=false; return; }
+    stores.value=initial.stores;
     if (stores.value.length) {
       storeId.value = stores.value[0].id;
       await load(1);
