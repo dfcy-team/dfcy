@@ -118,7 +118,7 @@ class Reviews(APIView):
         if action == "sync":
             config, _ = ReviewSettings.objects.get_or_create(store=store, defaults={"editor": request.user})
             try:
-                sync_reviews.apply_async(args=[config.pk, request.user.pk], queue="sync", retry=False)
+                sync_reviews.apply_async(args=[config.pk, request.user.pk], queue="sales-reviews", retry=False)
             except Exception:
                 raise ValidationError("同步任务投递未确认，请核对任务状态。") from None
             return success_response()

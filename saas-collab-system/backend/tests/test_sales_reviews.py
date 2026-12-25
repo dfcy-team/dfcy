@@ -173,3 +173,18 @@ def test_lazada_rating_without_optional_fields(shop):
     (_, data), = lazada_rows(client, store, None)
     assert data["text"] == data["response"] == ""
     assert data["replied"] is None
+
+
+def test_review_dispatch_isolated_from_shared_workers(shop):
+    from django.conf import settings
+    from apps.sales_reviews.tasks import dispatch_review_sync
+    user, store, client, url = shop
+    grant(user, MANAGE)
+    config = ReviewSettings.objects.create(store=store, editor=user, scheduled=True)
+    with patch("apps.sales_reviews.tasks.sync_reviews.apply_async") as enqueue:
+        assert client.post(url+"sync/").status_code == 200
+        enqueue.assert_called_once_with(args=[config.pk, user.pk], queue="sales-reviews", retry=False)
+        enqueue.reset_mock()
+        dispatch_review_sync()
+        enqueue.assert_called_once_with(args=[config.pk], queue="sales-reviews", retry=False)
+    assert settings.CELERY_BEAT_SCHEDULE["dispatch-review-sync"]["options"]["queue"] == "sales-reviews"

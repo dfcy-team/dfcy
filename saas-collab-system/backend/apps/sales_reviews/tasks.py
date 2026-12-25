@@ -5,7 +5,7 @@ from celery import shared_task
 def dispatch_review_sync():
     from .models import ReviewSettings
     for pk in ReviewSettings.objects.filter(scheduled=True).values_list("pk", flat=True):
-        sync_reviews.apply_async(args=[pk], queue="sync", retry=False)
+        sync_reviews.apply_async(args=[pk], queue="sales-reviews", retry=False)
 
 
 @shared_task

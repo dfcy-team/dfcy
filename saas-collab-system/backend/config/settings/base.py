@@ -474,6 +474,7 @@ CELERY_BEAT_SCHEDULE = {
     },
     'dispatch-review-sync': {
         'task': 'apps.sales_reviews.tasks.dispatch_review_sync', 'schedule': 3600.0,
+        'options': {'queue': 'sales-reviews', 'expires': 3500},
     },
     'dispatch-order-aftersales-sync': {
         'task': 'apps.sales_management.tasks.dispatch_aftersales_sync',
