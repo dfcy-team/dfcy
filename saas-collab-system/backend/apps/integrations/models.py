@@ -2191,6 +2191,7 @@ class InternalAPIClient(models.Model):
     allow_sso_login = models.BooleanField(default=False)
     sso_redirect_uris = models.JSONField(default=list)
     allowed_cidrs = models.JSONField(default=list)
+    spu_certificate_sha256 = models.CharField(max_length=64, unique=True, null=True, editable=False)
     rate_limit_per_minute = models.PositiveIntegerField(default=60)
     page_size_limit = models.PositiveIntegerField(default=100)
     expires_at = models.DateTimeField(null=True, blank=True)

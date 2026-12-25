@@ -1,4 +1,6 @@
 import hashlib
+import re
+from datetime import timedelta
 import secrets
 
 from django.contrib.auth.hashers import make_password
@@ -17,7 +19,30 @@ from apps.permissions.api_permissions import (
 )
 
 from .models import InternalAPIClient, InternalAPIClientAudit
-from .serializers import InternalAPIClientSerializer
+from .serializers import INTERNAL_API_RESOURCE_FIELDS, InternalAPIClientSerializer
+
+
+def _request_spu_certificate(request):
+    pin = request.data["spu_certificate_sha256"]
+    if (len(request.data) != 1 or not isinstance(pin, str) or not re.fullmatch("[a-f0-9]{64}", pin)):
+        raise ValidationError("Expected only the lowercase SHA256 fingerprint of the DER client certificate.")
+    with transaction.atomic():
+        client, created = InternalAPIClient.objects.get_or_create(
+            spu_certificate_sha256=pin,
+            defaults=dict(
+                tenant=request.user.tenant, created_by=request.user, updated_by=request.user,
+                name=f"SPU 只读快照 · mTLS · {pin}", client_id=f"spu_{secrets.token_urlsafe(18)}",
+                caller_type=InternalAPIClient.CallerType.INTERNAL_SYSTEM,
+                secret_hash=make_password(None), secret_prefix="", secret_fingerprint="",
+                resources={"products": sorted(INTERNAL_API_RESOURCE_FIELDS["products"])},
+                allowed_cidrs=[], expires_at=timezone.now() + timedelta(days=180),
+                status=InternalAPIClient.Status.DISABLED, approval_status=InternalAPIClient.ApprovalStatus.PENDING,
+            ),
+        )
+        if not created:
+            raise ValidationError("Certificate already registered.")
+        _audit(request=request, client=client, action="created", detail={"products_only": True, "sha256": pin})
+    return success_response(InternalAPIClientSerializer(client).data, status=201)
 
 
 def _new_credential():
@@ -50,6 +75,8 @@ def client_collection(request):
         items = InternalAPIClient.objects.filter(tenant=request.user.tenant)
         return success_response({"items": InternalAPIClientSerializer(items, many=True).data})
 
+    if isinstance(request.data, dict) and "spu_certificate_sha256" in request.data:
+        return _request_spu_certificate(request)
     serializer = InternalAPIClientSerializer(data=request.data, context={"request": request})
     serializer.is_valid(raise_exception=True)
     secret, secret_hash, prefix, fingerprint = _new_credential()
@@ -82,6 +109,8 @@ def client_detail(request, pk):
         return success_response(InternalAPIClientSerializer(client).data)
     if "client_id" in request.data or any(key.startswith("secret") for key in request.data):
         raise ValidationError("Client identifiers and secret metadata cannot be updated.")
+    if client.spu_certificate_sha256:
+        raise ValidationError("Disable the certificate and register a new identity instead.")
     serializer = InternalAPIClientSerializer(client, data=request.data, partial=True, context={"request": request})
     serializer.is_valid(raise_exception=True)
     changed = sorted(serializer.validated_data)
@@ -162,6 +191,8 @@ def client_rotate(request, pk):
     operation_hash = hashlib.sha256(operation_id.strip().encode()).hexdigest()
     with transaction.atomic():
         client = _client_for_request(request, pk, lock=True)
+        if client.spu_certificate_sha256:
+            raise ValidationError("Certificate clients do not support secret rotation.")
         if secrets.compare_digest(client.last_rotation_operation_hash, operation_hash):
             data = InternalAPIClientSerializer(client).data
             data.update({"rotated": False, "idempotent_replay": True, "client_secret": None})

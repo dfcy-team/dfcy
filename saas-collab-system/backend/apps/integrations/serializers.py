@@ -147,11 +147,12 @@ INTERNAL_API_RESOURCE_FIELDS.update({code: set(fields) for code, (_, fields) in 
 
 class InternalAPIClientSerializer(serializers.ModelSerializer):
     credential_configured = serializers.SerializerMethodField()
+    spu_certificate_sha256 = serializers.CharField(read_only=True, allow_null=True)
 
     class Meta:
         model = InternalAPIClient
         fields = (
-            "id", "name", "caller_type", "client_id", "secret_prefix", "secret_fingerprint",
+            "id", "name", "caller_type", "client_id", "secret_prefix", "secret_fingerprint", "spu_certificate_sha256",
             "credential_configured", "resources", "tiktok_token_store", "allow_sso_login", "sso_redirect_uris", "allowed_cidrs", "rate_limit_per_minute",
             "page_size_limit", "expires_at", "status", "approval_status", "approved_by", "approved_at", "reviewed_at", "rejection_reason", "config_version", "last_rotated_at",
             "created_at", "updated_at",
