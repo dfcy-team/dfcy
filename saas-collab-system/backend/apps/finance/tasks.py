@@ -103,3 +103,8 @@ def run_platform_wallet_sync(pk, *, scheduled=False):
         summary={'results': results}, running_until=None, lease=None,
         last_error_code='PARTIAL_OR_FAILED' if state in {'partial', 'failed'} else '')
     return {'status': state}
+
+@shared_task(acks_late=True, soft_time_limit=1740, time_limit=1800)
+def process_warehouse_bill(pk, version, operation):
+    from .warehouse_bill_uploads import process_job
+    process_job(pk, version, operation)
