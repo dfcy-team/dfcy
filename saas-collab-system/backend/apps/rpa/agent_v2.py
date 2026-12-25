@@ -11,7 +11,16 @@ from rest_framework.views import APIView
 
 from apps.common.responses import success_response, error_response
 from . import dispatch, integration_v1 as api
-from .models import RPAAgent, RPADevicePairing, RPAStoreBinding, RPATask
+from .device_services import source_current
+from .models import RPAAgent, RPAAgentGrant, RPADevicePairing, RPAStoreBinding, RPATask
+
+
+def preview_granted(agent):
+    grant = RPAAgentGrant.objects.select_related("action__module").filter(agent=agent, enabled=True,
+        action__module__tenant_id=agent.tenant_id, action__module__code=api.MODULE,
+        action__code=api.ACTION).first()
+    return (grant and api.opened(grant.action)
+            and dispatch.version(agent.client_version) >= dispatch.version(grant.action.min_version))
 
 
 def idle(agent):
@@ -107,11 +116,13 @@ class DeviceAPI(APIView):
             count = RPAAgent.objects.filter(pk=agent.pk, identity_version=agent.identity_version,
                 revoked_at=None).update(client_version=v, capabilities=[api.ACTION], last_heartbeat_at=timezone.now())
             api.require(count, "FORBIDDEN")
+            agent.client_version = v
             rows = RPAStoreBinding.objects.filter(agent=agent, status="pending",
                 environment_ref__isnull=False, takeover=True).exclude(seller_ref="")
             return {"protocol_version": 2, "heartbeat_seconds":30,
-                    "pending":list(rows.values("store_id","environment_ref"))
-                    if api.get_module_status("rpa") == "enabled" else []}
+                    "pending":[dict(store_id=b.store_id, environment_ref=b.environment_ref)
+                               for b in rows.select_related("agent") if source_current(b)]
+                    if preview_granted(agent) else []}
         if self.op == "discovery":
             return discover(agent, data)
         if self.op == "claim":
@@ -132,9 +143,9 @@ def discover(agent, data):
     api.require(current.identity_version == agent.identity_version, "FORBIDDEN")
     api.require(all(isinstance(data.get(k), str) and data[k] for k in ("store_id","environment_ref","seller_ref")))
     b = RPAStoreBinding.objects.select_for_update().filter(agent=agent, store_id=data["store_id"],
-        status__in=["pending","verified"]).first()
-    api.require(b, "FORBIDDEN")
-    ok = (b.environment_ref, b.seller_ref) == (data["environment_ref"], data["seller_ref"])
+        takeover=True, status__in=["pending","verified"]).first()
+    api.require(b and preview_granted(current), "FORBIDDEN")
+    ok = source_current(b) and (b.environment_ref, b.seller_ref) == (data["environment_ref"], data["seller_ref"])
     if not ok or b.status != "verified":
         b.version += 1
         b.status = "verified" if ok else "conflict"

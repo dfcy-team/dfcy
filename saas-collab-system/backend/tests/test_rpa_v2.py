@@ -239,3 +239,106 @@ def test_invalid_steps_and_partial_success(env):
     with pytest.raises(api.IntegrationError):
         d.finish(**dict(kw,result=dict(kw["result"],checked=0)))
     assert not env.adapter.apply_result.called
+
+
+def test_single_store_takeover_and_release(env):
+    from apps.integrations.models import (MarketplaceStoreAuthorization, PlatformIntegrationConfig,
+        authorization_service_write, marketplace_identity_key, marketplace_store_binding_key)
+    from apps.masterdata.models import PlatformMaster, StoreMaster
+    from apps.rpa.agent_v2 import DeviceAPI
+    from apps.rpa.models import RPATool
+    from apps.audit.models import OperationLog
+    from tests.test_ui_p3_rpa_management import create_user, grant, client_for
+
+    agent = env.agents[0]
+    tenant = agent.tenant
+    owner = create_user(tenant, "operator")
+    grant(owner, "rpa.bindings.manage", "rpa.dispatch.manage", "rpa.modules.manage")
+    client = client_for(owner)
+    platform = PlatformMaster.objects.create(tenant=tenant, code="lazada", name="Lazada", platform_type="lazada")
+    shop = StoreMaster.objects.create(pk=101, tenant=tenant, platform=platform, code="LZ9PH",
+                                      name="Test", country_code="PH", currency="PHP")
+    cfg = PlatformIntegrationConfig.objects.create(tenant=tenant, platform="lazada", account_alias="Test",
+        environment="pilot", status="verified", regions=["PH"], created_by=owner)
+    identity = marketplace_identity_key("lazada", "PH", "100")
+    with authorization_service_write():
+        MarketplaceStoreAuthorization.objects.create(tenant=tenant, integration_config=cfg, store=shop,
+            platform="lazada", region="PH", platform_store_id="100", platform_identity_key=identity,
+            active_platform_identity_key=identity, active_store_binding_key=marketplace_store_binding_key(
+                tenant.pk, "lazada", shop.pk), merchant_subject_id="demo", credential_id="fixture",
+            token_id="fixture", status="active", authorized_at=timezone.now(), created_by=owner, updated_by=owner)
+    original = dict(agent_id=agent.pk, shop="LAZADA9号店PH(运动)", mall="mall9", seller="100")
+    tool = RPATool.objects.create(tenant=tenant, code="lazada-flash-101", name="Test", config=original)
+    agent.rpastorebinding_set.filter(store_id="101").delete()
+    others = list(agent.rpastorebinding_set.order_by("pk").values())
+    path = f"/api/internal/rpa/devices/{agent.pk}/bindings/"
+    payload = dict(store_id="101", version=0, op="takeover")
+    outsider = create_user(Tenant.objects.create(name="Other", code="outside"), "outsider")
+    grant(outsider, "rpa.bindings.manage")
+    assert client_for(outsider).post(path, payload, format="json").status_code == 404
+    limited = create_user(tenant, "limited")
+    assert client_for(limited).post(path, payload, format="json").status_code == 403
+    grant(limited, "rpa.bindings.manage", scope_type="custom",
+          config={"rpa_device_ids":[agent.pk], "store_ids":[102]})
+    assert client_for(limited).post(path, payload, format="json").status_code in (403, 404)
+    assert client.post(path, dict(payload, seller_ref="999"), format="json").status_code == 400
+    tool.config = dict(original, agent_id=env.agents[1].pk)
+    tool.save()
+    assert client.post(path, payload, format="json").status_code == 400
+    tool.config = original
+    tool.save()
+    grant_row = RPAAgentGrant.objects.get(agent=agent, action=env.action)
+    grant_row.enabled = False
+    grant_row.save()
+    assert client.post(path, payload, format="json").status_code == 400
+    modules = "/api/internal/rpa/modules/lazada_flash/"
+    assert client.patch(modules, dict(enabled=True, agents=[a.pk for a in env.agents[:2]],
+                        version=env.action.version), format="json").status_code == 200
+    assert client.post(path, payload, format="json").status_code == 200
+    assert client.post(path, payload, format="json").status_code == 400
+    b = agent.rpastorebinding_set.get(store_id="101")
+    assert b.status == "pending" and b.takeover and not b.verified_at
+    env.submit()
+    assert claim(agent) is None
+    def heartbeat():
+        return DeviceAPI(op="heartbeat").execute(agent, dict(client_version="2.0.0", capabilities=[api.ACTION]), None)
+    cfg.status = "disabled"
+    cfg.save(update_fields=["status"])
+    assert heartbeat()["pending"] == []
+    cfg.status = "verified"
+    cfg.save(update_fields=["status"])
+    assert heartbeat()["pending"] == [dict(store_id="101", environment_ref="mall9")]
+    def discover(seller):
+        return DeviceAPI(op="discovery").execute(agent, dict(store_id="101", environment_ref="mall9",
+                                                            seller_ref=seller), None)["status"]
+    assert discover("999") == "conflict"
+    assert claim(agent) is None
+    b.refresh_from_db()
+    assert client.post(path, dict(payload, op="recheck", version=b.version), format="json").status_code == 200
+    assert discover("100") == "verified"
+    assert heartbeat()["pending"] == []
+    policy = f"/api/internal/rpa/actions/{env.action.pk}/policies/"
+    assert client.patch(policy, dict(scope_key="store/101", mode="specified", version=0,
+                        target_agent_id=agent.pk), format="json").status_code == 200
+    tool.config = dict(original, mall="changed")
+    tool.save()
+    assert claim(agent) is None
+    tool.config = original
+    tool.save()
+    job = claim(agent)
+    assert job["environment_ref"] == "mall9"
+    b.refresh_from_db()
+    release = dict(payload, op="release", version=b.version)
+    assert client.post(path, release, format="json").status_code == 400
+    assert d.finish(**report(agent, job))["receipt_id"]
+    assert client.post(path, release, format="json").status_code == 200
+    b.refresh_from_db()
+    assert not b.takeover and not b.verified_at and not heartbeat()["pending"]
+    with pytest.raises(api.IntegrationError, match="FORBIDDEN"):
+        discover("100")
+    env.submit(3)
+    assert claim(agent, "next") is None
+    tool.refresh_from_db()
+    assert tool.config == original
+    assert list(agent.rpastorebinding_set.exclude(pk=b.pk).order_by("pk").values()) == others
+    assert OperationLog.objects.filter(tenant=tenant, action__in=["binding.takeover","binding.release"]).count() == 2
