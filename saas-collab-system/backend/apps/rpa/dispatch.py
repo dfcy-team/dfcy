@@ -9,6 +9,7 @@ from django.utils import timezone
 
 from . import integration_v1 as api
 from .integration_v1 import IntegrationError, require
+from .device_services import source_current
 from .models import (RPAAction, RPAAgent, RPAAgentGrant, RPADispatchPolicy, RPAStoreBinding,
                      RPATask, RPATaskAttempt, RPATaskStepLog)
 from .stability_services import acquire_account_lock, AccountLockConflict, refresh_account_lock, release_account_lock
@@ -33,12 +34,12 @@ def eligible(agent, task, now, running=False):
     if not running and (not agent.capacity or not agent.last_heartbeat_at or agent.last_heartbeat_at <= now - LEASE or
             RPATask.objects.filter(claimed_by=agent, status__in=ACTIVE).exists()):
         return None
-    if api.ACTION not in agent.capabilities or version(agent.client_version) < version(task.action.min_version):
+    if api.ACTION not in (agent.capabilities or []) or version(agent.client_version) < version(task.action.min_version):
         return None
     grant = RPAAgentGrant.objects.filter(agent=agent, action=task.action, enabled=True).first()
     binding = RPAStoreBinding.objects.filter(agent=agent, store_id=task.store_id, status="verified",
         verified_at__isnull=False, takeover=True, platform="lazada").first()
-    if grant and binding and binding.environment_ref and binding.seller_ref:
+    if grant and binding and binding.environment_ref and binding.seller_ref and source_current(binding):
         return dict(identity=agent.identity_version, binding=binding.version, grant=grant.version,
                     seller=binding.seller_ref, environment=binding.environment_ref)
 

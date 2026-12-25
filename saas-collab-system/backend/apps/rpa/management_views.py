@@ -1,4 +1,5 @@
 from django.db import transaction
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -8,7 +9,8 @@ from apps.common.responses import success_response
 from apps.permissions.api_permissions import DeclaredApplicationPermission
 from apps.permissions.services import get_permission_data_scopes
 from . import integration_v1 as api
-from .agent_v2 import maintain
+from .agent_v2 import maintain, preview_granted
+from .device_services import legacy_identity
 from .dispatch import version
 from .internal_scope import filter_rpa_devices, filter_rpa_tasks
 from .internal_views import RPAReleasePermission, _audit
@@ -49,7 +51,7 @@ class ModuleView(Management):
             queued=RPATask.objects.filter(tenant=request.user.tenant, protocol_version=2,
                 status__in=["pending","retrying"]).count(),
             devices=[dict(id=a.pk, name=a.name, granted=a.pk in grants,
-                capable=api.ACTION in a.capabilities and version(a.client_version) >= (2,0,0),
+                capable=api.ACTION in (a.capabilities or []) and version(a.client_version) >= (2,0,0),
                 stores=list(a.rpastorebinding_set.filter(status="verified", takeover=True).values_list(
                     "store_id", flat=True))) for a in agents],
             policies=list(RPADispatchPolicy.objects.filter(action=action).values(
@@ -70,7 +72,7 @@ class ModuleView(Management):
         agents = self.devices(request, self.write_permission_code).select_for_update().filter(pk__in=data["agents"])
         api.require(agents.count() == len(data["agents"]), "FORBIDDEN")
         for agent in agents:
-            api.require(agent.status == "active" and not agent.revoked_at and api.ACTION in agent.capabilities
+            api.require(agent.status == "active" and not agent.revoked_at and api.ACTION in (agent.capabilities or [])
                         and version(agent.client_version) >= version(action.min_version))
         for grant in action.rpaagentgrant_set.filter(enabled=True).exclude(agent_id__in=data["agents"]):
             grant.enabled = False
@@ -113,7 +115,7 @@ class PolicyView(ModuleView):
             target = get_object_or_404(self.devices(request, self.write_permission_code),
                 pk=d["target_agent_id"], status="active", revoked_at=None,
                 rpaagentgrant__action=action, rpaagentgrant__enabled=True)
-            api.require(bindings.filter(agent=target).exists() and api.ACTION in target.capabilities
+            api.require(bindings.filter(agent=target).exists() and api.ACTION in (target.capabilities or [])
                         and version(target.client_version) >= version(action.min_version),"NO_BINDING")
         p, created = RPADispatchPolicy.objects.get_or_create(action=action, scope_key=key)
         api.require((0 if created else p.version) == d["version"], "DUPLICATE_CONFLICT")
@@ -171,8 +173,10 @@ class ResolveView(Management):
 class BindingView(Management):
     read_permission_code = write_permission_code = "rpa.bindings.manage"
 
-    def bindings(self, request, device_id):
+    def bindings(self, request, device_id, store_id=None):
         devices = self.devices(request, self.read_permission_code)
+        if store_id is not None:
+            devices = devices.select_for_update()
         agent = get_object_or_404(devices, pk=device_id)
         scopes = get_permission_data_scopes(request.user, self.read_permission_code)
         rows = RPAStoreBinding.objects.filter(agent=agent)
@@ -180,24 +184,54 @@ class BindingView(Management):
             ids = [str(i) for s in scopes if s["scope_type"] == "custom"
                    and device_id in (s.get("config") or {}).get("rpa_device_ids", [])
                    for i in (s.get("config") or {}).get("store_ids", []) if type(i) is int]
+            if store_id is not None and store_id not in ids:
+                raise PermissionDenied()
             rows = rows.filter(store_id__in=ids)
-        return rows
+        return agent, rows
 
     def get(self, request, device_id):
-        return success_response({"bindings":list(self.bindings(request,device_id).values(
+        return success_response({"bindings":list(self.bindings(request,device_id)[1].values(
             "store_id","status","version","verified_at","takeover"))})
 
     @transaction.atomic
     def post(self, request, device_id):
         d = request.data
         api.exact(d,"store_id version op")
-        b = get_object_or_404(self.bindings(request,device_id).select_for_update(),store_id=d["store_id"])
-        api.require(b.version == d["version"], "DUPLICATE_CONFLICT")
-        api.require(d["op"] in ("recheck","revoke"))
-        b.status = "pending" if d["op"] == "recheck" else "revoked"
+        store, op = d["store_id"], d["op"]
+        api.require(isinstance(store, str) and store.isascii() and store.isdigit()
+                    and not store.startswith("0") and len(store) <= 18 and type(d["version"]) is int)
+        api.require(op in ("takeover", "release", "recheck", "revoke"))
+        agent, rows = self.bindings(request, device_id, store)
+        b = rows.select_for_update().filter(store_id=store).first()
+        api.require((b.version if b else 0) == d["version"], "DUPLICATE_CONFLICT")
+        api.require(not RPATask.objects.filter(
+            Q(store_id=store) | Q(business_type="lazada_store", business_id=store), tenant=agent.tenant,
+            status__in=(["claimed","running","manual_required"] if op == "recheck" else
+                        ["claimed","running","manual_required","pending","retrying"]),
+            task_type__in=[api.ACTION, "lazada_flash_execute"]).exists(), "ACCOUNT_LOCKED")
+        if op == "takeover":
+            api.require(agent.status == "active" and not agent.revoked_at and agent.identity_version
+                        and agent.device_digest and api.ACTION in (agent.capabilities or []), "FORBIDDEN")
+            api.require(preview_granted(agent), "FORBIDDEN")
+            identity = legacy_identity(agent, store)
+            api.require(identity, "NO_BINDING")
+            mall, seller = identity
+            api.require(not agent.rpastorebinding_set.exclude(store_id=store).filter(environment_ref=mall).exists(),
+                        "DUPLICATE_CONFLICT")
+            if not b:
+                b = RPAStoreBinding(agent=agent, store_id=store, environment_ref=mall, seller_ref=seller, version=0)
+            api.require(not b.takeover and b.platform == "lazada" and
+                        (b.environment_ref, b.seller_ref) == identity, "DUPLICATE_CONFLICT")
+            b.takeover = True
+        else:
+            api.require(b, "NO_BINDING")
+            if op in ("release", "revoke"):
+                b.takeover = False
+        b.status = "pending" if op in ("takeover", "recheck") else "revoked"
         b.version += 1
         b.verified_at = None
-        b.history.append(dict(status=b.status,at=timezone.now().isoformat()))
+        b.history.append(dict(op=op, status=b.status, at=timezone.now().isoformat()))
         b.save()
-        _audit(request,"binding."+d["op"],"RPAStoreBinding",b.pk,{"version":b.version})
-        return success_response({"status":b.status})
+        result = dict(store_id=store, version=b.version, status=b.status, takeover=b.takeover)
+        _audit(request, "binding."+op, "RPAStoreBinding", b.pk, dict(result, device_id=device_id))
+        return success_response(result)
