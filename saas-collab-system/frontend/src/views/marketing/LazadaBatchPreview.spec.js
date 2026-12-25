@@ -1,0 +1,48 @@
+// @vitest-environment jsdom
+import {mount,flushPromises} from '@vue/test-utils';
+import {expect,it,vi} from 'vitest';
+import LazadaBatchPreview from './LazadaBatchPreview.vue';
+import {flashRequest} from '../../api/lazadaFlash';
+vi.mock('../../api/lazadaFlash',()=>({flashRequest:vi.fn()}));
+
+it('skips unbound and busy stores and sends a draft once after confirmation',async()=>{
+  flashRequest.mockResolvedValueOnce({rows:[{status:'pending'}]})
+    .mockResolvedValueOnce({rows:[]})
+    .mockResolvedValueOnce({source:'123',slots:[{recommended:true,action:'ready',start:'2030-01-01 18:00:00'}],version:1})
+    .mockResolvedValueOnce({rows:[{}],eligible:1,discount:5,stock:5,snapshot:'example',version:1});
+  const w=mount(LazadaBatchPreview,{shallow:true,global:{stubs:{ElDialog:{template:'<div><slot name="footer"/></div>'}}}});
+  await w.vm.show([{id:1,bound:false},{id:2,bound:true},{id:3,bound:true}]);
+  expect(flashRequest.mock.calls.some(c=>c[1]==='post')).toBe(false);
+  const action=w.findAllComponents({name:'ElButton'}).at(-1);
+  action.vm.$emit('click');
+  action.vm.$emit('click');
+  await flushPromises();
+  expect(flashRequest.mock.calls.filter(c=>c[1]==='post')).toEqual([['lazada/3/execution/','post',
+    {op:'draft',source:'123',start:'2030-01-01 18:00:00',snapshot:'example'}]]);
+  w.unmount();
+});
+
+it('posts one managed batch and reuses its id after a lost response',async()=>{
+  flashRequest.mockReset();
+  for(let i=0;i<3;i++) {
+    flashRequest.mockResolvedValueOnce({source:'123',slots:[{recommended:true,action:'ready',start:'2030-01-01 18:00:00'}],version:1})
+      .mockResolvedValueOnce({rows:[{}],eligible:1,discount:5,stock:5,snapshot:'a'.repeat(64),version:1});
+  }
+  flashRequest.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({id:99});
+  const w=mount(LazadaBatchPreview,{shallow:true,global:{stubs:{ElDialog:{template:'<div><slot name="footer"/></div>'}}}});
+  await w.vm.show([1,2,3].map(id=>({id,bound:false,preview_route:'v1'})));
+  const button=w.findAllComponents({name:'ElButton'}).at(-1);
+  button.vm.$emit('click');
+  button.vm.$emit('click');
+  await flushPromises();
+  button.vm.$emit('click');
+  await flushPromises();
+  const writes=flashRequest.mock.calls.filter(c=>c[1]==='post');
+  expect(writes).toHaveLength(2);
+  expect(writes[0][0]).toBe('lazada/batches/');
+  expect(writes[0][2].stores.map(s=>s.store_id)).toEqual([1,2,3]);
+  expect(writes[0][2].request_id).toBeTruthy();
+  expect(writes[1]).toEqual(writes[0]);
+  expect(w.emitted('created')).toEqual([[99]]);
+  w.unmount();
+});

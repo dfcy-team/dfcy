@@ -73,6 +73,12 @@ def claim_task(request):
             status__in=(RPATask.Status.PENDING, RPATask.Status.RETRYING),
             retry_count__lte=F("max_retry_count"),
         )
+        if isinstance(queue_key, str) and queue_key.startswith("lazada-flash-check:"):
+            if agent.execution_mode != RPAAgent.ExecutionMode.DRY_RUN:
+                raise PermissionDenied("A dry-run agent is required.")
+            tasks = tasks.filter(task_type="lazada_flash_check", execution_mode=RPATask.ExecutionMode.DRY_RUN)
+        else:
+            tasks = tasks.exclude(task_type__in=["lazada_flash_check", "lazada_flash_execute", "lazada_flash_preview"])
         if queue_key:
             tasks = tasks.filter(payload__queue_key=queue_key)
         task = None
