@@ -3,7 +3,7 @@ import json
 from contextlib import contextmanager
 
 from delta import REPO, require
-from station_maintenance import binding
+from station_maintenance import binding, reconcile
 
 
 class _Pinned:
@@ -40,6 +40,58 @@ def install(db):
             id TEXT PRIMARY KEY, repo TEXT NOT NULL, role TEXT NOT NULL, pr INTEGER NOT NULL,
             head TEXT NOT NULL, base TEXT NOT NULL, source TEXT NOT NULL, state TEXT NOT NULL,
             receipt TEXT, UNIQUE(repo, pr, head, base))""")
+
+
+def install_rechecks(db):
+    """Run only on the existing station ledger during approved maintenance."""
+    with write(db):
+        db.execute("SELECT role, run, status, result FROM queue LIMIT 0")
+        db.execute("""CREATE TABLE IF NOT EXISTS preflight_requests(
+            ticket TEXT PRIMARY KEY NOT NULL, role TEXT NOT NULL, run TEXT NOT NULL,
+            pr INTEGER NOT NULL, head TEXT NOT NULL, base TEXT NOT NULL,
+            evidence TEXT NOT NULL, receipt TEXT NOT NULL,
+            state TEXT NOT NULL DEFAULT 'NEEDS_NEW_PREFLIGHT',
+            UNIQUE(role, run), UNIQUE(pr, head, base))""")
+
+
+class RecheckStation:
+    """Adapter for the authenticated station, not a client-controlled queue API."""
+
+    def __init__(self, db, station):
+        self.db = db
+        self.station = station
+
+    def __getattr__(self, key):
+        return getattr(self.station, key)
+
+    def request(self, peer_uid, ticket):
+        return reconcile(peer_uid, ticket, self)
+
+    def append_recheck_once(self, peer_uid, ticket, evidence, live):
+        role, run = evidence["role"], evidence["run"]
+        with write(self.db):
+            rows = self.db.execute("SELECT status,result FROM queue WHERE role=? AND run=?",
+                                   (role, run)).fetchall()
+            require(len(rows) == 1 and rows[0][0] == "HOLD_NO_RETRY", "hold changed")
+            receipt = dict(role=role, run=run, publish=False, verdict=rows[0][0],
+                           result=json.loads(rows[0][1]))
+            require(binding(receipt) == evidence["receipt"] and evidence["publish"] is False
+                    and evidence["needs_rebuild"] is True, "receipt changed")
+            require(not self.db.execute(
+                "SELECT 1 FROM queue WHERE status IN ('RUNNING','QUEUED') LIMIT 1"
+            ).fetchone(), "station busy")
+            require(live == self.station.active_version()
+                    and live["commit"] == evidence["current_base"] == self.station.main_sha(),
+                    "station changed")
+            # The trusted host consumes the grant in this transaction, never in a separate store.
+            require(self.station.claim_recheck_in_transaction(
+                self.db, peer_uid, ticket, evidence, live
+            ) is True and self.db.in_transaction, "recheck not authorized or unresolved")
+            self.db.execute("""INSERT INTO preflight_requests
+                (ticket, role, run, pr, head, base, evidence, receipt)
+                VALUES (?,?,?,?,?,?,?,?)""", (ticket, role, run, evidence["pr"],
+                evidence["current_head"], evidence["current_base"], binding(evidence), binding(receipt)))
+        return True
 
 
 class Inbox:
