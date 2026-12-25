@@ -213,7 +213,7 @@ class BindingView(Management):
             api.require(agent.status == "active" and not agent.revoked_at and agent.identity_version
                         and agent.device_digest and api.ACTION in (agent.capabilities or []), "FORBIDDEN")
             api.require(preview_granted(agent), "FORBIDDEN")
-            identity = legacy_identity(agent, store)
+            identity = legacy_identity(agent, store, b)
             api.require(identity, "NO_BINDING")
             mall, seller = identity
             api.require(not agent.rpastorebinding_set.exclude(store_id=store).filter(environment_ref=mall).exists(),
