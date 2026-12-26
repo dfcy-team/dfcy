@@ -2,7 +2,7 @@ import csv
 import hashlib
 import re
 from io import StringIO
-from datetime import timedelta
+from datetime import date, datetime, timedelta, timezone as datetime_timezone
 
 from django.core import signing
 from django.db import IntegrityError, models, transaction
@@ -11,6 +11,7 @@ from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
+from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import SAFE_METHODS
 from rest_framework.views import APIView
@@ -39,9 +40,11 @@ from .models import (
     InfluencerPlatformAccount,
     InfluencerRestrictEvent,
     InfluencerRestriction,
+    InfluencerUsernameAlias,
     OutreachTarget,
     OutreachTask,
     SampleFulfillment,
+    SampleItem,
     SkuPriceSnapshot,
     StoreProductListing,
     VideoResult,
@@ -70,6 +73,7 @@ from .services import (
     create_sample_fulfillment,
     add_outreach_target,
     outreach_task_progress,
+    reassign_sample_influencer,
     restore_outreach_task,
     restore_sample_fulfillment,
     soft_delete_outreach_target,
@@ -83,9 +87,12 @@ from .services import (
     update_outreach_target,
 )
 from .bd_config import bd_performance_settings
+from .sample_nickname import allocate_sample_nickname_draft
 from .archive_associations import create_related_archive, get_related_archives
 from .platform_accounts import get_influencer_form, platform_account_prefetch, save_influencer_aggregate, require_influencer_nickname_access
+from .verified_market import filter_display_market, with_verified_market
 from .tiktok_creator_lookup import available_tiktok_lookup_stores, creator_snapshots_for_influencer, lookup_tiktok_creator
+from .username_rename import apply_verified_rename
 
 
 class Conflict(ValidationError):
@@ -138,13 +145,13 @@ def _require_blacklist_scope(user):
         require_all_scope(user, permission_code)
 
 
-def _pagination(request):
+def _pagination(request, max_page_size=100):
     try:
         page = int(request.query_params.get("page", 1))
         page_size = int(request.query_params.get("page_size", 20))
     except ValueError as exc:
         raise ValidationError("Pagination values must be integers.") from exc
-    if page < 1 or page_size < 1 or page_size > 100:
+    if page < 1 or page_size < 1 or page_size > max_page_size:
         raise ValidationError("Invalid pagination range.")
     return page, page_size
 
@@ -200,10 +207,10 @@ def _aggregate_form_requested(request):
     )
 
 
-def _nickname_read_requested(request):
+def _nickname_read_requested(request, *, cache=None):
     requested = _query_bool(request.query_params.get("include_nickname_id", "false"), field="include_nickname_id")
     if requested:
-        require_influencer_nickname_access(request.user)
+        require_influencer_nickname_access(request.user, cache=cache)
     return requested
 
 
@@ -316,7 +323,10 @@ class ScopedInfluencerView(APIView):
     def scoped_object(self, request, klass, *args, **kwargs):
         queryset = klass._default_manager.all() if hasattr(klass, "_default_manager") else klass.all()
         code = self.read_permission_code if request.method in SAFE_METHODS else self.write_permission_code
-        return get_object_or_404(filter_queryset(request.user, queryset, code), *args, **kwargs)
+        obj = get_object_or_404(filter_queryset(request.user, queryset, code), *args, **kwargs)
+        if isinstance(obj, Influencer) and obj.is_deleted and request.method not in SAFE_METHODS:
+            raise ValidationError({'is_deleted': '该档案已删除，请先恢复档案。'})
+        return obj
 
 
 class InfluencerCollectionView(ScopedInfluencerView):
@@ -325,8 +335,12 @@ class InfluencerCollectionView(ScopedInfluencerView):
     write_permission_code = "influencers.manage"
 
     def get(self, request):
-        require_scope(request.user, self.read_permission_code)
-        include_nickname_id = _nickname_read_requested(request)
+        return self._list(request)
+
+    def _list(self, request, contact_result_ids=None):
+        permission_cache = getattr(request, "_permission_resolution_cache", None)
+        require_scope(request.user, self.read_permission_code, cache=permission_cache)
+        include_nickname_id = _nickname_read_requested(request, cache=permission_cache)
         blacklist_subquery = active_influencer_restriction_subquery(request.user.tenant)
         # Collection rows do not need contacts or audit history. Loading those
         # relations for every page made the 24k-profile library exceed the UI timeout.
@@ -337,6 +351,10 @@ class InfluencerCollectionView(ScopedInfluencerView):
         )
         search = request.query_params.get("search", "").strip()
         status = request.query_params.get("status", "").strip()
+        deleted_only = _query_bool(request.query_params.get('deleted_only', 'false'), field='deleted_only')
+        queryset = queryset.filter(is_deleted=deleted_only)
+        if contact_result_ids is not None:
+            queryset = queryset.filter(pk__in=contact_result_ids)
         if search:
             search_filter = (
                 Q(code__icontains=search)
@@ -347,9 +365,27 @@ class InfluencerCollectionView(ScopedInfluencerView):
             )
             if include_nickname_id:
                 search_filter |= Q(handle__icontains=search)
+                search_filter |= Q(pk__in=InfluencerUsernameAlias.objects.filter(
+                    tenant_id=request.user.tenant_id, username=normalize_tiktok_username(search),
+                ).values("influencer_id"))
                 search_filter |= Q(pk__in=InfluencerPlatformAccount.objects.filter(
                     tenant_id=request.user.tenant_id, is_active=True, handle__icontains=search,
                 ).values("influencer_id"))
+                if not _query_bool(request.query_params.get("deleted_only", "false"), field="deleted_only"):
+                    from .models import InfluenceArchiveMembership
+
+                    # Keep the soft-delete boundary on deployments with single-archive deletion.
+                    live_archive = Q(is_deleted=False) if hasattr(Influencer, "is_deleted") else Q()
+                    direct_hits = filter_queryset(
+                        request.user, queryset.filter(search_filter & live_archive), self.read_permission_code,
+                        cache=permission_cache,
+                    ).order_by().values("pk")
+                    memberships = InfluenceArchiveMembership.objects.filter(
+                        tenant_id=request.user.tenant_id, group__tenant_id=request.user.tenant_id,
+                    ).order_by()
+                    group_ids = memberships.filter(influencer_id__in=direct_hits).values("group_id")
+                    related_ids = memberships.filter(group_id__in=group_ids).values("influencer_id")
+                    search_filter |= Q(pk__in=related_ids) & live_archive
             queryset = queryset.filter(search_filter)
         profile_notes = request.query_params.get("profile_notes", "").strip()
         if profile_notes:
@@ -370,7 +406,11 @@ class InfluencerCollectionView(ScopedInfluencerView):
         cooperation_status = request.query_params.get("cooperation_status", "").strip()
         if cooperation_status:
             queryset = queryset.filter(cooperation_status=cooperation_status)
-        for field in ("level", "market", "tier"):
+        queryset = with_verified_market(queryset, viewer=request.user if include_nickname_id else None)
+        market = request.query_params.get("market", "").strip()
+        if market:
+            queryset = filter_display_market(queryset, market, request.user.tenant_id)
+        for field in ("level", "tier"):
             value = request.query_params.get(field, "").strip()
             if value:
                 queryset = queryset.filter(**{f"profile__tenant": request.user.tenant, f"profile__{field}__iexact": value})
@@ -388,8 +428,8 @@ class InfluencerCollectionView(ScopedInfluencerView):
         if ordering not in allowed_ordering:
             raise ValidationError({"ordering": "Unsupported ordering field."})
         queryset = queryset.order_by(ordering, "-id")
-        queryset = filter_queryset(request.user, queryset, self.read_permission_code)
-        page, page_size = _pagination(request)
+        queryset = filter_queryset(request.user, queryset, self.read_permission_code, cache=permission_cache)
+        page, page_size = _pagination(request, max_page_size=200)
         return success_response(paginated_data(
             request,
             queryset,
@@ -423,6 +463,88 @@ class InfluencerCollectionView(ScopedInfluencerView):
         return success_response(InfluencerPublicSerializer(instance).data, status=201)
 
 
+class InfluencerContactSearchView(InfluencerCollectionView):
+    """Private exact contact lookup; reuses the scoped and redacted collection."""
+    http_method_names = ["post", "options"]
+    method_action_overrides = {"POST": "read"}
+    # POST transports the private contact value in its body but performs only a view operation.
+    write_permission_code = "influencers.view"
+
+    def post(self, request):
+        from .models import InfluenceArchiveMembership, InfluencerContact
+
+        require_scope(request.user, self.read_permission_code)
+        from django.db import connection
+        from django.db.models import Case, CharField, F, Q, Value, When
+        from django.db.models.functions import Collate, Lower, Replace, Substr, Trim
+
+        if not isinstance(request.data, dict):
+            raise ValidationError({"contact": "Invalid contact search."})
+        allowed_query_keys = {
+            "search", "profile_notes", "status", "deleted_only", "platform", "cooperation_status",
+            "level", "market", "tier", "is_blacklisted", "ordering", "page", "page_size",
+            "include_nickname_id",
+        }
+        if set(request.query_params.keys()) - allowed_query_keys:
+            raise ValidationError({"query": "Unsupported query parameter."})
+        channel = request.data.get("channel")
+        value = request.data.get("value", "")
+        allowed = {"email", "phone", "whatsapp", "wechat", "telegram", "tiktok", "instagram", "messenger", "line", "viber", "other"}
+        if not isinstance(channel, str) or channel not in allowed or not isinstance(value, str) or len(value) > 240:
+            raise ValidationError({"contact": "Invalid contact search."})
+        value = value.strip()
+        owners = filter_queryset(request.user, Influencer.objects.filter(
+            tenant=request.user.tenant, is_deleted=False,
+        ), self.read_permission_code).values("pk")
+        contacts = InfluencerContact.objects.filter(
+            tenant_id=request.user.tenant_id, influencer_id__in=owners,
+            is_active=True, channel=channel,
+        ).annotate(_trimmed_contact=Trim("value")).exclude(_trimmed_contact="")
+        binary_collation = {"mysql": "utf8mb4_bin", "sqlite": "BINARY", "postgresql": "C"}.get(connection.vendor)
+        if binary_collation is None:
+            raise ValidationError({"contact": "Unsupported contact search database."})
+
+        def exact_normalized_match(queryset, stored_expression, requested_value):
+            requested_expression = Lower(Trim(Value(requested_value)))
+            return queryset.annotate(
+                _contact_normalized=Collate(stored_expression, binary_collation),
+                _query_normalized=Collate(requested_expression, binary_collation),
+            ).filter(_contact_normalized=F("_query_normalized"))
+
+        if value:
+            if channel == "email":
+                contacts = exact_normalized_match(contacts, Lower(Trim("value")), value)
+            elif channel in {"phone", "whatsapp", "viber"} and all(ch.isascii() and (ch.isdigit() or ch in "+-(). /") for ch in value):
+                digits = "".join(ch for ch in value if ch.isascii() and ch.isdigit())
+                if not digits:
+                    raise ValidationError({"contact": "Invalid contact search."})
+                canonical = Trim("value")
+                for char in ("+", " ", "-", "(", ")", ".", "/"):
+                    canonical = Replace(canonical, Value(char), Value(""))
+                contacts = contacts.annotate(
+                    _canonical_phone=Collate(canonical, binary_collation),
+                    _query_phone=Collate(Value(digits), binary_collation),
+                ).filter(_canonical_phone=F("_query_phone"))
+            else:
+                canonical_handle = Case(
+                    When(value__startswith="@", then=Substr("value", 2)),
+                    default="value", output_field=CharField(),
+                )
+                contacts = exact_normalized_match(contacts, Lower(Trim(canonical_handle)), value.lstrip("@"))
+        contact_owner_ids = contacts.values("influencer_id")
+        shared_member_ids = InfluenceArchiveMembership.objects.filter(
+            tenant_id=request.user.tenant_id, influencer_id__in=contact_owner_ids,
+            influencer__tenant_id=request.user.tenant_id, group__tenant_id=request.user.tenant_id,
+            group__memberships__tenant_id=request.user.tenant_id,
+            group__memberships__influencer__tenant_id=request.user.tenant_id,
+        ).values("group__memberships__influencer_id")
+        result_queryset = Influencer.objects.filter(tenant=request.user.tenant).filter(
+            Q(pk__in=contact_owner_ids) | Q(pk__in=shared_member_ids),
+        )
+        visible_results = filter_queryset(request.user, result_queryset, self.read_permission_code).values("pk")
+        return self._list(request, contact_result_ids=visible_results)
+
+
 class InfluencerRelatedArchivesView(ScopedInfluencerView):
     permission_classes = [DeclaredApplicationPermission]
     read_permission_code = "influencers.view"
@@ -454,12 +576,14 @@ class InfluencerDetailView(ScopedInfluencerView):
             self.read_permission_code = self.write_permission_code
         return super().get_permissions()
 
-    def get_object(self, request, pk, *, include_relations=True):
+    def get_object(self, request, pk, *, include_relations=True, verified_market=False, display_counts=False):
         queryset = Influencer.objects.select_related("profile").prefetch_related(
             platform_account_prefetch(request.user.tenant_id, active_only=True, summaries_only=True),
         )
         if include_relations:
             queryset = queryset.prefetch_related("contacts", "restrict_events__actor")
+        if verified_market:
+            queryset = with_verified_market(queryset, viewer=request.user if display_counts else None)
         return self.scoped_object(request, queryset, pk=pk, tenant=request.user.tenant)
 
     def get(self, request, pk):
@@ -472,7 +596,8 @@ class InfluencerDetailView(ScopedInfluencerView):
             request.query_params.get("include_relations", "true"),
             field="include_relations",
         )
-        instance = self.get_object(request, pk, include_relations=include_relations)
+        instance = self.get_object(request, pk, include_relations=include_relations, verified_market=True,
+                                   display_counts=include_nickname_id)
         serializer_class = InfluencerNicknameSerializer if include_nickname_id else InfluencerPublicSerializer
         return success_response(serializer_class(
             instance,
@@ -535,6 +660,22 @@ class InfluencerDetailView(ScopedInfluencerView):
         return success_response(InfluencerPublicSerializer(instance).data)
 
 
+class InfluencerArchiveDeletionView(ScopedInfluencerView):
+    permission_classes = [DeclaredApplicationPermission]
+    read_permission_code = 'influencers.view'
+    write_permission_code = 'influencers.manage'
+
+    def delete(self, request, pk):
+        from .archive_deletion import change_archive_deletion
+        obj = change_archive_deletion(user=request.user, influencer_id=pk, version=request.headers.get('If-Match'))
+        return success_response({'id': obj.pk, 'is_deleted': obj.is_deleted, 'updated_at': obj.updated_at.isoformat()})
+
+    def post(self, request, pk):
+        from .archive_deletion import change_archive_deletion
+        obj = change_archive_deletion(user=request.user, influencer_id=pk, version=request.headers.get('If-Match'), restore=True)
+        return success_response({'id': obj.pk, 'is_deleted': obj.is_deleted, 'updated_at': obj.updated_at.isoformat()})
+
+
 class TikTokCreatorLookupView(ScopedInfluencerView):
     permission_classes = [DeclaredApplicationPermission]
     read_permission_code = "influencers.view"
@@ -552,6 +693,10 @@ class TikTokCreatorLookupView(ScopedInfluencerView):
 
     def post(self, request, pk):
         require_all_scope(request.user, self.write_permission_code)
+        if isinstance(request.data, dict) and set(request.data) == {"rename_token"}:
+            return success_response(apply_verified_rename(
+                user=request.user, influencer_id=pk, token=request.data["rename_token"],
+            ))
         if not isinstance(request.data, dict) or set(request.data) != {"store_id"}:
             raise ValidationError({"store_id": "请选择一个已授权的试点店铺。"})
         store_id = request.data["store_id"]
@@ -682,6 +827,19 @@ class InfluencerResolveView(ScopedInfluencerView):
 
     def get(self, request):
         permission_codes = _require_resolve_read_scope(request.user)
+        if "duplicate_influencer" in request.query_params:
+            from .models import influencer_identity_queryset
+            raw_id = str(request.query_params.get("duplicate_influencer", ""))
+            if not raw_id.isascii() or not raw_id.isdecimal() or raw_id.startswith("0") or len(raw_id) > 19 or int(raw_id) > 9223372036854775807:
+                raise ValidationError({"duplicate_influencer": "Expected a positive resource ID."})
+            visible = filter_any_permission(request.user, Influencer.objects.filter(
+                tenant=request.user.tenant, is_deleted=False), permission_codes)
+            influencer = get_object_or_404(visible, pk=int(raw_id))
+            identities = filter_any_permission(request.user, influencer_identity_queryset(influencer), permission_codes)
+            records = filter_any_permission(request.user, SampleFulfillment.objects.filter(
+                tenant=request.user.tenant, influencer_id__in=identities.values("pk"), is_deleted=False,
+                status__in=("pending", "shipped", "delivered", "overdue", "blacklisted")), permission_codes)
+            return success_response({"records": list(records.order_by("-created_at", "-pk").values("fulfillment_no", "status")[:3])})
         raw_query = str(
             request.query_params.get("q")
             or request.query_params.get("search")
@@ -716,8 +874,10 @@ class InfluencerResolveView(ScopedInfluencerView):
         require_scope(request.user, self.write_permission_code)
         _lock_influencer_write_tenant(request.user)
         scope_store = None
-        if allowed_countries(request.user, self.write_permission_code) is not None:
-            store_id = request.data.get("store_id")
+        store_id = request.data.get("store_id")
+        # Keep sampling drafts visible to country-scoped colleagues even when
+        # the creator has all-scope access. Never trust an unchecked store ID.
+        if store_id not in (None, "") or allowed_countries(request.user, self.write_permission_code) is not None:
             if not str(store_id or "").isdigit():
                 raise ValidationError({"store_id": "请先选择已授权店铺，再创建达人昵称。"})
             scope_store = self.scoped_object(request, StoreMaster, pk=int(store_id))
@@ -739,6 +899,10 @@ class InfluencerResolveView(ScopedInfluencerView):
         influencer = None
         created = False
         if nickname:
+            if (nickname.isascii() and nickname.isdecimal() and len(nickname) <= 19
+                    and 0 < int(nickname) <= 2**63 - 1
+                    and Influencer.objects.filter(tenant=request.user.tenant, pk=int(nickname)).exists()):
+                raise ValidationError({"nickname": "该数字是系统达人档案 ID，请搜索并选择已有档案。"})
             identity_filter = Q(name__iexact=nickname) | Q(profile__display_name__iexact=nickname)
             nickname_as_account = normalize_tiktok_username(nickname)
             if is_valid_tiktok_username(nickname_as_account):
@@ -765,37 +929,9 @@ class InfluencerResolveView(ScopedInfluencerView):
                     status=Influencer.Status.INACTIVE, **({"is_deleted": False} if hasattr(Influencer, "is_deleted") else {}),
                 ).exists():
                     raise ValidationError({"nickname": "已有同名停用档案，请先核对原档案，不能重复创建。"})
-                # A dialog-scoped key keeps retries idempotent when no existing identity matches.
-                nickname_identity = request_key or f"nickname:{nickname.casefold()}"
-                digest = hashlib.sha256(
-                    f"{request.user.tenant_id}:nickname-draft:{nickname_identity}".encode("utf-8")
-                ).hexdigest()[:20]
-                base_code = f"draft-{digest}"
-                for suffix in range(100):
-                    code = base_code if suffix == 0 else f"{base_code[:72]}-{suffix}"
-                    try:
-                        with transaction.atomic():
-                            candidate, candidate_created = Influencer.objects.get_or_create(
-                                tenant=request.user.tenant,
-                                code=code,
-                                defaults={
-                                    "name": nickname,
-                                    "handle": "",
-                                    "platform": "TikTok",
-                                    "status": Influencer.Status.ACTIVE,
-                                },
-                            )
-                    except IntegrityError:
-                        continue
-                    if candidate_created or (
-                        candidate.platform.lower() == "tiktok"
-                        and not candidate.handle
-                        and candidate.name.casefold() == nickname.casefold()
-                    ):
-                        influencer, created = candidate, candidate_created
-                        break
-                else:
-                    raise ValidationError({"nickname": "无法创建当前租户的达人档案。"})
+                influencer, created = allocate_sample_nickname_draft(
+                    user=request.user, nickname=nickname, request_key=request_key,
+                )
         else:
             influencer = _resolve_existing_influencer(
                 tenant=request.user.tenant,
@@ -836,7 +972,7 @@ class InfluencerResolveView(ScopedInfluencerView):
             if created:
                 from .models import InfluencerProfile
                 InfluencerProfile.objects.create(tenant=request.user.tenant, influencer=influencer, market=scope_store.country_code)
-            else:
+            elif allowed_countries(request.user, self.write_permission_code) is not None:
                 if nickname and allowed_countries(request.user, self.write_permission_code) is not None:
                     claim = _sample_link_claim(request.user, scope_store, influencer, request_key)
                     if (claim and len(exact_matches) == 1 and
@@ -889,6 +1025,32 @@ class OutreachTaskCollectionView(ScopedInfluencerView):
 
     def get(self, request):
         require_scope(request.user, self.read_permission_code)
+        if _query_bool(request.query_params.get("priority_only", "false"), field="priority_only"):
+            tasks = filter_queryset(request.user, OutreachTask.objects.filter(
+                tenant=request.user.tenant, is_deleted=False, priority__in=["urgent", "high"],
+            ).exclude(status__in=["completed", "cancelled"]), self.read_permission_code)
+            fields = ("id", "task_no", "task_name", "priority", "status")
+            return success_response({"priority_tasks": {
+                priority: list(tasks.filter(priority=priority).order_by("-created_at", "-id").values(*fields)[:100])
+                for priority in ("urgent", "high")
+            }})
+        if _query_bool(request.query_params.get("recent_requirements", "false"), field="recent_requirements"):
+            visible_tasks = filter_queryset(
+                request.user,
+                OutreachTask.objects.filter(
+                    tenant=request.user.tenant, is_deleted=False, dispatch_time__isnull=False,
+                ),
+                self.read_permission_code,
+            )
+            ordered = visible_tasks.order_by("-dispatch_time", "-id")
+            recent = ordered.exclude(dispatch_requirements="").values(
+                "id", "task_no", "task_name", "priority", "status", "dispatch_requirements", "dispatch_time",
+            )[:3]
+            priority_tasks = {
+                priority: list(ordered.filter(priority=priority).values("id", "task_no", "task_name")[:3])
+                for priority in ("urgent", "high")
+            }
+            return success_response({"results": list(recent), "priority_tasks": priority_tasks})
         active_samples = Prefetch(
             "sample_fulfillments",
             queryset=filter_queryset(request.user, SampleFulfillment.objects.filter(
@@ -931,10 +1093,22 @@ class OutreachTaskCollectionView(ScopedInfluencerView):
             queryset = queryset.filter(is_deleted=False)
         status = request.query_params.get("status", "").strip()
         if status:
-            queryset = queryset.filter(status=status)
+            statuses = [value.strip() for value in status.split(",")]
+            if not set(statuses) <= {*OutreachTask.Status.values, "paused"}:
+                raise ValidationError({"status": "无效的建联任务状态"})
+            queryset = queryset.filter(status__in=statuses)
         store_id = request.query_params.get("store", "").strip()
         if store_id:
-            queryset = queryset.filter(store_id=store_id)
+            stores = [value.strip() for value in store_id.split(",")]
+            if any(not s.isascii() or not s.isdecimal() or len(s) > 19 or not 0 < int(s) < 2**63 for s in stores):
+                raise ValidationError({"store": "无效的店铺 ID"})
+            queryset = queryset.filter(store_id__in=stores)
+        dispatcher = request.query_params.get("dispatcher", "").strip()
+        if dispatcher:
+            dispatcher_id = serializers.IntegerField(min_value=1, max_value=2**63 - 1).run_validation(dispatcher)
+            queryset = queryset.filter(dispatcher_id=dispatcher_id)
+        if _query_bool(request.query_params.get("normal_only", "false"), field="normal_only"):
+            queryset = queryset.filter(priority="normal")
         search = request.query_params.get("search", "").strip()
         if search:
             queryset = queryset.filter(
@@ -950,25 +1124,53 @@ class OutreachTaskCollectionView(ScopedInfluencerView):
             )
             queryset = queryset.distinct()
         ordering = request.query_params.get("ordering", "-created_at").strip() or "-created_at"
-        allowed_ordering = {
-            "created_at", "-created_at", "task_no", "-task_no",
-            "task_name", "-task_name", "priority", "-priority",
-        }
-        if ordering not in allowed_ordering:
+        field = ordering.removeprefix("-")
+        if field not in {
+            "created_at", "task_no", "task_name", "priority", "store_name",
+            "external_product_id", "progress", "dispatch_requirements", "status",
+            "dispatcher_name", "notes", "started_at", "dispatch_time", "finalized_at",
+        }:
             raise ValidationError({"ordering": "Unsupported ordering field."})
-        if ordering.lstrip("-") == "priority":
-            queryset = queryset.annotate(_priority_rank=Case(
+        queryset = filter_queryset(request.user, queryset, self.read_permission_code)
+        key = models.F(field)
+        if field == "priority":
+            key = Case(
                 When(priority="low", then=1),
                 When(priority="normal", then=2),
                 When(priority="high", then=3),
                 When(priority="urgent", then=4),
                 default=0,
                 output_field=models.IntegerField(),
-            ))
-            ordering = "-_priority_rank" if ordering.startswith("-") else "_priority_rank"
-        queryset = queryset.order_by(ordering, "-id")
-        queryset = filter_queryset(request.user, queryset, self.read_permission_code)
-        page, page_size = _pagination(request)
+            )
+        elif field == "progress":
+            from .models import influencer_identity_key
+
+            # Match the serializer's identity deduplication and sample visibility.
+            identities = {}
+            samples = active_samples.queryset.filter(outreach_task_id__in=queryset.order_by().values("pk"))
+            for task_id, pk, platform, handle in samples.order_by().values_list(
+                "outreach_task_id", "influencer_id", "influencer__platform", "influencer__handle",
+            ).iterator(chunk_size=1000):
+                identities.setdefault(task_id, set()).add(
+                    influencer_identity_key(influencer_id=pk, platform=platform, handle=handle)
+                )
+            counts = Case(
+                *(When(pk=pk, then=models.Value(float(len(group)))) for pk, group in identities.items()),
+                default=models.Value(0.0), output_field=models.FloatField(),
+            )
+            key = Case(When(target_count__gt=0, then=counts / models.F("target_count")),
+                       output_field=models.FloatField())
+        elif field in {"store_name", "dispatcher_name", "dispatch_requirements", "notes", "external_product_id", "task_name"}:
+            from django.db.models.functions import Coalesce, NullIf
+
+            if field == "store_name":
+                key = models.F("store__name")
+            elif field == "dispatcher_name":
+                key = Coalesce(NullIf("dispatcher__full_name", models.Value("")), "dispatcher__username")
+            key = NullIf(key, models.Value(""))
+        sort = key.desc if ordering.startswith("-") else key.asc
+        queryset = queryset.order_by(sort(nulls_last=True), "-id")
+        page, page_size = _pagination(request, max_page_size=200)
         return success_response(paginated_data(request, queryset, OutreachTaskSerializer, page=page, page_size=page_size, serializer_context={"request": request}))
 
     def post(self, request):
@@ -1009,6 +1211,11 @@ class OutreachTaskOptionsView(ScopedInfluencerView):
             user_roles__role__status="active",
         ).distinct().order_by("full_name", "username")[:200]
         stores = filter_queryset(request.user, stores, self.read_permission_code)[:200]
+        scoped_tasks = filter_queryset(request.user, OutreachTask.objects.all(), self.read_permission_code)
+        dispatchers = CustomUser.objects.filter(
+            Exists(scoped_tasks.filter(dispatcher_id=OuterRef("pk"))),
+            tenant=request.user.tenant,
+        ).order_by("full_name", "username", "id")
         payload = {
             "stores": [
                 {
@@ -1023,6 +1230,10 @@ class OutreachTaskOptionsView(ScopedInfluencerView):
             "bd_users": [
                 {"id": user.id, "username": user.username, "full_name": user.full_name}
                 for user in bd_users
+            ],
+            "dispatchers": [
+                {"id": user.id, "name": user.full_name or user.username}
+                for user in dispatchers
             ],
         }
         if include_influencers:
@@ -1128,6 +1339,17 @@ class SampleFulfillmentOptionsView(ScopedInfluencerView):
         ]
         if _query_bool(request.query_params.get("owners_only", "false"), field="owners_only"):
             return success_response({"owners": owner_payload})
+        if _query_bool(request.query_params.get("filters_only", "false"), field="filters_only"):
+            # Keep historical stores filterable, including when showing deleted samples.
+            filter_stores = StoreMaster.objects.filter(
+                tenant=request.user.tenant,
+            ).filter(
+                Exists(visible_samples.filter(store_id=OuterRef("pk")))
+            ).order_by("name", "id")
+            return success_response({
+                "owners": owner_payload,
+                "stores": list(filter_stores.values("id", "name", "country_code")),
+            })
         tasks = OutreachTask.objects.filter(
             tenant=request.user.tenant,
             is_deleted=False,
@@ -1207,10 +1429,20 @@ class OutreachTaskDetailView(ScopedInfluencerView):
         if request.query_params.get("include_deleted", "").lower() not in {"1", "true", "yes"}:
             filters["is_deleted"] = False
         task = self.scoped_object(request, OutreachTask, **filters)
+        from .outreach_cycle_storage import outreach_cycle_detail
         from .outreach_sends import send_counts
         from .target_invites import combined_counts
+        from .outreach_core import outreach_core_detail
 
         data = OutreachTaskSerializer(task, context={"request": request}).data
+        data["outreach_cycle"] = (
+            outreach_cycle_detail(task)
+            if task.store.platform.platform_type == "tiktok" and task.external_product_id else None
+        )
+        data["outreach_core"] = (
+            outreach_core_detail(task, user=request.user)
+            if task.store.platform.platform_type == "tiktok" and task.external_product_id else None
+        )
         if task.external_product_id and task.store.platform.platform_type == "tiktok":
             data["send_counts"] = combined_counts(task, send_counts(task))
         return success_response(data)
@@ -1256,7 +1488,9 @@ class OutreachTaskDetailView(ScopedInfluencerView):
             if "conflict" in str(exc.get_codes()):
                 raise Conflict(exc.detail) from exc
             raise
-        return success_response(OutreachTaskSerializer(task, context={"request": request}).data)
+        payload = dict(OutreachTaskSerializer(task, context={"request": request}).data)
+        payload["deleted_sample_count"] = task._cascade_deleted_sample_count
+        return success_response(payload)
 
 
 class OutreachTaskRestoreView(ScopedInfluencerView):
@@ -1472,11 +1706,37 @@ class SampleFulfillmentCollectionView(ScopedInfluencerView):
             queryset = queryset.filter(is_deleted=True)
         elif not include_deleted:
             queryset = queryset.filter(is_deleted=False)
+        created_date_from = request.query_params.get("created_date_from", "").strip()
+        created_date_to = request.query_params.get("created_date_to", "").strip()
+        parsed_created_dates = {}
+        for field, value in (("created_date_from", created_date_from), ("created_date_to", created_date_to)):
+            if not value:
+                continue
+            try:
+                parsed_created_dates[field] = date.fromisoformat(value)
+            except ValueError as exc:
+                raise ValidationError({field: "Use a valid YYYY-MM-DD date."}) from exc
+            if parsed_created_dates[field].isoformat() != value:
+                raise ValidationError({field: "Use a valid YYYY-MM-DD date."})
+        date_from = parsed_created_dates.get("created_date_from")
+        date_to = parsed_created_dates.get("created_date_to")
+        if date_from and date_to and date_from > date_to:
+            raise ValidationError({"created_date_to": "Must be on or after created_date_from."})
+        if date_from == date.min:
+            raise ValidationError({"created_date_from": "Date is too small for a Beijing time range."})
+        beijing_tz = datetime_timezone(timedelta(hours=8))
+        if date_from:
+            queryset = queryset.filter(created_at__gte=datetime.combine(date_from, datetime.min.time(), tzinfo=beijing_tz))
+        if date_to == date.max:
+            raise ValidationError({"created_date_to": "Date is too large for an inclusive range."})
+        if date_to:
+            queryset = queryset.filter(created_at__lt=datetime.combine(date_to + timedelta(days=1), datetime.min.time(), tzinfo=beijing_tz))
         status = request.query_params.get("status", "").strip()
         if status:
-            if status not in SampleFulfillment.Status.values:
+            statuses = {value.strip() for value in status.split(",")}
+            if not statuses.issubset(SampleFulfillment.Status.values):
                 raise ValidationError({"status": "Unsupported fulfillment status."})
-            queryset = queryset.filter(status=status)
+            queryset = queryset.filter(status__in=statuses)
         outreach_task_id = request.query_params.get("outreach_task", "").strip()
         if outreach_task_id:
             if not outreach_task_id.isdigit() or int(outreach_task_id) < 1:
@@ -1487,13 +1747,22 @@ class SampleFulfillmentCollectionView(ScopedInfluencerView):
             )
         store_id = request.query_params.get("store", "").strip()
         if store_id:
-            queryset = queryset.filter(store_id=store_id)
-        owner_id = request.query_params.get("owner", "").strip()
-        if owner_id:
-            if not owner_id.isdigit() or int(owner_id) < 1:
-                raise ValidationError({"owner": "owner must be a positive integer."})
+            stores = {value.strip() for value in store_id.split(",")}
+            if any(not value.isascii() or not value.isdecimal() or len(value) > 19
+                   or not 0 < int(value) < 2**63 for value in stores):
+                raise ValidationError({"store": "Expected positive store IDs."})
+            queryset = queryset.filter(store_id__in=stores)
+        owner_filter = request.query_params.get("owner", "").strip()
+        if owner_filter:
+            owner_ids = list(dict.fromkeys(value.strip() for value in owner_filter.split(",")))
+            if any(
+                not value or not value.isascii() or not value.isdecimal()
+                or len(value) > 19 or not 0 < int(value) < 2**63
+                for value in owner_ids
+            ):
+                raise ValidationError({"owner": "Expected positive owner IDs."})
             queryset = queryset.filter(
-                owner_id=int(owner_id),
+                owner_id__in=owner_ids,
                 owner__tenant=request.user.tenant,
             )
         search = request.query_params.get("search", "").strip()
@@ -1508,18 +1777,51 @@ class SampleFulfillmentCollectionView(ScopedInfluencerView):
                 | Q(product_name_snapshot__icontains=search)
                 | Q(external_product_id__icontains=search)
                 | Q(sample_order_no__icontains=search)
+                | Q(Exists(SampleItem.objects.filter(
+                    tenant_id=request.user.tenant_id,
+                    fulfillment_id=OuterRef("pk"),
+                    external_product_id=search,
+                )))
             )
             normalized_handle = normalize_tiktok_username(search)
             if is_valid_tiktok_username(normalized_handle):
                 search_filter |= Q(influencer__handle__icontains=normalized_handle)
             queryset = queryset.filter(search_filter)
         ordering = request.query_params.get("ordering", "-created_at").strip() or "-created_at"
-        allowed_ordering = {
-            "created_at", "-created_at", "fulfillment_no", "-fulfillment_no",
-            "outreach_task__task_name", "-outreach_task__task_name",
-            "priority", "-priority",
+        from django.db.models.functions import Coalesce, NullIf
+
+        field = ordering.removeprefix("-")
+        text_fields = {
+            "fulfillment_no": "fulfillment_no", "type_no": "type_no", "store_name": "store__name",
+            "outreach_task_no": "outreach_task__task_no", "sample_order_no": "sample_order_no",
+            "external_product_id": "external_product_id", "status": "status", "notes": "notes",
         }
-        if ordering not in allowed_ordering:
+        queryset = queryset.annotate(_sample_outreach_at=Coalesce(
+            "outreach_task__outreach_at", "outreach_target__first_linked_at",
+        ))
+        if field in text_fields:
+            key = NullIf(text_fields[field], models.Value(""), output_field=models.CharField())
+        elif field in {"created_at", "finalized_at", "sku_quantity", "video_deadline_at", "calculated_cost"}:
+            key = models.F(field)
+        elif field == "outreach_at":
+            key = models.F("_sample_outreach_at")
+        elif field in {"owner_name", "influencer_name"}:
+            primary, fallback = ("owner__full_name", "owner__username") if field == "owner_name" else (
+                "influencer__handle", "influencer__name",
+            )
+            key = Coalesce(NullIf(primary, models.Value("")), NullIf(fallback, models.Value("")))
+        elif field == "sku":
+            first_item = SampleItem.objects.filter(
+                tenant=request.user.tenant, fulfillment_id=models.OuterRef("pk"),
+            ).order_by("pk").annotate(_code=Coalesce(
+                NullIf("requested_sku", models.Value("")), NullIf("matched_sku_code", models.Value("")),
+            ))
+            key = models.Subquery(first_item.values("_code")[:1])
+        elif field == "video_match_count":
+            key = models.Count("video_results", distinct=True, filter=Q(
+                video_results__tenant=request.user.tenant, video_results__published_at__isnull=False,
+            ))
+        elif field not in {"priority", "outreach_task__task_name"}:
             raise ValidationError({"ordering": "Unsupported ordering field."})
         if ordering.lstrip("-") in {"priority", "outreach_task__task_name"}:
             queryset = queryset.annotate(
@@ -1542,13 +1844,16 @@ class SampleFulfillmentCollectionView(ScopedInfluencerView):
             )
             rank_order = "-_priority_rank" if ordering.startswith("-") else "_priority_rank"
             queryset = queryset.order_by("_without_task", rank_order, "-id")
+        elif field == "outreach_task__task_name":
+            queryset = queryset.order_by("_without_task", ordering, "-id")
         else:
-            fields = (ordering, "-id")
-            if ordering.lstrip("-") == "outreach_task__task_name":
-                fields = ("_without_task", *fields)
-            queryset = queryset.order_by(*fields)
+            queryset = queryset.annotate(_sample_sort_key=key)
+            sort = models.F("_sample_sort_key")
+            queryset = queryset.order_by(
+                sort.desc(nulls_last=True) if ordering.startswith("-") else sort.asc(nulls_last=True), "-id",
+            )
         queryset = filter_queryset(request.user, queryset, self.read_permission_code)
-        page, page_size = _pagination(request)
+        page, page_size = _pagination(request, max_page_size=200)
         if order_numbers:
             queryset = queryset.filter(sample_order_no__in=order_numbers)
         data = paginated_data(request, queryset, SampleFulfillmentSerializer, page=page, page_size=page_size)
@@ -1644,6 +1949,23 @@ class SampleFulfillmentDetailView(ScopedInfluencerView):
     def patch(self, request, pk):
         require_scope(request.user, self.write_permission_code)
         fulfillment = self._get(request, pk)
+        if "replacement_influencer_id" in request.data:
+            if set(request.data) != {"replacement_influencer_id"}:
+                raise ValidationError({"influencer": "更换达人请单独保存。"})
+            field = serializers.IntegerField(min_value=1, max_value=9223372036854775807)
+            influencer_id = field.run_validation(request.data["replacement_influencer_id"])
+            try:
+                reassign_sample_influencer(
+                    user=request.user,
+                    fulfillment=fulfillment,
+                    influencer_id=influencer_id,
+                    expected_version=_expected_version(request),
+                )
+            except ValidationError as exc:
+                if "conflict" in str(exc.get_codes()):
+                    raise Conflict(exc.detail) from exc
+                raise
+            return success_response(SampleFulfillmentSerializer(self._get(request, pk)).data)
         initial_status = fulfillment.status
         serializer = SampleFulfillmentUpdateSerializer(data=request.data, partial=True, context={"request": request})
         serializer.is_valid(raise_exception=True)
@@ -1676,7 +1998,10 @@ class SampleFulfillmentDetailView(ScopedInfluencerView):
                         fulfillment=fulfillment,
                         status=requested_status,
                         expected_version=fulfillment.version if has_fact_changes else expected_version,
-                        reason="manual_edit",
+                        reason=(f"manual_completion:{request.user.pk}"[:240]
+                                if requested_status == SampleFulfillment.Status.COMPLETED
+                                and initial_status != SampleFulfillment.Status.COMPLETED
+                                else "manual_edit"),
                         confirm_terminal=confirm_terminal,
                     )
                 elif not has_fact_changes and not requested_status:
@@ -1761,7 +2086,7 @@ class SampleFulfillmentStatusView(ScopedInfluencerView):
             SampleFulfillment.Status.BLACKLISTED,
         }:
             raise ValidationError(
-                {"status": "Manual status changes only support completed, cancelled or blacklisted."}
+                {"status": "手动状态仅支持已完成、已取消或已拉黑。"}
             )
         fulfillment = self.scoped_object(request,
             SampleFulfillment, tenant=request.user.tenant, pk=pk, is_deleted=False
@@ -1769,13 +2094,19 @@ class SampleFulfillmentStatusView(ScopedInfluencerView):
         confirm_terminal = request.data.get("confirm_terminal", False)
         if not isinstance(confirm_terminal, bool):
             raise ValidationError({"confirm_terminal": "confirm_terminal must be a boolean."})
+        reason = request.data.get("reason", "")
+        if not isinstance(reason, str):
+            raise ValidationError({"reason": "Expected text."})
+        if requested_status == SampleFulfillment.Status.COMPLETED:
+            # Preserve the human audit note without trusting it as provenance.
+            reason = (f"manual_completion:{request.user.pk}:" + reason)[:240]
         try:
             fulfillment = transition_sample_fulfillment(
                 user=request.user,
                 fulfillment=fulfillment,
                 status=requested_status,
                 expected_version=_expected_version(request),
-                reason=request.data.get("reason", ""),
+                reason=reason,
                 confirm_terminal=confirm_terminal,
             )
         except ValidationError as exc:
