@@ -2,10 +2,10 @@ name: Phase 2 CI Quality Gates
 
 on:
   pull_request:
+  # PRs test the merge tree. Do not also run a full push suite on the branch.
   push:
     branches:
       - main
-      - "feature/**"
   workflow_dispatch:
 
 permissions:
