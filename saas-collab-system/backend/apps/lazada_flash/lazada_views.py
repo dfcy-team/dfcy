@@ -2,6 +2,8 @@ import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import redis
+from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
@@ -210,6 +212,28 @@ class FlashReadRejected(ValidationError):
     error_code = "LAZADA_FLASH_READ_REJECTED"
 
 
+def _stock_interval(client, cooldown=False):
+    config = getattr(client, "config", None)
+    if getattr(config, "environment", None) not in ("pilot", "production"):
+        return
+    key = f"saas-collab:lazada-flash:products:{config.tenant_id}"
+    gate = redis.Redis.from_url(settings.CELERY_BROKER_URL, socket_connect_timeout=2, socket_timeout=2)
+    try:
+        if cooldown:
+            gate.set(key, 1, px=2000)
+            return
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            if gate.set(key, 1, nx=True, px=1100):
+                return
+            time.sleep(max(0.05, min(2, gate.pttl(key) / 1000)))
+    except redis.RedisError:
+        pass
+    finally:
+        gate.close()
+    raise FlashReadRejected("Lazada 商品库存读取繁忙，请稍后重新预览。")
+
+
 def flash_read(client, path, params):
     stage = {
         "/rest/promotion/storeflashsale/list": "活动列表",
@@ -217,12 +241,16 @@ def flash_read(client, path, params):
         "/rest/products/get": "商品库存",
     }[path]
     for attempt in range(2):
+        if path == "/rest/products/get":
+            _stock_interval(client)
         try:
             return client._request(path, params)
         except ValidationError as exc:
             code = getattr(exc, "controlled_code", None)
             if not code:
                 raise
+            if path == "/rest/products/get" and code in {"ApiCallLimit", "Throttling"}:
+                _stock_interval(client, cooldown=True)
             stock_unavailable = path == "/rest/products/get" and code == "1002"
             if stock_unavailable or code in {"ApiCallLimit", "Throttling", "ServiceUnavailable", "InternalError"}:
                 if not attempt:

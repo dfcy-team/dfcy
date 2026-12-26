@@ -140,3 +140,37 @@ def test_rejected_read_stops_before_task_creation(monkeypatch, code, count):
     assert caught.value.status_code == 502
     assert caught.value.error_code == "LAZADA_FLASH_READ_REJECTED"
     assert "unknown" not in str(caught.value)
+
+
+def test_stock_shared_interval_and_cooldown(monkeypatch):
+    from rest_framework.exceptions import ValidationError
+    from apps.lazada_flash.lazada_views import flash_read
+
+    client = Mock()
+    client.config.environment = "production"
+    client.config.tenant_id = 1
+    gate = Mock()
+    gate.set.side_effect = [False, True, True, True]
+    gate.pttl.return_value = 500
+    monkeypatch.setattr("redis.Redis.from_url", Mock(return_value=gate))
+    sleep = Mock()
+    monkeypatch.setattr("time.sleep", sleep)
+    error = ValidationError("limit")
+    error.controlled_code = "ApiCallLimit"
+    client._request.side_effect = [error, {}]
+    assert flash_read(client, "/rest/products/get", {}) == {}
+    assert [c.kwargs["px"] for c in gate.set.call_args_list] == [1100, 1100, 2000, 1100]
+    assert [c.args[0] for c in sleep.call_args_list] == [0.5, 2]
+    assert len({c.args[0] for c in gate.set.call_args_list}) == 1
+
+
+def test_stock_page_size_fallback():
+    from apps.lazada_flash.lazada_preview import catalog
+
+    client = Mock()
+    client._request.side_effect = [
+        OSError("platform response exceeded the approved size limit"),
+        {"data": {"total_products": 1, "products": [dict(item_id=2, status="Active", skus=[dict(SkuId=3)])]}},
+    ]
+    assert ("2", "3") in catalog(client, {("2", "3")})
+    assert [(c.args[1]["limit"], c.args[1]["offset"]) for c in client._request.call_args_list] == [(20, 0), (10, 0)]

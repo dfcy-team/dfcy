@@ -17,8 +17,15 @@ from .common import FlashView
 def catalog(client, wanted):
     seen, found = set(), {}
     total = None
+    limit = 20
     while total is None or len(seen) < total:
-        response = flash_read(client, "/rest/products/get", {"filter": "all", "limit": 10, "offset": len(seen)})
+        try:
+            response = flash_read(client, "/rest/products/get", {"filter": "all", "limit": limit, "offset": len(seen)})
+        except OSError as exc:
+            if limit != 20 or str(exc) != "platform response exceeded the approved size limit":
+                raise
+            limit = 10
+            continue
         if str(response.get("code", "0")) != "0" or str(response.get("success", True)).lower() != "true":
             raise ValueError
         data = response["data"]
