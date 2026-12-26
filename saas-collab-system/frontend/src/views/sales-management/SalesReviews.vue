@@ -195,6 +195,7 @@ async function submit(action, data = {}) {
     const ok = await ElMessageBox.confirm('保存后，符合规则的新五星评论会直接向买家发送模板内容。确认启用？', '自动回复').catch(() => false)
     if (!ok) return
   }
+  if (action === 'sync' && platform.value === 'lazada') data = { reuse_recent: true }
   busy.value = true
   const response = await requestApi({ method: 'post', url: base + id + '/' + action + '/', data })
   busy.value = false
@@ -203,8 +204,12 @@ async function submit(action, data = {}) {
     dialog.value = false
     ElMessage[response.data.status === 'sent' ? 'success' : 'warning'](statuses[response.data.status])
   } else if (action === 'sync') {
-    if (id === store.value) queued.value = true
-    ElMessage.success('同步任务已提交')
+    if (response.data?.reused_at) {
+      ElMessage.info('5 分钟内已同步，沿用 ' + date(response.data.reused_at) + ' 的结果')
+    } else {
+      if (id === store.value) queued.value = true
+      ElMessage.success('同步任务已提交')
+    }
   } else ElMessage.success('已保存')
   if (id === store.value) load(action === 'settings')
 }

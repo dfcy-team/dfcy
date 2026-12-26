@@ -266,10 +266,11 @@ def test_lazada_history_parallel_bounded_and_paginated(shop):
                 return {"success": True, "data": {"current": 1, "page_size": 10}}
             return {"data": {"id_list": [page], "page_size": 1, "total": 2}}
         assert path == "/rest/review/seller/list/v2" and get_ident() == main
-        row = dict(id=json.loads(query["id_list"])[0], product_id="PRODUCT-0", order_id="ORDER-0",
+        assert json.loads(query["id_list"]) == [1, 2]
+        row = dict(id=1, product_id="PRODUCT-0", order_id="ORDER-0",
                    review_type="PRODUCT_REVIEW", ratings={"product_rating": 5},
                    submit_time=1700000000000, can_reply=True)
-        return {"data": {"review_list": [row]}}
+        return {"data": {"review_list": [row, dict(row, id=2)]}}
 
     client._request.side_effect = request
     assert [(key, data["sku"]) for key, data in lazada_rows(client, store, None)] == [
@@ -318,3 +319,48 @@ def test_lazada_retries_only_throttled_read_page(shop, limited):
     assert [c.args[0] for c in sleep.call_args_list] == [2, 4][:limited]
     assert client._request.call_count == sleep.call_count + 1
     assert all(c == client._request.call_args_list[0] for c in client._request.call_args_list)
+
+
+@pytest.mark.parametrize("age,status,reused", [
+    (250, "已同步 0 条", True), (300, "已同步 1 条", False),
+    (20, "同步未完成", False), (-1, "已同步 1 条", False),
+])
+def test_lazada_manual_sync_reuses_only_recent_success(shop, age, status, reused):
+    from datetime import timedelta
+
+    user, store, client, url = shop
+    grant(user, MANAGE)
+    store.platform.platform_type = "lazada"
+    store.platform.save(update_fields=["platform_type"])
+    previous = timezone.now() - timedelta(seconds=age)
+    config = ReviewSettings.objects.create(store=store, editor=user, last_sync=previous, status=status)
+    with patch("apps.sales_reviews.tasks.sync_reviews.apply_async") as enqueue:
+        result = client.post(url+"sync/", {"reuse_recent": True}, format="json")
+        assert result.status_code == 200
+        if reused:
+            enqueue.assert_not_called()
+            assert result.data["data"]["reused_at"] == previous
+        else:
+            enqueue.assert_called_once()
+    config.refresh_from_db()
+    assert config.last_sync == previous and config.status == status
+
+
+def test_lazada_partial_detail_batch_does_not_advance_sync(shop):
+    from apps.sales_reviews.service import synchronize, ReviewUnavailable
+    from tests.test_sales_management import create_order
+
+    user, store, _, _ = shop
+    create_order(store.tenant, store, "partial")
+    config = ReviewSettings.objects.create(store=store, editor=user)
+    with patch("apps.sales_reviews.service.client_for") as factory:
+        client = factory.return_value
+        client.authorization.platform = "lazada"
+        client._request.side_effect = [
+            {"data": {"id_list": [1, 2], "page_size": 10, "total": 2}},
+            {"data": {"review_list": [{"id": 1}]}},
+        ]
+        with pytest.raises(ReviewUnavailable, match="详情不完整"):
+            synchronize(config)
+    config.refresh_from_db()
+    assert config.last_sync is None and not ProductReview.objects.exists()
