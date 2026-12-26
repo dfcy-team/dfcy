@@ -35,11 +35,12 @@ def client_for(store):
     return cls(auth.integration_config, auth, http_client=PlatformHttpClient(max_retries=0))
 
 
-def order_sku(store_id, order_id, item_id):
+def order_sku(store, order_id, item_id):
     if not order_id:
         return ""
     matches = list(SalesOrderItem.objects.filter(
-        sales_order__store_id=store_id, sales_order__external_order_id=str(order_id),
+        sales_order__tenant_id=store.tenant_id, sales_order__platform_id=store.platform_id,
+        sales_order__store_id=store.pk, sales_order__external_order_id=str(order_id),
         platform_product_id=str(item_id),
     ).exclude(seller_sku="").order_by().values_list("seller_sku", flat=True).distinct()[:2])
     return matches[0] if len(matches) == 1 else ""
@@ -55,7 +56,7 @@ def shopee_rows(client):
             reply = (row.get("comment_reply") or {}).get("reply", "")
             yield str(row["comment_id"]), dict(
                 product=str(row["item_id"]), sku=row.get("model_sku") or order_sku(
-                    client.authorization.store_id, row.get("order_sn"), row["item_id"]),
+                    client.authorization.store, row.get("order_sn"), row["item_id"]),
                 stars=int(row["rating_star"]), text=row.get("comment") or "",
                 images=(row.get("media") or {}).get("image_url_list") or row.get("image_url_list") or [], posted=datetime.fromtimestamp(row["create_time"], UTC),
                 replied=True if reply else None if row.get("hidden") or row.get("editable") is False else False, response=reply,
@@ -89,7 +90,7 @@ def lazada_rows(client, store, since):
                     reply = row.get("seller_reply") or ""
                     yield str(row["id"]), dict(
                         product=str(row["product_id"]), stars=int(row["ratings"]["product_rating"]),
-                        sku=order_sku(store.pk, row.get("order_id"), row["product_id"]),
+                        sku=order_sku(store, row.get("order_id"), row["product_id"]),
                         text=row.get("review_content") or "", images=row.get("review_images") or [],
                         posted=datetime.fromtimestamp(row["submit_time"]/1000, UTC),
                         replied=True if reply else False if row["can_reply"] is True else None, response=reply,
