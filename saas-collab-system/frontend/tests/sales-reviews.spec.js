@@ -10,6 +10,7 @@ it('loads only the selected store and never submits a reply while browsing', asy
     { id: 7, platform: 'shopee', name: 'A' }, { id: 9, platform: 'tiktok', name: 'B' }
   ] } }).mockResolvedValue({ success: true, data: { rows: [], count: 0, manage: false, settings: null } })
   const wrapper = shallowMount(SalesReviews, { global: { directives: { loading: () => {} } } })
+  expect(wrapper.vm.date('2026-12-20T16:00:00Z')).toContain('2026/12/21')
   await flushPromises()
   expect(request.mock.calls[1][0].url).toBe('/api/internal/sales-management/reviews/7/')
   expect(wrapper.vm.manage).toBe(false)
