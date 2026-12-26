@@ -271,6 +271,9 @@ def retry_blocked_reason(delivery, *, now=None):
 
 
 def execute_delivery(pk, *, service=None):
+    if FeishuDelivery.objects.filter(pk=pk, operation__operation_type="video_notification").exists():
+        from .video_notice_delivery import deliver
+        return deliver(pk, service)
     now = timezone.now()
     with transaction.atomic():
         delivery = FeishuDelivery.objects.select_for_update().select_related("operation", "rule", "user").get(pk=pk)

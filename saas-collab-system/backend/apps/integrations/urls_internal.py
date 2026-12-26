@@ -14,6 +14,8 @@ from . import warehouse_credential_views
 from . import warehouse_api_views
 from . import lazada_api_views
 from . import feishu_api, feishu_reminders
+from .video_notifications import VideoSubmit, VideoReceipt
+from .video_notice_identity import manage_binding
 from . import internal_api_clients
 from . import internal_sso
 from . import developer_apps
@@ -51,6 +53,9 @@ urlpatterns = [
     path("internal-api-clients/<int:pk>/review/", internal_api_clients.client_review, name="internal-api-client-review"),
     path("internal-api-clients/<int:pk>/rotate/", internal_api_clients.client_rotate, name="internal-api-client-rotate"),
     path("internal-api-clients/<int:pk>/audit/", internal_api_clients.client_audit, name="internal-api-client-audit"),
+    path("feishu/video-notifications/", VideoSubmit.as_view()),
+    path("feishu/video-notifications/<uuid:event_id>/", VideoReceipt.as_view()),
+    path("feishu/video-bindings/", manage_binding),
     path("feishu/business-reminders/options/", feishu_reminders.options),
     path("feishu/business-reminders/preview/", feishu_reminders.preview_view),
     path("feishu/business-reminders/send/", feishu_reminders.send_view),
