@@ -11,6 +11,9 @@
       <div class="toolbar">
         <el-input v-model="filters.search" clearable placeholder="搜索昵称 ID、账号昵称、数字 ID 或达人备注" @keyup.enter="applyFilters" />
         <el-input v-model="filters.profile_notes" clearable placeholder="达人备注（模糊搜索）" aria-label="达人备注搜索" @keyup.enter="applyFilters" />
+        <el-select v-model="contactChannel" clearable placeholder="联系方式渠道"><el-option v-for="(label, channel) in INFLUENCER_CONTACT_CHANNEL_LABELS" :key="channel" :label="label" :value="channel" /></el-select>
+        <el-input v-model="contactValue" clearable placeholder="精确搜索联系方式" @keyup.enter="applyContactSearch" />
+        <el-button @click="applyContactSearch">搜索联系方式</el-button>
         <el-select v-model="filters.platform" clearable placeholder="全部平台"><el-option v-for="(label, value) in INFLUENCER_PLATFORM_LABELS" :key="value" :label="label" :value="value" /></el-select>
         <el-select v-model="filters.status" clearable placeholder="全部状态"><el-option label="启用（含身份待补全）" value="active" /><el-option label="停用" value="inactive" /></el-select>
         <el-select v-model="filters.cooperation_status" clearable placeholder="合作分层"><el-option v-for="(label, value) in INFLUENCER_COOPERATION_STATUS_LABELS" :key="value" :label="label" :value="value" /></el-select>
@@ -20,15 +23,28 @@
         <el-select v-model="filters.is_blacklisted" clearable placeholder="黑名单"><el-option label="未拉黑" value="false" /><el-option label="已拉黑" value="true" /></el-select>
         <el-select v-model="filters.ordering" placeholder="排序"><el-option label="最近更新" value="-updated_at" /><el-option label="平均播放从高到低" value="-profile__average_video_views" /><el-option label="平均播放从低到高" value="profile__average_video_views" /><el-option label="历史 GMV 从高到低" value="-profile__historical_gmv" /><el-option label="历史 GMV 从低到高" value="profile__historical_gmv" /><el-option label="粉丝数从高到低" value="-follower_count" /><el-option label="名称正序" value="name" /></el-select>
         <el-button type="primary" @click="applyFilters">查询</el-button>
+        <el-checkbox v-model="deletedOnly" @change="applyFilters">只看已删除档案</el-checkbox>
         <el-button @click="resetFilters">重置</el-button>
         <el-button :loading="loading" @click="load">刷新</el-button>
         <el-button type="primary" :disabled="!canManage" @click="openCreate">新建达人</el-button>
       </div>
 
       <el-alert v-if="listError" type="error" :title="listError" show-icon :closable="false" class="list-error" />
-      <el-alert v-if="incompleteIdentityCount" type="warning" :title="`当前页有 ${incompleteIdentityCount} 条档案缺少昵称 ID 和平台数字 ID。启用不代表身份已补全，请核实后使用；历史名称仅供辨认。`" show-icon :closable="false" class="list-error" />
+      <el-alert v-if="incompleteIdentityCount" type="warning" :title="`当前页有 ${incompleteIdentityCount} 条档案缺少昵称 ID 和平台数字 ID。待核验的达人昵称 ID 来自历史名称，不代表平台身份已确认。`" show-icon :closable="false" class="list-error" />
       <el-table v-loading="loading" :data="rows" :empty-text="listError ? '达人档案加载失败，请重试' : '暂无达人档案'" @row-click="openDetail">
-        <el-table-column label="昵称 ID / 账号昵称" min-width="200" fixed="left"><template #default="{ row }"><b>{{ influencerDisplayName(row) }}</b><small>账号昵称：{{ accountNickname(row) }}</small><small v-if="!hasPlatformIdentity(row) && row.name">历史名称：{{ row.name }}</small><small v-if="!hasPlatformIdentity(row)">档案编码：{{ displayValue(row.code) }}</small><small v-if="sameNicknameFields(row)" class="muted">与昵称 ID 相同，待核实</small><small>{{ profileValue(row, 'external_influencer_id') }}</small><div class="platform-tags"><el-tag v-for="platform in registeredPlatforms(row)" :key="platform" size="small" effect="plain">{{ platformLabel(platform) }}</el-tag></div></template></el-table-column>
+        <el-table-column label="昵称 ID / 账号昵称" min-width="246" fixed="left">
+          <template #default="{ row }">
+            <div style="display:flex;align-items:flex-start;gap:10px">
+              <span v-if="String(row.platform || '').toLowerCase() === 'tiktok'" :style="creatorAvatarFrameStyle" aria-label="达人头像">
+                <span aria-hidden="true">{{ creatorAvatarInitial(row) }}</span>
+                <img v-if="creatorAvatarUrl(row)" :key="creatorAvatarUrl(row)" :src="creatorAvatarUrl(row)" :style="creatorAvatarImageStyle" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" @error="hideCreatorAvatar">
+              </span>
+              <div style="min-width:0;flex:1">
+                <b>{{ hasPlatformIdentity(row) ? influencerDisplayName(row) : historicalNickname(row) }}</b><small>账号昵称：{{ accountNickname(row) }}</small><small v-if="!hasPlatformIdentity(row)">档案编码：{{ displayValue(row.code) }}</small><small v-if="sameNicknameFields(row)" class="muted">与昵称 ID 相同，待核实</small><small>{{ profileValue(row, 'external_influencer_id') }}</small><div class="platform-tags"><el-tag v-for="platform in registeredPlatforms(row)" :key="platform" size="small" effect="plain">{{ platformLabel(platform) }}</el-tag></div>
+              </div>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column label="等级 / 粉丝" min-width="120"><template #default="{ row }"><b>{{ profileValue(row, 'level') }}</b><small>{{ formatCount(row.follower_count) }} 粉丝 · {{ profileValue(row, 'tier') }}</small></template></el-table-column>
         <el-table-column label="平均播放" min-width="105"><template #default="{ row }">{{ formatCount(row.profile?.average_video_views) }}</template></el-table-column>
         <el-table-column label="市场 / 赛道" min-width="145"><template #default="{ row }"><b>{{ profileValue(row, 'market') }}</b><small>{{ displayValue(row.category) }}</small></template></el-table-column>
@@ -38,7 +54,7 @@
         <el-table-column label="履约率" min-width="95"><template #default="{ row }">{{ formatRate(row.profile?.fulfillment_rate) }}</template></el-table-column>
         <el-table-column label="合作状态" width="110"><template #default="{ row }"><el-tag size="small" :type="cooperationTag(row.cooperation_status)">{{ cooperationLabel(row.cooperation_status) }}</el-tag></template></el-table-column>
         <el-table-column label="档案状态" min-width="155"><template #default="{ row }"><el-tag size="small" :type="row.is_blacklisted ? 'danger' : (row.status === 'active' ? (hasPlatformIdentity(row) ? 'success' : 'warning') : 'info')">{{ archiveStateLabel(row) }}</el-tag></template></el-table-column>
-        <el-table-column label="操作" width="360" fixed="right"><template #default="{ row }"><el-button link @click.stop="openDetail(row)">详情</el-button><el-button link :disabled="!canManage" @click.stop="openEdit(row)">编辑</el-button><el-button link :disabled="!canManage || row.is_blacklisted || saving" @click.stop="openRelatedCreate(row)">新建关联档案</el-button><el-button link :type="row.is_blacklisted ? 'success' : 'danger'" :disabled="!canManage" @click.stop="toggleBlacklist(row)">{{ row.is_blacklisted ? '解除拉黑' : '加入黑名单' }}</el-button><el-button link :disabled="!canManage" @click.stop="changeStatus(row, row.status === 'active' ? 'inactive' : 'active')">{{ row.status === 'active' ? '停用' : '启用' }}</el-button></template></el-table-column>
+        <el-table-column label="操作" width="410" fixed="right"><template #default="{ row }"><el-button link @click.stop="openDetail(row)">详情</el-button><template v-if="!row.is_deleted"><el-button link :disabled="!canManage || saving" @click.stop="openEdit(row)">编辑</el-button><el-button link :disabled="!canManage || row.is_blacklisted || saving" @click.stop="openRelatedCreate(row)">新建关联档案</el-button><el-button link :type="row.is_blacklisted ? 'success' : 'danger'" :disabled="!canManage || saving" @click.stop="toggleBlacklist(row)">{{ row.is_blacklisted ? '解除拉黑' : '加入黑名单' }}</el-button><el-button link :disabled="!canManage || saving" @click.stop="changeStatus(row, row.status === 'active' ? 'inactive' : 'active')">{{ row.status === 'active' ? '停用' : '启用' }}</el-button><el-button link type="danger" :disabled="!canManage || saving" @click.stop="changeArchiveDeletion(row)">删除档案</el-button></template><el-button v-else link type="primary" :disabled="!canManage || saving" @click.stop="changeArchiveDeletion(row, true)">恢复档案</el-button></template></el-table-column>
       </el-table>
       <el-pagination v-if="total > 0" v-model:current-page="page" v-model:page-size="pageSize" :page-sizes="[20, 50, 100]" :total="total" layout="total, sizes, prev, pager, next" @current-change="load" @size-change="changePageSize" />
     </el-card>
@@ -92,7 +108,7 @@
         <div v-for="(contact, index) in form.contacts" :key="contact.key" class="contact-row"><el-select v-model="contact.channel" filterable allow-create default-first-option placeholder="选择或输入联系渠道"><el-option v-for="(label, value) in selectableContactChannels" :key="value" :label="label" :value="value" /><el-option v-if="contact.channel && !Object.hasOwn(selectableContactChannels, contact.channel)" :label="`${INFLUENCER_CONTACT_CHANNEL_LABELS[contact.channel] || contact.channel}（已保存）`" :value="contact.channel" disabled /></el-select><el-input v-model="contact.value" placeholder="账号、手机号或邮箱"/><el-input v-model="contact.label" placeholder="备注"/><el-checkbox v-model="contact.is_primary" @change="selectPrimaryContact(contact)">主渠道</el-checkbox><el-button link type="danger" @click="removeContact(index)">删除</el-button></div>
         <el-button link type="primary" @click="addContact">+ 新增联系方式</el-button>
       </el-form>
-      <template #footer><el-button :disabled="saving" @click="editVisible = false">取消</el-button><el-button type="primary" :loading="saving" :disabled="editLoading || createOutcomeUncertain" @click="save">{{ relatedSource ? '创建并关联档案' : '保存档案' }}</el-button></template>
+      <template #footer><el-button v-if="editing && canManage" type="danger" plain :disabled="saving || editLoading" @click="changeArchiveDeletion(editing)">删除当前平台档案</el-button><el-button :disabled="saving" @click="editVisible = false">取消</el-button><el-button type="primary" :loading="saving" :disabled="editLoading || createOutcomeUncertain" @click="save">{{ relatedSource ? '创建并关联档案' : '保存档案' }}</el-button></template>
     </el-dialog>
 
     <el-drawer v-model="detailVisible" :title="detail ? influencerDisplayName(detail) : '达人详情'" size="560px">
@@ -100,9 +116,10 @@
       <el-alert v-else-if="detailError" type="error" :title="detailError" show-icon :closable="false" />
       <template v-else-if="detail">
         <el-alert v-if="!hasPlatformIdentity(detail)" title="身份待补全：尚无昵称 ID 或平台数字 ID。历史名称不等于平台账号，启用状态也不代表身份已经核实。" type="warning" show-icon :closable="false" />
-        <p v-if="!hasPlatformIdentity(detail) && detail.name">历史名称：{{ detail.name }}</p>
-        <div class="drawer-actions"><el-button v-if="canManage" type="primary" plain @click="openEdit(detail)">编辑档案</el-button><el-button v-if="canManage" :type="detail.is_blacklisted ? 'success' : 'danger'" plain @click="toggleBlacklist(detail)">{{ detail.is_blacklisted ? '解除黑名单' : '加入黑名单' }}</el-button></div>
+        <p v-if="!hasPlatformIdentity(detail) && historicalName(detail)">{{ historicalNickname(detail) }}</p>
+        <div v-if="!detail.is_deleted" class="drawer-actions"><el-button v-if="canManage" type="primary" plain @click="openEdit(detail)">编辑档案</el-button><el-button v-if="canManage" :type="detail.is_blacklisted ? 'success' : 'danger'" plain @click="toggleBlacklist(detail)">{{ detail.is_blacklisted ? '解除黑名单' : '加入黑名单' }}</el-button></div>
         <h3>关联档案</h3>
+        <p v-if="detailSections.related.loading" class="muted">正在加载关联档案...</p>
         <el-alert v-if="relatedError" type="warning" :title="relatedError" :closable="false" />
         <div class="archive-navigation"><el-button v-for="archive in detailRelated" :key="archive.id" plain :disabled="archive.id === detail.id" @click="openDetail(archive)">{{ platformLabel(archive.platform) }} · {{ influencerDisplayName(archive) }}</el-button><el-button v-if="canManage" class="archive-create-button" type="primary" :disabled="detail.is_blacklisted || saving" @click="openRelatedCreate(detail)">新建关联档案</el-button></div>
         <p class="muted">关联档案共享联系渠道；平台账号、送样、建联、绩效和黑名单规则各自独立。现有达人不会自动关联。</p>
@@ -115,14 +132,26 @@
           <div v-if="canManage" class="creator-lookup-actions">
             <el-select v-model="creatorStoreId" placeholder="选择试点店铺" :disabled="creatorLoading"><el-option v-for="store in creatorStores" :key="store.id" :label="`${store.code} (${store.region})`" :value="store.id" /></el-select>
             <el-button type="primary" plain :loading="creatorLoading" :disabled="!creatorStoreId || !detail.profile?.external_influencer_id" @click="queryCreator">查询并留档</el-button>
+            <el-button :loading="creatorLoading" :disabled="!creatorStoreId || !detail.profile?.external_influencer_id || detail.is_blacklisted" @click="queryCreator(true)">更新平台用户名</el-button>
           </div>
           <el-alert v-if="creatorError" type="warning" :title="creatorError" :closable="false" show-icon />
-          <p v-if="!detail.profile?.external_influencer_id" class="muted">此档案缺少达人 ID，请人工核对并编辑档案后再查询，不按昵称自动匹配。</p>
-          <p v-else-if="!creatorStores.length" class="muted">当前没有可用的受控试点店铺或查询权限。</p>
+          <p v-if="detailSections.creator.loading" class="muted">正在加载达人查询记录...</p>
+          <p v-if="!detail.profile?.external_influencer_id" class="muted">此档案缺少平台数字 ID，后台将按昵称 ID 核验补齐；手动查询仍需已核验数字 ID。</p>
+          <p v-if="!detailSections.creator.loading && !creatorSnapshots.length && !creatorError" class="muted">尚未取得 API 快照，头像、类目、播放量、直播观众数和 GMV 等待采集。</p>
+          <p v-else-if="!detailSections.creator.loading && !creatorError && !creatorStores.length" class="muted">当前没有可用的受控试点店铺或查询权限。</p>
           <el-descriptions v-for="snapshot in creatorSnapshots" :key="snapshot.store_id" :column="2" border class="creator-snapshot">
             <el-descriptions-item label="店铺 ID">{{ snapshot.store_id }}</el-descriptions-item><el-descriptions-item label="核验结果">{{ creatorStatusLabel(snapshot.identity_status) }}</el-descriptions-item>
             <el-descriptions-item label="官方用户名">{{ displayValue(snapshot.username) }}</el-descriptions-item><el-descriptions-item label="官方昵称">{{ displayValue(snapshot.nickname) }}</el-descriptions-item>
-            <el-descriptions-item label="粉丝数">{{ formatCount(snapshot.follower_count) }}</el-descriptions-item><el-descriptions-item label="地区">{{ displayValue(snapshot.selection_region) }}</el-descriptions-item>
+            <el-descriptions-item label="粉丝数">{{ creatorMetricCount(snapshot.follower_count) }}</el-descriptions-item><el-descriptions-item label="地区">{{ displayValue(snapshot.selection_region) }}</el-descriptions-item>
+            <el-descriptions-item label="平台数字 ID" :span="2">{{ displayValue(snapshot.external_influencer_id) }}</el-descriptions-item>
+            <el-descriptions-item label="API 头像">
+              <span v-if="safeCreatorAvatar(snapshot.avatar_url)" :style="creatorAvatarFrameStyle"><span aria-hidden="true">?</span><img :key="snapshot.avatar_url" :src="safeCreatorAvatar(snapshot.avatar_url)" :style="creatorAvatarImageStyle" alt="达人头像" decoding="async" loading="lazy" referrerpolicy="no-referrer" @error="hideCreatorAvatar"></span>
+              <span v-else>未返回</span><small v-if="creatorMetricTime(snapshot, 'avatar_url')" class="muted" style="display:block">{{ creatorMetricTime(snapshot, 'avatar_url') }}</small>
+            </el-descriptions-item>
+            <el-descriptions-item label="API 类目 ID">{{ creatorCategoryIds(snapshot.category_ids) }}<small v-if="creatorMetricTime(snapshot, 'category_ids')" class="muted" style="display:block">{{ creatorMetricTime(snapshot, 'category_ids') }}</small></el-descriptions-item>
+            <el-descriptions-item label="平均电商视频播放量">{{ creatorMetricCount(snapshot.avg_ec_video_view_count) }}<small v-if="creatorMetricTime(snapshot, 'avg_ec_video_view_count')" class="muted" style="display:block">{{ creatorMetricTime(snapshot, 'avg_ec_video_view_count') }}</small></el-descriptions-item>
+            <el-descriptions-item label="平均电商直播独立观众数">{{ creatorMetricCount(snapshot.avg_ec_live_uv) }}<small v-if="creatorMetricTime(snapshot, 'avg_ec_live_uv')" class="muted" style="display:block">{{ creatorMetricTime(snapshot, 'avg_ec_live_uv') }}</small></el-descriptions-item>
+            <el-descriptions-item label="API GMV（金额 / 币种）" :span="2">{{ creatorGmv(snapshot.gmv) }}<small v-if="creatorMetricTime(snapshot, 'gmv')" class="muted" style="display:block">{{ creatorMetricTime(snapshot, 'gmv') }}</small></el-descriptions-item>
             <el-descriptions-item label="查询时间" :span="2">{{ formatTime(snapshot.fetched_at) }}</el-descriptions-item>
           </el-descriptions>
         </template>
@@ -140,16 +169,18 @@
         <p v-else class="muted">尚无通过身份核对的 API 视频关联记录。</p>
         <h3>历史经营指标</h3>
         <el-descriptions :column="2" border><el-descriptions-item label="月 GMV">{{ formatMoney(historyNumber('monthly_gmv')) }}</el-descriptions-item><el-descriptions-item label="客单价">{{ formatMoney(historyNumber('average_order_value')) }}</el-descriptions-item><el-descriptions-item label="月销量">{{ formatCount(historyNumber('monthly_sales')) }}</el-descriptions-item><el-descriptions-item label="历史 ROI">{{ formatDecimal(historyNumber('historical_roi')) }}</el-descriptions-item><el-descriptions-item label="视频总 GMV">{{ formatMoney(historyNumber('video_total_gmv')) }}</el-descriptions-item><el-descriptions-item label="视频总订单">{{ formatCount(historyNumber('video_total_orders')) }}</el-descriptions-item><el-descriptions-item label="视频总播放">{{ formatCount(historyNumber('video_total_views')) }}</el-descriptions-item><el-descriptions-item label="视频数">{{ formatCount(historyNumber('video_count')) }}</el-descriptions-item><el-descriptions-item label="最新视频日期">{{ formatDate(detail.profile?.historical_performance?.video_latest_date) }}</el-descriptions-item><el-descriptions-item label="出单视频数">{{ formatCount(historyNumber('order_video_count')) }}</el-descriptions-item></el-descriptions>
-        <h3>联系渠道</h3><div v-if="detail.contacts?.length" class="contact-list"><div v-for="contact in detail.contacts" :key="contact.id || contact.key"><b>{{ INFLUENCER_CONTACT_CHANNEL_LABELS[contact.channel] || contact.channel }}</b><span>{{ displayValue(contact.masked_value || contact.value) }}</span><small>{{ contact.label || (contact.is_primary ? '主渠道' : '') }}</small></div></div><p v-else class="muted">暂无联系渠道</p>
-        <h3>黑名单历史</h3><el-timeline v-if="detail.blacklist_history?.length"><el-timeline-item v-for="event in detail.blacklist_history" :key="event.id || `${event.action}-${event.occurred_at}`" :timestamp="formatTime(event.occurred_at || event.created_at)">{{ event.action === 'blacklist' ? '加入黑名单' : '解除黑名单' }}：{{ event.reason || '未填写原因' }}</el-timeline-item></el-timeline><p v-else class="muted">暂无黑名单历史</p>
+        <h3>联系渠道</h3><p v-if="detailSections.contacts.loading" class="muted">正在加载联系渠道...</p><el-alert v-else-if="detailSections.contacts.error" type="warning" :title="detailSections.contacts.error" :closable="false" /><div v-else-if="detail.contacts?.length" class="contact-list"><div v-for="contact in detail.contacts" :key="contact.id || contact.key"><b>{{ INFLUENCER_CONTACT_CHANNEL_LABELS[contact.channel] || contact.channel }}</b><span>{{ displayValue(contact.masked_value || contact.value) }}</span><small>{{ contact.label || (contact.is_primary ? '主渠道' : '') }}</small></div></div><p v-else class="muted">暂无联系渠道</p>
+        <h3>黑名单历史</h3><p v-if="detailSections.history.loading" class="muted">正在加载黑名单历史...</p><el-alert v-else-if="detailSections.history.error" type="warning" :title="detailSections.history.error" :closable="false" /><el-timeline v-else-if="detail.blacklist_history?.length"><el-timeline-item v-for="event in detail.blacklist_history" :key="event.id || `${event.action}-${event.occurred_at}`" :timestamp="formatTime(event.occurred_at || event.created_at)">{{ event.action === 'blacklist' ? '加入黑名单' : '解除黑名单' }}：{{ event.reason || '未填写原因' }}</el-timeline-item></el-timeline><p v-else class="muted">暂无黑名单历史</p>
       </template>
     </el-drawer>
   </section>
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { hasPlatformIdentity, archiveStateLabel } from './recordEvidence';
+import { safeCreatorAvatar, creatorAvatarUrl, creatorAvatarInitial, creatorAvatarFrameStyle, creatorAvatarImageStyle,
+  hideCreatorAvatar, creatorMetricCount, creatorCategoryIds, creatorGmv, creatorMetricTime } from './creatorApiPresentation';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { collectionRows, collectionTotal } from '../../utils/businessResponse';
 import { useAuthStore } from '../../stores/auth';
@@ -164,19 +195,29 @@ import {
   fetchInfluencerBlacklistHistory,
   fetchInfluencerContacts,
   fetchInfluencers,
+  searchInfluencersByContact,
   formatInfluencerError,
   saveInfluencerForm,
+  deleteInfluencerArchive,
+  restoreInfluencerArchive,
   fetchTikTokCreatorSnapshots,
   queryTikTokCreator,
+  renameTikTokCreator,
   updateInfluencerBlacklist,
   updateInfluencerStatus
 } from '../../api/influencers';
 
 const auth = useAuthStore();
 const rows = ref([]); const total = ref(null); const page = ref(1); const pageSize = ref(20); const loading = ref(false); const saving = ref(false); const listError = ref('');
+const deletedOnly = ref(false);
+const contactChannel = ref(''); const contactValue = ref('');
+const appliedContact = ref(null);
+watch(contactChannel, () => { contactValue.value = ''; appliedContact.value = null; });
 const editVisible = ref(false); const detailVisible = ref(false); const detailLoading = ref(false); const detailError = ref(''); const detail = ref(null); const editing = ref(null);
 const relatedSource = ref(null); const editLoading = ref(false); const createOutcomeUncertain = ref(false); const detailRelated = ref([]); const relatedError = ref('');
+const detailSections = ref({ contacts: {}, history: {}, related: {}, creator: {} });
 let editRequestId = 0;
+let listRequestId = 0;
 let detailRequestId = 0; let formSnapshot = '';
 const creatorSnapshots = ref([]); const creatorStores = ref([]); const creatorStoreId = ref(null); const creatorError = ref(''); const creatorLoading = ref(false);
 const blankProfile = () => ({ display_name: '', external_influencer_id: '', level: '', tier: '', average_video_views: 0, average_live_views: 0, is_active: true, market: '', platforms: '', content_types: '', profile_url: '', duplicate_reason: '', product_cooperation_count: 0, first_cooperation_at: null, cooperation_count: 0, completed_cooperation_count: 0, fulfilled_cooperation_count: 0, fulfillment_rate: null, content_completion_rate: null, historical_gmv: '0.0000', historical_orders: 0, historical_performance: {}, profile_notes: '' });
@@ -195,6 +236,8 @@ const incompleteIdentityCount = computed(() => rows.value.filter((row) => !hasPl
 const activeCount = computed(() => rows.value.filter((row) => row.status === 'active').length); const cooperatingCount = computed(() => rows.value.filter((row) => row.cooperation_status === 'cooperating').length); const blacklistedCount = computed(() => rows.value.filter((row) => row.is_blacklisted).length);
 const displayValue = (value) => value === undefined || value === null || value === '' ? '—' : String(value);
 const influencerDisplayName = (row) => typeof row?.nickname_id === 'string' && row.nickname_id.trim() ? row.nickname_id : '未确认';
+const historicalName = (row) => typeof row?.name === 'string' ? row.name.trim() : '';
+const historicalNickname = (row) => historicalName(row) ? '达人昵称 ID（待核验）：' + historicalName(row) : '达人昵称 ID：未填写';
 const accountNickname = (row) => row?.account_nickname?.trim() ? row.account_nickname : '未填写';
 const sameNicknameFields = (row) => {
   const normalized = (value) => String(value || '').trim().replace(/^@/, '').toLowerCase();
@@ -215,14 +258,26 @@ const formatTime = (value) => value ? new Date(value).toLocaleString('zh-CN', { 
 const creatorStatusLabel = (status) => ({ matched: '账号和地区一致', handle_mismatch: '账号不一致，待人工确认', region_mismatch: '地区不一致，待人工确认', incomplete: '身份不完整，待人工确认' }[status] || status);
 
 async function load() {
+  const requestId = ++listRequestId;
   loading.value = true; listError.value = '';
   const params = { page: page.value, page_size: pageSize.value, include_nickname_id: 'true', ordering: filters.ordering, ...(filters.search.trim() ? { search: filters.search.trim() } : {}), ...(filters.profile_notes.trim() ? { profile_notes: filters.profile_notes.trim() } : {}), ...(filters.status ? { status: filters.status } : {}), ...(filters.platform ? { platform: filters.platform } : {}), ...(filters.cooperation_status ? { cooperation_status: filters.cooperation_status } : {}), ...(filters.level ? { level: filters.level } : {}), ...(filters.market.trim() ? { market: filters.market.trim() } : {}), ...(filters.tier.trim() ? { tier: filters.tier.trim() } : {}), ...(filters.is_blacklisted ? { is_blacklisted: filters.is_blacklisted } : {}) };
-  const response = await fetchInfluencers(params); loading.value = false;
+  if (deletedOnly.value) params.deleted_only = 'true';
+  const response = appliedContact.value
+    ? await searchInfluencersByContact(params, appliedContact.value)
+    : await fetchInfluencers(params);
+  if (requestId !== listRequestId) return; loading.value = false;
   if (!response?.success) { rows.value = []; total.value = null; listError.value = response?.message || '达人档案加载失败，请稍后重试'; return; }
   rows.value = collectionRows(response.data); total.value = collectionTotal(response.data);
 }
+async function applyContactSearch() {
+  page.value = 1;
+  appliedContact.value = contactChannel.value
+    ? { channel: contactChannel.value, value: contactValue.value.trim() }
+    : null;
+  await load();
+}
 function applyFilters() { page.value = 1; load(); }
-function resetFilters() { Object.assign(filters, { search: '', profile_notes: '', status: '', platform: '', cooperation_status: '', level: '', market: '', tier: '', is_blacklisted: '', ordering: '-updated_at' }); applyFilters(); }
+function resetFilters() { deletedOnly.value = false; appliedContact.value = null; contactChannel.value = ''; contactValue.value = ''; Object.assign(filters, { search: '', profile_notes: '', status: '', platform: '', cooperation_status: '', level: '', market: '', tier: '', is_blacklisted: '', ordering: '-updated_at' }); applyFilters(); }
 function changePageSize() { page.value = 1; load(); }
 function resetForm() { editRequestId += 1; editLoading.value = false; createOutcomeUncertain.value = false; editing.value = null; relatedSource.value = null; Object.assign(form, blankForm()); formSnapshot = JSON.stringify(form); }
 async function confirmDraftSwitch() {
@@ -262,6 +317,7 @@ async function loadEditRecord(row) {
   return record;
 }
 async function openEdit(row) {
+  if (row.is_deleted) return ElMessage.warning('该档案已删除，请先恢复档案');
   if (!canManage.value || saving.value || !(await confirmDraftSwitch())) return;
   const record = await loadEditRecord(row);
   if (!record) return;
@@ -273,7 +329,31 @@ async function openEdit(row) {
   formSnapshot = JSON.stringify(form);
   editVisible.value = true;
 }
+
+async function changeArchiveDeletion(row, restore = false) {
+  if (!canManage.value || saving.value || !row?.id || !row.updated_at) return;
+  const target = { id: row.id, version: row.updated_at };
+  const label = `${platformLabel(row.platform)} · ${row.nickname_id || row.account_nickname || row.name || row.code}`;
+  try {
+    await ElMessageBox.confirm(restore
+      ? `恢复“${label}”？将还原删除前的启停状态，黑名单及历史记录不变。`
+      : `仅删除当前“${label}”这一份平台档案，不删除关联的其他平台档案、共享联系方式及历史送样、任务、订单。可在“只看已删除档案”中恢复。`,
+    restore ? '恢复单个档案' : '删除单个档案', { type: 'warning', confirmButtonText: restore ? '确认恢复' : '确认删除', cancelButtonText: '取消' });
+  } catch { return; }
+  if (saving.value) return;
+  saving.value = true;
+  let response;
+  try { response = await (restore ? restoreInfluencerArchive : deleteInfluencerArchive)(target.id, target.version); }
+  catch { response = { success: false, message: '操作结果未确认，请先刷新档案列表核对，不要重复提交' }; }
+  saving.value = false;
+  if (!response?.success) return ElMessage.error(formatInfluencerError(response, '操作失败，请刷新后重试'));
+  editVisible.value = false; detailVisible.value = false;
+  ElMessage.success(restore ? '档案已恢复' : '当前平台档案已删除，其他平台档案不受影响');
+  page.value = 1;
+  await load();
+}
 async function openRelatedCreate(row) {
+  if (row.is_deleted) return ElMessage.warning('该档案已删除，请先恢复档案');
   if (!canManage.value || saving.value || row.is_blacklisted || !(await confirmDraftSwitch())) return;
   const source = await loadEditRecord(row);
   if (!source) return;
@@ -325,24 +405,50 @@ async function openDetail(row) {
   detailVisible.value = true; detailLoading.value = true; detailError.value = ''; detail.value = { ...row, contacts: row.contacts || [], blacklist_history: row.blacklist_history || [] };
   creatorSnapshots.value = []; creatorStores.value = []; creatorStoreId.value = null; creatorError.value = '';
   detailRelated.value = []; relatedError.value = '';
-  const [profileResponse, contactsResponse, historyResponse, relatedResponse, creatorResponse] = await Promise.all([
-    fetchInfluencer(row.id, { include_relations: 'false', include_nickname_id: 'true' }),
-    fetchInfluencerContacts(row.id),
-    fetchInfluencerBlacklistHistory(row.id),
-    fetchRelatedInfluencerArchives(row.id),
-    String(row.platform).toLowerCase() === 'tiktok' ? fetchTikTokCreatorSnapshots(row.id) : Promise.resolve(null)
+  const current = () => requestId === detailRequestId && detailVisible.value;
+  detailSections.value = Object.fromEntries(['contacts', 'history', 'related', 'creator'].map(key => [key, { loading: true, error: '' }]));
+  // Each request owns its section; a slow auxiliary API must not hide the profile.
+  async function section(key, fetcher, apply, message) {
+    try {
+      const response = await fetcher();
+      if (!current()) return;
+      if (!response?.success) throw new Error();
+      apply(response.data || {});
+    } catch {
+      if (!current()) return;
+      detailSections.value[key].error = message;
+      if (key === 'related') relatedError.value = message;
+      if (key === 'creator') creatorError.value = message;
+    } finally {
+      if (current()) detailSections.value[key].loading = false;
+    }
+  }
+  const profileJob = (async () => {
+    try {
+      const response = await fetchInfluencer(row.id, { include_relations: 'false', include_nickname_id: 'true' });
+      if (!current()) return;
+      if (!response?.success) { detailError.value = response?.message || '达人详情加载失败'; return; }
+      detail.value = { ...detail.value, ...response.data, contacts: detail.value.contacts, blacklist_history: detail.value.blacklist_history };
+    } catch {
+      if (current()) detailError.value = '达人详情加载失败，请重试';
+    } finally {
+      if (current()) detailLoading.value = false;
+    }
+  })();
+  await Promise.all([
+    profileJob,
+    section('contacts', () => fetchInfluencerContacts(row.id), data => { detail.value.contacts = collectionRows(data); }, '联系渠道加载失败，请重试'),
+    section('history', () => fetchInfluencerBlacklistHistory(row.id), data => { detail.value.blacklist_history = collectionRows(data); }, '黑名单历史加载失败，请重试'),
+    section('related', () => fetchRelatedInfluencerArchives(row.id), data => {
+      if (!completeRelatedArchives(data.results, row.id)) throw new Error();
+      detailRelated.value = data.results;
+    }, '关联档案加载失败，请重试'),
+    section('creator', () => String(row.platform).toLowerCase() === 'tiktok' ? fetchTikTokCreatorSnapshots(row.id) : Promise.resolve({ success: true, data: {} }), data => {
+      creatorSnapshots.value = data.snapshots || []; creatorStores.value = data.stores || [];
+    }, '达人查询记录加载失败，请重试')
   ]);
-  if (requestId !== detailRequestId) return;
-  detailLoading.value = false;
-  if (!profileResponse?.success) { detailError.value = profileResponse?.message || '达人详情加载失败'; return; }
-  const profile = profileResponse.data || {};
-  detail.value = { ...detail.value, ...profile, contacts: collectionRows(contactsResponse?.data || profile.contacts || detail.value.contacts), blacklist_history: collectionRows(historyResponse?.data || profile.blacklist_history || detail.value.blacklist_history) };
-  if (relatedResponse?.success && completeRelatedArchives(relatedResponse.data?.results, row.id)) detailRelated.value = relatedResponse.data.results;
-  else relatedError.value = relatedResponse?.message || '关联档案加载失败';
-  if (creatorResponse?.success) { creatorSnapshots.value = creatorResponse.data?.snapshots || []; creatorStores.value = creatorResponse.data?.stores || []; }
-  else if (creatorResponse) creatorError.value = creatorResponse.message || '达人查询记录暂不可用';
 }
-async function queryCreator() {
+async function queryCreator(rename = false) {
   if (!canManage.value || !detail.value?.id || !creatorStoreId.value || creatorLoading.value) return;
   const influencerId = detail.value.id;
   const requestId = detailRequestId;
@@ -356,12 +462,42 @@ async function queryCreator() {
   if (response.data?.status === 'candidate') { creatorError.value = response.data.message || '需要人工确认达人身份'; return; }
   const snapshot = response.data?.snapshot;
   if (snapshot) creatorSnapshots.value = [snapshot, ...creatorSnapshots.value.filter((item) => item.store_id !== snapshot.store_id)];
+  if (rename === true) {
+    const preview = response.data?.rename_preview;
+    if (!preview) {
+      creatorError.value = snapshot?.identity_status === 'matched'
+        ? '平台用户名未变化，如只需更新账号昵称，请编辑档案。'
+        : '未取得可核对的改名证据，请检查平台数字 ID、地区和账号资料。';
+      return;
+    }
+    creatorLoading.value = true;
+    try {
+      try {
+        await ElMessageBox.confirm(
+          `平台数字 ID ${snapshot.external_influencer_id} 已核对：@${preview.old_username} → @${preview.username}；新昵称：${preview.nickname}；新主页：${preview.profile_url}。原档案和业务关联不变，旧用户名保留为历史别名。`,
+          '确认更新平台用户名', { type: 'warning' }
+        );
+      } catch { return; }
+      if (requestId !== detailRequestId || !detailVisible.value) return;
+      const result = await renameTikTokCreator(influencerId, preview.token);
+      if (!result?.success) {
+        if (requestId === detailRequestId) creatorError.value = formatInfluencerError(result);
+        return;
+      }
+      ElMessage.success('平台用户名已更新');
+      await load();
+      if (requestId === detailRequestId && detailVisible.value) await openDetail(detail.value);
+    } catch {
+      if (requestId === detailRequestId) creatorError.value = '更新结果未确认，请刷新档案核对后再试。';
+    } finally { creatorLoading.value = false; }
+    return;
+  }
   ElMessage.success(snapshot?.identity_status === 'matched' ? '查询结果已留档' : '查询结果已留档，身份差异需人工确认');
 }
 async function toggleBlacklist(row) {
   if (!canManage.value) return;
-  let reason = '';
-  if (!row.is_blacklisted) { try { const result = await ElMessageBox.prompt('请填写加入黑名单原因，便于后续审计。', '加入黑名单', { inputPattern: /\S+/, inputErrorMessage: '原因不能为空' }); reason = result.value; } catch { return; } } else { try { await ElMessageBox.confirm('确认解除该达人的黑名单限制吗？', '解除黑名单', { type: 'warning' }); } catch { return; } }
+  const reason = '';
+  if (row.is_blacklisted) { try { await ElMessageBox.confirm('确认解除该达人的黑名单限制吗？', '解除黑名单', { type: 'warning' }); } catch { return; } }
   const response = await updateInfluencerBlacklist(row.id, { is_blacklisted: !row.is_blacklisted, reason }, row.updated_at);
   if (!response?.success) return ElMessage.error(response?.message || '黑名单状态更新失败');
   ElMessage.success(row.is_blacklisted ? '已解除黑名单' : '已加入黑名单'); await load();
