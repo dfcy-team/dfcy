@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { accountTime, historyBadge } from '../src/views/influencers/archiveSummary';
+import { accountTime, historyBadge } from '../src/views/influencers/InfluencerResourceLibrary.vue';
 
 it('uses settled orders before sample history and accepts legacy order evidence', () => {
   expect(historyBadge({ has_valid_sample: true, has_settled_order: true })).toBe('历史出单');
