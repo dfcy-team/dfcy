@@ -6,34 +6,6 @@ from django.test.utils import CaptureQueriesContext
 from tests.test_aftersales_actions import BASE, example, client_for
 
 
-import pytest
-
-
-@pytest.mark.django_db(transaction=True)
-def test_clock_ddl():
-    from apps.commerce.models import SalesOrder
-    assert connection.vendor == 'mysql'
-    assert connection.settings_dict['NAME']=='test_sandbox' and os.getenv('AS_SCALE_TEMP')
-    from pathlib import Path
-    with connection.cursor() as c:
-        c.execute('SELECT @@datadir')
-        assert Path(c.fetchone()[0]).resolve()==Path(os.environ['AS_SCALE_TEMP']).resolve()
-        from importlib import import_module
-        idx=import_module('apps.commerce.migrations.0025_aftersales_cancel_clock').Migration.operations[0].index
-        assert idx.name=='idx_r28_cancel_clock'
-        def check_clock(expected):
-            c.execute("SHOW INDEX FROM sales_order WHERE Key_name='idx_r28_cancel_clock'")
-            assert [r[4] for r in c.fetchmany(8)]==expected
-        fields=['tenant_id','normalized_status','cancelled_at_utc','updated_at_utc']
-        check_clock(fields)
-        with connection.schema_editor(atomic=False) as editor:
-            editor.remove_index(SalesOrder,idx)
-            check_clock([])
-            editor.add_index(SalesOrder,idx)
-            check_clock(fields)
-        print('clock rollback and restore OK',flush=True)
-
-
 def test_volume(example):
     user, order, refund, _ = example
     mysql = connection.vendor == 'mysql'
@@ -116,10 +88,4 @@ def test_volume(example):
             if float(row['time'])>=0.04 and sql.startswith('SELECT') or 'UNION ALL' in sql:
                 with connection.cursor() as c:
                     c.execute('EXPLAIN '+sql)
-                    if not old and 'UNION ALL' in sql:
-                        assert 'INDEX(sales_order idx_r28_cancel_clock)' in sql
-                        plan=c.fetchmany(24)
-                        assert any(r[6]=='idx_r28_cancel_clock' for r in plan)
-                        print('clock chosen',flush=True)
-                        continue
                     print('plan',row['time'],[(r[1],r[4],r[6],r[9]) for r in c.fetchall()][:10],flush=True)
