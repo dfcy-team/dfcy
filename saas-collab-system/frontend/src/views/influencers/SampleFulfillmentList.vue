@@ -17,20 +17,55 @@
 
     <el-card class="workspace-card" shadow="never">
       <div class="toolbar">
+        <div class="toolbar-row toolbar-filters">
         <el-input v-model="filters.search" :disabled="orderNumbers.length > 0" clearable placeholder="搜索达人/送样编号/建联编号/产品/订单" @keyup.enter="applyFilters" />
         <el-button :type="orderNumbers.length ? 'primary' : 'default'" plain @click="openOrderSearch">批量订单号{{ orderNumbers.length ? '（' + orderNumbers.length + '）' : '' }}</el-button>
-        <el-select v-model="filters.store" clearable filterable placeholder="全部店铺">
-          <el-option v-for="store in rowStores" :key="store.id" :label="store.name" :value="store.id" />
+        <el-select v-model="filters.store" multiple collapse-tags collapse-tags-tooltip clearable filterable placeholder="全部店铺" :loading="filterOptionsLoading" @visible-change="retryFilterOptions" @change="applyFilters">
+          <el-option v-for="store in filterStoreOptions" :key="store.id" :label="store.name" :value="store.id" />
         </el-select>
-        <el-select v-model="filters.status" clearable placeholder="全部状态" @change="applyFilters">
+        <el-select v-model="filters.status" multiple collapse-tags collapse-tags-tooltip clearable placeholder="全部状态" @change="applyFilters">
           <el-option v-for="(label, value) in FULFILLMENT_FILTER_STATUS_LABELS" :key="value" :label="label" :value="value" />
         </el-select>
-        <el-select v-model="filters.owner" clearable filterable placeholder="全部送样负责人" @change="applyFilters">
+        <el-select v-model="filters.owner" multiple collapse-tags collapse-tags-tooltip clearable filterable placeholder="全部送样负责人" @change="applyFilters">
           <el-option v-for="owner in ownerOptions" :key="owner.id" :label="owner.full_name || owner.username" :value="owner.id" />
         </el-select>
+        <el-date-picker v-model="filters.createdDateFrom" type="date" value-format="YYYY-MM-DD" placeholder="创建日期起" aria-label="创建日期起" />
+        <el-date-picker v-model="filters.createdDateTo" type="date" value-format="YYYY-MM-DD" placeholder="创建日期止" aria-label="创建日期止" />
         <el-select v-model="filters.ordering" class="sort-select" aria-label="送样履约排序" placeholder="排序" @change="applyFilters">
           <el-option label="创建时间：最新优先" value="-created_at" />
           <el-option label="创建时间：最早优先" value="created_at" />
+          <el-option label="送样结案时间：最新优先" value="-finalized_at" />
+          <el-option label="送样结案时间：最早优先" value="finalized_at" />
+          <el-option label="建联日期：最新优先" value="-outreach_at" />
+          <el-option label="建联日期：最早优先" value="outreach_at" />
+          <el-option label="截止时间：最新优先" value="-video_deadline_at" />
+          <el-option label="截止时间：最早优先" value="video_deadline_at" />
+          <el-option label="建联编号：升序" value="outreach_task_no" />
+          <el-option label="建联编号：降序" value="-outreach_task_no" />
+          <el-option label="类型流水号：升序" value="type_no" />
+          <el-option label="类型流水号：降序" value="-type_no" />
+          <el-option label="达人：升序" value="influencer_name" />
+          <el-option label="达人：降序" value="-influencer_name" />
+          <el-option label="店铺：升序" value="store_name" />
+          <el-option label="店铺：降序" value="-store_name" />
+          <el-option label="首项 SKU：升序" value="sku" />
+          <el-option label="首项 SKU：降序" value="-sku" />
+          <el-option label="SKU 总数量：升序" value="sku_quantity" />
+          <el-option label="SKU 总数量：降序" value="-sku_quantity" />
+          <el-option label="商品 ID：升序" value="external_product_id" />
+          <el-option label="商品 ID：降序" value="-external_product_id" />
+          <el-option label="样品订单：升序" value="sample_order_no" />
+          <el-option label="样品订单：降序" value="-sample_order_no" />
+          <el-option label="商品成本：升序" value="calculated_cost" />
+          <el-option label="商品成本：降序" value="-calculated_cost" />
+          <el-option label="状态：升序" value="status" />
+          <el-option label="状态：降序" value="-status" />
+          <el-option label="送样负责人：升序" value="owner_name" />
+          <el-option label="送样负责人：降序" value="-owner_name" />
+          <el-option label="视频匹配数：升序" value="video_match_count" />
+          <el-option label="视频匹配数：降序" value="-video_match_count" />
+          <el-option label="备注：升序" value="notes" />
+          <el-option label="备注：降序" value="-notes" />
           <el-option label="送样编号：升序" value="fulfillment_no" />
           <el-option label="送样编号：降序" value="-fulfillment_no" />
           <el-option label="建联任务名称：升序" value="outreach_task__task_name" />
@@ -38,12 +73,16 @@
           <el-option label="建联优先级：高到低（独立送样最后）" value="-priority" />
           <el-option label="建联优先级：低到高（独立送样最后）" value="priority" />
         </el-select>
+        </div>
+        <div class="toolbar-row toolbar-actions">
         <el-checkbox v-model="filters.includeDeleted" @change="applyFilters">显示已删除</el-checkbox>
         <el-button type="primary" @click="applyFilters">查询</el-button>
         <el-button @click="resetFilters">重置</el-button>
         <el-button type="primary" :disabled="!canManage" @click="openCreate">新增送样</el-button>
+        <el-button v-if="canManage" @click="openImport">导入送样</el-button>
         <el-button v-if="canManage" :disabled="loading || listFailed || batchCompleting || batchBlocking || !selectedSamples.length" :loading="batchCompleting" @click="completeSelectedSamples">批量标记已完成{{ selectedSamples.length ? `（${selectedSamples.length}）` : '' }}</el-button>
         <el-button v-if="canBlacklist" plain type="danger" :disabled="loading || listFailed || batchCompleting || batchBlocking || !selectedSamples.length" :loading="batchBlocking" @click="blacklistSelectedSamples">批量拉黑{{ selectedSamples.length ? '（' + selectedSamples.length + '）' : '' }}</el-button>
+        </div>
       </div>
 
       <el-dialog v-model="orderSearchVisible" title="批量查询样品订单号" width="min(520px, 94vw)" append-to-body>
@@ -62,91 +101,129 @@
         <details v-if="!loading && !listFailed && unmatchedOrders.length"><summary>当前条件下未命中 {{ unmatchedOrders.length }} 个</summary>{{ unmatchedOrders.join('、') }}</details>
       </div>
       <p class="field-hint">时间均为北京时间（UTC+8）。</p>
-      <el-table ref="sampleTable" row-key="id" @selection-change="selectedSamples = $event" v-loading="loading" :data="rows" empty-text="暂无送样履约" @row-click="openDetail">
+      <el-table ref="sampleTable" class="sample-grid" table-layout="auto" scrollbar-always-on :default-sort="{ prop: 'created_at', order: 'descending' }" @sort-change="onSampleSort" v-loading="loading" :data="rows" row-key="id" @row-click="openDetail" @selection-change="selectedSamples = $event">
+        <template #empty>
+          <span v-if="loading">查询中…</span>
+          <span v-else-if="listFailed">送样列表加载失败，请重新查询</span>
+          <template v-else-if="filters.status.length">
+            当前条件下没有「{{ filters.status.map(key => FULFILLMENT_FILTER_STATUS_LABELS[key]).join('、') }}」的送样记录
+            <el-button v-if="filters.status.length === 1 && filters.status[0] === 'delivered'"
+              type="primary" link @click="showCompleted">切换到已完成</el-button>
+          </template>
+          <span v-else>暂无送样履约</span>
+        </template>
         <el-table-column v-if="canManage" type="selection" width="44" :selectable="canCompleteSample" />
-        <el-table-column label="送样 / 建联编号" min-width="175">
+        <el-table-column prop="fulfillment_no" sortable="custom" label="送样 / 建联编号" width="175">
           <template #default="{ row }">
             <b>{{ displayValue(row.fulfillment_no) }}</b>
             <small v-if="hasValue(row.outreach_task_no)">建联 {{ row.outreach_task_no }}</small>
             <small v-if="hasValue(row.outreach_task_name)">{{ row.outreach_task_name }}</small>
           </template>
         </el-table-column>
-        <el-table-column prop="created_at" label="创建时间" min-width="165">
+        <el-table-column prop="created_at" sortable="custom" :sort-orders="['descending', 'ascending']" label="创建时间" width="165">
           <template #default="{ row }">{{ formatTaskDateTime(row.created_at) }}</template>
         </el-table-column>
-        <el-table-column label="建联优先级" min-width="105">
+        <el-table-column prop="priority" sortable="custom" label="建联优先级" width="140">
           <template #default="{ row }">{{ statusLabel(OUTREACH_PRIORITY_LABELS, row.outreach_task_priority) }}</template>
         </el-table-column>
-        <el-table-column label="类型流水号" min-width="125">
+        <el-table-column prop="type_no" sortable="custom" label="类型流水号" width="125">
           <template #default="{ row }">{{ displayValue(row.type_no) }}</template>
         </el-table-column>
-        <el-table-column label="达人" min-width="150">
+        <el-table-column prop="influencer_name" sortable="custom" label="达人" width="150">
           <template #default="{ row }">
             <b>{{ displayValue(sampleInfluencerName(row)) }}</b>
             <small v-if="hasValue(row.influencer)">ID {{ row.influencer }}</small>
           </template>
         </el-table-column>
-        <el-table-column label="店铺" min-width="130">
+        <el-table-column prop="store_name" sortable="custom" label="店铺" width="150">
           <template #default="{ row }">{{ displayValue(row.store_name || row.store) }}</template>
         </el-table-column>
-        <el-table-column label="产品 / SKU / 数量" min-width="220">
+        <el-table-column prop="sku" sortable="custom" label="产品 / SKU / 数量" width="220">
           <template #default="{ row }">
             <template v-if="row.items?.length">
-              <div v-for="item in row.items" :key="item.id || item.requested_sku" class="sku-match">
+              <div v-for="(item, index) in (expandedSkuRows[row.id] ? row.items : row.items.slice(0, 1))" :key="item.id || index" class="sku-match">
                 <small>{{ displayValue(item.requested_sku || item.matched_sku_code) }} × {{ displayValue(item.quantity) }}</small>
                 <small>仓库：{{ displayValue(item.warehouse_name || item.warehouse_code) }}</small>
                 <div>
                   <el-tag size="small" :type="matchTagType(item.cost_match_status)">{{ statusLabel(COST_MATCH_STATUS_LABELS, item.cost_match_status) }}</el-tag>
                 </div>
               </div>
+              <el-button
+                v-if="row.items.length > 1" link type="primary"
+                :aria-expanded="Boolean(expandedSkuRows[row.id])"
+                @click.stop="expandedSkuRows[row.id] = !expandedSkuRows[row.id]"
+              >{{ expandedSkuRows[row.id] ? '收起' : `+${row.items.length - 1} 项 SKU` }}</el-button>
             </template>
             <small v-else>数量 {{ displayValue(row.sku_quantity) }}</small>
           </template>
         </el-table-column>
-        <el-table-column prop="external_product_id" label="商品 ID" min-width="155">
-          <template #default="{ row }">{{ displayValue(row.external_product_id) }}</template>
+        <el-table-column prop="external_product_id" sortable="custom" label="商品 ID" width="155">
+          <template #default="{ row }">{{ displayValue(sampleProductIds(row).join('、')) }}</template>
         </el-table-column>
-        <el-table-column prop="sample_order_no" label="样品订单" min-width="135">
+        <el-table-column prop="sample_order_no" sortable="custom" label="样品订单" width="135">
           <template #default="{ row }">{{ displayValue(row.sample_order_no) }}</template>
         </el-table-column>
-        <el-table-column label="商品成本" min-width="125">
+        <el-table-column prop="calculated_cost" sortable="custom" label="商品成本" width="125">
           <template #default="{ row }">
             <b>{{ displayValue(row.calculated_cost) }}</b>
             <small>{{ costMatchLabel(row) }}</small>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="110">
+        <el-table-column prop="status" sortable="custom" label="状态" width="110">
           <template #default="{ row }">
             <el-tag>{{ statusLabel(FULFILLMENT_STATUS_LABELS, row.status) }}</el-tag>
+            <small v-if="completionEvidenceLabel(row.completion_evidence)">{{ completionEvidenceLabel(row.completion_evidence) }}</small>
             <small v-if="publishedEvidenceNotice(row)">视频证据待关联</small>
           </template>
         </el-table-column>
-        <el-table-column label="送样负责人" min-width="130">
+        <el-table-column prop="owner_name" sortable="custom" label="送样负责人" width="150">
           <template #default="{ row }">{{ displayValue(row.owner_name || row.owner) }}</template>
         </el-table-column>
-        <el-table-column label="截止 / 视频匹配" min-width="170">
+        <el-table-column prop="video_deadline_at" sortable="custom" :sort-orders="['descending', 'ascending']" label="截止 / 视频匹配" width="170">
           <template #default="{ row }">
             <small>截止 {{ formatTaskDateTime(row.video_deadline_at) }}</small>
             <small v-if="row.video_match_count">匹配 {{ row.video_match_count }} 条</small>
           </template>
         </el-table-column>
-        <el-table-column label="备注" min-width="160">
+        <el-table-column prop="notes" sortable="custom" label="备注" width="160">
           <template #default="{ row }">{{ displayValue(row.notes) }}</template>
         </el-table-column>
-        <el-table-column label="建联日期" min-width="155">
+        <el-table-column prop="outreach_at" sortable="custom" :sort-orders="['descending', 'ascending']" label="建联日期" width="155">
           <template #default="{ row }">{{ formatTaskDateTime(outreachDate(row)) }}</template>
         </el-table-column>
-        <el-table-column label="操作" min-width="220" fixed="right">
+        <el-table-column label="操作" width="250" fixed="right">
           <template #default="{ row }">
             <el-button link @click.stop="openDetail(row)">详情</el-button>
             <el-button v-if="canManage && !row.is_deleted" link @click.stop="openEdit(row)">编辑</el-button>
+            <el-button v-if="canReassignCreator(row)" link type="primary" @click.stop="openCreatorReplacement(row)">更换达人</el-button>
             <el-button v-if="canManage && !row.is_deleted" link type="danger" @click.stop="removeSample(row)">删除</el-button>
             <el-button v-if="canManage && row.is_deleted" link type="primary" @click.stop="restoreSample(row)">恢复</el-button>
           </template>
         </el-table-column>
       </el-table>
-      <el-pagination v-if="total" v-model:current-page="page" v-model:page-size="pageSize" :total="total" layout="total, prev, pager, next" @current-change="load" />
+      <el-pagination v-if="total" v-model:current-page="page" v-model:page-size="pageSize" :total="total" layout="total, sizes, prev, pager, next" :page-sizes="[25, 50, 100, 200]" @size-change="onPageSizeChange" @current-change="load" />
     </el-card>
+
+    <el-dialog v-model="replacementVisible" title="更换达人" width="min(500px, 94vw)" :close-on-click-modal="false" :close-on-press-escape="!replacingCreator" :show-close="!replacingCreator">
+      <p>当前：{{ replacementSample?.influencer_handle || replacementSample?.influencer_name || '未知达人' }}（{{ replacementSample?.fulfillment_no }}）</p>
+      <p>请选择正确的达人档案。只更换达人，不修改订单、SKU、成本或状态。</p>
+      <el-select
+        v-model="replacementCreatorId"
+        aria-label="替换达人"
+        style="width: 100%"
+        filterable remote clearable
+        placeholder="输入达人账号或昵称，选择已有档案"
+        :remote-method="searchReplacementCreators"
+        :loading="replacementLoading"
+        :disabled="replacingCreator"
+      >
+        <el-option v-for="creator in replacementOptions" :key="creator.id" :label="influencerLabel(creator)" :value="creator.id" />
+      </el-select>
+      <template #footer>
+        <el-button :disabled="replacingCreator" @click="replacementVisible = false">取消</el-button>
+        <el-button type="primary" :loading="replacingCreator" :disabled="!replacementCreatorId" @click="saveCreatorReplacement">确认更换</el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog v-model="visible" class="sample-dialog" width="min(900px, 94vw)" @closed="discardDraft">
       <template #header>
@@ -174,7 +251,11 @@
             <small v-if="editingSample" class="field-hint">修改类型不改变 YPDD 送样编号、建联关系或负责人；未手工指定新流水号时，按新类型自动分配类型流水号。</small>
             <small v-else class="field-hint">送样编号统一按 YPDD 递增；类型流水号由系统按类型自动生成，各类型独立，不需要选择建联任务。</small>
           </el-form-item>
-          <el-form-item label="送样日期">
+          <el-form-item v-if="editingSample" label="送样时间（北京时间）">
+            <el-input v-model="form.sample_sent_at" type="datetime-local" step="1" />
+            <small class="field-hint">仅修正送样时间，不修改创建时间、发货时间或视频截止时间。</small>
+          </el-form-item>
+          <el-form-item v-else label="送样日期">
             <el-input :model-value="todayLabel" readonly />
           </el-form-item>
           <el-form-item label="达人昵称" required>
@@ -211,7 +292,10 @@
             <el-input v-model="form.sample_order_no" placeholder="可填写样品订单号" />
           </el-form-item>
           <el-form-item label="产品 ID" required>
-            <el-input v-model="form.external_product_id" :readonly="!!inheritedTask" placeholder="输入商品 ID 自动匹配店铺" @change="lookupProductById" />
+            <el-input v-model="form.external_product_id" :readonly="!!inheritedTask && !canFillMissingProduct"
+              :placeholder="canFillMissingProduct ? '输入原店铺的商品 ID' : '输入商品 ID 自动匹配店铺'" @change="lookupProductById" />
+            <small v-if="canFillMissingProduct" class="field-hint">只补录缺失商品 ID，不更换店铺。</small>
+            <small class="field-hint">同一订单有多个商品时，请在下方 SKU 行分别填写商品 ID。</small>
           </el-form-item>
           <el-form-item label="国家"><el-input :model-value="productContext?.country_code || selectedStore?.country_code || '选择店铺后自动填写'" readonly /></el-form-item>
           <el-form-item label="商品匹配"><span>{{ productLookupHint || form.product_name_snapshot || '选择店铺并填写商品 ID 后自动匹配' }}</span></el-form-item>
@@ -234,10 +318,14 @@
                 :closable="false"
                 :title="`任务 SKU 前缀：${inheritedTask.sku_prefix}。请填写实际送样 SKU。`"
               />
-              <div class="sku-header"><span>国家</span><span>SKU</span><span>仓库（与店铺同国）</span><span>数量</span><span /></div>
-              <div v-for="(item, index) in items" :key="index" class="sku-row">
+              <div class="sku-header linked-product-grid"><span>国家</span><span>明细商品 ID</span><span>SKU</span><span>仓库（与店铺同国）</span><span>数量</span><span /></div>
+              <div v-for="(item, index) in items" :key="index" class="sku-row linked-product-grid">
                 <el-input :model-value="item.site_code" readonly placeholder="店铺带出" />
-                <el-select v-model="item.requested_sku" filterable allow-create clearable placeholder="选择或输入实际 SKU"><el-option v-for="sku in productSkuOptions" :key="sku" :label="sku" :value="sku" /></el-select>
+                <el-select v-model="item.external_product_id" filterable allow-create clearable default-first-option
+                  placeholder="选择或输入商品 ID" @change="selectItemProduct(item)">
+                  <el-option v-for="id in formProductIds" :key="id" :label="id" :value="id" />
+                </el-select>
+                <el-select v-model="item.requested_sku" filterable allow-create clearable placeholder="选择或输入实际 SKU"><el-option v-for="sku in itemSkuOptions(item)" :key="sku" :label="sku" :value="sku" /></el-select>
                 <el-select v-model="item.warehouse" clearable filterable placeholder="请选择发货仓库">
                   <el-option v-for="warehouse in eligibleWarehouses" :key="warehouse.id" :label="`${warehouse.name}（${warehouse.code}）`" :value="warehouse.id" />
                 </el-select>
@@ -259,6 +347,14 @@
       </template>
     </el-dialog>
 
+    <SampleImportDialog
+      v-if="importOpened"
+      :key="`${auth.currentUser?.id}:${auth.currentUser?.active_membership_id}`"
+      v-model="importVisible"
+      :can-manage="canManage"
+      @imported="load"
+    />
+
     <el-drawer v-model="detailVisible" direction="rtl" size="560px" :with-header="false">
       <div class="detail-drawer" v-if="detailSample">
         <div class="drawer-heading"><div><span>送样履约详情</span><h2>{{ displayValue(detailSample.fulfillment_no) }}</h2><small>{{ displayValue(detailSample.outreach_task_name || detailSample.outreach_task_no) }}</small></div><el-button text @click="detailVisible = false">×</el-button></div>
@@ -266,9 +362,11 @@
         <el-alert v-if="publishedEvidenceNotice(detailSample)" :title="publishedEvidenceNotice(detailSample)" type="warning" show-icon :closable="false" />
         <div class="drawer-actions">
           <el-button :disabled="!canManage || detailSample.is_deleted" @click="openEdit(detailSample)">编辑</el-button>
+          <el-button v-if="canReassignCreator(detailSample)" @click="openCreatorReplacement(detailSample)">更换达人</el-button>
           <el-button v-if="!detailSample.is_deleted" type="danger" plain :disabled="!canManage" @click="removeSample(detailSample)">删除</el-button>
           <el-button v-else type="primary" :disabled="!canManage" @click="restoreSample(detailSample)">恢复</el-button>
           <el-tag>{{ statusLabel(FULFILLMENT_STATUS_LABELS, detailSample.status) }}</el-tag>
+          <small v-if="completionEvidenceLabel(detailSample.completion_evidence)">{{ completionEvidenceLabel(detailSample.completion_evidence) }}</small>
         </div>
         <section class="detail-section"><h3>送样事实</h3><div class="detail-facts">
           <div><span>类型流水号</span><b>{{ displayValue(detailSample.type_no) }}</b></div>
@@ -294,7 +392,8 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue';
+import { useDuplicateSampleWarning } from '../../composables/useDuplicateSampleWarning';
+import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { formatTaskDateTime } from './taskDateTime';
 import { recordSourceLabel, publishedEvidenceNotice, matchedVideoCount } from './recordEvidence';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -318,13 +417,13 @@ import {
   OUTREACH_PRIORITY_LABELS,
   restoreSampleFulfillment,
   resolveOrCreateInfluencerNickname,
-  sampleDuplicateWarning,
   statusLabel,
   updateSampleFulfillment
 } from '../../api/influencers';
 import { creatorHandleFirst } from './creatorLabel';
 import { collectionRows, collectionTotal, detailData } from '../../utils/businessResponse';
 
+const SampleImportDialog = defineAsyncComponent(() => import('./SampleImportDialog.vue'));
 const auth = useAuthStore();
 const route = useRoute();
 const router = useRouter();
@@ -336,17 +435,26 @@ const influencerOptions = ref([]);
 const ownerOptions = ref([]);
 const total = ref(0);
 const page = ref(1);
-const pageSize = ref(20);
+const pageSize = ref(50);
 const loading = ref(false);
 const saving = ref(false);
 const influencerLoading = ref(false);
 const visible = ref(false);
+const importOpened = ref(false);
+const importVisible = ref(false);
 const detailVisible = ref(false);
 const detailSample = ref(null);
 const editingSample = ref(null);
+const replacementVisible = ref(false);
+const replacementSample = ref(null);
+const replacementCreatorId = ref(null);
+const replacementOptions = ref([]);
+const replacementLoading = ref(false);
+const replacingCreator = ref(false);
+let replacementSearchSequence = 0;
 const inheritedTask = ref(null);
 const draftKey = ref('');
-const filters = reactive({ search: '', status: '', store: null, owner: null, includeDeleted: false, ordering: '-created_at' });
+const filters = reactive({ search: '', status: [], store: [], owner: [], createdDateFrom: '', createdDateTo: '', includeDeleted: false, ordering: '-created_at' });
 const sampleTable = ref(null);
 const selectedSamples = ref([]);
 const batchCompleting = ref(false);
@@ -377,7 +485,8 @@ function clearOrderSearch() {
   orderNumbers.value = [];
   applyFilters();
 }
-const form = reactive({ fulfillment_no: '', type_no: '', outreach_task: null, influencer: null, store: null, product_name_snapshot: '', external_product_id: '', sample_order_no: '', notes: '', link_type: 'YYJL', quick_tags: [] });
+const expandedSkuRows = reactive({});
+const form = reactive({ fulfillment_no: '', type_no: '', outreach_task: null, influencer: null, store: null, product_name_snapshot: '', external_product_id: '', sample_order_no: '', sample_sent_at: '', notes: '', link_type: 'YYJL', quick_tags: [] });
 const QUICK_TAG_PRESETS = Object.freeze(['BD建联', '运营建联', '已完成']);
 const LEGACY_FULFILLMENT_STATUSES = new Set(['processing', 'creating', 'blank', '']);
 const FULFILLMENT_FILTER_STATUS_LABELS = Object.freeze(
@@ -394,7 +503,11 @@ const editableStatusOptions = computed(() => {
   if (!editingSample.value) return {};
   return ['completed', 'cancelled', 'blacklisted'].includes(editingSample.value.status)
     ? {}
-    : { ...MANUAL_FULFILLMENT_STATUS_LABELS, ...(canBlacklist.value ? { blacklisted: FULFILLMENT_STATUS_LABELS.blacklisted } : {}) };
+    : {
+      ...MANUAL_FULFILLMENT_STATUS_LABELS,
+      ...(auth.hasPermission('influencers.manage') && auth.hasPermission('influencers.fulfillment.manage')
+        ? { blacklisted: FULFILLMENT_STATUS_LABELS.blacklisted } : {})
+    };
 });
 const selectableLinkTypes = computed(() => {
   if (editingSample.value) {
@@ -410,6 +523,36 @@ const selectableLinkTypes = computed(() => {
 });
 const productContext = ref(null);
 const productSkuOptions = ref([]);
+const itemCatalog = reactive(new Map());
+const productIds = (value) => [...new Set(String(value || '').split(/[,，、;；\r\n]+/).map((id) => id.trim()).filter(Boolean))];
+const formProductIds = computed(() => productIds(form.external_product_id));
+const canFillMissingProduct = computed(() => Boolean(editingSample.value)
+  && !editingSample.value.outreach_task && !editingSample.value.outreach_target
+  && !String(editingSample.value.external_product_id || '').trim());
+const sampleProductIds = (row) => [...new Set([
+  ...productIds(row.external_product_id),
+  ...(row.items || []).flatMap((item) => productIds(item.external_product_id)),
+])];
+const itemProductId = (item) => item.external_product_id?.trim() || (formProductIds.value.length === 1 ? formProductIds.value[0] : '');
+const itemCatalogKey = (store, productId) => JSON.stringify([String(store), productId]);
+function itemSkuOptions(item) {
+  const productId = itemProductId(item);
+  if (!productId) return [];
+  if (productId === form.external_product_id.trim()) return productSkuOptions.value;
+  return itemCatalog.get(itemCatalogKey(form.store, productId)) || [];
+}
+async function loadItemProduct(item) {
+  const store = form.store;
+  const productId = itemProductId(item);
+  if (!store || !productId || productId === form.external_product_id.trim()) return;
+  const response = await fetchSampleWarehouseOptions({ store, product_id: productId });
+  if (response.success) itemCatalog.set(itemCatalogKey(store, productId), response.data?.product?.skus || []);
+}
+function selectItemProduct(item) {
+  item.requested_sku = null;
+  autoSkuValues.delete(item);
+  void loadItemProduct(item);
+}
 const productLookupHint = ref('');
 const productCandidates = ref([]);
 const autoMatchedStore = ref(null);
@@ -429,7 +572,9 @@ const fulfilledStatuses = ['shipped', 'delivered', 'received', 'creating', 'publ
 const fulfilledCount = computed(() => rows.value.filter((row) => fulfilledStatuses.includes(row.status) || row.shipped_at || row.sample_order_no).length);
 const pendingCount = computed(() => rows.value.filter((row) => row.status === 'pending').length);
 const exceptionCount = computed(() => rows.value.filter((row) => ['overdue', 'cancelled'].includes(row.status)).length);
-const rowStores = computed(() => [...new Map(rows.value.filter((row) => row.store).map((row) => [row.store, { id: row.store, name: row.store_name || `店铺 ${row.store}` }])).values()]);
+const filterStoreOptions = ref([]);
+const filterOptionsLoading = ref(false);
+const filterOptionsFailed = ref(false);
 const hasValue = (value) => value !== undefined && value !== null && value !== '';
 const sampleInfluencerName = (row) => creatorHandleFirst(row);
 const displayValue = (value) => hasValue(value) ? String(value) : '—';
@@ -451,7 +596,8 @@ const eligibleWarehouses = computed(() => {
 async function refreshProductContext(fillNewItems = false, reverseLookup = false) {
   const sequence = ++productLookupSequence;
   const store = form.store;
-  const productId = form.external_product_id.trim();
+  const rawProductId = form.external_product_id.trim();
+  const productId = editingSample.value && formProductIds.value.length > 1 ? '' : rawProductId;
   if (String(productContext.value?.id) !== String(store)) productContext.value = null;
   productSkuOptions.value = [];
   productLookupHint.value = '';
@@ -460,7 +606,7 @@ async function refreshProductContext(fillNewItems = false, reverseLookup = false
   productLookupPending.value = true;
   productLookupFailed.value = false;
   const response = await fetchSampleWarehouseOptions({ ...(reverseLookup ? {} : { store }), product_id: productId });
-  if (sequence !== productLookupSequence || store !== form.store || productId !== form.external_product_id.trim()) return;
+  if (sequence !== productLookupSequence || store !== form.store || rawProductId !== form.external_product_id.trim()) return;
   productLookupPending.value = false;
   if (!response.success) {
     matchedProductIdentity.value = null;
@@ -510,7 +656,7 @@ async function refreshProductContext(fillNewItems = false, reverseLookup = false
       item.site_code = productContext.value?.country_code || '';
       if (autoSkuValues.has(item) && item.requested_sku === autoSkuValues.get(item)) item.requested_sku = null;
       autoSkuValues.delete(item);
-      if (!item.requested_sku && productSkuOptions.value.length === 1) {
+      if (!item.requested_sku && itemProductId(item) === productId && productSkuOptions.value.length === 1) {
         item.requested_sku = productSkuOptions.value[0];
         autoSkuValues.set(item, item.requested_sku);
       }
@@ -521,7 +667,8 @@ async function refreshProductContext(fillNewItems = false, reverseLookup = false
 function lookupProductById() {
   clearTimeout(productLookupTimer);
   productLookupTimer = null;
-  if (inheritedTask.value || editingSample.value) return;
+  if (editingSample.value) return canFillMissingProduct.value ? refreshProductContext(false) : undefined;
+  if (inheritedTask.value) return;
   if (!form.external_product_id.trim()) {
     matchedProductIdentity.value = null;
     productLookupSequence += 1;
@@ -550,11 +697,11 @@ function selectProductStore() {
   return refreshProductContext(true);
 }
 watch(() => form.external_product_id, () => {
-  if (!visible.value || inheritedTask.value || editingSample.value) return;
+  if (!visible.value || ((inheritedTask.value || editingSample.value) && !canFillMissingProduct.value)) return;
   clearTimeout(productLookupTimer);
   productLookupSequence += 1;
   productLookupPending.value = true;
-  productLookupHint.value = '正在匹配商品对应的授权店铺…';
+  productLookupHint.value = canFillMissingProduct.value ? '正在核对原店铺商品…' : '正在匹配商品对应的授权店铺…';
   productLookupTimer = setTimeout(lookupProductById, 350);
 });
 watch(visible, (value) => {
@@ -580,22 +727,33 @@ watch([eligibleWarehouses, () => items.value.length], () => {
     }
   }
 });
-const duplicateSampleWarning = computed(() => sampleDuplicateWarning(selectedInfluencer.value));
-const todayLabel = (() => {
-  const today = new Date();
-  const pad = (value) => String(value).padStart(2, '0');
-  return `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
-})();
+const { warning: duplicateSampleWarning } = useDuplicateSampleWarning(() => visible.value && !editingSample.value, () => selectedInfluencer.value?.id);
+const todayLabel = formatTaskDateTime(new Date()).slice(0, 10);
+
+function sampleTimeInput(value) {
+  if (!value || !Number.isFinite(Date.parse(value))) return '';
+  return formatTaskDateTime(value).replace(' ', 'T');
+}
 
 const listFailed = ref(false);
 let listRequest = 0;
+function onPageSizeChange() {
+  page.value = 1;
+  load();
+}
+
 async function load() {
   const request = ++listRequest;
+  loading.value = true;
   sampleTable.value?.clearSelection?.();
   selectedSamples.value = [];
-  loading.value = true;
-  const params = { page: page.value, page_size: pageSize.value, search: filters.search, status: filters.status, store: filters.store, owner: filters.owner, ordering: filters.ordering };
+  const params = { page: page.value, page_size: pageSize.value, search: filters.search, ordering: filters.ordering };
   if (orderNumbers.value.length) params.sample_order_nos = orderNumbers.value.join(',');
+  if (filters.owner.length) params.owner = filters.owner.join(',');
+  if (filters.status.length) params.status = filters.status.join(',');
+  if (filters.store.length) params.store = filters.store.join(',');
+  if (filters.createdDateFrom) params.created_date_from = filters.createdDateFrom;
+  if (filters.createdDateTo) params.created_date_to = filters.createdDateTo;
   if (filters.includeDeleted) params.include_deleted = 'true';
   const r = await fetchSampleFulfillments(params);
   if (request !== listRequest) return;
@@ -610,11 +768,13 @@ async function load() {
   unmatchedOrders.value = r.data?.unmatched_order_nos || [];
   if (r.success) {
     rows.value = collectionRows(r.data);
+    sampleTable.value?.setScrollTop?.(0);
     total.value = collectionTotal(r.data);
   } else {
     ElMessage.error(formatInfluencerError(r, '送样列表加载失败'));
   }
 }
+
 async function blacklistSelectedSamples() {
   if (!canBlacklist.value || loading.value || listFailed.value || batchCompleting.value || batchBlocking.value) return;
   const targets = rows.value.filter(row => canCompleteSample(row) && selectedSamples.value.some(s => s.id === row.id));
@@ -686,15 +846,41 @@ async function completeSelectedSamples() {
   }
 }
 
+function showCompleted() {
+  filters.status = ['completed'];
+  applyFilters();
+}
+
+function onSampleSort({ prop, order }) {
+  const ordering = order ? (order === 'descending' ? '-' : '') + prop : '-created_at';
+  if (ordering === filters.ordering) return;
+  filters.ordering = ordering;
+  applyFilters();
+}
+
+watch(() => filters.ordering, (ordering) => {
+  const prop = ordering.replace(/^-/, '');
+  if (['outreach_task_no', 'outreach_task__task_name', 'sku_quantity', 'video_match_count', 'finalized_at'].includes(prop)) {
+    sampleTable.value?.clearSort?.();
+  } else {
+    sampleTable.value?.sort?.(prop, ordering.startsWith('-') ? 'descending' : 'ascending');
+  }
+});
 
 function applyFilters() {
   page.value = 1;
   load();
 }
 
+function openImport() {
+  if (!canManage.value) return;
+  importOpened.value = true;
+  importVisible.value = true;
+}
+
 function resetFilters() {
   orderNumbers.value = [];
-  Object.assign(filters, { search: '', status: '', store: null, owner: null, includeDeleted: false, ordering: '-created_at' });
+  Object.assign(filters, { search: '', status: [], store: [], owner: [], createdDateFrom: '', createdDateTo: '', includeDeleted: false, ordering: '-created_at' });
   applyFilters();
 }
 
@@ -791,9 +977,26 @@ async function openCreate(selection = {}) {
   }
 }
 
-async function loadOwnerOptions() {
-  const response = await fetchSampleFulfillmentOptions({ owners_only: 'true' });
-  if (response.success) ownerOptions.value = response.data?.owners || [];
+async function loadFilterOptions() {
+  if (filterOptionsLoading.value) return;
+  filterOptionsLoading.value = true;
+  try {
+    const response = await fetchSampleFulfillmentOptions({ filters_only: 'true' });
+    if (!response.success || !Array.isArray(response.data?.stores)) {
+      filterOptionsFailed.value = true;
+      ElMessage.error(formatInfluencerError(response, '筛选选项加载失败，请重新打开店铺下拉重试'));
+      return;
+    }
+    filterStoreOptions.value = response.data.stores;
+    ownerOptions.value = response.data.owners || [];
+    filterOptionsFailed.value = false;
+  } finally {
+    filterOptionsLoading.value = false;
+  }
+}
+
+function retryFilterOptions(visible) {
+  if (visible && filterOptionsFailed.value) void loadFilterOptions();
 }
 
 async function selectTask(id) {
@@ -863,11 +1066,74 @@ function matchTagType(status) {
   return 'danger';
 }
 
+function completionEvidenceLabel(evidence) {
+  if (!evidence) return '';
+  const at = evidence.at ? ` · ${formatTaskDateTime(evidence.at)}` : '';
+  if (evidence.kind === 'system') return `系统核验视频 ${evidence.video_id || ''}${at}`;
+  if (evidence.kind === 'linked') return `历史视频关联（来源未核验） ${evidence.video_id || ''}${at}`;
+  if (evidence.kind === 'manual') return `人工标记完成 · ${evidence.actor || '未知操作人'}${at}`;
+  if (evidence.kind === 'generic') return `状态修改 · ${evidence.actor || '未知操作人'}${at}`;
+  return '';
+}
+
 async function openDetail(row) {
   const response = await fetchSampleFulfillment(row.id, { include_deleted: row.is_deleted ? 'true' : undefined });
   detailSample.value = response.success ? { ...row, ...response.data } : { ...row };
   detailVisible.value = true;
   if (!response.success) ElMessage.error(formatInfluencerError(response, '送样详情加载失败，当前展示列表已有数据'));
+}
+
+const reassignableStatuses = new Set(['pending', 'shipped', 'delivered', 'overdue']);
+
+function canReassignCreator(row) {
+  return canManage.value && !row.is_deleted && !row.outreach_task && !row.outreach_target
+    && reassignableStatuses.has(row.status) && Number.isInteger(row.version);
+}
+
+function openCreatorReplacement(row) {
+  if (!canReassignCreator(row) || replacingCreator.value) return;
+  replacementSearchSequence += 1;
+  replacementSample.value = row;
+  replacementCreatorId.value = null;
+  replacementOptions.value = [];
+  replacementLoading.value = false;
+  replacementVisible.value = true;
+}
+
+async function searchReplacementCreators(search) {
+  const sequence = ++replacementSearchSequence;
+  const query = String(search || '').trim();
+  replacementOptions.value = [];
+  replacementLoading.value = Boolean(query);
+  if (!query) return;
+  try {
+    const response = await fetchInfluencerResolve(query);
+    if (sequence !== replacementSearchSequence || !replacementVisible.value) return;
+    if (!response.success) return ElMessage.error(formatInfluencerError(response, '达人信息查询失败'));
+    replacementOptions.value = (response.data?.candidates || response.data?.results || [])
+      .filter((creator) => String(creator.id) !== String(replacementSample.value.influencer)
+        && !creator.is_blacklisted && !String(creator.name || '').startsWith('待识别达人'));
+  } finally {
+    if (sequence === replacementSearchSequence) replacementLoading.value = false;
+  }
+}
+
+async function saveCreatorReplacement() {
+  const row = replacementSample.value;
+  const id = replacementCreatorId.value;
+  if (!row || !canReassignCreator(row) || replacingCreator.value
+    || !replacementOptions.value.some((creator) => creator.id === id)) return;
+  replacingCreator.value = true;
+  try {
+    const response = await updateSampleFulfillment(row.id, { replacement_influencer_id: id }, row.version);
+    if (!response.success) return ElMessage.error(formatInfluencerError(response, '更换达人失败'));
+    replacementVisible.value = false;
+    if (detailSample.value?.id === row.id) detailSample.value = { ...detailSample.value, ...response.data };
+    ElMessage.success('已更换达人');
+    await load();
+  } finally {
+    replacingCreator.value = false;
+  }
 }
 
 async function openEdit(row) {
@@ -904,6 +1170,7 @@ async function openEdit(row) {
     store: row.store,
     product_name_snapshot: row.product_name_snapshot || '',
     external_product_id: row.external_product_id || '',
+    sample_sent_at: sampleTimeInput(row.sample_sent_at),
     sample_order_no: row.sample_order_no || '',
     notes: row.notes || '',
     link_type: row.link_type || 'DRJL',
@@ -919,9 +1186,18 @@ async function openEdit(row) {
     is_blacklisted: row.is_blacklisted
   }];
   inheritedTask.value = row;
-  items.value = row.items?.length ? row.items.map((item) => ({ ...item })) : [newItem()];
+  items.value = row.items?.length ? row.items.map((item) => ({
+    ...item,
+    external_product_id: productIds(item.external_product_id).length > 1 ? '' : item.external_product_id,
+  })) : [newItem()];
   visible.value = true;
   await refreshProductContext(false);
+  if (requestId === editRequest && !row.items?.length) {
+    const store = String(productContext.value?.id) === String(form.store) ? productContext.value : selectedStore.value;
+    const country = String(store?.country_code || '').trim().toUpperCase();
+    if (country) items.value.forEach((item) => { if (!item.site_code) item.site_code = country; });
+  }
+  if (requestId === editRequest) items.value.forEach((item) => { void loadItemProduct(item); });
 }
 
 async function removeSample(row) {
@@ -952,6 +1228,7 @@ async function submit() {
   if (productLookupPending.value) return ElMessage.warning('正在匹配商品，请稍候再保存');
   if (productLookupFailed.value) return ElMessage.warning('商品匹配失败，请重试或重新选择店铺后保存');
   if (!form.influencer || !form.store || !form.external_product_id.trim()) return ElMessage.warning('请填写达人、店铺和产品 ID');
+  if (formProductIds.value.length !== 1) return ElMessage.warning('上方填写一个商品 ID，其他商品请在 SKU 行填写');
   if (!await refreshProductContext(true)) return;
   if (items.value.some((item) => !item.site_code)) return ElMessage.warning('店铺缺少国家，请先完善店铺档案');
   if (items.value.some((item) => item.requested_sku?.trim() && !item.warehouse)) return ElMessage.warning('每个已填写 SKU 都须指定发货仓库');
@@ -961,8 +1238,8 @@ async function submit() {
   saving.value = true;
   const payload = {
     ...(form.outreach_task ? { outreach_task: form.outreach_task } : {}),
-    influencer: form.influencer,
     ...(selectedInfluencer.value?.sample_link ? { sample_link: selectedInfluencer.value.sample_link } : {}),
+    influencer: form.influencer,
     store: form.store,
     product_name_snapshot: form.product_name_snapshot.trim() || form.external_product_id.trim(),
     external_product_id: form.external_product_id.trim(),
@@ -972,7 +1249,7 @@ async function submit() {
     quick_tags: form.quick_tags,
     items: items.value.map((item) => ({
       ...item,
-      external_product_id: inheritedTask.value?.external_product_id || '',
+      external_product_id: item.external_product_id || '',
       requested_sku: item.requested_sku?.trim() || null
     }))
   };
@@ -1014,13 +1291,28 @@ async function submitEdit() {
   // Legacy rows remain editable before the separately approved number backfill.
   // An existing serial must not be cleared; a missing one may stay missing.
   if (!form.type_no.trim() && editingSample.value.type_no) return ElMessage.warning('请填写类型流水号');
+  const localTime = form.sample_sent_at.replace(/\.0+$/, '');
+  const input = localTime.length === 16 ? `${localTime}:00` : localTime;
+  const timestampChanged = input !== sampleTimeInput(editingSample.value.sample_sent_at);
+  if (timestampChanged && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(input)) {
+    return ElMessage.warning('请填写有效的送样时间');
+  }
   const identifiers = {
+    ...(timestampChanged ? { sample_sent_at: `${input}+08:00` } : {}),
     ...(form.fulfillment_no.trim() !== editingSample.value.fulfillment_no ? { fulfillment_no: form.fulfillment_no.trim() } : {}),
     ...(form.type_no.trim() && form.type_no.trim() !== (editingSample.value.type_no || '') ? { type_no: form.type_no.trim() } : {})
   };
-  const comparableItems = (values) => values.filter((item) => item.requested_sku?.trim() || item.warehouse || item.sku).map((item) => ({
+  if (canFillMissingProduct.value && form.external_product_id.trim()) {
+    if (formProductIds.value.length !== 1) return ElMessage.warning('请填写一个商品 ID，其他商品请在 SKU 行填写');
+    if (!await lookupProductById() || !productStoreLocked.value) {
+      return ElMessage.warning('该商品未匹配到原店铺，请核对商品 ID');
+    }
+    identifiers.external_product_id = form.external_product_id.trim();
+  }
+  const comparableItems = (values) => values.filter((item) => item.requested_sku?.trim() || item.warehouse || item.sku || item.external_product_id).map((item) => ({
     site_code: item.site_code, requested_sku: item.requested_sku?.trim() || null,
-    warehouse: item.warehouse || null, quantity: item.quantity
+    warehouse: item.warehouse || null, quantity: item.quantity,
+    external_product_id: productIds(item.external_product_id).length > 1 ? '' : item.external_product_id || '',
   }));
   const identifierOnly = Object.keys(identifiers).length > 0 && !form.status
     && form.link_type === editingSample.value.link_type
@@ -1032,10 +1324,10 @@ async function submitEdit() {
     saving.value = true;
     const response = await updateSampleFulfillment(editingSample.value.id, identifiers, editingSample.value.version);
     saving.value = false;
-    if (!response.success) return ElMessage.error(formatInfluencerError(response, '编号修改失败'));
+    if (!response.success) return ElMessage.error(formatInfluencerError(response, timestampChanged ? '送样时间修改失败' : '编号修改失败'));
     visible.value = false;
     detailVisible.value = false;
-    ElMessage.success('编号已修改，原关联和成本保持不变');
+    ElMessage.success(timestampChanged ? '送样时间已修改，原关联和成本保持不变' : (identifiers.external_product_id ? '商品 ID 已补录，原 SKU 和成本保持不变' : '编号已修改，原关联和成本保持不变'));
     await load();
     return;
   }
@@ -1065,7 +1357,7 @@ async function submitEdit() {
       requested_sku: item.requested_sku?.trim() || null,
       warehouse: item.warehouse || null,
       quantity: item.quantity,
-      external_product_id: editingSample.value.external_product_id || ''
+      external_product_id: item.external_product_id || ''
     })),
     items_mode: 'replace'
   }, editingSample.value.version);
@@ -1078,7 +1370,7 @@ async function submitEdit() {
 }
 
 onMounted(async () => {
-  await Promise.all([load(), loadOwnerOptions()]);
+  await Promise.all([load(), loadFilterOptions()]);
   if (canManage.value) {
     const selection = querySelection();
     if (selection.taskId) await openCreate(selection);
@@ -1087,6 +1379,10 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+/* Render the header inside the same scroll viewport as the rows. */
+.sample-grid :deep(.el-table__body-wrapper .el-scrollbar__wrap) { max-height: clamp(300px, 58vh, 900px); }
+.sample-grid :deep(.el-table__body) { table-layout: fixed !important; }
+.sample-grid :deep(.el-table__body thead) { position: sticky; top: 0; z-index: 5; }
 .sample-page { display: grid; gap: 18px; }
 .sample-page .page-hero { display: flex; justify-content: space-between; align-items: end; padding: 24px; border-radius: 16px; background: linear-gradient(120deg, #0b5345, #167d68); color: #fff; }
 .page-hero h1 { margin: 6px 0; }
@@ -1100,10 +1396,13 @@ onMounted(async () => {
 .order-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 14px; background: #edf7f5; color: #15594f; font-size: 13px; border-radius: 6px; }
 .order-summary details { width: 100%; overflow-wrap: anywhere; color: #924815; }
 .order-summary summary { cursor: pointer; }
-.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 16px; overflow-x: auto; }
-.toolbar .el-input { flex: 1 1 460px; min-width: 300px; }
-.toolbar .el-select { flex: 0 0 145px; width: 145px; }
-.toolbar .sort-select { flex-basis: 230px; width: 230px; }
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 16px; }
+.toolbar-row { display: contents; }
+.toolbar .el-input { flex: 0 1 320px; width: 320px; min-width: 0; }
+.toolbar .el-select { flex: 0 1 160px; width: 160px; min-width: 0; }
+.toolbar .sort-select { flex: 0 1 210px; width: 210px; }
+.toolbar-actions .el-checkbox { margin-right: 0; }
+.toolbar-actions .el-button + .el-button { margin-left: 0; }
 .toolbar .el-button { flex: 0 0 auto; }
 .sku-match { display: grid; gap: 4px; margin-bottom: 6px; }
 .sku-match .el-tag + .el-tag { margin-left: 5px; }
@@ -1116,9 +1415,21 @@ onMounted(async () => {
 .sample-form :deep(.el-form-item) { margin-bottom: 14px; }
 .sample-form :deep(.el-form-item__label) { padding-bottom: 5px; color: #374151; font-weight: 600; }
 .sample-form :deep(.el-select), .sample-form :deep(.el-input), .sample-form :deep(.el-input-number) { width: 100%; }
-.sku-editor { width: 100%; overflow-x: auto; }
-.sku-header, .sku-row { display: grid; grid-template-columns: 85px minmax(0, 1fr) 180px 110px 42px; gap: 10px; align-items: center; }
-.sku-header, .sku-row { min-width: 690px; }
+.sku-editor { width: 100%; container-type: inline-size; }
+.sku-header, .sku-row {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1.1fr) minmax(0, 1fr) 118px 104px 36px;
+  gap: 8px;
+  align-items: center;
+}
+.sku-row > * { min-width: 0; }
+.sku-row > :is(.el-input, .el-select, .el-input-number) { width: 100%; }
+@container (max-width: 639px) {
+  .sku-header { display: none; }
+  .sku-row { grid-template-columns: 104px minmax(0, 1fr); padding-block: 8px; }
+  .sku-row > :nth-child(3), .sku-row > :nth-child(4) { grid-column: 1 / -1; }
+  .sku-row > :last-child { justify-self: end; }
+}
 .sku-header { margin-bottom: 6px; color: #84909c; font-size: 12px; }
 .sku-row { margin-bottom: 8px; }
 .sku-row .el-button { padding: 0; }
@@ -1145,8 +1456,7 @@ onMounted(async () => {
   .toolbar .el-input, .toolbar .el-select { flex: 1 1 100%; width: 100%; min-width: 100%; }
   .form-grid { grid-template-columns: 1fr; }
   .form-span-2 { grid-column: auto; }
-  .sku-header, .sku-row { grid-template-columns: 1fr; gap: 5px; }
-  .sku-header { display: none; }
+
   .detail-facts { grid-template-columns: 1fr; }
 }
 </style>

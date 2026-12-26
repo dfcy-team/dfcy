@@ -338,7 +338,8 @@ describe('influencer integration workspace contracts', () => {
     ]) expect(page).toContain(contract);
     expect(page).not.toContain('达人目标');
     for (const label of ['任务总数（接口筛选范围）', '进行中（接口当前页）', '已建联（接口当前页）', '送样记录（接口当前页）', '搜索任务/店铺/商品/负责人', '全部状态', '全部店铺', '全部下发人', '正常任务', '任务履约反馈', '目标进度']) expect(page).toContain(label);
-    for (const column of ['任务', '店铺 / 商品 ID', '优先级', '负责人', '状态', '任务下发人', '开始时间', '下发时间', '操作']) expect(page).toContain(`label="${column}"`);
+    for (const column of ['任务', '店铺 / 商品 ID', '优先级', '状态', '任务下发人', '开始时间', '下发时间', '操作']) expect(page).toContain(`label="${column}"`);
+    expect(page).toContain('taskOwnerNames(detailTask)');
     expect(read('src/api/influencers.js')).toContain('黑名单');
     expect(read('src/api/influencers.js')).toContain('终态');
     expect(read('src/api/influencers.js')).toContain("'If-Match'");
@@ -375,8 +376,8 @@ describe('influencer integration workspace contracts', () => {
     expect(page).toContain('matchedStoreIds.value.map');
     expect(page).toContain('params.status = filters.status');
     expect(page).toContain('params.store = filters.store');
-    expect(page).toContain('matchesDispatcher');
-    expect(page).toContain("row.priority === 'normal'");
+    expect(page).toContain('params.dispatcher = filters.dispatcher');
+    expect(page).toContain("params.normal_only = 'true'");
     expect(page).toContain('sample_fulfillment_count');
     expect(page).toContain('送样记录进度');
     expect(page).toContain('sampledInfluencerCount(detailTask)');
@@ -403,7 +404,7 @@ describe('influencer integration workspace contracts', () => {
     const page = read('src/views/influencers/SampleFulfillmentList.vue');
     for (const field of ['form.link_type', 'form.influencer', 'form.store', 'form.external_product_id', 'inheritedTask?.sku_prefix', 'requested_sku', 'quantity', 'sample_order_no', 'notes']) expect(page).toContain(field);
     for (const label of ['搜索达人/送样编号/建联编号/产品/订单', '全部店铺', '全部状态', '全部送样负责人', '新增送样', '送样 / 建联编号', '类型流水号', '达人', '店铺', '产品 / SKU / 数量', '商品 ID', '样品订单', '成本', '状态', '备注', '建联日期', '操作']) expect(page).toContain(label);
-    expect(page).toContain('owner: filters.owner');
+    expect(page).toContain("params.owner = filters.owner.join(',')");
     expect(page.indexOf('visible.value = true;', page.indexOf('async function openCreate'))).toBeLessThan(page.indexOf('await Promise.all', page.indexOf('async function openCreate')));
     for (const field of ['送样履约', '新增送样记录', '送样日期', '达人昵称', '系统档案 ID', '产品 ID', '待发样', 'SKU 与数量', '保存送样']) expect(page).toContain(field);
     const dialog = page.slice(page.indexOf('<el-dialog v-model="visible"'));
@@ -429,7 +430,7 @@ describe('influencer integration workspace contracts', () => {
     expect(page).toContain("new Set(['processing', 'creating', 'blank', ''])");
     expect(page).toContain('!LEGACY_FULFILLMENT_STATUSES.has(value)');
     expect(page).toContain("value !== 'live_creator'");
-    expect(page).toContain("canBlacklist.value ? { blacklisted:");
+    expect(page).toMatch(/auth\.hasPermission\('influencers\.manage'\) && auth\.hasPermission\('influencers\.fulfillment\.manage'\)\s*\? \{ blacklisted:/);
     expect(page).toContain('placeholder="全部状态" @change="applyFilters"');
     expect(page).toContain('MANUAL_FULFILLMENT_STATUS_LABELS');
     expect(page).toContain("completed: FULFILLMENT_STATUS_LABELS.completed");
@@ -486,7 +487,7 @@ describe('influencer integration workspace contracts', () => {
     expect(page).toMatch(/:disabled="!canManage \|\| isTerminal\(activeTask\) \|\| isTargetTerminal\(row\)"/);
     expect(page).toContain("['success', 'rejected', 'no_response', 'blocked']");
     expect(page).toContain('await refreshActiveTask()');
-    expect(page).toContain(':disabled="!canCreateFulfillment || isCancelled(detailTask)"');
+    expect(page).toContain(":disabled=\"!canCreateFulfillment || isCancelled(detailTask) || detailTask?.status === 'paused'\"");
     expect(page).toContain('isCancelled(task)');
     expect(page).not.toContain(':disabled="!canCreateFulfillment || isTerminal(detailTask)"');
 
