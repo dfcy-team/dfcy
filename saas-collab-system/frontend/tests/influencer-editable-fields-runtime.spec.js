@@ -544,7 +544,8 @@ describe('editable task number and sample type', () => {
     expect(wrapper.get('[data-label="任务名称"] input').element.disabled).toBe(true);
     expect(wrapper.get('[data-label="任务编号"] input').element.disabled).toBe(false);
     expect(wrapper.text()).not.toContain('已完成或已取消的任务仅支持修正任务编号');
-    for (const label of ['任务优先级', '店铺', '任务状态', '负责人（BD）']) {
+    expect(wrapper.get('[data-label="任务状态"] select').element.disabled).toBe(status === 'cancelled');
+    for (const label of ['任务优先级', '店铺', '负责人（BD）']) {
       expect(wrapper.get(`[data-label="${label}"] select`).element.disabled).toBe(true);
     }
     expect(wrapper.get('[data-label="目标人数"] input').element.disabled).toBe(true);
