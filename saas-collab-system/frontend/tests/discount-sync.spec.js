@@ -97,6 +97,7 @@ it('unauthorized options are disabled and direct sync is rejected',async()=>{
   await state().syncStores([2]);expect(transport.mock.calls.some(([c])=>c.url.endsWith('sync/'))).toBe(false);
 });
 it('joins an already queued store instead of submitting a duplicate',async()=>{
+  await flushPromises(); // Let initial task restoration finish before a new queue entry appears.
   shops[0].sync={status:'queued',scope:'quick',stale:true,batch_id:'batch'};await flushPromises();await chooseStore('1');await flushPromises();
   expect(transport.mock.calls.some(([c])=>c.url.endsWith('sync/'))).toBe(false);
   expect(transport.mock.calls.some(([c])=>c.url.endsWith('batches/batch/'))).toBe(true);

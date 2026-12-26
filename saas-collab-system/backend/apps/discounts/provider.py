@@ -3,6 +3,7 @@ import json
 import hashlib
 import re
 import time
+from collections import Counter
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlencode
@@ -19,7 +20,7 @@ from apps.integrations.live_providers import _hmac_sha256, _lazada_sign, _tiktok
 from apps.integrations.models import MarketplaceStoreAuthorization
 from apps.integrations.net_guard import PlatformHttpClient
 from apps.integrations.production_settings import get_runtime_platform_config
-from .domain import digest
+from .domain import digest, matches, text
 from .models import AppPacer
 
 MAX_ITEMS = 10000
@@ -48,46 +49,100 @@ _LZ_REASONS = {
 
 def _platform_hint(row):
     # Free text can contain credentials or customer data. Only return fixed labels.
-    text = next((row[k][:512].lower() for k in ("message", "msg", "fail_message", "error_msg", "fail_msg")
-                 if isinstance(row.get(k), str) and row[k]), "")
+    fields = ("message", "msg", "fail_message", "error_msg", "fail_msg", "error_message",
+              "error_description", "reason", "fail_reason", "error_reason", "description")
+    text = "\n".join(row[k][:512].lower() for k in fields if isinstance(row.get(k), str))
     for marker, label in (
-        ("seller_not_permitted", "卖家权限受限"), ("invalid signature", "签名无效"),
+        ("below the minimum price", "低于平台最低价"), ("lower than the minimum price", "低于平台最低价"),
+        ("exceeds the maximum price", "高于平台最高价"), ("discount exceeds the maximum", "折扣超过平台上限"),
+        ("promotion conflict", "促销活动冲突"), ("already participating in another promotion", "促销活动冲突"),
+        ("insufficient stock", "可用库存不足"), ("out of stock", "可用库存不足"),
+        ("product has been deleted", "商品已删除"), ("sku does not exist", "规格不存在"),
+        ("product does not exist", "商品不存在"), ("promotion has ended", "活动已结束"),
         ("price is locked", "平台提示价格锁定"), ("price has been locked", "平台提示价格锁定"),
+        ("seller_not_permitted", "卖家权限受限"), ("invalid signature", "签名无效"),
         ("specialprice must be lower than price", "促销价须低于原价"),
         ("invalid price", "价格无效"), ("invalid model_id", "规格标识无效 model_id"),
         ("invalid item_id", "商品标识无效 item_id"), ("too many requests", "接口限流"),
         ("permission denied", "接口权限不足"), ("access token expired", "授权已过期"),
         ("discount has ended", "活动已结束"), ("products is required", "缺少商品列表 products"),
     ):
-        if marker in text:
+        if marker in text and not any(neg + marker in text for neg in ("not ", "no ", "never ")):
             return label
     return ""
 
 
+_SP_BUSINESS_WORDS = frozenset("""
+    a an the this these your and or at in on of to for from with by is are has have been be
+    can cannot not could must should only already another other currently due please try again later
+    item items product products model models sku variation variations seller shop price prices
+    discount discounts promotion promotions campaign campaigns activity flash sale deal voucher
+    min max minimum maximum original current promotional discounted special base lowest highest
+    range limit limited purchase quantity stock amount percentage rate ratio value required
+    lower higher less more greater than too low high exceeds exceed below above between
+    invalid valid unavailable eligible ineligible locked restricted active ongoing upcoming
+    ended expired deleted disabled participating joined under review conflict failed error
+    update updated change changed add added edit edited allow allowed support supported
+""".split())
+
+
+def _shopee_business_message(row):
+    # Whole-message allowlist: never forward arbitrary response text or identifiers.
+    for key in ("fail_message", "fail_msg", "fail_error", "message", "error_msg", "reason"):
+        value = row.get(key)
+        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z ,.!-]{1,96}", value):
+            continue
+        words = re.findall("[a-z]+", value.lower())
+        if len(words) >= 3 and set(words) <= _SP_BUSINESS_WORDS:
+            return "Shopee: " + value.strip()
+    return ""
+
+
 def _shopee_reason(row):
-    code = row.get("error") or row.get("error_code") or row.get("fail_error")
     reasons = {"error_auth": "授权校验失败", "error_sign": "签名无效", "error_param": "参数无效",
                "error_permission": "接口权限不足", "error_server": "平台服务异常",
                "error_limit": "接口限流", "error_token": "授权凭据无效"}
-    reason = _platform_hint(row)
-    if isinstance(code, str) and code in reasons:
-        return f"code={code} {reason or reasons[code]}"
-    if type(code) in (str, int) and re.fullmatch("[0-9]{1,8}", str(code)):
-        return f"code={code} {reason}"
-    return reason
+    # A generic envelope error must not hide a model-specific code.
+    fields = ("fail_error_code", "error_code", "fail_error", "code", "error")
+    reason = _platform_hint(row) or _platform_hint({"message": row.get("fail_error"), "msg": row.get("error")})
+    reason = reason or _shopee_business_message(row)
+    for field in fields:
+        value = row.get(field)
+        if type(value) not in (str, int) or not value:
+            continue
+        code = str(value).strip()
+        if code in reasons:
+            return f"code={code} {reason or reasons[code]}"
+        # Accept structured business identifiers only, never raw response text.
+        if len(code) > 96 or re.search(
+            r"token|secret|password|cookie|sign(?:ature)?(?:[._-]|$)|credential|authorization|api[_-]?key|[a-z0-9]{24,}",
+            code, re.I,
+        ):
+            continue
+        if not re.fullmatch(
+            r"-?[0-9]{1,12}|[A-Za-z]{1,10}-?[0-9]{1,10}|"
+            r"[A-Za-z][A-Za-z0-9_]{0,20}(?:[.][A-Za-z0-9_-]+)+|"
+            r"(?i:discount|error|item|model|product|promotion|price|shop|sku)_[A-Za-z0-9_-]+",
+            code,
+        ):
+            continue
+        hint = _platform_hint({"message": code.lower().replace("_", " ").replace("model id", "model_id").replace("item id", "item_id")})
+        return f"code={code} {reason or hint}".rstrip()
+    if reason:
+        return reason
+    if any(row.get(k) for k in fields):
+        return "未识别平台错误码"
+    return "未识别逐项原因" if any(row.get(k) for k in ("message", "msg", "fail_message", "reason", "error_msg")) else "未取得具体错误信息"
 
 
 def _lazada_diagnostic(response, payload):
-    # Only emit fixed labels, short numeric codes and irreversible identifiers.
+    # Only emit known labels and bounded platform codes.
     parts = []
     status = getattr(response, "status_code", None)
     if type(status) is int and 100 <= status <= 599:
         parts.append(f"HTTP {status}")
     if not isinstance(payload, dict):
         return " ".join(parts)
-    request = payload.get("request_id")
-    if isinstance(request, str) and request:
-        parts.append("req-" + hashlib.sha256(request.encode(errors="replace")).hexdigest()[:16])
     data = payload.get("data")
     detail = payload.get("detail") or (data.get("detail") if isinstance(data, dict) else None)
     entries = detail[:8] if isinstance(detail, list) else [detail]
@@ -102,7 +157,7 @@ def _lazada_diagnostic(response, payload):
             elif re.fullmatch("(?:E)?[0-9]{1,8}", key):
                 label = "code=" + key
             else:
-                label = "未分类#" + hashlib.sha256(key.encode(errors="replace")).hexdigest()[:12]
+                label = "未识别平台错误码"
             if label not in parts:
                 parts.append(label)
         reason = _platform_hint(row)
@@ -132,6 +187,21 @@ class TikTokReadThrottled(PlatformFailure):
 
 class CatalogueShapeMismatch(ValidationError):
     """Historical item-level data cannot be mapped onto today's SKU structure."""
+
+
+def check_sync_binding(target, platform, auth):
+    key = "sp_binding_v1" if platform == "shopee" else "sync_binding_v1"
+    if target.get(key) != sp_binding(auth):
+        raise ValidationError("同步期间店铺授权已变化，请重新同步。")
+
+
+def sp_binding(auth):
+    # Never include rotating credentials or their refresh timestamps.
+    identity = [auth.pk, auth.tenant_id, auth.store_id, auth.platform, auth.region,
+                auth.platform_store_id, auth.platform_identity_key, auth.active_platform_identity_key,
+                auth.active_store_binding_key, auth.merchant_subject_id, auth.integration_config_id,
+                auth.authorized_at, auth.status, auth.revoked_at, auth.scopes]
+    return hashlib.sha256(json.dumps(identity, default=str, sort_keys=True).encode()).hexdigest()
 
 
 def authorization(store, platform):
@@ -229,34 +299,196 @@ class DiscountAdapter:
         self.store, self.platform = store, platform
         self.guard = None
         self.read_observer = None
+        self.metrics = Counter()
         self.enrichment_cache = None
         self.detail_checkpoint = None
         self.save_checkpoint = None
         self.sync_checkpoint = None
         self.read_rules = None
         self.read_products = None
-        self.read_targets = None
         self.strict_current_targets = False
+        self.read_targets = None
 
     def detail_for_rules(self, external_id, rules):
-        from .domain import matches
+        self.rule_index = {}
+        for rule in rules:
+            self.rule_index.setdefault(text(rule.get("spu")).partition("-")[0], []).append(rule)
         self.read_rules = rules
         try:
             metadata, items = self.detail(external_id)
-            return metadata, [i for i in items if any(matches(r, i, self.platform) for r in rules)]
+            evidence = getattr(self, "match_evidence", None)
+            if isinstance(evidence, dict):
+                from .domain import observe
+                if metadata.get("items_available") is False:
+                    evidence["gap"] = True
+                for item in items:
+                    prefix = text(item.get("seller_sku")).partition("-")[0]
+                    observe(evidence, self.rule_index.get(prefix, ()), item, self.platform)
+            return metadata, [i for i in items if self._matches_rule(i)]
         finally:
             self.read_rules = None
+            self.rule_index = None
+
+    def _sp_product_index(self, cutoff):
+        from apps.integrations.models import SyncRun, SyncRawEnvelope
+        from apps.integrations.raw_services import load_raw_payload
+
+        auth = authorization(self.store, "shopee")
+        run = SyncRun.objects.filter(
+            tenant_id=self.store.tenant_id, sync_job__tenant_id=self.store.tenant_id, sync_job__store_authorization=auth,
+            sync_job__integration_config_id=auth.integration_config_id,
+            sync_job__resource_type="platform_product", status="success",
+            started_at__gte=cutoff).order_by("-started_at", "-pk").first()
+        empty = (None, {}, {})
+        if not run or not auth.authorized_at or run.started_at <= auth.authorized_at:
+            return empty
+        # Bound the index to one adapter and one successful run, never retain prices.
+        key = (sp_binding(auth), run.pk)
+        if getattr(self, "_sp_index_key", None) != key:
+            pages = SyncRawEnvelope.objects.filter(tenant_id=self.store.tenant_id, store=self.store,
+                platform="shopee", sync_run=run).order_by("sequence")
+            ids = list(pages.values_list("pk", flat=True)[:17])
+            if not ids or len(ids) > 16:
+                return empty
+            labels, stamps, invalid = {}, {}, set()
+            incomplete = set()
+            count = 0
+            for page_id in ids:
+                if self.guard:
+                    self.guard()
+                try:
+                    page = pages.get(pk=page_id)
+                    if not page.payload_object_key:
+                        return empty
+                    records = load_raw_payload(page).get("records")
+                    del page
+                except (ValidationError, SyncRawEnvelope.DoesNotExist):
+                    return empty
+                if not isinstance(records, list) or len(records) > 10000:
+                    return empty
+                count += len(records)
+                if count > 20000:
+                    return empty
+                page_keys = set()
+                for row in records:
+                    if not isinstance(row, dict):
+                        return empty
+                    pid = str(row.get("platform_product_id") or "")
+                    sid = str(row.get("platform_variant_id") or "")
+                    sku, stamp = row.get("platform_sku"), row.get("platform_updated_at")
+                    if (not pid.isdigit() or pid == "0" or not sid.isdigit() or sid == "0"
+                            or type(stamp) is not int or stamps.setdefault(pid, stamp) != stamp
+                            or (pid, sid) in page_keys):
+                        invalid.add(pid)
+                        continue
+                    # Adjacent sync pages can overlap. Only identical labels at the
+                    # same product version may be collapsed across pages.
+                    page_keys.add((pid, sid))
+                    if not isinstance(sku, str) or not sku.strip() or len(sku) > 160:
+                        incomplete.add((pid, sid))
+                    elif labels.get(pid, {}).get(sid, sku) != sku:
+                        invalid.add(pid)
+                    else:
+                        labels.setdefault(pid, {})[sid] = sku
+                del records
+            for pid, sid in incomplete:
+                labels.get(pid, {}).pop(sid, None)
+            for pid in invalid:
+                labels.pop(pid, None)
+            self._sp_index_key = key
+            self._sp_index = labels, stamps
+        return run.started_at, *self._sp_index
+
+    def _sp_unrelated(self, external_id, items):
+        # Only narrow the initial rule scan. Never supply saved prices or write identities.
+        from .models import Activity, Attempt
+
+        links = {}
+        for row in items:
+            links.setdefault(row["product_id"], []).append(row)
+        if not 3 <= len(links) <= 500 or not self.store or not self.read_rules:
+            return set()
+        cutoff = timezone.now() - timedelta(hours=24)
+        activity = Activity.objects.filter(store=self.store, tenant_id=self.store.tenant_id, platform="shopee",
+            external_id=external_id, status="ongoing", items_available=True, synced_at__gte=cutoff).first()
+        versions = {}
+        if activity:
+            snapshot = Attempt.objects.filter(store=self.store, batch__tenant_id=self.store.tenant_id,
+                batch__platform="shopee", batch__source="sync", status="succeeded", created_at__gte=cutoff,
+                target__scope="full", target__sync_generation=str(activity.generation)).values_list(
+                    "created_at", "target__sp_binding_v1").first()
+            if not snapshot:
+                return set()
+            start, binding = snapshot
+            auth = authorization(self.store, "shopee")
+            if (binding and binding != sp_binding(auth)) or (not binding and auth.updated_at >= start):
+                return set()
+            saved = {}
+            for pid, sid, sku in activity.items.values_list("product_id", "sku_id", "seller_sku").iterator(chunk_size=200):
+                saved.setdefault(pid, {})[sid] = sku
+        else:
+            start, saved, versions = self._sp_product_index(cutoff)
+            if not saved:
+                return set()
+        candidates = []
+        matched = False
+        for pid, rows in links.items():
+            labels = saved.get(pid, {})
+            current_ids = {i["sku_id"] for i in rows}
+            if (not labels or "0" in current_ids or len(current_ids) != len(rows)
+                    or (not versions and set(labels) != current_ids)):
+                continue
+            if any(not labels.get(i["sku_id"], "").strip() or (i.get("seller_sku") and
+                    i["seller_sku"] != labels[i["sku_id"]]) for i in rows):
+                continue
+            if any(self._matches_rule({"seller_sku": labels[sid]}) for sid in current_ids):
+                matched = True
+            elif any(not i.get("seller_sku") for i in rows):
+                candidates.append(pid)
+        # A partial product sync may omit the target itself. Read unknown links
+        # live first. detail() expands the rest whenever any rule is unresolved.
+        if len(candidates) < 2 or (not matched and (not versions or len(candidates) == len(links))):
+            return set()
+        unrelated = set()
+        for offset in range(0, len(candidates), 50):
+            group = candidates[offset:offset + 50]
+            if len(group) < 2:
+                break
+            data = self.call("/api/v2/product/get_item_base_info", query={"item_id_list": ",".join(group)})
+            products = data.get("item_list")
+            if not isinstance(products, list) or len(products) > len(group):
+                continue
+            seen = set()
+            for product in products:
+                pid = str(product.get("item_id"))
+                if pid in seen:
+                    unrelated.discard(pid)
+                    continue
+                seen.add(pid)
+                stamp = product.get("update_time")
+                if (pid in group and product.get("has_model") is True and product.get("item_status") == "NORMAL"
+                        and type(stamp) is int and 0 < stamp < start.timestamp() - 60
+                        and (not versions or stamp == versions.get(pid))):
+                    unrelated.add(pid)
+        return unrelated
+
+    def _matches_rule(self, item):
+        rules = self.rule_index.get(text(item.get("seller_sku")).partition("-")[0])
+        return bool(rules) and any(matches(r, item, self.platform) for r in rules)
 
     def detail_for_targets(self, external_id, targets):
         keys = {(t["product_id"], t["sku_id"]) for t in targets}
         self.read_products = {p for p, _ in keys}
         self.read_targets = keys
+        if self.platform == "tiktok" and all(t.get("auth_id") and t.get("source_scope") == "quick" for t in targets):
+            self._quick_sellers = {(t["product_id"], t["sku_id"]): t.get("seller_sku") for t in targets}
         try:
             metadata, items = self.detail(external_id)
             return metadata, [i for i in items if (i["product_id"], i["sku_id"]) in keys]
         finally:
             self.read_products = None
             self.read_targets = None
+            self._quick_sellers = None
 
     def _pace(self, app_id):
         # Reuse the flash app-wide key, so discount requests cannot bypass its shared Shopee budget.
@@ -273,9 +505,16 @@ class DiscountAdapter:
                 raise PlatformFailure("应用处于共享限流冷却期，未调用平台；请稍后手动重试。")
             if cooldown and cooldown.next_request_at > now - timedelta(seconds=120):
                 interval = 8
-        Model.objects.get_or_create(pk=key, defaults={field: now})
+        shared = self.platform in ("shopee", "tiktok")
+        if not shared:
+            Model.objects.get_or_create(pk=key, defaults={field: now})
         with transaction.atomic():
-            row = Model.objects.select_for_update().get(pk=key)
+            locked = Model.objects.select_for_update()
+            if shared:
+                row, _ = locked.get_or_create(pk=key, defaults={field: now})
+                now = timezone.now()
+            else:
+                row = locked.get(pk=key)
             scheduled = max(now, getattr(row, field))
             if (scheduled - now).total_seconds() > 30:
                 raise PlatformFailure("应用请求繁忙，请稍后手动重试。")
@@ -283,14 +522,26 @@ class DiscountAdapter:
             row.save(update_fields=[field])
         time.sleep(max(0, (scheduled - timezone.now()).total_seconds()))
 
+    def check_sync_binding(self, auth=None):
+        if auth is None:
+            auth = authorization(self.store, self.platform)
+        check_sync_binding(self.sync_checkpoint.attempt.target, self.platform, auth)
+
     def call(self, path, method="GET", *, query=None, body=None, write=False):
-        if self.save_checkpoint and not write:
+        # Quick reads save completed pages, enrichment progress and the slice boundary.
+        if self.sync_checkpoint is not None and not write:
+            target = self.sync_checkpoint.attempt.target
+            metrics = target.setdefault("perf4", {})
+            metrics["reads"] = metrics.get("reads", 0) + 1
+        if self.save_checkpoint and self.sync_checkpoint is None and not write and self.read_rules is None:
             self.save_checkpoint()
         if self.guard:
             self.guard()
         if not self.allowed(path, method, write):
             raise ValidationError("折扣接口不在允许范围。")
         auth = authorization(self.store, self.platform)
+        if self.sync_checkpoint is not None:
+            self.check_sync_binding(auth)
         if not getattr(settings, "DISCOUNTS_LIVE_ENABLED", False):
             raise ValidationError("折扣真实接口尚未启用；未调用平台。")
         require_live_mode("discount operations")
@@ -313,7 +564,19 @@ class DiscountAdapter:
         app_id = str((config.platform_config or {}).get("partner_id" if self.platform == "shopee" else "app_key") or runtime.get("app_id") or "")
         if not app_id:
             raise ValidationError("应用标识尚未配置。")
+        if self.platform == "shopee" and self.read_rules is not None:
+            binding = sp_binding(auth)
+            if getattr(self, "_sp_pass_binding", None) != binding:
+                self._sp_pass_binding = binding
+                self._sp_pass_labels = {}
+        elif self.platform == "tiktok" and self.strict_current_targets:
+            binding = sp_binding(auth)
+            if getattr(self, "_tk_pass_binding", None) != binding:
+                self._tk_pass_binding = binding
+                self._tk_labels.clear()
+        pace_start = time.monotonic()
         self._pace(app_id)
+        self.metrics["pace_ms"] += round((time.monotonic() - pace_start) * 1000)
         secret, token = retrieve_marketplace_credentials(config, auth, minimum_validity_seconds=30)
         params = dict(query or {})
         if set(params) & {"access_token", "sign", "app_key", "partner_id", "timestamp", "shop_id", "shop_cipher"}:
@@ -359,6 +622,8 @@ class DiscountAdapter:
             if response.status_code >= 400:
                 try:
                     payload = response.json()
+                    if isinstance(payload, dict):
+                        wire_diagnostic["reason"] = _platform_hint(payload)
                     message = str(payload.get("message") or "").lower()
                     request_id = payload.get("request_id")
                     if isinstance(request_id, str) and re.fullmatch(r"[0-9]{14}[A-Fa-f0-9]{8,50}", request_id):
@@ -371,7 +636,7 @@ class DiscountAdapter:
             return response
         transport = gateway_transport
         lz_http = ""
-        if self.platform == "lazada":
+        if self.platform in ("lazada", "shopee"):
             def transport(*args, **kwargs):
                 nonlocal lz_http
                 result = gateway_transport(*args, **kwargs)
@@ -380,8 +645,12 @@ class DiscountAdapter:
                         error = result.json()
                     except (TypeError, ValueError):
                         error = None
-                    lz_http = _lazada_diagnostic(result, error)
+                    if self.platform == "lazada":
+                        lz_http = _lazada_diagnostic(result, error)
+                    elif isinstance(error, dict):
+                        wire_diagnostic["reason"] = _shopee_reason(error)
                 return result
+        request_start = time.monotonic()
         try:
             kwargs = {"headers": headers, "retry": False, "connect_timeout": 3, "read_timeout": 20}
             if self.platform == "lazada" and method == "POST":
@@ -426,10 +695,17 @@ class DiscountAdapter:
                 for key in ("wire_products", "wire_skus", "body_bytes", "json_content_type", "request_id"):
                     if key in wire_diagnostic:
                         diagnostic += " " + key + "=" + str(wire_diagnostic[key])
+            if wire_diagnostic.get("reason"):
+                diagnostic = " " + wire_diagnostic["reason"] + diagnostic
             if not write and self.platform == "tiktok" and getattr(exc, "http_status", None) == 429:
                 raise TikTokReadThrottled("TikTok 读取触发接口限流（HTTP 429），请稍后再试，避免连续同步。") from None
             message = "平台提交结果待核对，请勿直接重复提交。" if write else "平台读取失败，请稍后手动重试。"
             raise PlatformFailure(message + diagnostic, uncertain=write) from None
+        finally:
+            if self.platform == "shopee":
+                operation = path.rsplit("/", 1)[-1]
+                self.metrics[operation] += 1
+                self.metrics[operation + "_ms"] += round((time.monotonic() - request_start) * 1000)
         if not isinstance(payload, dict):
             raise PlatformFailure("平台响应格式无效。", uncertain=write)
         code = payload.get("error") if self.platform == "shopee" else payload.get("code")
@@ -444,7 +720,7 @@ class DiscountAdapter:
             # Do not persist arbitrary provider messages (may contain credentials or raw requests).
             diagnostic = ""
             if self.platform == "tiktok":
-                if type(code) is int and (17000000 <= code < 18000000 or code in {106001, 106013, 36004001, 36004004, 36009004}):
+                if type(code) in (str, int) and re.fullmatch(r"[0-9]{3,9}", str(code)):
                     diagnostic = f" code={code}"
                 message = str(payload.get("message") or "").lower()
                 fields = [field for field in ("activity_id", "quantity_limit", "quantity_per_user", "activity_price_amount", "product_level", "sku", "stock", "discount", "scope", "price", "increase", "decrease") if field in message]
@@ -453,6 +729,12 @@ class DiscountAdapter:
             hint = _platform_hint(payload)
             if str(code) in {"106001", "106013", "36004001", "36004004", "36009004"} and "code=" not in diagnostic:
                 diagnostic += " code=" + str(code)
+            if not write:
+                stage = ("活动目录" if path == TK_BASE + "/search" else
+                         "活动详情" if path.startswith(TK_BASE + "/") else "商品信息")
+                if not diagnostic and re.fullmatch(r"[0-9]{3,9}", str(code)):
+                    diagnostic = " code=" + str(code)
+                raise PlatformFailure((f"TikTok {stage}读取被拒绝。{hint}" + diagnostic)[:240])
             raise PlatformFailure((f"TikTok {action}被拒绝。{hint}" + diagnostic)[:240])
         data = payload.get("response" if self.platform == "shopee" else "data")
         if not isinstance(data, dict):
@@ -469,10 +751,10 @@ class DiscountAdapter:
         if self.platform == "lazada":
             return (write and method == "POST" and path == "/product/price_quantity/update") or (
                 not write and method == "GET" and path in {"/products/get", "/product/item/get"})
-        if not write and method == "POST" and path == "/product/202309/products/search":
-            return True
         if not write and method == "GET" and path.startswith("/product/202309/products/"):
             return path.removeprefix("/product/202309/products/").isdigit()
+        if not write and method == "POST" and path == "/product/202309/products/search":
+            return True
         if path == TK_BASE + "/search":
             return not write and method == "POST"
         if not path.startswith(TK_BASE + "/"):
@@ -569,8 +851,10 @@ class DiscountAdapter:
         return set()
 
     def activities(self):
-        if self.platform == "shopee" and self.sync_checkpoint is not None:
+        if self.sync_checkpoint is not None:
+            self.check_sync_binding()
             yield from self.sync_checkpoint.activities(self)
+            self.check_sync_binding()
             return
         seen = set()
         cursor = ""
@@ -587,20 +871,16 @@ class DiscountAdapter:
                     raise ValidationError("平台分页游标重复；同步不完整。")
                 cursor = next_cursor
             else:
-                page_size = 20
-                offset = (page - 1) * page_size
-                if offset > 10000:
-                    raise ValidationError("商品分页偏移超过10000，请缩小来源范围。")
-                data = self.call("/products/get", query={"filter": "all", "limit": page_size, "offset": offset})
+                data = self.call("/products/get", query={"filter": "all", "limit": 20, "offset": (page - 1) * 20})
                 rows = data.get("products")
                 if "total_products" in data:
                     try:
                         total = int(data["total_products"])
                     except (ValueError, TypeError):
                         raise ValidationError("商品总数无效；同步不完整。") from None
-                    if total < offset + len(rows or []):
+                    if total < (page - 1) * 20 + len(rows or []):
                         raise ValidationError("商品总数与分页不一致。")
-                more = page * page_size < int(data.get("total_products", -1)) if "total_products" in data else len(rows or []) == page_size
+                more = page * 20 < int(data.get("total_products", -1)) if "total_products" in data else len(rows or []) == 20
             if not isinstance(rows, list) or type(more) is not bool or (more and not rows):
                 raise ValidationError("平台列表分页不完整。")
             for row in rows:
@@ -646,6 +926,14 @@ class DiscountAdapter:
         if self.platform == "lazada":
             return self.lazada_detail(self.call("/product/item/get", query={"item_id": external_id}))
         if self.platform == "tiktok":
+            cp = self.detail_checkpoint if self.sync_checkpoint is not None else None
+            if cp is not None and "items" in cp:
+                if cp["external_id"] != external_id:
+                    raise ValidationError("活动断点与当前活动不一致。")
+                self.enrich(cp["items"])
+                for item in cp["items"]:
+                    item.pop("_catalogue_verified", None)
+                return cp["meta"], cp["items"]
             data = self.call(TK_BASE + "/" + external_id)
             if str(data.get("id", data.get("activity_id", external_id))) != external_id:
                 raise ValidationError("平台返回了其他活动的数据。")
@@ -666,7 +954,14 @@ class DiscountAdapter:
                     item["sku_id"] = "0"
             if self.read_targets is not None:
                 items = [item for item in items if (item["product_id"], item["sku_id"]) in self.read_targets]
+            if cp is not None:
+                self.sync_checkpoint.catalogue(self, external_id, items)
+                cp.update(items=items, meta=normalized_activity({**data, "id": external_id}, self.platform), checked=0)
+                self.save_checkpoint()
             self.enrich(items)
+            if cp is not None or getattr(self, "strict_current_targets", False):
+                for item in items:
+                    item.pop("_catalogue_verified", None)
             if self.read_targets is not None:
                 items = [item for item in items if not item.pop("_missing_current_sku", False)]
             return normalized_activity({**data, "id": external_id}, self.platform), items
@@ -693,13 +988,30 @@ class DiscountAdapter:
                         and type(data.get("end_time")) is int and 0 < data["end_time"] < int(time.time())):
                     return {**normalized_activity({**data, "discount_id": external_id}, self.platform), "items_available": False}, []
                 raise ValidationError("活动商品响应不完整。")
-            for item in normalized_items(raw, self.platform):
+            selected = raw
+            if self.read_products is not None:
+                # Verify every page identity, but only materialize prices for relevant links.
+                selected = []
+                for product in raw:
+                    pid = str(product.get("item_id"))
+                    if pid in self.read_products:
+                        selected.append(product)
+                        continue
+                    for model in product.get("model_list") or [product]:
+                        key = (pid, str(model.get("model_id", 0)))
+                        if key in seen:
+                            raise ValidationError("活动商品跨页重复；未保存部分商品。")
+                        seen.add(key)
+                        if len(seen) > MAX_ITEMS:
+                            raise ValidationError("单活动SKU超过安全上限。")
+            for item in normalized_items(selected, self.platform):
                 key = (item["product_id"], item["sku_id"])
                 if key in seen:
                     raise ValidationError("活动商品跨页重复；未保存部分商品。")
                 seen.add(key)
-                all_items.append(item)
-            if len(all_items) > MAX_ITEMS:
+                if self.read_targets is None or key in self.read_targets:
+                    all_items.append(item)
+            if len(seen) > MAX_ITEMS:
                 raise ValidationError("单活动SKU超过安全上限。")
             more = data.get("more")
             complete = more is False or (more is None and len(raw) < 100)
@@ -713,15 +1025,40 @@ class DiscountAdapter:
         else:
             raise ValidationError("活动商品分页超过安全上限。")
         metadata = normalized_activity({**first, "discount_id": external_id}, self.platform)
-        if self.read_products is not None:
-            all_items = [i for i in all_items if i["product_id"] in self.read_products]
+        self.metrics["activity_rows"] += len(seen)
+        self.metrics["materialized_rows"] += len(all_items)
+        skipped = []
         if self.read_rules is not None:
-            from .domain import matches
+            if metadata["status"] == "ongoing":
+                # Same adapter and authorization only. Never carry prices or
+                # use pass labels in the final pre-write identity check.
+                labels = getattr(self, "_sp_pass_labels", {})
+                now = time.monotonic()
+                for pos, item in enumerate(all_items):
+                    key = (item["product_id"], item["sku_id"])
+                    if key in labels:
+                        expiry, label = labels[key]
+                        if expiry <= now or (item.get("seller_sku") and item["seller_sku"] != label):
+                            del labels[key]
+                        elif item["original_price"] is not None and self._matches_rule({"seller_sku": label}):
+                            if checkpoint is not None and all_items is checkpoint["items"]:
+                                all_items = list(all_items)
+                            all_items[pos] = dict(item, seller_sku=label)
+                unrelated = self._sp_unrelated(external_id, all_items)
+                if unrelated:
+                    skipped = [i for i in all_items if i["product_id"] in unrelated]
+                    all_items = [i for i in all_items if i["product_id"] not in unrelated]
             # Seller SKU is authoritative; item_sku/product-link names are not
             # proof that a variation cannot match the user's SPU.
-            all_items = [i for i in all_items if not i.get("seller_sku") or any(matches(r, i, self.platform) for r in self.read_rules)]
+            all_items = [i for i in all_items if not i.get("seller_sku") or self._matches_rule(i)]
+        if (self.sync_checkpoint is not None and metadata["status"] == "expired"
+                and type(metadata["end"]) is int and 0 < metadata["end"] < int(time.time())):
+            self.sync_checkpoint.catalogue(self, external_id, all_items)
         try:
             self.enrich(all_items)
+            if skipped and not all(any(matches(rule, i, "shopee") for i in all_items) for rule in self.read_rules):
+                self.enrich(skipped)
+                all_items.extend(skipped)
         except CatalogueShapeMismatch:
             if metadata["status"] != "expired" or type(metadata["end"]) is not int or not 0 < metadata["end"] < int(time.time()):
                 raise
@@ -736,6 +1073,14 @@ class DiscountAdapter:
         fields = ("spu", "seller_sku", "spec1", "spec2")
         for item in items:
             cached = cache.get((item["product_id"], item["sku_id"]))
+            if cached and getattr(self, "strict_current_targets", False):
+                label = item.get("seller_sku")
+                if (time.monotonic() >= self._tk_until or not cached.get("seller_sku")
+                        or (label and cached["seller_sku"] != label)
+                        or (not label and not cached.get("live_verified"))):
+                    cached = None
+                elif cached.get("live_verified"):
+                    item["_tk_live_label"] = True
             if cached:
                 item["_catalogue_verified"] = True
                 for field in fields:
@@ -747,8 +1092,45 @@ class DiscountAdapter:
             key = (item["product_id"], item["sku_id"])
             cache.pop(key, None)
             cache[key] = {field: item.get(field) for field in fields}
+            if item.pop("_tk_live_label", False):
+                cache[key]["live_verified"] = True
             if len(cache) > 2000:
                 del cache[next(iter(cache))]
+
+    def _quick_catalogue(self, ids, groups):
+        # Only live price checks. Never cache across a write or use catalogue promotion prices.
+        if (len(ids) < 4 or not getattr(self, "_quick_sellers", None)
+                or getattr(self, "strict_current_targets", False)):
+            return {}
+        page = self.call("/product/202309/products/search", "POST", query={"page_size": 100}, body={"status": "ALL"})
+        products = page.get("products")
+        if not isinstance(products, list) or len(products) > 100:
+            raise ValidationError("商品索引分页不完整。")
+        selected = {}
+        seen = set()
+        for product in products:
+            pid = str(product.get("id") or "")
+            if pid not in groups:
+                continue
+            if pid in seen:
+                raise ValidationError("商品索引返回重复商品。")
+            seen.add(pid)
+            skus = product.get("skus")
+            if not isinstance(skus, list):
+                continue
+            by_id = {str(s.get("id")): s for s in skus}
+            if len(by_id) != len(skus):
+                raise ValidationError("商品索引返回重复规格。")
+            for item in groups[pid]:
+                sid = item["sku_id"]
+                model = by_id.get(sid)
+                if (sid == "0" or not model or not model.get("seller_sku")
+                        or model["seller_sku"] != self._quick_sellers.get((pid, sid))
+                        or _tiktok_original_price(model.get("price") or {}) is None):
+                    break
+            else:
+                selected[pid] = {"id": pid, "skus": [by_id[row["sku_id"]] for row in groups[pid]]}
+        return selected
 
     def _enrich(self, items):
         """Hydrate only selected activity products; never enumerate a whole shop catalogue."""
@@ -759,21 +1141,33 @@ class DiscountAdapter:
         else:
             ids = list(dict.fromkeys(i["product_id"] for i in items if i.get("original_price") is None or (not i.get("_catalogue_verified") and (not i.get("spu") or (i["sku_id"] != "0" and not i.get("spec1"))))))
         if self.platform == "shopee":
+            grouped = {pid: [] for pid in ids}
+            for item in items:
+                if item["product_id"] in grouped:
+                    grouped[item["product_id"]].append(item)
             for offset in range(0, len(ids), 50):
-                requested = ids[offset:offset + 50]
-                data = self.call("/api/v2/product/get_item_base_info", query={"item_id_list": ",".join(requested)})
-                products = data.get("item_list")
-                if not isinstance(products, list) or {str(p.get("item_id")) for p in products} != set(requested):
-                    raise ValidationError("活动商品基础信息不完整；未保存部分来源。")
-                for product in products:
-                    pid = str(product["item_id"])
-                    selected = [i for i in items if i["product_id"] == pid]
+                group = ids[offset:offset + 50]
+                # A priced variation needs only its live model, never a parent SKU fallback.
+                requested = [pid for pid in group if not scoped or any(
+                    i["sku_id"] == "0" or i["original_price"] is None for i in grouped[pid])]
+                bases = {}
+                if requested:
+                    data = self.call("/api/v2/product/get_item_base_info", query={"item_id_list": ",".join(requested)})
+                    products = data.get("item_list")
+                    if not isinstance(products, list) or {str(p.get("item_id")) for p in products} != set(requested):
+                        raise ValidationError("活动商品基础信息不完整；未保存部分来源。")
+                    bases = {str(p["item_id"]): p for p in products}
+                for product_pos, pid in enumerate(group, 1):
+                    product = bases.get(pid, {})
+                    selected = grouped[pid]
                     models, tiers = {}, []
                     if any(i["sku_id"] != "0" for i in selected):
                         model_data = self.call("/api/v2/product/get_model_list", query={"item_id": pid})
                         if not isinstance(model_data.get("model"), list):
                             raise ValidationError("商品规格基础信息不完整。")
                         models = {str(m["model_id"]): m for m in model_data["model"]}
+                        if scoped and (str(model_data.get("item_id", pid)) != pid or len(models) != len(model_data["model"])):
+                            raise ValidationError("商品规格身份不一致或重复。")
                         tiers = model_data.get("tier_variation") or []
                     for item in selected:
                         model = models.get(item["sku_id"], {})
@@ -783,6 +1177,12 @@ class DiscountAdapter:
                             raise CatalogueShapeMismatch("多规格商品必须指定平台规格ID。")
                         item["spu"] = str(product.get("item_sku") or item["spu"])
                         item["seller_sku"] = str(model.get("model_sku") or item["seller_sku"] or (product.get("item_sku") if item["sku_id"] == "0" else "") or "")
+                        if self.read_rules is not None and hasattr(self, "_sp_pass_labels"):
+                            key = (pid, item["sku_id"])
+                            self._sp_pass_labels.pop(key, None)
+                            label = model.get("model_sku")
+                            if isinstance(label, str) and label.strip() and len(label) <= 160 and len(self._sp_pass_labels) < 2000:
+                                self._sp_pass_labels[key] = (time.monotonic() + 30, label)
                         prices = model.get("price_info") or product.get("price_info") or []
                         if item["original_price"] is None and prices:
                             item["original_price"] = numeric(prices[0].get("original_price"))
@@ -790,17 +1190,32 @@ class DiscountAdapter:
                         item["_catalogue_verified"] = True
                         for n in range(min(2, len(tier_index), len(tiers))):
                             options = tiers[n].get("option_list") or []
-                            index = tier_index[n]
-                            if type(index) is int and 0 <= index < len(options):
-                                option = options[index]
+                            tier_pos = tier_index[n]
+                            if type(tier_pos) is int and 0 <= tier_pos < len(options):
+                                option = options[tier_pos]
                                 item[f"spec{n+1}"] = str(option.get("option") or "") if isinstance(option, dict) else str(option)
+                    if (self.read_rules is not None or self.sync_checkpoint is not None) and self.save_checkpoint and (product_pos % 10 == 0 or product_pos == len(group)):
+                        self.save_checkpoint()
         elif self.platform == "tiktok":
+            if self.sync_checkpoint is not None and self.detail_checkpoint is not None:
+                completed = set(self.detail_checkpoint.get("completed", []))
+                ids = [pid for pid in ids if pid not in completed]
+            groups = {pid: [] for pid in ids}
+            for item in items:
+                if item["product_id"] in groups:
+                    groups[item["product_id"]].append(item)
+            cp = self.detail_checkpoint if self.sync_checkpoint is not None else None
+            if cp is not None and cp["meta"]["status"] in {"expired", "deactivated"}:
+                # Check links with known catalogue changes first, but always verify live.
+                changed = set(self.sync_checkpoint.state.get("changed_products", []))
+                ids.sort(key=lambda pid: pid not in changed)
+            indexed = self._quick_catalogue(ids, groups)
             for pid in ids:
-                product = self.call("/product/202309/products/" + pid)
-                if self.strict_current_targets and str(product.get("id") or "") != pid:
-                    raise ValidationError("平台返回其他商品身份，不能预览。")
+                product = indexed.get(pid) or self.call("/product/202309/products/" + pid)
+                if getattr(self, "strict_current_targets", False) and str(product.get("id") or "") != pid:
+                    raise ValidationError("商品身份已变化。")
                 models = {str(m.get("id")): m for m in product.get("skus", [])}
-                for item in (i for i in items if i["product_id"] == pid):
+                for item in groups[pid]:
                     if item["sku_id"] == "0":
                         skus = list(models.values())
                         item["seller_sku"] = str(product.get("seller_sku") or (skus[0].get("seller_sku") if skus else "") or "")
@@ -811,16 +1226,32 @@ class DiscountAdapter:
                         continue
                     model = models.get(item["sku_id"])
                     if model is None:
-                        if self.read_targets is not None and not self.strict_current_targets:
+                        if self.read_targets is not None and not getattr(self, "strict_current_targets", False):
                             item["_missing_current_sku"] = True
                             continue
+                        if (cp is not None and cp["meta"]["status"] in {"expired", "deactivated"}
+                                and str(product.get("id")) == pid and isinstance(product.get("skus"), list)
+                                and models and all(key.isdigit() for key in models)
+                                and len(models) == len(product["skus"]) and not product.get("next_page_token")):
+                            changed = self.sync_checkpoint.state.setdefault("changed_products", [])
+                            if pid not in changed:
+                                changed.append(pid)
+                            raise CatalogueShapeMismatch("历史活动SKU已不在当前商品中。")
                         raise ValidationError("活动SKU未在店铺商品中找到。")
+                    if self.strict_current_targets:
+                        item["_tk_live_label"] = bool(str(model.get("seller_sku") or "").strip())
                     item["seller_sku"] = str(model.get("seller_sku") or item["seller_sku"])
                     attrs = model.get("sales_attributes") or []
                     for n, attribute in enumerate(attrs[:2]):
                         item[f"spec{n+1}"] = str(attribute.get("value_name") or attribute.get("value") or "")
                     if item["original_price"] is None:
                         item["original_price"] = _tiktok_original_price(model.get("price") or {})
+
+                if cp is not None:
+                    cp.setdefault("completed", []).append(pid)
+                    cp["checked"] += 1
+                    if cp["checked"] % 10 == 0:
+                        self.save_checkpoint()
 
     def write(self, target):
         external = target.get("external_id", "")

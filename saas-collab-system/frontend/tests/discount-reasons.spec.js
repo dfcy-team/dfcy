@@ -7,6 +7,10 @@ vi.mock('../src/stores/auth',()=>({useAuthStore:()=>({hasPermission:()=>true})})
 import Workspace from '../src/views/marketing/DiscountWorkspace.vue';
 
 it.each([
+  ['shopee','failed','平台逐项拒绝。code=discount.item_ineligible Shopee: This item is already in another discount promotion.','This item is already','discount.item_ineligible'],
+  ['shopee','failed','平台逐项拒绝。code=-10001','错误码 -10001','平台标识'],
+  ['shopee','failed','平台逐项拒绝。code=discount.price-rule_not_met_for_this_product','平台拒绝','discount.price-rule_not_met_for_this_product'],
+  ['shopee','failed','平台逐项拒绝。未识别平台错误码','未保留原始错误码','平台标识'],
   ['shopee','failed','Readonly discount sync execution budget exhausted; incomplete cache is not marked successful.','同步读取超时','未标为成功'],
   ['lazada','failed','Lazada 写入被拒绝。 HTTP 200 req-37e269fff1b6ec88 code=501 未分类#fc7cecfa5ec2 SKU_PRICE','价格更新被拒绝','E0501'],
   ['tiktok','uncertain','平台提交结果待核对，请勿直接重复提交。 HTTP 400 code=36009004 fields=products hints=required','商品列表','先只读回查'],
@@ -29,6 +33,7 @@ it.each([
     expect(body).toContain(advice);
     expect(body).toContain('2 项');
     expect(body).not.toContain('未分类#');
+    expect(body).not.toContain('req-37e269fff1b6ec88');
     expect(body).toContain('已回查确认');
     if(message.includes('fc7cecfa'))expect(body).not.toContain('已锁价');
     if (message.includes('fc7cecfa')) {
@@ -38,7 +43,8 @@ it.each([
       try {
         URL.createObjectURL = b=>{blob=b;return 'blob:fixture'};
         URL.revokeObjectURL = ()=>{};
-        w.vm.$.setupState.exportRecord();await flushPromises();
+        w.vm.$.setupState.exportRecord(true);await flushPromises();
+        expect(request.mock.calls.at(-1)[0].params.result).toBe('reason:all');
         const text=await new Promise(resolve=>{const file=new FileReader();file.onload=()=>resolve(file.result);file.readAsText(blob);});
         expect(text).toContain('E0501');
         expect(text).toContain('活动锁价');
@@ -47,4 +53,23 @@ it.each([
     }
     expect(request.mock.calls.some(([c])=>c.method==='post')).toBe(false);
   }finally{w.unmount();}
+});
+
+
+it.each(['shopee','tiktok','lazada'])('%s shows live read progress without submitting',async platform=>{
+  const row={id:1,status:'queued',store__code:'SHOP',target:{op:'quick_check'},message:'等待核对'};
+  const record={id:'progress',status:'running',source:'quick_check',rows:[row],result_counts:{queued:1}};
+  const checking={id:1,store__code:'SHOP',message:'已核对活动 3/4 · 限速等待 12 秒 · 续跑 2 次'};
+  request.mockReset().mockImplementation(async c=>({success:true,data:c.url.endsWith('batches/progress/')?
+    (c.params?.progress?{...record,checking}:record):{rows:[]}}));
+  const w=mount(Workspace,{props:{platform},attachTo:document.body,global:{plugins:[ElementPlus]}});
+  try{
+    await flushPromises();
+    vi.useFakeTimers({toFake:['setTimeout','clearTimeout']});
+    await w.vm.$.setupState.openRecord(record);
+    await vi.advanceTimersByTimeAsync(5001);
+    await flushPromises();
+    expect(document.body.textContent).toContain(checking.message);
+    expect(request.mock.calls.some(([c])=>c.method==='post')).toBe(false);
+  }finally{w.unmount();vi.useRealTimers();}
 });

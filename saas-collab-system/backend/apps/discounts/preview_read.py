@@ -61,6 +61,7 @@ def enqueue(user, platform, request, request_id):
 
 def read(adapter, attempt):
     checkpoint = SyncCheckpoint(attempt)
+    checkpoint.track_quick(adapter)
     state = checkpoint.state
     state.setdefault("rows", list(attempt.target["selected"].values()))
     state.setdefault("collected", [])
@@ -71,8 +72,10 @@ def read(adapter, attempt):
         detail = state.get("detail") or {}
         attempt.target.update(activities=state["index"], items=len(detail.get("items", [])))
         checkpoint.save()
-        Attempt.objects.filter(pk=attempt.pk).update(message=f"正在读取预览：已完成{state['index']}/{len(state['rows'])}个活动；当前活动已取得{len(detail.get('items', []))}条规格，正在核对Seller SKU。")
+        if attempt.target.get("op") != "quick_check":
+            Attempt.objects.filter(pk=attempt.pk).update(message=f"正在读取预览：已完成{state['index']}/{len(state['rows'])}个活动；当前活动已取得{len(detail.get('items', []))}条规格，正在核对Seller SKU。")
 
+    adapter.match_evidence = state.setdefault("evidence", {})
     adapter.save_checkpoint = save
     identities = None
     if adapter.platform == "tiktok":
@@ -86,7 +89,8 @@ def read(adapter, attempt):
             from .tk_quick_read import detail
             metadata, items = detail(adapter, external_id, identities)
         else:
-            metadata, items = adapter.detail_for_rules(external_id, configs)
+            rules = [r for r in configs if activity["id"] in r["activity_ids"]]
+            metadata, items = adapter.detail_for_rules(external_id, rules)
         state["metadata"][str(activity["id"])] = {**activity,
             **{k: metadata.get(k) for k in ("name", "kind", "status", "start", "end", "product_level")}}
         state["collected"].extend({**item, "activity_id": activity["id"]} for item in items)
@@ -98,7 +102,7 @@ def read(adapter, attempt):
         adapter.detail_checkpoint = None
         save()
     activities = {int(k): v for k, v in state["metadata"].items()}
-    targets = quick_targets(configs, activities, state["collected"], {attempt.store_id: attempt.store}, adapter.platform)
+    targets = quick_targets(configs, activities, state["collected"], {attempt.store_id: attempt.store}, adapter.platform, state.get("evidence"))
     for target in targets:
         target["source_scope"] = "quick"
         target["rows"] = [configs[index - 1]["_row"] for index in target.get("rows", [])]

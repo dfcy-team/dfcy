@@ -13,8 +13,6 @@
     <el-alert v-if="stores.length && !stores.some(s => s.authorization.read)" title="尚未接入可用的店铺授权。请在店铺档案的 API 接入完成商城授权；本页不会使用模拟活动。" type="info" :closable="false" />
     <p v-if="stores.length && !stores.some(s => s.authorization.read)"><a href="/master-data/stores">前往店铺档案，打开 API 接入</a></p>
     <el-skeleton v-if="loading && !loaded" :rows="5" animated />
-    <p v-if="previewProgress" role="status">{{ previewProgress }}</p>
-    <p v-if="pendingPreview && !busy"><el-button @click="resumePreview">继续读取预览</el-button><span>复用本次后台读取，不重复排队；修改配置后需重新预览。</span></p>
     <el-tabs class="discount-tabs" v-model="tab" @tab-change="changeTab">
       <el-tab-pane name="quick" label="快速改价">
         <div class="quick-panel">
@@ -68,7 +66,7 @@
           <el-table-column prop="sku_count" label="SKU 数" width="82" align="right"/>
           <el-table-column label="执行结果" min-width="214"><template #default="{row}">
             <span class="batch-state" :data-state="row.status">{{ label(row.status) }}</span>
-            <small>{{ countText(row.result_counts || row.counts) }}</small>
+            <small>{{ row.source==='quick_check' && active(row) ? '按店铺核对中' : countText(row.result_counts || row.counts) }}</small>
             <small v-if="row.message" class="short-reason" :title="batchReason(row)">{{ batchReason(row) }}</small>
           </template></el-table-column>
           <el-table-column label="耗时" min-width="82"><template #default="{row}">{{ elapsed(row) }}</template></el-table-column>
@@ -122,7 +120,7 @@
     <aside v-if="runningRecord" class="record-progress" aria-live="polite">
       <strong>{{ sourceLabel(runningRecord.source) }} · {{ stageText(runningRecord) }}</strong>
       <el-button link @click="collapsed=!collapsed">{{ collapsed?'展开':'收起' }}</el-button>
-      <div v-if="!collapsed">{{ countText(runningRecord.counts) }} <el-button link type="primary" @click="openRecord(runningRecord)">查看进度</el-button></div>
+      <div v-if="!collapsed">{{ runningRecord.source==='quick_check' ? stageText(runningRecord) : countText(runningRecord.result_counts || runningRecord.counts) }} <el-button link type="primary" @click="openRecord(runningRecord)">查看进度</el-button></div>
     </aside>
     <el-drawer class="discount-overlay record-drawer" v-model="recordOpen" title="执行详情" size="min(1280px,96vw)">
       <template #header>
@@ -144,8 +142,9 @@
           <span v-if="record.notification">{{ noticeText(record.notification) }}</span>
           <button class="batch-copy" :title="record.id" @click="copyId(record.id)">批次 {{ String(record.id).slice(0,8) }} · 复制</button>
         </div>
-        <p v-if="record.message">{{ batchReason(record) }}</p>
-        <div v-if="record.result_counts" class="record-totals" aria-label="整批结果">
+        <p v-if="record.source==='quick_check' && active(record)" aria-live="polite">{{ stageText(record) }}</p>
+        <p v-else-if="record.message">{{ batchReason(record) }}</p>
+        <div v-if="record.result_counts && !(record.source==='quick_check' && active(record))" class="record-totals" aria-label="整批结果">
           <b>整批结果</b>
           <span v-if="record.configs?.length">配置 <b>{{ record.configs.length }}</b> 行</span>
           <span v-for="(count,key) in record.result_counts" :key="key" :data-state="key" class="total-item">{{ label(key) }} <b>{{ count }}</b></span>
@@ -169,7 +168,7 @@
         </details>
         <div class="toolbar record-actions">
           <div v-if="isPriceRecord && record.configs?.length" class="record-views" role="group" aria-label="明细视图">
-            <button :aria-pressed="showLines" @click="showLines=true">原始配置</button>
+            <button :aria-pressed="showLines" @click="focusedLine=null;showLines=true">原始配置</button>
             <button :aria-pressed="!showLines" @click="showLines=false">SKU 明细</button>
           </div>
           <b v-else>{{ isPriceRecord ? 'SKU 明细' : '执行明细' }}</b>
@@ -178,7 +177,8 @@
           <el-button v-if="canExecute && record.status==='uncertain'" :disabled="busy" @click="verifyBatch(record)">只读回查待核对项</el-button>
           <el-button v-if="canExecute && record.status==='running'" :disabled="busy" @click="recoverBatch(record)">核对并接管中断任务</el-button>
           <template v-if="isPriceRecord">
-            <el-button :disabled="busy || active(record)" @click="exportRecord">导出 Excel</el-button>
+            <el-button :disabled="busy || active(record)" @click="exportRecord(false)">导出 Excel</el-button>
+            <el-button :disabled="busy || active(record)" @click="exportRecord(true)">导出失败明细</el-button>
             <template v-if="record.source==='quick' && !active(record) && canExecute">
               <el-button :disabled="busy||!chosen.length" @click="prepareRestore(false)">恢复选中（{{ chosen.length }}）</el-button>
               <el-button :disabled="busy" @click="prepareRestore(true)">恢复整批成功项</el-button>
@@ -186,7 +186,7 @@
           </template>
         </div>
         <p v-if="record.source==='quick' && !record.configs">此记录未保存原始配置，仅显示已记录的执行明细。</p>
-        <el-table v-if="showLines && record.configs?.length" :data="record.configs" max-height="500" @row-click="showLine" class="config-trace">
+        <el-table v-if="showLines && record.configs?.length" :data="focusedLine ? record.configs.filter(r=>r.line===focusedLine) : record.configs" max-height="500" @row-click="showLine" class="config-trace">
           <el-table-column prop="line" label="原行" width="62" fixed="left"/>
           <el-table-column label="店铺 / 活动" min-width="155"><template #default="{row}">{{ row.store }}<small>{{ row.activities.join('、') }}</small></template></el-table-column>
           <el-table-column prop="spu" label="SPU" min-width="104"/>
@@ -195,7 +195,7 @@
           <el-table-column label="匹配 SKU" width="114"><template #default="{row}">
             {{ row.matched }}<small v-if="row.covered">已被覆盖 {{ row.covered }} 项</small>
           </template></el-table-column>
-          <el-table-column label="处理结果" min-width="182"><template #default="{row}">{{ countText(row.result_counts || row.counts) || '—' }}
+          <el-table-column label="处理结果" min-width="182"><template #default="{row}">{{ row.source==='quick_check' && active(row) ? '按店铺核对中' : countText(row.result_counts || row.counts) || '—' }}
             <small v-if="row.counts.skipped && row.hint">相近 SKU {{ row.hint }}，仅供核对</small>
           </template></el-table-column>
           <el-table-column label="操作" fixed="right" width="108"><template #default="{row}">
@@ -205,14 +205,30 @@
         <template v-else>
           <div v-if="isPriceRecord" class="toolbar record-filter">
             <el-button v-if="lineFilter" link @click="lineFilter='';openRecord(record)">原始配置 · 第 {{ lineFilter }} 行 ×</el-button>
-            <select v-model="resultFilter" aria-label="明细筛选" @change="openRecord(record)"><option value="">全部明细</option><option value="changed">改价成功</option><option value="errors">失败</option><option value="uncertain">待核对</option><option value="not_submitted">未提交</option><option value="unmatched">未匹配</option><option value="noop">无需修改</option></select>
+            <select v-model="resultFilter" aria-label="明细筛选" @change="openRecord(record)"><option value="">全部明细</option><option value="changed">改价成功</option><option value="errors">失败</option><option value="uncertain">待核对</option><option value="not_submitted">未提交</option><option value="unmatched">未匹配</option><option value="noop">无需修改</option>
+              <optgroup label="失败类型">
+                <option value="reason:all">全部异常（含未匹配）</option>
+                <option value="reason:missing">查无商品</option>
+                <option value="reason:spec">规格不符或有歧义</option>
+                <option value="reason:activity">未参加所选活动</option>
+                <option value="reason:incomplete">来源不完整</option>
+                <option value="reason:limit">接口限流</option>
+                <option value="reason:interrupted">前序中断</option>
+                <option value="reason:conflict">配置冲突</option>
+                <option value="reason:rejected">平台拒绝</option>
+                <option value="reason:difference">回读价差异</option>
+                <option value="reason:other">其他或未知</option>
+              </optgroup>
+            </select>
           </div>
           <el-table :data="resultRows" class="execution-items" max-height="560">
             <el-table-column v-if="record.source==='quick' && canExecute" width="44"><template #default="{row}"><input type="checkbox" v-if="row.reversible" aria-label="选择恢复项" v-model="chosen" :value="row.id"></template></el-table-column>
             <el-table-column :label="hasPrices?'Seller SKU / 原行':'店铺 / 操作'" min-width="170" fixed="left">
               <template #default="{row}">
                 <b>{{ hasPrices ? row.target.seller_sku || row.target.spu || '—' : row.store__code }}</b>
-                <small v-if="hasPrices">{{ row.store__code }} · {{ row.target.currency || store(row.store_id)?.currency || '—' }}<span v-if="row.target.rows?.length"> · 第 {{ row.target.rows.join('、') }} 行</span></small>
+                <small v-if="hasPrices">实际规格 {{ actualSpecs(row.target) }}</small>
+                <small v-if="row.target.warning" class="el-text--warning">{{ row.target.warning }}</small>
+                <small v-if="hasPrices">{{ row.store__code }} · {{ row.target.currency || store(row.store_id)?.currency || '—' }}<span v-if="!record.configs?.length && row.target.rows?.length"> · 第 {{ row.target.rows.join('、') }} 行</span><el-button v-for="n in record.configs?.length ? row.target.rows : []" :key="n" link type="primary" :disabled="active(record)" @click="focusedLine=n;showLines=true">第 {{ n }} 行</el-button></small>
                 <small v-if="!hasPrices && row.target.rows?.length">第 {{ row.target.rows.join('、') }} 行</small>
                 <small v-if="row.target.activity_name || !hasPrices">{{ row.target.activity_name }} {{ operationLabel(row.target.op) }}</small>
                 <details v-if="hasPrices && (row.target.external_id || row.target.product_id || row.target.sku_id)">
@@ -229,10 +245,12 @@
                   <details style="margin:4px 0;overflow-wrap:anywhere">
                     <summary style="cursor:pointer;color:#2457ad">{{ row.failure.details ? '处理建议与错误码' : '处理建议' }}</summary>
                     <div>{{ row.failure.advice }}</div>
+                    <div>重试建议：{{ row.failure.retry }}</div>
                     <small v-if="row.failure.details">{{ row.failure.details }}</small>
                   </details>
                 </template>
-                <template v-else><span class="batch-state" :data-state="row.status">{{ label(row.status) }}</span><small>{{ row.message }}</small></template>
+                <template v-else-if="row.result==='submitting'"><span class="batch-state" data-state="running">{{ label(row.result) }}</span></template>
+                <template v-else><span class="batch-state" :data-state="row.status">{{ record.source==='quick_check' && row.id===record.checking?.id && record.status==='running' ? '核对中' : label(row.status) }}</span><small>{{ row.message }}</small></template>
               </template>
             </el-table-column>
             <template v-if="hasPrices">
@@ -282,7 +300,6 @@ function restoreRows(rows){
 const configs = ref([]), activities = ref([]), selected = ref([]), filterStore = ref(''), filterStatus = ref('all'), draft = ref({ field: 'name', search: '', mode: 'exact' }), applied = ref({ ...draft.value });
 const storesMore = ref(false), activityPage = ref(1), activitiesMore = ref(false), recordPage = ref(1), recordsMore = ref(false), records = ref([]);
 const editorOpen = ref(false), editor = ref(null), originalEditor = ref(''), originals = ref({}), edits = ref({}), additions = ref([]), itemRows = ref([]), itemPage = ref(1), itemsMore = ref(false), itemSearch = ref(''), productFilter = ref(''), newItem = ref({product_id:'',sku_id:'',price:'',purchase_limit:0});
-const previewProgress = ref(''), pendingPreview = shallowRef(null);
 const previewOpen = ref(false), previewData = ref(null), previewFilter = ref('all');
 const recordOpen = ref(false), record = ref(null), recordDetailPage = ref(1), recordSource = ref('quick'), historyPage = ref(1);
 const displayTargets=computed(()=>(previewData.value?.targets||[]).flatMap(t=>[t,...(t.children||[]).map(child=>({...child,status:t.status,message:t.message}))]));
@@ -309,10 +326,13 @@ function restoreSyncProgress(){
 const syncWaits = new Map();
 let syncAbort = new AbortController();
 const resultRows = computed(() => (record.value?.rows || []).map(row => ({
-  ...row, failure: failureReason(props.platform, row)
+  ...row, failure: row.result==='submitting' ? null : failureReason(props.platform, row)
 })));
 const reasonGroups = computed(() => failureGroups(resultRows.value));
-function label(state) { return state==='not_submitted' ? '未提交' : statusLabels[state] || state; }
+function label(state) {
+  if(state==='submitting') return '提交及回读中';
+  return state==='not_submitted' ? '未提交' : statusLabels[state] || state;
+}
 function sourceLabel(source) { return {restore:'价格恢复',quick_check:'快速改价 · 后台核对',quick:'快速改价',manage:'活动管理',sync:'同步活动',preview_read:'读取预览',verify:'结果回查',preview_read:'读取预览'}[source] || source; }
 function store(id) { return stores.value.find(s => s.id === id); }
 async function get(key, path, params = {}) {
@@ -371,53 +391,23 @@ async function sheetActivities(id){
   return row.activities;
 }
 function quickSignature(){return JSON.stringify(configs.value.map(row=>[row.key,row.store_id,row.activity_ids,row.spu,row.spec1,row.spec2,row.price,row.time_mode,row.start,row.end]));}
-function clearPendingPreview(){pendingPreview.value?.controller.abort();pendingPreview.value=null;previewProgress.value='';}
 const quickOpen=ref(false), quickDraft=shallowRef(null);
 const submitting=ref(false);
 watch(quickSignature,()=>{quickOpen.value=false;quickDraft.value=null;},{flush:'sync'});
-function previewCurrent(ctx){return pendingPreview.value===ctx && ctx.turn===generation && ctx.platform===props.platform && !ctx.controller.signal.aborted;}
-function transientPreviewError(e){return ['ECONNABORTED','ETIMEDOUT','ERR_NETWORK'].includes(e.code) || e.response?.status>=500;}
-async function makePreview(payload){
-  const request=JSON.parse(JSON.stringify(payload));
-  let ctx=pendingPreview.value;
-  if(!ctx || !previewCurrent(ctx) || JSON.stringify(ctx.request)!==JSON.stringify(request)){
-    clearPendingPreview();
-    ctx={request,platform:props.platform,turn:generation,requestId:crypto.randomUUID(),batchId:null,controller:new AbortController(),running:null};
-    pendingPreview.value=ctx;previewData.value=null;
-  }
-  return readPreview(ctx);
-}
-function resumePreview(){return pendingPreview.value ? readPreview(pendingPreview.value) : undefined;}
-function readPreview(ctx){
-  if(ctx.running)return ctx.running;
-  if(!previewCurrent(ctx))return;
-  ctx.running=act(async()=>{
-    previewProgress.value='正在读取实时预览，请稍候…';
-    const signal=ctx.controller.signal;
-    const check=()=>{if(!previewCurrent(ctx))throw new DOMException('Aborted','AbortError');};
-    try{
-      let data;
-      if(!ctx.batchId){data=await discountRequest(ctx.platform,'preview/',{method:'post',data:{...ctx.request,request_id:ctx.requestId},signal});check();ctx.batchId=data.read_batch_id;}
-      const started=Date.now();let failures=0;
-      while(ctx.batchId){
-        check();let batch;
-        try{batch=await discountRequest(ctx.platform,`batches/${ctx.batchId}/`,{params:{page_size:20},signal});check();failures=0;}
-        catch(e){check();if(!transientPreviewError(e) || ++failures>=3)throw e;previewProgress.value='读取连接暂时中断，正在恢复同一后台预览…';await syncDelay(signal);continue;}
-        previewProgress.value=(batch.rows||[]).map(row=>`${row.store__code || row.store_id}：${row.message || label(row.status)}`).join('；') || '预览正在排队读取…';
-        if(batch.preview){data=batch.preview;break;}
-        if(!['queued','running'].includes(batch.status)){clearPendingPreview();throw new Error(batch.message || batch.rows?.find(row=>row.status!=='succeeded')?.message || '预览读取未完成，请重新预览');}
-        if(Date.now()-started>65*60*1000)throw Object.assign(new Error('读取尚未完成，可稍后继续读取本次预览'),{code:'ETIMEDOUT'});
-        await syncDelay(signal);
-      }
-      check();
-      if(data.expires_at && Date.parse(data.expires_at)<=Date.now()){clearPendingPreview();throw new Error('预览已过期，请重新预览');}
-      previewData.value=data;previewFilter.value='all';previewPage.value=1;previewOpen.value=true;pendingPreview.value=null;
-    }catch(e){
-      if(previewCurrent(ctx) && !transientPreviewError(e))clearPendingPreview();
-      throw e;
-    }finally{if(ctx.turn===generation && (!pendingPreview.value || pendingPreview.value===ctx))previewProgress.value='';ctx.running=null;}
-  });
-  return ctx.running;
+async function previewActivity(payload){
+  if(busy.value || payload.source!=='manage')return;
+  const turn=generation,controller=new AbortController();
+  controllers.set('activity-preview',controller);
+  previewData.value=null;
+  try{
+    await act(async()=>{
+      const data=await discountRequest(props.platform,'preview/',{method:'post',data:payload,signal:controller.signal});
+      if(turn!==generation || controller.signal.aborted)return;
+      if(!data.id || !Array.isArray(data.targets))throw new Error('未取得活动预览，请重新预览');
+      if(data.expires_at && Date.parse(data.expires_at)<=Date.now())throw new Error('预览已过期，请重新预览');
+      previewData.value=data;previewFilter.value='all';previewPage.value=1;previewOpen.value=true;
+    });
+  }finally{if(controllers.get('activity-preview')===controller)controllers.delete('activity-preview');}
 }
 function quickPreview(){
   if(busy.value || !canExecute.value || submitting.value)return;
@@ -534,8 +524,8 @@ async function loadItems(page=1){if(editor.value?.op==='create'){if(!editor.valu
 function editItem(row){return edits.value[`${row.product_id}:${row.sku_id}`]||row;}
 function addItem(){if(!/^\d+$/.test(newItem.value.product_id)||!/^\d+$/.test(newItem.value.sku_id)){error.value='请输入有效的平台商品及规格ID';return;}additions.value.push(editor.value.kind==='DIRECT_DISCOUNT'?{product_id:newItem.value.product_id,sku_id:newItem.value.sku_id,discount:newItem.value.price,op:'add'}:{...newItem.value,op:'add'});newItem.value={product_id:'',sku_id:'',price:'',purchase_limit:0};}
 async function closeEditor(done){if(editorSnapshot()!==originalEditor.value){try{await ElMessageBox.confirm('存在未提交修改，是否放弃？','保留编辑内容',{confirmButtonText:'放弃修改',cancelButtonText:'继续编辑',type:'warning'});}catch{return;}}controllers.get('items')?.abort();done();}
-async function managePreview(){const row=editor.value,zone=store(row.store_id)?.timezone||'UTC';const payload={source:'manage',store_id:row.store_id,activity_id:row.activity_id,op:row.op};if(!isLz.value)payload.after={name:row.name,start:parseLocal(row.startText,zone),end:parseLocal(row.endText,zone)};payload.items=[...(row.op==='create'?Object.values(edits.value).filter(item=>item.selected).map(item=>({product_id:item.product_id,sku_id:item.sku_id,price:item.price,purchase_limit:item.purchase_limit,op:'add'})):changedItems(originals.value,edits.value)),...additions.value];await makePreview(payload);}
-function endActivity(row){makePreview({source:'manage',store_id:row.store_id,activity_id:row.id,op:'end'});}
+async function managePreview(){const row=editor.value,zone=store(row.store_id)?.timezone||'UTC';const payload={source:'manage',store_id:row.store_id,activity_id:row.activity_id,op:row.op};if(!isLz.value)payload.after={name:row.name,start:parseLocal(row.startText,zone),end:parseLocal(row.endText,zone)};payload.items=[...(row.op==='create'?Object.values(edits.value).filter(item=>item.selected).map(item=>({product_id:item.product_id,sku_id:item.sku_id,price:item.price,purchase_limit:item.purchase_limit,op:'add'})):changedItems(originals.value,edits.value)),...additions.value];await previewActivity(payload);}
+function endActivity(row){previewActivity({source:'manage',store_id:row.store_id,activity_id:row.id,op:'end'});}
 function operationLabel(op){return {quick_check:'核对活动与商品价格',create:'新建活动',metadata:'修改活动',add:'添加商品',remove:'移除商品',price:'修改价格',end:'结束 / 停用',delete:'删除活动',sync:'同步活动'}[op]||op;}
 function countText(counts){return Object.entries(counts||{}).map(([state,count])=>`${label(state)} ${count}`).join(' · ');}
 function changeValue(field,value,target){if(value==null)return '—';if(['price','original_price'].includes(field))return amount(value);if(['start','end'].includes(field)){if(value==='')return '不限';if(typeof value==='number')return displayTime(value,store(target.store_id)?.timezone||'UTC');}return value;}
@@ -545,7 +535,7 @@ function recordChanges(target){
   return hasPrices.value && isLz && target.op==='price' ? fields.filter(item=>['start','end'].includes(item.field)) : fields;
 }
 function locate(index){previewOpen.value=false;tab.value='quick';setTimeout(()=>quickSheet.value?.focusRow(index-1),0);}
-const recordQuery=ref({status:''}), showLines=ref(false), chosen=ref([]), resultFilter=ref(''), lineFilter=ref('');
+const recordQuery=ref({status:''}), focusedLine=ref(null), showLines=ref(false), chosen=ref([]), resultFilter=ref(''), lineFilter=ref('');
 const runningRecord=ref(null), collapsed=ref(false), restorePlan=ref(null), planPage=ref(1);
 const isPriceRecord=computed(()=>['quick','quick_check','restore'].includes(record.value?.source));
 const hasPrices=computed(()=>isPriceRecord.value || record.value?.source==='verify');
@@ -553,7 +543,7 @@ const active=row=>['queued','running'].includes(row?.status);
 const beijing=s=>s?new Date(s).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—';
 const elapsed=r=>r.finished_at?Math.max(0,Math.round((Date.parse(r.finished_at)-Date.parse(r.created_at))/1000))+' 秒':active(r)?'进行中':'—';
 const noticeText=s=>({sent:'飞书已发送',unbound:'飞书未绑定或不可用',failed:'飞书发送失败',pending:'飞书等待发送',processing:'飞书发送中'})[s]||'';
-const stageText=r=>r.source==='quick_check'?'核对商品与价格':r.counts?.uncertain?'提交及回读中':r.status==='queued'?'等待执行':'执行中';
+const stageText=r=>r.source==='quick_check'?(r.checking?.message ? r.checking.store__code+' · '+r.checking.message : '核对商品与价格'):r.result_counts?.submitting?'提交及回读中':r.status==='queued'?'等待执行':'执行中';
 const priceColumns=[
   {name:'原价',value:t=>t.before?.original_price},
   {name:'原折扣价',value:t=>t.before?.price},
@@ -613,7 +603,17 @@ function track(row){
     try{
       const data=await get('execution','batches/'+row.id+'/',{progress:1});
       if(turn!==generation||runningRecord.value?.id!==row.id)return;
-      if(active(data)){track(data);return;}
+      if(active(data)){
+        if(recordOpen.value && record.value?.id===row.id && record.value.source==='quick_check'){
+          if(data.source==='quick_check'){
+            record.value={...record.value,...data,rows:record.value.rows.map(item=>
+              item.id===data.checking?.id ? {...item,message:data.checking.message} : item)};
+          }else{
+            await openRecord(data,1,1,true);
+          }
+        }
+        track(data);return;
+      }
       runningRecord.value=null;
       sheetDrafts.value?.finished(data);
       if(recordOpen.value && record.value?.id===row.id)await openRecord(data,1,1,true);
@@ -644,7 +644,7 @@ async function resumeExecution(){
 async function openRecord(row,page=1,history=1,reset=false){
   const fresh=reset || record.value?.id!==row.id;
   if(fresh){
-    record.value=null; chosen.value=[]; resultFilter.value=''; lineFilter.value=''; showLines.value=false;
+    record.value=null; focusedLine.value=null; chosen.value=[]; resultFilter.value=''; lineFilter.value=''; showLines.value=false;
   }
   recordOpen.value=true;
   await act(async()=>{
@@ -694,21 +694,27 @@ async function confirmRestore(){
     restorePlan.value=null;recordSource.value='restore';tab.value='records';await openRecord(data);await loadRecords(1);
   });
 }
-function exportRecord(){
+function actualSpecs(t){
+  return [t.before?.spec1,t.before?.spec2].filter(v=>v!=null && v!=='').join(' / ') || '未记录';
+}
+function exportRecord(failuresOnly){
   const id=record.value.id;
   act(async()=>{
     const parts=['<?xml version="1.0" encoding="UTF-8"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="执行记录"><Table>'];
     const write=values=>parts.push('<Row>'+values.map(v=>'<Cell><Data ss:Type="String">'+String(v??'').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')+'</Data></Cell>').join('')+'</Row>');
-    write(['批次','店铺','活动ID','商品ID','SKU ID','Seller SKU','应用行','币种','原价','原折扣价','目标促销价','回读价','价差','结果','说明']);
-    await eachDetail(id,showLines.value?{}:{line:lineFilter.value,result:resultFilter.value},r=>{
+    write(['批次','店铺','活动ID','商品ID','SKU ID','Seller SKU','实际规格','规格提示','应用行','币种','原价','原折扣价','目标促销价','回读价','价差','结果','说明']);
+    const filter=showLines.value?{}:{line:lineFilter.value,result:resultFilter.value};
+    if(failuresOnly && !filter.result?.startsWith('reason:'))filter.result='reason:all';
+    if(showLines.value && focusedLine.value)filter.line=focusedLine.value;
+    await eachDetail(id,filter,r=>{
       const t=r.target;
-      const failure=failureReason(props.platform,r);
-      const explanation=failure?[failure.stage,failure.reason,failure.advice,failure.details].filter(Boolean).join(' · '):r.message;
-      write([id,r.store__code,t.external_id,t.product_id,t.sku_id,t.seller_sku,t.rows?.join(','),t.currency,t.before?.original_price,t.before?.price,t.after?.price??t.requested_price,t.readback_price,deltaText(r),label(r.status),explanation]);
+      const failure=r.result==='submitting'?null:failureReason(props.platform,r);
+      const explanation=failure?[failure.stage,failure.reason,failure.advice,failure.details,failure.retry].filter(Boolean).join(' · '):r.message;
+      write([id,r.store__code,t.external_id,t.product_id,t.sku_id,t.seller_sku,actualSpecs(t),t.warning,t.rows?.join(','),t.currency,t.before?.original_price,t.before?.price,t.after?.price??t.requested_price,t.readback_price,deltaText(r),label(r.result || r.status),explanation]);
     });
     parts.push('</Table></Worksheet></Workbook>');
     const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(parts,{type:'application/vnd.ms-excel'}));
-    a.download='折扣执行-'+id+'.xml';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+    a.download=(failuresOnly?'折扣失败明细-':'折扣执行-')+id+'.xml';a.click();setTimeout(URL.revokeObjectURL.bind(URL,a.href),1000);
   });
 }
 let linked=false;
@@ -719,8 +725,8 @@ async function retryBatch(row){const turn=generation;await act(async()=>{const d
 async function recoverBatch(row){const turn=generation;await act(async()=>{await ElMessageBox.confirm('仅用于至少15分钟无执行心跳的中断任务。接管后不会自动重发改价，已提交项须先回查。','核对中断任务',{type:'warning'});const data=await discountRequest(props.platform,'recover/',{method:'post',data:{batch_id:row.id,request_id:crypto.randomUUID()}});if(turn===generation)await openRecord(data);});}
 async function verifyBatch(row){const turn=generation;await act(async()=>{const data=await discountRequest(props.platform,'verify/',{method:'post',data:{batch_id:row.id,request_id:crypto.randomUUID()}});if(turn!==generation)return;await openRecord(data);});}
 async function leave(){if(editorOpen.value){await closeEditor(()=>{editorOpen.value=false;emit('back');});return;}emit('back');}
-watch(()=>props.platform,()=>{restoring.value=false;resetTracking();clearPendingPreview();syncAbort.abort();syncAbort=new AbortController();syncWaits.clear();syncProgress.value=[];syncDialogOpen.value=false;syncing.value=0;previewProgress.value='';generation++;for(const c of controllers.values())c.abort();controllers.clear();configs.value=[];previewData.value=null;editorOpen.value=false;recordOpen.value=false;stores.value=[];activities.value=[];records.value=[];recordSource.value='quick';loaded.value=false;tab.value='quick';addRow();refresh();resumeExecution().catch(()=>{});},{immediate:true});
-onBeforeUnmount(()=>{resetTracking();clearPendingPreview();syncAbort.abort();generation++;for(const c of controllers.values())c.abort();controllers.clear();});
+watch(()=>props.platform,()=>{restoring.value=false;resetTracking();syncAbort.abort();syncAbort=new AbortController();syncWaits.clear();syncProgress.value=[];syncDialogOpen.value=false;syncing.value=0;previewOpen.value=false;generation++;for(const c of controllers.values())c.abort();controllers.clear();configs.value=[];previewData.value=null;editorOpen.value=false;recordOpen.value=false;stores.value=[];activities.value=[];records.value=[];recordSource.value='quick';loaded.value=false;tab.value='quick';addRow();refresh();resumeExecution().catch(()=>{});},{immediate:true});
+onBeforeUnmount(()=>{resetTracking();syncAbort.abort();generation++;for(const c of controllers.values())c.abort();controllers.clear();});
 </script>
 
 <style scoped>

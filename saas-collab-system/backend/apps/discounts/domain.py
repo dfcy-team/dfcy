@@ -40,14 +40,57 @@ def text(value):
     return str(value or "").strip().casefold()
 
 
+def code(value):
+    return str(value if value is not None else "").strip()
+
+
+def observe(evidence, rules, item, platform):
+    sku = code(item.get("seller_sku"))
+    if not sku:
+        evidence["gap"] = True
+        return
+    for rule in rules:
+        spu = code(rule.get("spu"))
+        if sku == spu or sku.startswith(spu + "-"):
+            key = str(rule.get("_row"))
+            if matches(rule, item, platform):
+                evidence[key] = "exact"
+            else:
+                evidence.setdefault(key, "spu")
+                if len(sku) <= 100 and sku.isprintable():
+                    samples = evidence.setdefault("samples", {}).setdefault(key, [])
+                    if len(samples) < 2 and sku not in samples:
+                        samples.append(sku)
+
+
+def unmatched(evidence, rule):
+    found = evidence.get(str(rule.get("_row")))
+    examples = evidence.get("samples", {}).get(str(rule.get("_row")), [])
+    hint = "；实际编码示例：" + "、".join(examples) if examples else ""
+    if evidence.get("gap"):
+        return "来源不完整，无法确认是否匹配" + hint
+    if found == "exact" and evidence.get("catalogue"):
+        return "商品已找到，未参加所选活动"
+    if found == "spu":
+        return "已找到SPU，规格不符，请核对Seller SKU原始编码" + hint
+    if evidence.get("catalogue"):
+        return "店铺商品目录中查无商品"
+    return "所选活动中未匹配到商品，店铺商品范围未知"
+
+
 def matches(rule, item, platform):
-    spu = text(rule.get("spu"))
-    sku = text(item.get("seller_sku"))
+    spu = code(rule.get("spu"))
+    sku = code(item.get("seller_sku"))
     if not spu or not sku or (sku != spu and not sku.startswith(spu + "-")):
         return False
-    spec1, spec2 = text(rule.get("spec1")), text(rule.get("spec2"))
+    spec1, spec2 = code(rule.get("spec1")), code(rule.get("spec2"))
     if spec1 and spec2:
-        return sku == f"{spu}-{spec1}-{spec2}"
+        prefix, suffix = f"{spu}-{spec1}-", f"-{spec2}"
+        if sku == prefix + spec2:
+            return True
+        # Allow exactly one extra, non-empty segment between the specified ends.
+        middle = sku[len(prefix):-len(suffix)]
+        return sku.startswith(prefix) and sku.endswith(suffix) and bool(middle.strip()) and "-" not in middle
     tail = sku[len(spu) + 1:]
     if spec1:
         return tail == spec1 or tail.startswith(spec1 + "-")
@@ -56,11 +99,12 @@ def matches(rule, item, platform):
     return True
 
 
-def quick_targets(configs, activities, items, stores, platform):
+def quick_targets(configs, activities, items, stores, platform, evidence=None):
     if not isinstance(configs, list) or not 1 <= len(configs) <= MAX_CONFIGS:
         raise ValidationError("配置行须为1至200行。")
     targets = []
     matched = set()
+    groups = {}
     for source_index, item in enumerate(items):
         if source_index >= 20000:
             raise ValidationError("来源候选超过20000个SKU，请缩小SPU或活动范围；未返回部分预览。")
@@ -72,18 +116,42 @@ def quick_targets(configs, activities, items, stores, platform):
         if not candidates:
             continue
         matched.update(i for i, _ in candidates)
-        priority = max(sum(bool(text(r.get(k))) for k in ("spec1", "spec2")) for _, r in candidates)
-        winners = [(i, r) for i, r in candidates
-                   if sum(bool(text(r.get(k))) for k in ("spec1", "spec2")) == priority]
+        def rank(rule):
+            first, last = code(rule.get("spec1")), code(rule.get("spec2"))
+            if first and last:
+                return 3 if code(item["seller_sku"]) == f"{code(rule['spu'])}-{first}-{last}" else 2
+            return int(bool(first or last))
+
+        priority = max(rank(r) for _, r in candidates)
+        winners = [(i, r) for i, r in candidates if rank(r) == priority]
         target = {"store_id": activity["store_id"], "activity_id": activity["id"],
                   "external_id": activity["external_id"], "activity_name": activity["name"],
-                  "product_id": item["product_id"], "sku_id": item["sku_id"],
+                  "product_id": item.get("product_id"), "sku_id": item.get("sku_id"),
                   "seller_sku": item["seller_sku"], "op": "price", "before": item,
                   "rows": [i + 1 for i, _ in winners], "status": "ready", "message": ""}
         target.update(kind=activity["kind"], product_level=activity.get("product_level", "VARIATION"), revision=activity.get("revision"))
         target["activity_before"] = {k: activity.get(k) for k in ("name", "start", "end", "kind", "status")}
+        rule = winners[0][1]
+        color = code(item.get("spec1")).split()
+        actual = color[-1].casefold() if color else ""
+        colors = {"coffee", "beige", "black", "white", "red", "blue", "pink", "grey", "gray", "green", "khaki"}
+        encoded = set(item["seller_sku"].casefold().split("-")) & colors
+        mismatch = actual in colors and encoded and actual not in encoded
+        specified = bool(code(rule.get("spec1")) or encoded.intersection(code(rule.get("spu")).casefold().split("-")))
+        if priority == 2:
+            # A segment range (wood-*) does not select the intervening color.
+            specified = bool(colors.intersection(code(rule.get("spec1")).casefold().split("-"))
+                             or encoded.intersection(code(rule.get("spu")).casefold().split("-")))
+        groups.setdefault((activity["store_id"], activity["id"], item["seller_sku"]), []).append((target, specified))
+        if mismatch:
+            target["warning"] = "编码颜色与实际规格疑似不符"
         if len(winners) > 1:
-            target.update(status="conflict", message="相同优先级配置重复命中")
+            lines = "、".join(str(r.get("_row", i + 1)) for i, r in winners)
+            target.update(status="conflict", message=f"相同优先级配置重复命中，第{lines}行冲突")
+        elif code(item.get("product_id")) in ("", "0", "None") or code(item.get("sku_id")) in ("", "None"):
+            target.update(status="blocked", message="来源不完整，缺少平台商品或规格标识")
+        elif specified and (mismatch or (encoded and not actual)):
+            target.update(status="blocked", message="指定颜色与实际规格无法核实，暂停该项")
         elif platform != "lazada" and (activity["status"] != "ongoing" or activity["kind"] != "FIXED_PRICE"):
             target.update(status="blocked", message="快速改价仅支持进行中的固定促销价活动")
         elif platform == "tiktok" and activity.get("product_level") == "PRODUCT" and priority:
@@ -121,8 +189,16 @@ def quick_targets(configs, activities, items, stores, platform):
         targets.append(target)
         if len(targets) > MAX_TARGETS:
             raise ValidationError("匹配超过2000个活动SKU，请缩小范围；未返回部分预览。")
+    for group in groups.values():
+        if len(group) < 2:
+            continue
+        ambiguous = len({code(t["before"].get("spec1")) for t, _ in group}) > 1
+        for t, specified in group:
+            t["warning"] = "同一Seller SKU对应多个平台规格" + ("，" + t["warning"] if t.get("warning") else "")
+            if ambiguous and specified and t["status"] in ("ready", "noop"):
+                t.update(status="blocked", message="指定颜色对应多个实际规格，暂停该项")
     for index, rule in enumerate(configs):
         if index not in matched:
             targets.append({"store_id": rule["store_id"], "rows": [index + 1], "status": "skipped",
-                            "message": "所选活动中未匹配到商品", "op": "price"})
+                            "message": unmatched(evidence or {}, rule), "spu": rule.get("spu"), "op": "price"})
     return targets

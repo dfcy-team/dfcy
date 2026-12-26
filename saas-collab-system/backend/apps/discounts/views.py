@@ -1,13 +1,13 @@
 import json
 import uuid
 
-from django.conf import settings
+from django.db.models import F
 from django.db.models import Case, Count, IntegerField, Q, Value, When
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 
-from apps.common.responses import success_response
+from apps.common.responses import error_response, success_response
 from apps.integrations.models import MarketplaceStoreAuthorization
 from .models import Activity, Attempt, Batch, Item, Preview, public_attempt_target
 from .permissions import DiscountMutationPermission, DiscountViewPermission, require_stores, stores_for
@@ -189,6 +189,12 @@ class Catalog(APIView):
         return success_response(page(rows.order_by("activity_id", "seller_sku", "pk"), request, ITEM_FIELDS))
 
 
+def retired_quick_preview():
+    # Old tabs display the envelope message only for 2xx responses. Never issue a preview ID.
+    return error_response("DISCOUNT_QUICK_PREVIEW_RETIRED",
+        "快速改价已更新，本次请求未执行。请先复制表格内容，再刷新页面，核对后重新预览。", status=200)
+
+
 class Mutation(APIView):
     permission_classes = [IsAuthenticated, DiscountMutationPermission]
 
@@ -204,14 +210,10 @@ class Mutation(APIView):
                 raise ValidationError("预览包含不支持的字段。")
             serializer = PreviewSerializer(data=data)
             serializer.is_valid(raise_exception=True)
-            if platform in {"shopee", "tiktok"} and data.get("source") == "quick" and getattr(settings, "DISCOUNTS_LIVE_ENABLED", False):
-                try:
-                    request_id = uuid.UUID(str(data.get("request_id")))
-                except (ValueError, TypeError):
-                    raise ValidationError("后台预览读取缺少有效请求编号。") from None
-                from .preview_read import enqueue
-                obj = enqueue(request.user, platform, serializer.validated_data, request_id)
-                return success_response({"read_batch_id": str(obj.pk), "status": obj.status}, status=202)
+            if serializer.validated_data["source"] == "quick":
+                ids = {row["store_id"] for row in serializer.validated_data["configs"]}
+                require_stores(request.user, platform, sorted(ids), "execute")
+                return retired_quick_preview()
             obj = preview(request.user, platform, serializer.validated_data)
             return success_response({"id": str(obj.pk), "targets": obj.targets, "expires_at": obj.expires_at})
         try:
@@ -235,6 +237,9 @@ class Mutation(APIView):
                 preview_id = uuid.UUID(str(data.get("preview_id")))
             except (ValueError, TypeError):
                 raise ValidationError("预览编号无效。") from None
+            if Preview.objects.filter(pk=preview_id, tenant=request.user.tenant, user=request.user,
+                                      platform=platform, source="quick").exists():
+                return retired_quick_preview()
             obj = submit(request.user, platform, preview_id, request_id)
         elif operation == "retry":
             obj = retry(request.user, platform, self.batch_id(data), request_id)
@@ -288,6 +293,28 @@ def record_summaries(batches, visible):
     return batches
 
 
+def annotate_shopee_status(tenant_id, rows):
+    from apps.listings.models import PlatformProductDetail
+
+    candidates = []
+    for row in rows:
+        if row["status"] != "failed" or "code=discount.item_status_invalid" not in (row["message"] or "").replace("。", " ").split():
+            continue
+        target = row["target"]
+        if target.get("product_id") and target.get("sku_id"):
+            candidates.append((row, (row["store_id"], str(target["product_id"]), str(target["sku_id"]))))
+    if not candidates:
+        return
+    unlisted = set(PlatformProductDetail.objects.filter(
+        tenant_id=tenant_id, store_id__in={key[0] for _, key in candidates},
+        platform_id=F("store__platform_id"), source="api", sales_status="UNLIST",
+        platform_variant_id__in={key[2] for _, key in candidates},
+    ).order_by().values_list("store_id", "platform_product_id", "platform_variant_id"))
+    for row, key in candidates:
+        if key in unlisted:
+            row["message"] += " 商品已下架"
+
+
 class Batches(APIView):
     permission_classes = [IsAuthenticated, DiscountViewPermission]
 
@@ -302,8 +329,15 @@ class Batches(APIView):
                 raise ValidationError("执行记录不存在或无权查看。")
             attempts = obj.attempts.filter(store__in=visible)
             if request.query_params.get("progress"):
-                counts = dict(attempts.values_list("status").annotate(n=Count("pk")))
-                return success_response({**batch_row(obj), "counts":counts, "parent_id":None})
+                counts, results = {}, {}
+                for status, result, n in attempts.order_by().values_list("status", records.outcome()).annotate(n=Count("pk")):
+                    counts[status] = counts.get(status, 0) + n
+                    results[result] = results.get(result, 0) + n
+                progress = None
+                if obj.source == "quick_check":
+                    progress = attempts.filter(status="queued").order_by("store_id", "pk").values(
+                        "id", "store__code", "message").first()
+                return success_response({**batch_row(obj), "checking": progress, "counts": counts, "result_counts": results, "parent_id": None})
             summary = {}
             if request.query_params.get("summary"):
                 summary["configs"] = records.lines(obj, attempts)
@@ -314,8 +348,9 @@ class Batches(APIView):
             ids = [row["id"] for row in detail["rows"]]
             # MySQL filesort can retain the large JSON checkpoint even when only
             # JSON progress is selected. Sort IDs first; fetch progress unsorted.
-            projected = attempts.filter(pk__in=ids).order_by().annotate(public_target=public_attempt_target()).values(
-                "id", "store_id", "store__code", "public_target", "status", "message", "created_at", "finished_at")
+            projected = attempts.filter(pk__in=ids).order_by().annotate(
+                public_target=public_attempt_target(), result=records.outcome()).values(
+                "id", "store_id", "store__code", "public_target", "status", "result", "message", "created_at", "finished_at")
             by_id = {row["id"]: row for row in projected}
             detail["rows"] = [by_id[pk] for pk in ids if pk in by_id]
             for row in detail["rows"]:
@@ -325,6 +360,8 @@ class Batches(APIView):
                         row["reversible"] = records.reversible(row["target"])
                     except ValueError:
                         row["reversible"] = False
+            if platform == "shopee":
+                annotate_shopee_status(obj.tenant_id, detail["rows"])
             # Direct retry links are paginated; parent navigation permits arbitrarily long chains.
             history = page(rows.filter(parent_id=obj.pk).order_by("created_at"), request, fields, page_key="history_page", page_size=20)
             record_summaries(history["rows"], visible)

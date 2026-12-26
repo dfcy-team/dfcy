@@ -1,4 +1,6 @@
 import uuid
+import logging
+from time import monotonic
 from types import SimpleNamespace
 from datetime import timedelta
 from datetime import datetime
@@ -55,13 +57,21 @@ def audit(user, action, batch):
 
 
 @transaction.atomic
-def save_activity(store, platform, metadata, items, generation):
+def save_activity(store, platform, metadata, items, generation, *, full_sync=False):
     if len(items) > 10000:
         raise ValidationError("活动商品超出安全上限。")
     keys = [(i["product_id"], i["sku_id"]) for i in items]
     if len(keys) != len(set(keys)) or any(not p or not s for p, s in keys):
         raise ValidationError("平台商品标识重复或缺失。")
     revision = digest({"metadata": metadata, "items": sorted(items, key=lambda i: (i["product_id"], i["sku_id"]))})
+    if full_sync and platform != "lazada" and metadata.get("items_available", True):
+        previous = Activity.objects.select_for_update().filter(store=store, platform=platform, external_id=metadata["external_id"],
+            revision=revision, items_available=True).first()
+        if previous and previous.items.count() == len(items) and all(getattr(previous, field) == metadata.get(field)
+                for field in ("name", "kind", "status", "start", "end", "product_level")):
+            previous.generation = generation
+            previous.save(update_fields=["generation", "synced_at"])
+            return previous
     activity, _ = Activity.objects.update_or_create(store=store, external_id=metadata["external_id"], defaults={
         "tenant_id": store.tenant_id, "platform": platform, "generation": generation, "revision": revision,
         "items_available": metadata.get("items_available", True),
@@ -69,10 +79,29 @@ def save_activity(store, platform, metadata, items, generation):
     })
     if not activity.items_available:
         return activity
-    activity.items.all().delete()
+    if full_sync:
+        # Compare native field types, retain unchanged primary keys and delete only absent rows.
+        incoming = dict(zip(keys, items))
+        obsolete = []
+        columns = (*ITEM_FIELDS, "promotion_status")
+        fields = [Item._meta.get_field(name) for name in columns]
+        for pk, *values in activity.items.order_by().values_list("pk", *columns).iterator(chunk_size=200):
+            key = tuple(values[:2])
+            row = incoming.get(key)
+            if row is not None:
+                status = lazada_status(row, store) if platform == "lazada" else metadata["status"]
+                if status == values[-1] and all(f.to_python(row.get(f.name)) == v for f,v in zip(fields[:-1], values)):
+                    del incoming[key]
+                    continue
+            obsolete.append(pk)
+        for start in range(0, len(obsolete), 100):
+            activity.items.filter(pk__in=obsolete[start:start+100]).delete()
+        items = list(incoming.values())
+    else:
+        activity.items.all().delete()
     for start in range(0, len(items), 100):
         Item.objects.bulk_create([Item(activity=activity, promotion_status=lazada_status(i, store) if platform == "lazada" else metadata["status"],
-                                      **{k: i.get(k) for k in ITEM_FIELDS}) for i in items[start:start + 100]], batch_size=100)
+                                       **{k: i.get(k) for k in ITEM_FIELDS}) for i in items[start:start + 100]], batch_size=100)
     return activity
 
 
@@ -407,22 +436,32 @@ def execute_target(adapter, attempt):
             attempt.target["headers"] = sorted(headers)
             Attempt.objects.filter(pk=attempt.pk).update(target=attempt.target)
             return "succeeded", "进行中活动目录已读取；目标SKU将在预览时实时读取，非整店同步。"
+        # Reject legacy resumes before constructing or interpreting their checkpoint.
+        binding_key = "sp_binding_v1" if adapter.platform == "shopee" else "sync_binding_v1"
+        if (not attempt.target.get(binding_key)
+                and any(k in attempt.target for k in ("checkpoint", "sync_generation", "sync_slices"))):
+            raise ValidationError("旧同步断点缺少店铺授权信息，请重新同步。")
+        from . import provider
+        if binding_key not in attempt.target:
+            attempt.target[binding_key] = provider.sp_binding(provider.authorization(attempt.store, adapter.platform))
         generation = uuid.UUID(attempt.target["sync_generation"]) if attempt.target.get("sync_generation") else uuid.uuid4()
         attempt.target["sync_generation"] = str(generation)
         from .sync_checkpoint import SyncCheckpoint
-        checkpoint = SyncCheckpoint(attempt) if adapter.platform == "shopee" else None
-        if checkpoint:
-            adapter.save_checkpoint = checkpoint.save
-            adapter.sync_checkpoint = checkpoint
+        checkpoint = SyncCheckpoint(attempt)
+        adapter.save_checkpoint = checkpoint.save
+        adapter.sync_checkpoint = checkpoint
         for metadata, items in adapter.activities():
             if adapter.guard:
                 adapter.guard()
-            save_activity(attempt.store, adapter.platform, metadata, items, generation)
+            provider.check_sync_binding(attempt.target, adapter.platform, provider.authorization(attempt.store, adapter.platform))
+            save_activity(attempt.store, adapter.platform, metadata, items, generation, full_sync=True)
             attempt.target["activities"] = attempt.target.get("activities", 0) + 1
             attempt.target["items"] = attempt.target.get("items", 0) + len(items)
             if not metadata.get("items_available", True):
                 attempt.target["unavailable_activities"] = attempt.target.get("unavailable_activities", 0) + 1
-            Attempt.objects.filter(pk=attempt.pk).update(target=attempt.target, message="正在逐活动同步")
+            if adapter.platform == "lazada":
+                Attempt.objects.filter(pk=attempt.pk).update(message=f"已保存{attempt.target['activities']}个促销商品、{attempt.target['items']}个SKU")
+        provider.check_sync_binding(attempt.target, adapter.platform, provider.authorization(attempt.store, adapter.platform))
         Activity.objects.filter(store=attempt.store, platform=adapter.platform).exclude(generation=generation).delete()
         attempt.target.pop("checkpoint", None)
         Attempt.objects.filter(pk=attempt.pk).update(target=attempt.target)
@@ -563,6 +602,7 @@ def _run_batch(batch_id, sync_guard=None):
         attempt = group[0]
         leased = False
         adapter = None
+        started = monotonic()
         status, message = "failed", "执行未完成"
         try:
             require_stores(batch.user, batch.platform, [attempt.store_id], "sync" if batch.source == "sync" else "execute")
@@ -593,10 +633,15 @@ def _run_batch(batch_id, sync_guard=None):
                     attempt.target.pop("validation", None)
                     attempt.target.update(activities=0, items=0, unavailable_activities=0)
                 attempt.target["started_at"] = timezone.now().isoformat()
-                Attempt.objects.filter(pk=attempt.pk).update(target=attempt.target, message="正在同步此店铺")
+                message = "正在同步此店铺"
+                if batch.source == "quick_check":
+                    message = f"正在核对商品与价格 · 续跑 {attempt.target.get('sync_slices', 0)} 次"
+                Attempt.objects.filter(pk=attempt.pk).update(target=attempt.target, message=message)
                 def observed(passed, reason):
                     previous = attempt.target.get("validation", {})
                     # A later successful read must not conceal an earlier failure in this run.
+                    if passed and previous.get("status") == "passed" and (batch.source == "sync" or (batch.source == "quick_check" and batch.platform == "shopee")):
+                        return
                     if previous.get("status") == "failed" and passed:
                         return
                     attempt.target["validation"] = {"status": "passed" if passed else "failed", "checked_at": timezone.now().isoformat(), "message": reason}
@@ -628,6 +673,8 @@ def _run_batch(batch_id, sync_guard=None):
                 sent = Attempt.objects.filter(pk=attempt.pk, status="uncertain").exists()
                 status = "uncertain" if sent or getattr(exc, "uncertain", False) else "failed"
                 message = safe_error(exc)
+                if isinstance(exc, SyncSliceExpired) and batch.source == "sync" and batch.platform == "tiktok":
+                    message = "TikTok 活动同步超过单次读取时限，未完成同步。请勿连续重试。"
         finally:
             if batch.source in READ_SOURCES and adapter is not None:
                 adapter.detail_checkpoint = None
@@ -642,6 +689,10 @@ def _run_batch(batch_id, sync_guard=None):
                 Attempt.objects.filter(pk=current.pk).update(status=final, message=detail, finished_at=None if final == "queued" else timezone.now())
             if leased:
                 StoreLease.objects.filter(store=attempt.store, batch=batch).update(batch=None, claimed_at=None)
+            if batch.platform == "shopee" and batch.source in {"quick_check", "quick"} and getattr(adapter, "metrics", None):
+                logging.getLogger(__name__).info(
+                    "discount batch=%s store=%s stage=%s elapsed_ms=%d metrics=%s",
+                    batch.pk, attempt.store_id, batch.source, round((monotonic() - started) * 1000), adapter.metrics)
         if status == "queued" and batch.source in READ_SOURCES:
             break
     if deferred:
@@ -681,9 +732,16 @@ def _run_batch(batch_id, sync_guard=None):
 
 def execute_price_group(adapter, attempts):
     scoped = adapter.platform in {"shopee", "tiktok"} and all(a.target.get("source_scope") == "quick" for a in attempts)
-    def read():
+    windowed = scoped and adapter.platform == "shopee" and all(a.target.get("auth_id") for a in attempts)
+
+    def read(window=None):
         if scoped:
-            return adapter.detail_for_targets(attempts[0].target["external_id"], [a.target for a in attempts])
+            targets = [a.target for a in attempts]
+            if windowed and window is not None:
+                # Keep all variants on selected links for PH price range diagnostics.
+                links = {a.target["product_id"] for a in window}
+                targets = [t for t in targets if t["product_id"] in links]
+            return adapter.detail_for_targets(attempts[0].target["external_id"], targets)
         return adapter.detail(attempts[0].target["external_id"])
     @transaction.atomic
     def throttled():
@@ -720,6 +778,7 @@ def execute_price_group(adapter, attempts):
         fresh = save_activity(attempts[0].store, adapter.platform, metadata, items, uuid.uuid4())
     current = {(i["product_id"], i["sku_id"]): i for i in items}
     valid = []
+    skipped = {}
     for attempt in attempts:
         t = attempt.target
         item = current.get((t["product_id"], t["sku_id"]))
@@ -739,9 +798,13 @@ def execute_price_group(adapter, attempts):
         elif metadata["kind"] != t.get("kind", "FIXED_PRICE") or metadata.get("product_level", "VARIATION") != t.get("product_level", "VARIATION"):
             state, message = "changed", "活动类型或商品层级已变化"
         if state:
-            Attempt.objects.filter(pk=attempt.pk).update(status=state, message=message, finished_at=timezone.now())
+            skipped.setdefault((state, message), []).append(attempt.pk)
         else:
             valid.append(attempt)
+    for (state, message), ids in skipped.items():
+        for start in range(0, len(ids), 200):
+            Attempt.objects.filter(pk__in=ids[start:start+200], status="queued").update(
+                status=state, message=message, finished_at=timezone.now())
     for offset in range(0, len(valid), 20):
         chunk = valid[offset:offset + 20]
         if offset and adapter.platform != "tiktok" and attempts[0].target.get("auth_id"):
@@ -757,6 +820,10 @@ def execute_price_group(adapter, attempts):
                     Attempt.objects.filter(pk=a.pk).update(status="changed", message="来源已变化，未提交此项", finished_at=timezone.now())
             chunk = unchanged
             if not chunk:
+                # Without a write there is no readback to refresh the following group.
+                if windowed and offset + 20 < len(valid):
+                    metadata, items = read(valid[offset + 20:offset + 40])
+                    current = {(i["product_id"], i["sku_id"]): i for i in items}
                 continue
         if scoped and adapter.platform == "tiktok":
             try:
@@ -773,7 +840,11 @@ def execute_price_group(adapter, attempts):
                 Attempt.objects.filter(pk__in=[a.pk for a in chunk]).update(status="failed", message=str(exc), finished_at=timezone.now())
             raise
         try:
-            metadata, items = read()
+            if scoped and adapter.platform == "tiktok":
+                # The next chunk has its own mandatory live recheck.
+                metadata, items = adapter.detail_for_targets(chunk[0].target["external_id"], [a.target for a in chunk])
+            else:
+                metadata, items = read(chunk + valid[offset + 20:offset + 40])
         except (PlatformFailure, ValidationError) as exc:
             raise PlatformFailure(("写后回读失败，结果待核对，请勿重复提交。" + safe_error(exc))[:240], uncertain=True) from None
         if not scoped and not attempts[0].target.get("auth_id"):
@@ -792,7 +863,8 @@ def execute_price_group(adapter, attempts):
                 reasons = getattr(adapter, "price_errors", {})
                 reason = reasons.get(key) or reasons.get((key[0], "None")) if isinstance(reasons, dict) else ""
                 message = "平台逐项拒绝" + ("。" + reason if reason else "")
-            Attempt.objects.filter(pk=a.pk).update(target=a.target, status=state, message=message, finished_at=timezone.now())
+            a.status, a.message, a.finished_at = state, message, timezone.now()
+        Attempt.objects.filter(status="uncertain").bulk_update(chunk, ["target", "status", "message", "finished_at"], batch_size=20)
 
 
 def _tiktok_identity_matches(item, target):

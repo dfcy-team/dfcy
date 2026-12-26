@@ -58,3 +58,16 @@ it('blocks conflicts and invalid precision without any request',()=>{
   state().quickPreview();expect(state().quickOpen).toBe(false);
   expect(transport).not.toHaveBeenCalled();
 });
+
+it('previews five stores locally without exposing the retired reader',async()=>{
+  state().stores=['SP11PH','SP13PH','SP14PH','SP21PH','SP22PH'].map((code,i)=>({id:i+1,code,currency:'PHP',authorization:{read:true}}));
+  const template=state().configs[0];
+  state().configs=state().stores.map(s=>({...template,key:String(s.id),store_id:s.id,activity_ids:[s.id+10]}));
+  await flushPromises();transport.mockClear();
+  wrapper.findComponent({name:'DiscountQuickSheet'}).vm.$emit('preview');
+  await flushPromises();
+  expect(state().quickDraft.row_numbers).toEqual([1,2,3,4,5]);
+  expect(state().quickOpen).toBe(true);
+  expect(transport).not.toHaveBeenCalled();
+  expect(state().resumePreview).toBeUndefined();
+});
