@@ -364,3 +364,65 @@ def test_lazada_partial_detail_batch_does_not_advance_sync(shop):
             synchronize(config)
     config.refresh_from_db()
     assert config.last_sync is None and not ProductReview.objects.exists()
+
+
+def test_lazada_review_read_scope_expires_and_spaces_requests():
+    from apps.sales_reviews.platforms import _LazadaReviewReads
+
+    client = Mock()
+    client.custody.retrieve_access_token.side_effect = [object(), object(), object()]
+    client.custody.retrieve_secret.return_value = object()
+    scope = _LazadaReviewReads(client)
+    with patch("apps.sales_reviews.platforms.time.monotonic", return_value=100) as clock, patch("time.sleep") as sleep:
+        first = scope.retrieve_access_token("example")
+        assert scope.retrieve_access_token("example") is first
+        assert scope.retrieve_secret("example") is not first
+        assert scope.retrieve_access_token("different") is not first
+        scope.request("GET", "https://example.invalid")
+        scope.request("GET", "https://example.invalid")
+        sleep.assert_called_once_with(0.25)
+        clock.return_value += 31
+        scope.retrieve_access_token("different")
+    assert client.custody.retrieve_access_token.call_count == 3
+    assert client.http.request.call_count == 2
+
+
+def test_lazada_review_overlapping_pages_fetch_each_detail_once(shop):
+    from apps.sales_reviews.platforms import lazada_rows
+    from tests.test_sales_management import create_order
+
+    _, store, _, _ = shop
+    create_order(store.tenant, store, "overlap")
+    client = Mock()
+    client._request.side_effect = [
+        {"data": {"id_list": [1, 2], "page_size": 2, "total": 4}},
+        {"data": {"id_list": [2, 3], "page_size": 2, "total": 4}},
+        {"data": {"review_list": [dict(id=i, review_type="OTHER") for i in (1, 2, 3)]}},
+    ]
+    assert list(lazada_rows(client, store, None)) == []
+    assert client._request.call_args.args[1] == {"id_list": "[1, 2, 3]"}
+
+
+def test_lazada_scoped_client_is_discarded_on_error(shop):
+    from apps.sales_reviews.platforms import lazada_rows, ReviewUnavailable
+    from tests.test_sales_management import create_order
+
+    _, store, _, _ = shop
+    create_order(store.tenant, store, "cleanup")
+    used = []
+
+    class Client:
+        custody = Mock()
+        http = Mock()
+
+        def _request(self, path, query):
+            used.append(self)
+            self.custody.retrieve_access_token("example")
+            raise ReviewUnavailable("stop")
+
+    original = Client()
+    with pytest.raises(ReviewUnavailable, match="stop"):
+        list(lazada_rows(original, store, None))
+    assert used[0] is not original
+    assert used[0].custody._values == {}
+    assert original.custody is Client.custody and original.http is Client.http
