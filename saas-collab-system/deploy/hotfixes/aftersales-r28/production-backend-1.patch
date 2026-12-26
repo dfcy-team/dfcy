@@ -1,0 +1,558 @@
+--- a/apps/sales_management/aftersales_api.py
++++ b/apps/sales_management/aftersales_api.py
+@@ -32,7 +32,7 @@
+         {'store_ids': 'store_id', 'platforms': 'platform__platform_type', 'regions': 'store__country_code'}, permission_cache=cache)
+     orders = orders.annotate(source_at=Coalesce('cancelled_at_utc', 'updated_at_utc'))
+     date_type = request.query_params.get('date_type') or 'requested'
+-    if date_type not in ('requested', 'due', 'received'):
++    if date_type not in ('requested', 'due', 'received', 'platform'):
+         raise ValidationError('不支持的日期类型。')
+     orders = _apply_dimensions(orders, request, date_field='source_at' if date_type == 'requested' else None, region_field='store__country_code')
+     refunds = _apply_dimensions(refunds, request, date_field='requested_at_utc' if date_type == 'requested' else None, region_field='store__country_code')
+@@ -116,7 +116,7 @@
+     block = timeout_block(case, state, received)
+     return {'can_review_timeout': not block, 'timeout_block': block,
+             'id': case.pk, 'version': case.version, 'requires_return': case.requires_return,
+-            'resolution': case.resolution, 'lookup_state': case.lookup_state, 'last_checked_at': case.last_checked_at,
++            'approved_at': case.platform_approved_at, 'resolution': case.resolution, 'lookup_state': case.lookup_state, 'last_checked_at': case.last_checked_at,
+             'return_status': state, 'approval_pending': needs_approval,
+             'pending_since': None if needs_approval else case.pending_since,
+             'due_at': None if needs_approval else case.due_at,
+@@ -206,7 +206,7 @@
+     'stock_group': ('stock_state', {
+         'pending': ('pending',), 'partial': ('partial',), 'received': ('received',),
+         'failed': ('failed',), 'not_required': ('not_required', 'waived', 'cancelled'),
+-        'review': ('review', 'unknown', 'arrived'),
++        'review': ('review',), 'arrived': ('arrived',),
+     }),
+ }
+ GROUP_KEYS = {name: {code: key for key, codes in groups.items() for code in codes}
+@@ -295,6 +295,7 @@
+     order = source.sales_order if refund else source
+     if not order or (order.tenant_id, order.store_id, order.platform_id) != (source.tenant_id, source.store_id, source.platform_id):
+         return
++    row['ordered_at'] = order.created_at_utc
+     data = order.source_details or {}
+     recipient = data.get('recipient_summary') or {}
+     name = recipient.get('name_masked') if isinstance(recipient, dict) else None
+@@ -320,6 +321,9 @@
+         if source.raw_status in ('REQUESTED', 'PROCESSING'):
+             row['response_deadline'] = timestamp(info.get('response_deadline'))
+             row['offer_deadline'] = timestamp(info.get('offer_deadline'))
++            offer = info.get('buyer_offer')
++            if isinstance(offer, dict) and offer.get('currency') == source.currency and row['offer_deadline']:
++                row['buyer_offer'] = {key: offer.get(key) for key in ('kind','amount','currency')}
+     snapshots = data.get('platform_return_logistics')
+     snap = snapshots.get(source.external_return_id) if isinstance(snapshots, dict) else None
+     if not isinstance(snap, dict) or snap.get('status') != 'ok' or snap.get('return_sn') != source.external_return_id:
+@@ -376,6 +380,7 @@
+             for a in case.allocations.all() if a.line.receipt.tenant_id == case.tenant_id][:20]
+     if isinstance(source, RefundReturn) and source.shipment_record_id and source.shipment_record.tenant_id == source.tenant_id and source.shipment_record.store_id == source.store_id:
+         row['carrier'] = source.shipment_record.carrier_code
++        row['shipped_at'] = source.shipment_record.shipped_at_utc
+     return row
+
+
+@@ -394,6 +399,15 @@
+             return with_route(list_fields(qs, kind, cases, now))
+         orders, refunds, warehouse_orders = prepare(orders,'cancelled'), prepare(refunds,'refund'), prepare(warehouse_orders,'order')
+         unified = request.query_params.get('unified') == '1'
++        if request.query_params.get('hide_exempt') == '1':
++            # Positive evidence only. Missing tracking / no lookup is never an exemption.
++            exempt = cases.filter(
++                source_key=Concat(Value('cancelled:'), Cast('order_id', CharField())),
++                order_id__isnull=False, refund_id__isnull=True, requires_return=False,
++                order__tenant_id=F('tenant_id'), order__store_id=F('store_id'),
++                return_status='not_required', allocations__isnull=True,
++            ).order_by().values('order_id')
++            orders = orders.exclude(pk__in=Subquery(exempt))
+         if request.query_params.get('facets') == '1':
+             if connections[orders.db].vendor == 'mysql':
+                 # Membership only skips absent cases. Full store/tenant checks remain in stock_state.
+@@ -407,11 +421,34 @@
+         orders = grouped_filter(orders, 'cancelled', request.query_params)
+         refunds = grouped_filter(refunds, 'refund', request.query_params)
+         warehouse_orders = grouped_filter(warehouse_orders, 'order', request.query_params)
++        platform_date = request.query_params.get('date_type') == 'platform'
++        platform_sort = request.query_params.get('sort') == 'platform'
++        if platform_date or platform_sort:
++            from .aftersales_deadlines import with_platform_deadline
++            refunds = with_platform_deadline(refunds)
++            from django.db.models import DateTimeField
++            for_model = Cast(Value(None), DateTimeField())
++            orders = orders.annotate(platform_due=for_model)
++            warehouse_orders = warehouse_orders.annotate(platform_due=for_model)
+         def narrow(qs, refund=False):
+             from .views import _apply_dimensions
+             params = request.query_params
+             if params.get('warehouse'):
+                 qs = qs.filter(warehouse_pk=serializers.IntegerField(min_value=1).run_validation(params['warehouse']))
++            if params.get('dispatch_warehouse'):
++                require_full_scope(request.user)
++                from .aftersales_deadlines import HasShipment
++                from .warehouse_order_models import OrderWarehouseLookup
++                warehouse = serializers.IntegerField(min_value=1).run_validation(params['dispatch_warehouse'])
++                matches = OrderWarehouseLookup.objects.filter(
++                    warehouse_id=warehouse, warehouse__tenant=request.user.tenant,
++                    order__tenant=request.user.tenant, status__in=['matched', 'cancelled'],
++                    warehouse__country_code=F('order__store__country_code'),
++                ).filter(HasShipment('snapshot')).order_by().values('order_id')
++                if refund:
++                    qs = qs.filter(sales_order__store_id=F('store_id'), sales_order_id__in=Subquery(matches))
++                else:
++                    qs = qs.filter(pk__in=Subquery(matches))
+             if params.get('carrier'):
+                 if not refund:
+                     return qs.none()
+@@ -421,7 +458,7 @@
+                 qs = qs.filter(tracking_ref__icontains=params['tracking'])
+             if params.get('route'):
+                 qs = qs.filter(route=params['route'])
+-            field = {'due':'deadline','received':'receipt_time'}.get(params.get('date_type'))
++            field = {'due':'deadline','received':'receipt_time','platform':'platform_due'}.get(params.get('date_type'))
+             if field:
+                 qs = _apply_dimensions(qs, request, date_field=field, region_field='store__country_code')
+             return qs
+@@ -443,13 +480,14 @@
+                 raise ValidationError('回仓状态筛选无效。')
+             orders, refunds, warehouse_orders = (q.filter(stock_state=state) for q in (orders, refunds, warehouse_orders))
+         sort = request.query_params.get('sort') or 'new'
+-        if sort not in ('new','old','due'):
++        if sort not in ('new','old','due','platform'):
+             raise ValidationError('排序条件无效。')
+         fields = ['source_key','source_at']
+         ordering = ['source_at' if sort == 'old' else '-source_at','source_key']
+-        if sort == 'due':
+-            fields.append('deadline')
+-            ordering.insert(0, F('deadline').asc(nulls_last=True))
++        if sort in ('due', 'platform'):
++            key = 'platform_due' if platform_sort else 'deadline'
++            fields.append(key)
++            ordering.insert(0, F(key).asc(nulls_last=True))
+         page, size = _pagination(request)
+         exporting = request.query_params.get('export') == 'csv'
+         if exporting:
+@@ -489,8 +527,8 @@
+                 case._received_quantities = received
+             order_ids = [int(row['source_key'].split(':')[1]) for row in entries if not row['source_key'].startswith('refund:')]
+             refund_ids = [int(row['source_key'].split(':')[1]) for row in entries if row['source_key'].startswith('refund:')]
+-            order_lines = Prefetch('items', queryset=SalesOrderItem.objects.only('sales_order_id','seller_sku','item_name_snapshot','quantity').order_by('pk')[:4], to_attr='display_items')
+-            refund_lines = Prefetch('items', queryset=RefundReturnItem.objects.only('refund_return_id','seller_sku','item_name_snapshot','quantity').order_by('pk')[:4], to_attr='display_items')
++            order_lines = Prefetch('items', queryset=SalesOrderItem.objects.only('sales_order_id','seller_sku','item_name_snapshot','quantity','platform_product_id','platform_variant_id').order_by('pk')[:4], to_attr='display_items')
++            refund_lines = Prefetch('items', queryset=RefundReturnItem.objects.select_related('sales_order_item').only('external_order_item_id','sales_order_item__sales_order_id','sales_order_item__external_line_id','sales_order_item__platform_product_id','sales_order_item__platform_variant_id','sales_order_item__seller_sku','refund_return_id','seller_sku','item_name_snapshot','quantity','platform_product_id','platform_variant_id').order_by('pk')[:4], to_attr='display_items')
+             sources = {f'cancelled:{obj.pk}': obj for obj in orders.filter(pk__in=order_ids).select_related('store__platform').prefetch_related(order_lines)}
+             sources.update({f'order:{obj.pk}': obj for obj in warehouse_orders.filter(pk__in=order_ids).select_related('store__platform').prefetch_related(order_lines)})
+             sources.update({f'refund:{obj.pk}': obj for obj in refunds.filter(pk__in=refund_ids).select_related('store__platform', 'sales_order','shipment_record').prefetch_related(refund_lines)})
+@@ -501,6 +539,17 @@
+                         source_key__in=sources.keys()).order_by('-id').values_list('source_key', 'actor_id').iterator(chunk_size=100):
+                     handlers.setdefault(key, f'处理人 #{actor}')
+             rows = [dict(list_record(sources[row['source_key']], case_map.get(row['source_key'])), handler=handlers.get(row['source_key'])) for row in entries]
++            if unified and rows and not exporting:
++                from .aftersales_links import attach_images
++                attach_images(request.user.tenant_id, sources, rows)
++                from apps.integrations.models import SyncRun
++                runs = dict(SyncRun.objects.filter(tenant=request.user.tenant,
++                    pk__in={obj.source_run_id for obj in sources.values()},
++                    finished_at__isnull=False).order_by().values_list('pk', 'finished_at'))
++                for item in rows:
++                    run = sources[item['source_key']].source_run_id
++                    if run in runs:
++                        item['source_finished_at'] = runs[run]
+             if unified:
+                 for item in rows:
+                     item.update(type_group=group_key('type_group', item['case_type']),
+@@ -544,7 +593,8 @@
+             RefundReturn.objects.filter(tenant=request.user.tenant, shipment_record__tenant=request.user.tenant,
+                 shipment_record__store_id=F('store_id')).exclude(shipment_record__carrier_code=''),
+             {'store_ids':'store_id','platforms':'platform__platform_type','regions':'store__country_code'})
+-        return success_response({'carriers':list(carriers.order_by('shipment_record__carrier_code').values_list('shipment_record__carrier_code',flat=True).distinct()), 'stores': list(stores.values('id', 'code', 'name', 'country_code', 'currency', platform_type=F('platform__platform_type')))})
++        from .aftersales_links import sync_options
++        return success_response({'sync_jobs':sync_options(request.user, stores), 'carriers':list(carriers.order_by('shipment_record__carrier_code').values_list('shipment_record__carrier_code',flat=True).distinct()), 'stores': list(stores.values('id', 'code', 'name', 'country_code', 'currency', platform_type=F('platform__platform_type')))})
+
+
+ class MatchingOrders(AftersalesAPI):
+@@ -624,6 +674,8 @@
+         if isinstance(source, RefundReturn):
+             from .serializers import SalesReturnSerializer
+             result['platform_record'] = SalesReturnSerializer(source).data
++            from .aftersales_links import finance_evidence
++            result['finance_evidence'] = finance_evidence(request.user, source)
+             if source.platform.code == 'lazada' and source.source_run_id:
+                 job = source.source_run.sync_job
+                 if job and job.tenant_id == source.tenant_id and source.source_run.tenant_id == source.tenant_id:
+@@ -635,12 +687,14 @@
+             rows = case.allocations.filter(line__receipt__tenant=request.user.tenant).order_by('-pk')
+             result['receipts'] = [{'number': line.line.receipt.return_no, 'received_at': line.line.receipt.received_at,
+                                    'sku': line.case_sku, 'quantity': line.quantity,
+-                                   'id': line.pk, 'version': line.line.receipt.version,
++                                   'id': line.pk, 'receipt_id': line.line.receipt_id, 'version': line.line.receipt.version,
+                                    'warehouse': line.line.receipt.warehouse_id, 'tracking_no': line.line.receipt.tracking_no,
+                                    'quality': (line.line.quality or None) if line.line.received_quantity == line.quantity else None,
+                                    'recovered_cny': str(line.recovered_cny) if line.recovered_cny is not None else None,
+                                    'recovery_reason': line.recovery_reason}
+                                   for line in rows.select_related('line__receipt')[:20]]
++            from .aftersales_links import attach_credits
++            attach_credits(request.user, case, result['receipts'])
+         result['history'] = []
+         if case:
+             from apps.audit.models import OperationLog
+--- a/apps/sales_management/aftersales_clients.py
++++ b/apps/sales_management/aftersales_clients.py
+@@ -351,10 +351,23 @@
+         if len(groups) != 1 or files:
+             raise ValueError
+         files = {str(groups[0]['module_index']): data['image']}
+-    required = {str(g['module_index']) for g in groups if g['is_required']}
+-    if not files or not required <= files.keys() <= {str(g['module_index']) for g in groups}:
++    remaining = dict(files)
++    pairs = []
++    for group in groups:
++        key = str(group['module_index'])
++        if key not in remaining:
++            if group['is_required']:
++                raise ValueError
++            continue
++        pairs.append((group, remaining.pop(key)))
++        for number in range(2, 6):
++            slot = f'{key}_{number}'
++            if slot not in remaining:
++                break
++            pairs.append((group, remaining.pop(slot)))
++    if remaining or not pairs:
+         raise ValueError
+-    return [(g, files[str(g['module_index'])]) for g in groups if str(g['module_index']) in files]
++    return pairs
+
+
+ class Shopee(SellerClient):
+@@ -485,8 +498,11 @@
+         elif action == 'dispute':
+             op = 'dispute'
+             pairs = dispute_files(self.modules[data['reason']], data)
+-            images = [dict(module_index=g['module_index'], requirement=g['requirement'],
+-                           image_url=[self.convert(file)['url']]) for g, file in pairs]
++            images = []
++            for group, file in pairs:
++                if not images or images[-1]['module_index'] != group['module_index']:
++                    images.append(dict(module_index=group['module_index'], requirement=group['requirement'], image_url=[]))
++                images[-1]['image_url'].append(self.convert(file)['url'])
+             payload.update(dispute_reason_id=int(data['reason']), dispute_text_reason=data['comment'],
+                            email=self.pin['email'])
+             if images:
+--- a/apps/sales_management/aftersales_decisions.py
++++ b/apps/sales_management/aftersales_decisions.py
+@@ -233,7 +233,12 @@
+         else:
+             data[name] = value
+     if proofs:
+-        if len(proofs) > MAX_PROOF_GROUPS or 'image' in data or data.get('action') != 'dispute':
++        import re
++        if (len({key.split('_')[0] for key in proofs}) > MAX_PROOF_GROUPS
++                or any(not re.fullmatch(r'[0-9]+(?:_[2-5])?', key) for key in proofs)):
++            raise ValidationError('凭证分组或序号无效。')
++        if (len(proofs) > MAX_PROOF_GROUPS * 5 or sum(getattr(f, 'size', 0) for f in proofs.values()) > 10 * 1024 * 1024
++                or 'image' in data or data.get('action') != 'dispute'):
+             raise ValidationError('凭证数量或提交方式不符合要求。')
+         data['proofs'] = proofs
+     return checked(DecisionInput, data)
+--- a/apps/sales_management/services.py
++++ b/apps/sales_management/services.py
+@@ -359,6 +359,8 @@
+                 buyer = context.get('buyer_id_masked')
+                 if isinstance(buyer, str) and len(buyer) == 7 and buyer.startswith('***') and buyer[3:].isdigit():
+                     info['buyer_id_masked'] = buyer
++            if store.platform.platform_type == 'shopee' and context.get('buyer_offer'):
++                info['buyer_offer'] = context['buyer_offer']
+             contexts = dict(details.get('return_contexts') or {})
+             if contexts.get(external_return_id) != info:
+                 contexts[external_return_id] = info
+--- a/apps/integrations/adapters.py
++++ b/apps/integrations/adapters.py
+@@ -1220,9 +1220,11 @@
+             from .order_field_mapping import timestamp
+             user = record.get('user')
+             username = user.get('username') if isinstance(user, dict) else None
++            from apps.sales_management.aftersales_links import buyer_offer
+             negotiation = record.get('negotiation')
+             pending = record.get('status') in ('REQUESTED', 'PROCESSING')
+             normalized['return_context'] = {
++                'buyer_offer': buyer_offer(record, currency),
+                 'buyer_masked': username.strip()[0] + '***' if isinstance(username, str) and username.strip() else None,
+                 'response_deadline': timestamp(record.get('due_date')) if pending else None,
+                 'offer_deadline': timestamp(negotiation.get('offer_due_date')) if pending and isinstance(negotiation, dict)
+--- a/apps/integrations/views.py
++++ b/apps/integrations/views.py
+@@ -3563,6 +3563,14 @@
+         ),
+         pk=pk,
+     )
++    if 'aftersales_store' in request.data:
++        from apps.sales_management.aftersales_links import incremental
++        auth = sync_job.store_authorization
++        if (sync_job.resource_type != 'refund_return' or not incremental(sync_job)
++                or not auth or auth.status != 'active' or auth.tenant_id != request.user.tenant_id
++                or auth.integration_config_id != sync_job.integration_config_id
++                or str(auth.store_id) != str(request.data['aftersales_store'])):
++            raise ValidationError('售后任务或店铺授权已变化，请重新读取。')
+     idempotency_key = str(request.data.get("idempotency_key") or "").strip() or None
+     if idempotency_key and len(idempotency_key) > 160:
+         raise ValidationError({"idempotency_key": "Idempotency key cannot exceed 160 characters."})
+--- /dev/null
++++ b/apps/sales_management/aftersales_deadlines.py
+@@ -0,0 +1,53 @@
++from django.db.models import BooleanField, Case, DateTimeField, F, Func, Value, When
++from django.db.models.functions import Cast, Coalesce, Least, NullIf
++
++
++class SnapshotTime(Func):
++    # Only keys from the normalized return_context allowlist below are used.
++    output_field = DateTimeField()
++
++    def __init__(self, key):
++        self.key = key
++        super().__init__('sales_order__source_details', 'external_return_id')
++
++    def as_sql(self, compiler, connection, **extra):
++        doc, key = (compiler.compile(e) for e in self.source_expressions)
++        if connection.vendor == 'mysql':
++            path = f"CONCAT('$.return_contexts.', JSON_QUOTE({key[0]}), '.{self.key}')"
++            value = f"JSON_UNQUOTE(JSON_EXTRACT({doc[0]}, {path}))"
++            sql = f"CAST(REPLACE(REPLACE(NULLIF({value}, 'null'), '+00:00', ''), 'T', ' ') AS DATETIME(6))"
++        elif connection.vendor == 'sqlite':
++            path = f"'$.return_contexts.' || json_quote({key[0]}) || '.{self.key}'"
++            sql = f"replace(replace(json_extract({doc[0]}, {path}), '+00:00', ''), 'T', ' ')"
++        else:
++            from django.db import NotSupportedError
++            raise NotSupportedError('Unsupported deadline database')
++        return sql, [*doc[1], *key[1]]
++
++
++def with_platform_deadline(qs):
++    from datetime import datetime, timezone
++    missing = Cast(Value(datetime(9999, 12, 31, tzinfo=timezone.utc)), DateTimeField())
++    def earliest(*keys):
++        return NullIf(Least(*(Coalesce(SnapshotTime(k), missing) for k in keys)), missing)
++    verified = dict(sales_order__tenant_id=F('tenant_id'), sales_order__store_id=F('store_id'),
++                    sales_order__platform_id=F('platform_id'), context_time=F('updated_at_utc'))
++    return qs.alias(context_time=SnapshotTime('updated')).annotate(platform_due=Cast(Case(
++        When(**verified, store__platform__platform_type='shopee', raw_status__in=['REQUESTED', 'PROCESSING'],
++             then=earliest('response_deadline', 'offer_deadline')),
++        When(**verified, store__platform__platform_type='tiktok',
++             then=earliest('seller_deadlines.SELLER_RESPOND_RETURN', 'seller_deadlines.SELLER_RESPOND_REFUND',
++                           'seller_deadlines.SELLER_RESPOND_RECEIVE_PACKAGE')),
++        output_field=DateTimeField()), DateTimeField()))
++
++
++class HasShipment(Func):
++    output_field = BooleanField()
++
++    def as_mysql(self, compiler, connection, **extra):
++        doc, args = compiler.compile(self.source_expressions[0])
++        return f"JSON_SEARCH({doc}, 'one', %s, NULL, '$.packages[*].shipped_at_utc') IS NOT NULL", [*args, '_%']
++
++    def as_sqlite(self, compiler, connection, **extra):
++        doc, args = compiler.compile(self.source_expressions[0])
++        return f"EXISTS (SELECT 1 FROM json_each({doc}, '$.packages') WHERE json_extract(value, '$.shipped_at_utc') <> '')", args
+--- /dev/null
++++ b/apps/sales_management/aftersales_links.py
+@@ -0,0 +1,200 @@
++"""Read-only joins for one visible page or one scoped case."""
++from decimal import Decimal, InvalidOperation
++from urllib.parse import urlsplit
++
++from django.db.models import F, Q
++
++from apps.permissions.services import check_user_permission
++
++
++def buyer_offer(record, currency):
++    negotiation = record.get('negotiation')
++    user = record.get('user')
++    if not isinstance(negotiation, dict) or not isinstance(user, dict):
++        return
++    creator = negotiation.get('latest_offer_creator')
++    kind = negotiation.get('latest_solution')
++    if (record.get('status') not in ('REQUESTED', 'PROCESSING')
++            or negotiation.get('negotiation_status') != 'PENDING_RESPOND'
++            or not isinstance(creator, str) or not creator.strip() or '*' in creator
++            or creator != user.get('username') or kind not in ('REFUND', 'RETURN_REFUND')
++            or negotiation.get('currency', currency) != currency or not currency):
++        return
++    try:
++        amount = Decimal(str(negotiation.get('latest_offer_amount')))
++    except InvalidOperation:
++        return
++    if not amount.is_finite() or not 0 < amount < 10**16 or amount.as_tuple().exponent < -4:
++        return
++    return {'kind': kind, 'amount': format(amount, 'f'), 'currency': currency}
++
++
++def image_url(value):
++    if not isinstance(value, str) or not value.startswith('https://') or chr(92) in value:
++        return
++    try:
++        parsed = urlsplit(value)
++        if (parsed.scheme == 'https' and not parsed.username and not parsed.password
++                and parsed.port in (None, 443) and parsed.hostname
++                and (parsed.hostname in {'cf.shopee.ph','cf.shopee.co.th','cf.shopee.com.my'}
++                     or parsed.hostname.endswith(('.susercontent.com', '.shopeeusercontent.com', '.ibyteimg.com',
++                    '.alicdn.com', '.slatic.net', '.tiktokcdn.com', '.tiktokcdn-us.com', '.ibytedtos.com')))):
++            return value
++    except (ValueError, TypeError):
++        pass
++
++
++def attach_images(tenant_id, sources, rows):
++    from apps.listings.models import PlatformProductDetail
++    targets = {}
++    for row in rows:
++        obj = sources[row['source_key']]
++        for line, product in zip(obj.display_items, row['products']):
++            pid, vid = line.platform_product_id, line.platform_variant_id
++            if row['source_type'] == 'refund_return' and row['platform'] in ('tiktok','lazada'):
++                linked = line.sales_order_item
++                if (linked and obj.sales_order_id == linked.sales_order_id and obj.sales_order
++                        and obj.sales_order.tenant_id == tenant_id and obj.sales_order.store_id == obj.store_id
++                        and obj.sales_order.platform_id == obj.platform_id
++                        and line.external_order_item_id and line.external_order_item_id == linked.external_line_id):
++                    if row['platform'] == 'tiktok' and not pid and vid and vid == linked.platform_variant_id and line.seller_sku and line.seller_sku == linked.seller_sku:
++                        pid = linked.platform_product_id
++                    elif row['platform'] == 'lazada' and pid and pid == linked.platform_product_id:
++                        vid = linked.platform_variant_id
++            if pid and vid:
++                key = (obj.platform_id, obj.store_id, pid, vid)
++                targets.setdefault(key, []).append(product)
++    if not targets:
++        return
++    condition = Q()
++    for platform, store, product, variant in targets:
++        condition |= Q(platform_id=platform, store_id=store, platform_product_id=product,
++                       platform_variant_id=variant)
++    matches = PlatformProductDetail.objects.filter(condition, tenant_id=tenant_id).order_by().values_list(
++        'platform_id','store_id','platform_product_id','platform_variant_id','platform_image_url')
++    found = {}
++    for platform, store, product, variant, url in matches.iterator(chunk_size=64):
++        key = (platform, store, product, variant)
++        if key in targets:
++            found[key] = image_url(url) if key not in found else None
++    for key, url in found.items():
++        if url:
++            for product in targets[key]:
++                product['image'] = url
++
++
++def finance_evidence(user, source):
++    from apps.finance.models import PlatformFinanceTransaction
++    from apps.permissions.ui_p6_scopes import filter_finance_queryset
++    if not check_user_permission(user, 'finance.view') or not source.sales_order_id:
++        return None
++    order = source.sales_order
++    if (source.tenant_id != user.tenant_id or order.tenant_id != user.tenant_id
++            or order.store_id != source.store_id or order.platform_id != source.platform_id):
++        return None
++    qs = PlatformFinanceTransaction.objects.filter(
++        tenant_id=user.tenant_id, store_id=source.store_id, platform=source.platform.platform_type,
++        sales_order_id=order.pk, external_order_id=order.external_order_id, currency=source.currency,
++        match_status__in=['matched','order_only'])
++    qs = filter_finance_queryset(user, qs, 'finance.view')
++    platform = source.platform.platform_type
++    booking = {'shopee':'shopee_posting','lazada':'lazada_posting','tiktok':'tiktok_posting'}.get(platform)
++    if booking and booking in {field.name for field in qs.model._meta.get_fields()}:
++        if platform == 'shopee':
++            qs = qs.filter(shopee_posting__store_id=source.store_id,
++                           shopee_posting__business_date=F('business_date'),
++                           shopee_posting__external_order_id=order.external_order_id,
++                           shopee_posting__currency=source.currency,
++                           shopee_posting__refund__isnull=False).exclude(shopee_posting__refund=0)
++            value = 'shopee_posting__refund'
++        elif platform == 'lazada':
++            qs = qs.filter(lazada_posting__kind='refund', lazada_posting__amount__isnull=False,
++                           lazada_posting__original_settlement__tenant_id=user.tenant_id,
++                           lazada_posting__original_settlement__store_id=source.store_id,
++                           lazada_posting__original_settlement__external_order_id=order.external_order_id,
++                           lazada_posting__original_settlement__currency=source.currency)
++            value = 'lazada_posting__amount'
++        else:
++            qs = qs.filter(tiktok_posting__order_reference=order.external_order_id,
++                           tiktok_posting__pending_reason='', tiktok_posting__amounts__has_key='refund')
++            value = 'tiktok_posting__amounts__refund'
++    else:
++        qs = qs.filter(fee_category='refund')
++        value = 'signed_amount'
++    matches = list(qs.order_by('-occurred_at_utc','-pk').values('id','business_date','currency',
++        'external_transaction_id','raw_fee_name',value)[:21])
++    rows = []
++    for row in matches[:20]:
++        try:
++            amount = Decimal(str(row.pop(value)))
++        except InvalidOperation:
++            continue
++        if amount.is_finite() and amount and abs(amount) < 10**20 and amount.as_tuple().exponent >= -12:
++            row['signed_amount'] = format(amount, 'f')
++            if value != 'signed_amount':
++                row['raw_fee_name'] = '结算退款分项'
++            rows.append(row)
++    return {'lines':rows,'more':len(matches)>20}
++
++
++def incremental(job):
++    override = job.sync_scope
++    if not isinstance(override, dict):
++        return False
++    scope = dict((job.integration_config.platform_config or {}).get('sync_scope') or {})
++    scope.update(override)
++    if isinstance(override.get('query'), dict):
++        scope.update(override['query'])
++    return (scope.get('mode', scope.get('query_mode','incremental')) == 'incremental'
++            and scope.get('execution_mode', 'live_readonly') == 'live_readonly')
++
++
++def sync_options(user, stores):
++    from apps.permissions.services import user_has_integration_permission
++    from apps.integrations.ads_subject import filter_sync_jobs
++    from apps.integrations.models import SyncJob
++    permission = 'integrations.run_live_readonly'
++    if not user_has_integration_permission(user, permission):
++        return []
++    qs = SyncJob.objects.filter(tenant=user.tenant, resource_type='refund_return', is_enabled=True,
++        integration_config__tenant=user.tenant, store_authorization__tenant=user.tenant,
++        store_authorization__integration_config_id=F('integration_config_id'),
++        store_authorization__status='active', store_authorization__store_id__in=stores.values('pk'),
++        store_authorization__platform__in=['shopee','tiktok','lazada']).exclude(status='disabled')
++    jobs = filter_sync_jobs(user, qs, permission).select_related('store_authorization','integration_config').only(
++        'pk','integration_config__platform_config','store_authorization__store_id','sync_scope','schedule_type','next_run_at','last_run_at','status')
++    result = {}
++    for job in jobs.order_by('pk').iterator(chunk_size=32):
++        if not incremental(job):
++            continue
++        store = job.store_authorization.store_id
++        result[store] = None if store in result else dict(id=job.pk, store_id=store, status=job.status,
++            last=job.last_run_at, next=job.next_run_at, schedule=job.schedule_type)
++    return [job for job in result.values() if job]
++
++
++def attach_credits(user, case, receipts):
++    from apps.finance.models import WarehouseCostPosting
++    from apps.permissions.ui_p6_scopes import finance_values_allowed
++    if not receipts or not case.order_id or not check_user_permission(user, 'finance.view'):
++        return
++    order = case.order
++    if (order.tenant_id != user.tenant_id or order.store_id != case.store_id
++            or not finance_values_allowed(user, 'finance.view', platform=order.platform.platform_type, currency='CNY')):
++        return
++    by_id = {item['id']: item for item in receipts}
++    qs = WarehouseCostPosting.objects.filter(tenant=user.tenant, store_id=case.store_id,
++        order_id=order.pk, external_order_id=order.external_order_id, event='return', void=False,
++        evidence__source_id__in=[f'warehouse-return-cost:{i}' for i in by_id])
++    seen = set()
++    for pk, day, amount, evidence in qs.values_list('pk','business_date','amount','evidence').iterator(chunk_size=8):
++        proof = evidence.get('source_proof') or {}
++        i = proof.get('return_allocation_id')
++        if type(i) is not int or i not in by_id or evidence.get('source_id') != f'warehouse-return-cost:{i}':
++            continue
++        item = by_id[i]
++        if i in seen or proof.get('return_receipt_id') != item['receipt_id'] or evidence.get('currency') != 'CNY':
++            item.pop('credit', None)
++        else:
++            item['credit'] = {'id':pk,'date':day,'amount':str(amount) if amount is not None else None}
++        seen.add(i)
