@@ -18,7 +18,7 @@ CATEGORIES = {
     "platform_error", "identity_rejected", "database_failure", "configuration_changed", "validation_rejected",
 }
 # Exact literals only; these are diagnostic labels, not a guess at credential validity.
-PLATFORM_ERROR_CODES = {"shopee": frozenset({
+PLATFORM_ERROR_CODES = {"feishu": frozenset({"230013", "99991672", "99991400"}), "shopee": frozenset({
     "error_auth", "error_sign", "error_param", "error_permission", "error_perm",
     "error_limit", "error_network", "error_server", "error_inner",
 }), "tiktok": frozenset({
@@ -43,7 +43,7 @@ def response_metadata(response, platform):
         return result
     code = data.get("error") or data.get("code")
     if code:
-        if platform == "tiktok" and type(code) is int:
+        if platform in ("tiktok", "feishu") and type(code) is int:
             code = str(code)
         result["platform_error_code"] = code if isinstance(code, str) and code in PLATFORM_ERROR_CODES.get(platform, ()) else "UNCLASSIFIED"
     message = data.get("message")
