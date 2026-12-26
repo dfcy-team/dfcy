@@ -390,14 +390,18 @@ class InfluencerCollectionView(ScopedInfluencerView):
         queryset = queryset.order_by(ordering, "-id")
         queryset = filter_queryset(request.user, queryset, self.read_permission_code)
         page, page_size = _pagination(request)
-        return success_response(paginated_data(
+        data = paginated_data(
             request,
             queryset,
             InfluencerNicknameSerializer if include_nickname_id else InfluencerPublicSerializer,
             page=page,
             page_size=page_size,
             serializer_context={"request": request, "include_relations": False},
-        ))
+        )
+        if include_nickname_id:
+            from .archive_facts import enrich_archives
+            enrich_archives(request.user, data["results"])
+        return success_response(data)
 
     @transaction.atomic
     def post(self, request):
@@ -474,10 +478,14 @@ class InfluencerDetailView(ScopedInfluencerView):
         )
         instance = self.get_object(request, pk, include_relations=include_relations)
         serializer_class = InfluencerNicknameSerializer if include_nickname_id else InfluencerPublicSerializer
-        return success_response(serializer_class(
+        data = serializer_class(
             instance,
             context={"request": request, "include_relations": include_relations},
-        ).data)
+        ).data
+        if include_nickname_id:
+            from .archive_facts import enrich_archives
+            enrich_archives(request.user, [data])
+        return success_response(data)
 
     @transaction.atomic
     def patch(self, request, pk):
