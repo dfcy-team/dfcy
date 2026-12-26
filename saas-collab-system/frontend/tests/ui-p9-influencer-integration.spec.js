@@ -140,9 +140,9 @@ describe('influencer integration workspace contracts', () => {
     const wrapper = mount(InfluencerResourceLibrary, { global: { stubs: resourceLibraryStubs } });
     await flushPromises();
     const identity = wrapper.find('[data-label="昵称 ID / 账号昵称"]');
-    expect(identity.find('b').text()).toBe('未确认');
+    expect(identity.find('b').text()).toBe('达人昵称 ID（待核验）：Legacy Display');
     expect(identity.find('small').text()).toBe('账号昵称：未填写');
-    expect(identity.findAll('small').map((item) => item.text())).toContain('历史名称：Legacy Display');
+    expect(identity.text()).not.toContain('历史名称：Legacy Display');
     expect(identity.findAll('small').map((item) => item.text())).toContain('档案编码：—');
     wrapper.unmount();
   });
@@ -246,7 +246,7 @@ describe('influencer integration workspace contracts', () => {
     expect(library).toContain('label="系统档案编码"');
     expect(library).toContain("profileValue(row, 'external_influencer_id')");
     expect(library).toContain('<small v-if="!hasPlatformIdentity(row)">档案编码：{{ displayValue(row.code) }}</small>');
-    expect(library).toContain('<small v-if="!hasPlatformIdentity(row) && row.name">历史名称：{{ row.name }}</small>');
+    expect(library).toContain('hasPlatformIdentity(row) ? influencerDisplayName(row) : historicalNickname(row)');
     for (const label of ['推荐与合作资源', '推荐商品', '合作店铺', '历史经营指标', '月 GMV', '客单价', '历史 ROI', '视频总播放']) {
       expect(library).toContain(label);
     }
