@@ -1208,10 +1208,11 @@ class OutreachTaskDetailView(ScopedInfluencerView):
             filters["is_deleted"] = False
         task = self.scoped_object(request, OutreachTask, **filters)
         from .outreach_sends import send_counts
+        from .target_invites import combined_counts
 
         data = OutreachTaskSerializer(task, context={"request": request}).data
         if task.external_product_id and task.store.platform.platform_type == "tiktok":
-            data["send_counts"] = send_counts(task)
+            data["send_counts"] = combined_counts(task, send_counts(task))
         return success_response(data)
 
     def patch(self, request, pk):
