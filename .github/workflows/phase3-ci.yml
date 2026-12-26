@@ -2,10 +2,10 @@ name: Phase 3 CI and Data Quality Gates
 
 on:
   pull_request:
+  # Keep full verification of main and manual launches, not duplicate branch runs.
   push:
     branches:
       - main
-      - "feature/phase3-**"
   workflow_dispatch:
 
 permissions:
