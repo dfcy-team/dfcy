@@ -2,8 +2,10 @@
 import hashlib
 import hmac
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
+from django.db import connections
 from django.utils import timezone
 
 from apps.commerce.models import SalesOrderItem
@@ -71,7 +73,15 @@ def lazada_rows(client, store, since):
     end = timezone.now()
     start = max(since - timedelta(minutes=5), end - timedelta(days=7)) if since else end - timedelta(days=7)
     products = SalesOrderItem.objects.filter(sales_order__store=store, sales_order__tenant=store.tenant)
-    for item in products.exclude(platform_product_id="").order_by().values_list("platform_product_id", flat=True).distinct():
+    items = list(products.exclude(platform_product_id="").order_by().values_list("platform_product_id", flat=True).distinct())
+
+    def history(item):
+        try:
+            return list(history_pages(item))
+        finally:
+            connections.close_all()
+
+    def history_pages(item):
         for page in range(1, 51):
             query = dict(item_id=item, current=page, start_time=int(start.timestamp()*1000), end_time=int(end.timestamp()*1000))
             result = client._request("/rest/review/seller/history/list", query)
@@ -81,24 +91,34 @@ def lazada_rows(client, store, since):
                         and data.get("page_size", 0) > 0 and data.get("total", 0) == 0):
                     break
                 raise ReviewUnavailable("平台评论分页数据不完整")
-            ids = data["id_list"]
-            for offset in range(0, len(ids), 10):
-                result = client._request("/rest/review/seller/list/v2", {"id_list": json.dumps(ids[offset:offset+10])})
-                for row in result["data"]["review_list"]:
-                    if row["review_type"] != "PRODUCT_REVIEW":
-                        continue
-                    reply = row.get("seller_reply") or ""
-                    yield str(row["id"]), dict(
-                        product=str(row["product_id"]), stars=int(row["ratings"]["product_rating"]),
-                        sku=order_sku(store, row.get("order_id"), row["product_id"]),
-                        text=row.get("review_content") or "", images=row.get("review_images") or [],
-                        posted=datetime.fromtimestamp(row["submit_time"]/1000, UTC),
-                        replied=True if reply else False if row["can_reply"] is True else None, response=reply,
-                    )
+            yield data["id_list"]
             if page * data["page_size"] >= data["total"]:
                 break
         else:
             raise ReviewUnavailable("评论超过平台分页上限")
+
+    # Keep details, SKU lookups and writes on the task thread.
+    def batches():
+        workers = 4
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for i in range(0, len(items), workers):
+                for pages in pool.map(history, items[i:i + workers]):
+                    yield from pages
+
+    for ids in batches():
+        for offset in range(0, len(ids), 10):
+            result = client._request("/rest/review/seller/list/v2", {"id_list": json.dumps(ids[offset:offset+10])})
+            for row in result["data"]["review_list"]:
+                if row["review_type"] != "PRODUCT_REVIEW":
+                    continue
+                reply = row.get("seller_reply") or ""
+                yield str(row["id"]), dict(
+                    product=str(row["product_id"]), stars=int(row["ratings"]["product_rating"]),
+                    sku=order_sku(store, row.get("order_id"), row["product_id"]),
+                    text=row.get("review_content") or "", images=row.get("review_images") or [],
+                    posted=datetime.fromtimestamp(row["submit_time"]/1000, UTC),
+                    replied=True if reply else False if row["can_reply"] is True else None, response=reply,
+                )
 
 
 def post_reply(client, review, content):
