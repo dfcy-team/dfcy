@@ -120,25 +120,35 @@ def lazada_rows(client, store, since):
     # Keep details, SKU lookups and writes on the task thread.
     def batches():
         workers = 4
+        pending = []
         with ThreadPoolExecutor(max_workers=workers) as pool:
             for i in range(0, len(items), workers):
                 for pages in pool.map(history, items[i:i + workers]):
-                    yield from pages
+                    for ids in pages:
+                        pending.extend(ids)
+                        while len(pending) >= 10:
+                            yield pending[:10]
+                            del pending[:10]
+        if pending:
+            yield pending
 
     for ids in batches():
-        for offset in range(0, len(ids), 10):
-            result = read_page("/rest/review/seller/list/v2", {"id_list": json.dumps(ids[offset:offset+10])})
-            for row in result["data"]["review_list"]:
-                if row["review_type"] != "PRODUCT_REVIEW":
-                    continue
-                reply = row.get("seller_reply") or ""
-                yield str(row["id"]), dict(
-                    product=str(row["product_id"]), stars=int(row["ratings"]["product_rating"]),
-                    sku=order_sku(store, row.get("order_id"), row["product_id"]),
-                    text=row.get("review_content") or "", images=row.get("review_images") or [],
-                    posted=datetime.fromtimestamp(row["submit_time"]/1000, UTC),
-                    replied=True if reply else False if row["can_reply"] is True else None, response=reply,
-                )
+        result = read_page("/rest/review/seller/list/v2", {"id_list": json.dumps(ids)})
+        rows = result["data"]["review_list"]
+        if {str(row["id"]) for row in rows} != set(map(str, ids)):
+            raise ReviewUnavailable("平台评论详情不完整")
+        for row in rows:
+            if row["review_type"] != "PRODUCT_REVIEW":
+                continue
+            reply = row.get("seller_reply") or ""
+            yield str(row["id"]), dict(
+                product=str(row["product_id"]), stars=int(row["ratings"]["product_rating"]),
+                sku=order_sku(store, row.get("order_id"), row["product_id"]),
+                text=row.get("review_content") or "", images=row.get("review_images") or [],
+                posted=datetime.fromtimestamp(row["submit_time"]/1000, UTC),
+                replied=True if reply else False if row["can_reply"] is True else None, response=reply,
+            )
+
 
 
 def post_reply(client, review, content):
