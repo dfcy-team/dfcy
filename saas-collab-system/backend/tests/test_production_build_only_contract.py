@@ -103,6 +103,8 @@ def test_archive_migrations_cannot_reuse_registered_release():
         "apps/integrations/migrations/0061_best_platform_master.py",
         "apps/integrations/migrations/0062_merge_warehouse_gmv_branches.py",
         "apps/integrations/migrations/0063_spu_certificate.py",
+        "apps/integrations/migrations/0063_video_notification_outbox.py",
+        "apps/integrations/migrations/0064_merge_video_spu.py",
         "apps/masterdata/migrations/0023_platform_connector_fields.py",
         "apps/masterdata/migrations/0024_backfill_platform_connectors.py",
         "apps/masterdata/migrations/0025_inventory_observation_settings.py",
