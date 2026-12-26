@@ -1,0 +1,149 @@
+--- a/backend/apps/sales_management/urls.py
++++ b/backend/apps/sales_management/urls.py
+@@ -8,6 +8,7 @@
+ from . import decision_api as da
+ from .category_inventory import CategoryInventory
+ from . import aftersales_api as aa
++from .aftersales_read_urls import urlpatterns as aftersales_reads
+ from . import aftersales_requests as ar
+ from .aftersales_decisions import Decisions
+ from .realtime_board import RealtimeBoardView
+@@ -41,16 +42,13 @@
+     path("inventory/abc/", InventoryABCView.as_view(), name="inventory-abc"),
+     path('orders/<int:pk>/events/', OrderEventView.as_view(), name='sales-order-events'),
+     path("orders/<int:pk>/warehouse/", OrderWarehouseView.as_view(), name="sales-order-warehouse"),
+-    path('aftersales/', aa.AftersalesCollection.as_view(), name='order-aftersales'),
++    *aftersales_reads,
+     path('aftersales/decisions/<str:source_key>/', Decisions.as_view()),
+     path('aftersales/requests/', ar.RequestList.as_view()),
+     path('aftersales/request-lines/', ar.OrderLines.as_view()),
+     path('aftersales/requests/<int:pk>/', ar.RequestReview.as_view()),
+-    path('aftersales/options/', aa.AftersalesOptions.as_view(), name='order-aftersales-options'),
+     path('aftersales/matching-orders/', aa.MatchingOrders.as_view(), name='order-aftersales-matching-orders'),
+-    path('aftersales/settings/', aa.AftersalesSettings.as_view(), name='order-aftersales-settings'),
+     path('aftersales/sync/', aa.AftersalesSync.as_view(), name='order-aftersales-sync'),
+-    path('aftersales/receipts/', aa.ReceiptCollection.as_view(), name='order-aftersales-receipts'),
+     path('aftersales/import/', aa.ReceiptImport.as_view(), name='order-aftersales-import'),
+     path('aftersales/template/', aa.ReceiptTemplate.as_view(), name='order-aftersales-template'),
+     path('aftersales/receipts/<int:pk>/allocate/', aa.ReceiptAllocation.as_view(), name='order-aftersales-allocate'),
+--- /dev/null
++++ b/backend/apps/sales_management/aftersales_read_urls.py
+@@ -0,0 +1,10 @@
++from django.urls import path
++
++from . import aftersales_api as aa
++
++urlpatterns = [
++    path('aftersales/', aa.AftersalesCollection.as_view(), name='order-aftersales'),
++    path('aftersales/options/', aa.AftersalesOptions.as_view(), name='order-aftersales-options'),
++    path('aftersales/settings/', aa.AftersalesSettings.as_view(), name='order-aftersales-settings'),
++    path('aftersales/receipts/', aa.ReceiptCollection.as_view(), name='order-aftersales-receipts'),
++]
+--- a/backend/config/settings/base.py
++++ b/backend/config/settings/base.py
+@@ -342,6 +342,8 @@
+     "apps.supply_chain.cutover.LegacySupplyWriteFence",
+     "django.contrib.messages.middleware.MessageMiddleware",
+     "django.middleware.clickjacking.XFrameOptionsMiddleware",
+ ]
++if (BASE_DIR / "apps/sales_management/aftersales_read_routes.py").is_file():
++    MIDDLEWARE.append("apps.sales_management.aftersales_read_routes.aftersales_read_routes")
+
+ ROOT_URLCONF = "config.urls"
+--- /dev/null
++++ b/backend/apps/sales_management/aftersales_read_routes.py
+@@ -0,0 +1,34 @@
++"""Resolve cold aftersales reads without importing unrelated application URLs."""
++from django.conf import settings
++from django.urls.resolvers import RoutePattern, URLResolver
++
++_PREFIXES = ("api/internal/sales-management/", "api/internal/commerce/")
++_READS = frozenset(
++    f"/{prefix}aftersales/{suffix}"
++    for prefix in _PREFIXES
++    for suffix in ("", "options/", "settings/", "receipts/")
++)
++
++# Keep the original URL configuration available for reverse lookups.
++_sales = tuple(
++    URLResolver(RoutePattern(prefix), "apps.sales_management.aftersales_read_urls")
++    for prefix in _PREFIXES
++)
++_ROUTES = {
++    root: _sales + (URLResolver(RoutePattern(""), root),)
++    for root in ("config.urls", "apps.sales_reviews.cloud_urls")
++}
++
++
++def aftersales_read_routes(get_response):
++    def middleware(request):
++        if (
++            request.method == "GET"
++            and request.path_info in _READS
++            and getattr(request, "urlconf", None) is None
++            and settings.ROOT_URLCONF in _ROUTES
++        ):
++            request.urlconf = _ROUTES[settings.ROOT_URLCONF]
++        return get_response(request)
++
++    return middleware
+--- /dev/null
++++ b/backend/tests/test_r28_cold.py
+@@ -0,0 +1,57 @@
++from django.test import RequestFactory, override_settings
++from django.urls import resolve, reverse
++
++from apps.sales_management import aftersales_read_routes as routes
++
++
++def test_cold_routes_match_normal_views():
++    run = routes.aftersales_read_routes(lambda req: req)
++    for prefix in ("sales-management", "commerce"):
++        for suffix in ("", "options/", "settings/", "receipts/"):
++            path = f"/api/internal/{prefix}/aftersales/{suffix}"
++            request = run(RequestFactory().get(path))
++            assert request.urlconf == routes._ROUTES["config.urls"]
++            fast = resolve(path, urlconf=request.urlconf)
++            normal = resolve(path, urlconf="config.urls")
++            assert fast.func is normal.func
++            assert fast.route == normal.route
++            assert fast.view_name == normal.view_name
++            assert fast.kwargs == normal.kwargs
++    for name in ("order-aftersales", "admin:index"):
++        assert reverse(name, urlconf=routes._ROUTES["config.urls"]) == reverse(name, urlconf="config.urls")
++
++
++def test_cold_routes_leave_other_requests_untouched():
++    factory = RequestFactory()
++    run = routes.aftersales_read_routes(lambda req: req)
++    path = "/api/internal/commerce/aftersales/"
++    for method in ("POST", "HEAD", "OPTIONS", "PATCH", "DELETE", "PUT"):
++        assert not hasattr(run(factory.generic(method, path)), "urlconf")
++    for other in ("sync/", "import/", "requests/", "settings/extra/", "../"):
++        assert not hasattr(run(factory.get(path + other)), "urlconf")
++    req = factory.get(path)
++    req.urlconf = "custom.urls"
++    assert run(req).urlconf == "custom.urls"
++    with override_settings(ROOT_URLCONF="custom.urls"):
++        assert not hasattr(run(factory.get(path)), "urlconf")
++
++
++@override_settings(ROOT_URLCONF="apps.sales_reviews.cloud_urls")
++def test_cloud_root_preserves_other_hotfixes(monkeypatch):
++    import sys
++    from types import ModuleType
++    from django.urls import path
++
++    cloud = ModuleType("apps.sales_reviews.cloud_urls")
++    cloud.urlpatterns = [
++        path("api/internal/commerce/reviews/", lambda r: None, name="cloud-review"),
++        path("api/internal/marketing/flash-sales/", lambda r: None, name="cloud-flash"),
++    ]
++    monkeypatch.setitem(sys.modules, cloud.__name__, cloud)
++    run = routes.aftersales_read_routes(lambda req: req)
++    req = run(RequestFactory().get("/api/internal/commerce/aftersales/"))
++    assert resolve(req.path, urlconf=req.urlconf).func is resolve(req.path, urlconf="config.urls").func
++    for name in ("cloud-review", "cloud-flash"):
++        url = reverse(name, urlconf=req.urlconf)
++        assert resolve(url, urlconf=req.urlconf).view_name == name
++        assert not hasattr(run(RequestFactory().get(url)), "urlconf")

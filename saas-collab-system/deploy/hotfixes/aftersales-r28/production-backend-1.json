@@ -1,0 +1,42 @@
+{
+  "apps/sales_management/aftersales_api.py": {
+    "base_lf": "c598f7cb9638c1b3036be70af5fadf957fdf067839e2865e79fcc03d660f09e2",
+    "candidate_lf": "1369d01cf16a364f318344756a563f4a3575155166dc1495f55b1ff313ac31d3",
+    "different": false
+  },
+  "apps/sales_management/aftersales_clients.py": {
+    "base_lf": "c2c94ec784d97569479a7dbf243229847afb4db6937a34ef389f59ba8f0dce99",
+    "candidate_lf": "5f96e7bb27d121bf1874179cbb33311c2481fa68af7daa42d2f13b5c1ae2390d",
+    "different": false
+  },
+  "apps/sales_management/aftersales_decisions.py": {
+    "base_lf": "22c817bef6e302874d8253759de2a298c3b97840ae35640bcf5b9e7910e952c5",
+    "candidate_lf": "9b02561cfb7f67f1010f8929c0a75f7ab925204c4d2da5abc4f9d0160f4a72bf",
+    "different": false
+  },
+  "apps/sales_management/services.py": {
+    "base_lf": "a92a1d68698e8b9b925dfc284398bb1a35c66fda9fd5e3291a6ecf40062ae94c",
+    "candidate_lf": "a42e82232ef1d46eff56bc65ac9939dd711f5bf8785f7536e8d4c2fa5fc76bbd",
+    "different": false
+  },
+  "apps/integrations/adapters.py": {
+    "base_lf": "3f0d12174a0bbaee19aa26846f375aff98e3e8ba2f345024f813e7c962be6378",
+    "candidate_lf": "e419b130ee4b7ca6cf579c23afd6f04fd416224e0b4b6f049bf4e3101545006a",
+    "different": true
+  },
+  "apps/integrations/views.py": {
+    "base_lf": "ff1dc51883aa1e35be91eaeac7932a5f357556a608f02ec414f279cbee48f70c",
+    "candidate_lf": "2b1f94b25208504d7f11856a08fb0a92baae33dc0c96bd12aaf4ec260b2d4587",
+    "different": true
+  },
+  "apps/sales_management/aftersales_deadlines.py": {
+    "base_lf": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "candidate_lf": "53c5d1b1d21852abf4f11afec612fa9b5d5e35f40edfba4c631881225aba2589",
+    "different": false
+  },
+  "apps/sales_management/aftersales_links.py": {
+    "base_lf": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "candidate_lf": "cc78cae16c0377930c7d4afb4ff5c9626e91fc46dabda14b1b782cd32d5f1412",
+    "different": false
+  }
+}

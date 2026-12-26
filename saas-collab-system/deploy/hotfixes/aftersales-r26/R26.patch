@@ -1,0 +1,307 @@
+--- a/backend/apps/sales_management/aftersales_api.py
++++ b/backend/apps/sales_management/aftersales_api.py
+@@ -187,6 +187,55 @@
+         default=Value('unknown'), output_field=CharField()))
+ 
+ 
++# Preserve platform values for detail, legacy clients and action eligibility.
++GROUPS = {
++    'type_group': ('case_type', {
++        'refund_only': ('refund', 'refund_only', 'only_refund'),
++        'return_refund': ('return', 'return_refund', 'refund_return', 'return_and_refund'),
++        **{k: (k,) for k in ('order', 'cancelled', 'platform_validation', 'exchange', 'replacement')},
++    }),
++    'phase_group': ('normalized_status', {
++        'pending': ('pending', 'requested', 'request_initiate'),
++        'negotiating': ('negotiating', 'negotiation'),
++        'disputed': ('disputed', 'judging', 'seller_dispute'),
++        'processing': ('processing', 'accepted', 'approved', 'refund_pending', 'buyer_return_item'),
++        'completed': ('completed', 'refund_success', 'refunded'),
++        'cancelled': ('cancelled', 'canceled', 'request_cancel'),
++        'closed': ('closed',), 'rejected': ('rejected',),
++    }),
++    'stock_group': ('stock_state', {
++        'pending': ('pending',), 'partial': ('partial',), 'received': ('received',),
++        'failed': ('failed',), 'not_required': ('not_required', 'waived', 'cancelled'),
++        'review': ('review', 'unknown', 'arrived'),
++    }),
++}
++GROUP_KEYS = {name: {code: key for key, codes in groups.items() for code in codes}
++              for name, (_, groups) in GROUPS.items()}
++
++
++def group_key(name, value):
++    return GROUP_KEYS[name].get(str(value).lower(), 'unknown')
++
++
++def grouped_filter(qs, kind, params):
++    from django.db.models.functions import Lower
++    for name, (field, groups) in GROUPS.items():
++        selected = params.get(name)
++        if not selected:
++            continue
++        if selected != 'unknown' and selected not in groups:
++            raise ValidationError('售后筛选条件无效。')
++        if (field == 'case_type' and kind != 'refund') or (field == 'normalized_status' and kind == 'cancelled'):
++            if group_key(name, kind) != selected:
++                return qs.none()
++            continue
++        alias = 'filter_' + name
++        qs = qs.alias(**{alias: Lower(Coalesce(F(field), Value(''), output_field=CharField()))})
++        condition = Q(**{alias + '__in': groups.get(selected, tuple(GROUP_KEYS[name]))})
++        qs = qs.filter(~condition if selected == 'unknown' else condition)
++    return qs
++
++
+ def facet_batches(group, cancelled):
+     # Bound each MySQL cancellation scan. Resolve platform labels after grouping
+     # so the optimizer cannot start at platform and walk every order for it.
+@@ -205,7 +254,7 @@
+         yield group.filter(pk__gte=start, pk__lt=min(start + width, high + 1))
+ 
+ 
+-def list_counts(groups):
++def list_counts(groups, unified=False):
+     from collections import Counter
+     # Route depends only on these grouped values. Grouping by the CASE as well
+     # would repeat the correlated warehouse lookup for every WHEN branch.
+@@ -231,6 +280,12 @@
+         target = result.setdefault(label, {k: Counter() for k in (*fields, 'route')})
+         for key, totals in counts[pk].items():
+             target[key].update(totals)
++    if unified:
++        for data in result.values():
++            for name, (field, _) in GROUPS.items():
++                data[name] = Counter()
++                for code, total in data[field].items():
++                    data[name][group_key(name, code)] += total
+     return result
+ 
+ 
+@@ -338,10 +393,20 @@
+         def prepare(qs, kind):
+             return with_route(list_fields(qs, kind, cases, now))
+         orders, refunds, warehouse_orders = prepare(orders,'cancelled'), prepare(refunds,'refund'), prepare(warehouse_orders,'order')
++        unified = request.query_params.get('unified') == '1'
+         if request.query_params.get('facets') == '1':
++            if connections[orders.db].vendor == 'mysql':
++                # Membership only skips absent cases. Full store/tenant checks remain in stock_state.
++                keys = cases.filter(source_key__startswith='cancelled:').order_by().values('source_key')
++                orders = orders.annotate(stock_state=Case(
++                    When(source_key__in=Subquery(keys), then=F('stock_state')),
++                    default=Value('unknown'), output_field=CharField()))
+             from .aftersales_requests import requests
+-            return success_response({'facets': list_counts((orders, refunds, warehouse_orders)),
++            return success_response({'facets': list_counts((orders, refunds, warehouse_orders), unified),
+                                      'manual': requests(request.user, READ).count()})
++        orders = grouped_filter(orders, 'cancelled', request.query_params)
++        refunds = grouped_filter(refunds, 'refund', request.query_params)
++        warehouse_orders = grouped_filter(warehouse_orders, 'order', request.query_params)
+         def narrow(qs, refund=False):
+             from .views import _apply_dimensions
+             params = request.query_params
+@@ -398,8 +463,10 @@
+                 raise PermissionDenied('当前筛选包含不可导出的店铺，请缩小范围。')
+         # UNION ALL preserves each source's multiplicity. Count without projecting dates or display keys.
+         sources = (refunds, orders, warehouse_orders)
+-        count = sum(q.order_by().values('pk').count() for q in sources)
+-        if not exporting and (page - 1) * size >= count:
++        # Initial unfiltered page gets its total from the following facet response.
++        defer_count = unified and page == 1 and not exporting and request.query_params.get('defer_count') == '1'
++        count = None if defer_count else sum(q.order_by().values('pk').count() for q in sources)
++        if count is not None and not exporting and (page - 1) * size >= count:
+             return success_response({'count': count, 'results': []})
+ 
+         parts = [q.values(*fields) for q in sources if not q.query.is_empty()]
+@@ -433,7 +500,13 @@
+                 for key, actor in PlatformDecision.objects.filter(tenant=request.user.tenant,
+                         source_key__in=sources.keys()).order_by('-id').values_list('source_key', 'actor_id').iterator(chunk_size=100):
+                     handlers.setdefault(key, f'处理人 #{actor}')
+-            return [dict(list_record(sources[row['source_key']], case_map.get(row['source_key'])), handler=handlers.get(row['source_key'])) for row in entries]
++            rows = [dict(list_record(sources[row['source_key']], case_map.get(row['source_key'])), handler=handlers.get(row['source_key'])) for row in entries]
++            if unified:
++                for item in rows:
++                    item.update(type_group=group_key('type_group', item['case_type']),
++                                phase_group=group_key('phase_group', item['platform_status']),
++                                stock_group=group_key('stock_group', item['return_status']))
++            return rows
+ 
+ 
+         if exporting:
+--- a/frontend/src/views/sales-management/OrderAftersales.vue
++++ b/frontend/src/views/sales-management/OrderAftersales.vue
+@@ -69,7 +69,7 @@
+         </form>
+       </section>
+       <div class="tools">
+-        <b>{{ loading ? '查询中…' : error ? '读取失败' : '共 '+total+' 项' }}</b>
++        <b>{{ loading ? '查询中…' : error ? '读取失败' : total===null ? '正在统计总数…' : '共 '+total+' 项' }}</b>
+         <span class="hint">满 14 天仍未收齐，转人工核对。退款单按平台批准时间起算。<template v-if="settings.last_run_at">上次查仓 {{ time(settings.last_run_at) }}</template></span>
+         <select v-model="query.sort" aria-label="排序" @change="search"><option value="">申请时间降序</option><option value="old">申请时间升序</option><option value="due">回仓期限优先</option><option disabled>平台截止优先（暂不支持排序）</option></select>
+         <el-button v-if="auth.hasPermission('sales_management.export')" :disabled="!total || loading || busy" @click="exportRows">导出 CSV</el-button>
+@@ -81,7 +81,7 @@
+         <article v-for="row in rows" :key="row.source_key" class="bill record">
+           <div class="headline">
+             <b>订单号　<strong>{{ row.external_order_id || '—' }}</strong></b>
+-            <span class="flag" :class="{bad:['failed','review'].includes(row.return_status),good:row.return_status==='received'}">{{ returnLabel(row) }}</span>
++            <span class="flag" :class="{bad:['failed','review'].includes(row.return_status),good:row.return_status==='received'}">{{ stockGroups[row.stock_group] || returnLabel(row) }}</span>
+             <span>售后 ID　{{ row.external_return_id || '—' }}</span>
+             <span>接收仓　{{ row.restriction==='platform_validation'?'平台验货仓':row.warehouse_name || '待确认' }}</span>
+             <span v-if="row.tracking?.due_at">回仓期限　{{ time(row.tracking.due_at) }}</span>
+@@ -97,8 +97,8 @@
+               <small v-if="!row.products?.length">未关联商品明细</small>
+             </div>
+             <div data-h="金额"><small>退款金额</small><b>{{ row.refund_amount == null ? '不适用' : row.refund_amount+' '+row.currency }}</b></div>
+-            <div data-h="售后">{{ types[row.case_type] || row.case_type || sourceLabel(row.source_type) }}<small v-if="sourceLabel(row.source_type)!==types[row.case_type]">{{ sourceLabel(row.source_type) }}</small></div>
+-            <div data-h="状态">{{ phases[row.platform_status] || row.platform_status || '待确认' }}<small title="根据售后类型和回仓记录判断，不代表承运商实时轨迹">退货　{{ routes[row.route] || '待核对' }}</small><small v-if="row.tracking?.timed_out_at" class="attn">曾超时，保留历史</small></div>
++            <div data-h="售后">{{ types[row.type_group] || '待核对' }}<small v-if="sourceLabel(row.source_type)!==types[row.type_group]">{{ sourceLabel(row.source_type) }}</small></div>
++            <div data-h="状态">{{ phases[row.phase_group] || '待核对' }}<small title="根据售后类型和回仓记录判断，不代表承运商实时轨迹">退货　{{ routes[row.route] || '待核对' }}</small><small v-if="row.tracking?.timed_out_at" class="attn">曾超时，保留历史</small></div>
+             <div data-h="退货">{{ row.tracking?.tracking_no || '—' }}<small v-for="(leg,i) in row.reverse_legs" :key="i">
+                 {{ row.platform==='lazada' ? '退货单行' : '买家退货物流' }}　{{ leg.carrier }}
+                 {{ leg.number!==row.tracking?.tracking_no ? leg.number : '' }} {{ leg.status }}
+@@ -148,7 +148,7 @@
+         <template #empty><span>{{ error ? '读取失败，请重试。' : '暂无待匹配回仓商品。尚未绑定仓库时不会自动拉取，可通过导出文件补充。' }}</span></template>
+       </el-table>
+     </template>
+-    <el-pagination v-model:current-page="page" :page-size="20" :total="total" layout="total, prev, pager, next" :disabled="loading" @current-change="load" />
++    <el-pagination v-if="total!==null" v-model:current-page="page" :page-size="20" :total="total" layout="total, prev, pager, next" :disabled="loading" @current-change="load" />
+ 
+     <el-drawer v-model="detailOpen" title="订单售后详情" size="min(720px, 100vw)" @closed="clearDetail">
+       <el-alert v-if="error" :title="error" type="error" :closable="false" />
+@@ -184,7 +184,7 @@
+           <span>预期回仓仓库默认取订单实际出库仓库，仅查询该仓库；出库仓库不明确时先核对。实际到仓以仓库实收记录为准。</span>
+         </div>
+         <p v-if="feedback" role="status">{{ feedback }}</p>
+-        <p>平台处理状态：{{ detail.platform_status }}；退款金额：{{ detail.refund_amount == null ? '不适用（不生成退款）' : `${detail.refund_amount} ${detail.currency}` }}</p>
++        <p>平台类型：{{ detail.case_type }}；平台处理状态：{{ detail.platform_status }}；退款金额：{{ detail.refund_amount == null ? '不适用（不生成退款）' : `${detail.refund_amount} ${detail.currency}` }}</p>
+         <details v-if="detail.return_events?.length"><summary>Lazada 已验签退货记录（最近 50 条，不能作为批准时间）</summary>
+           <p v-for="event in detail.return_events" :key="event.status + event.at">{{ time(event.at) }} · {{ ({RTM_INIT:'申请退货',RTM_SHIPPING_BACK:'已揽收',RTM_RECEIVE_ITEM:'卖家已收货',RTM_CANCELED:'退货取消'})[event.status] }}</p>
+         </details>
+@@ -292,7 +292,7 @@
+ const tab = ref('cases'), rows = ref([]), total = ref(0), page = ref(1), dates = ref([]), stores = ref([]);
+ const loading = ref(false), busy = ref(false), error = ref(''), feedback = ref(''), settingsError = ref(''), fullAccess = ref(false);
+ const optionsError = ref('');
+-const query = reactive({ external_order_id: '', source_type: '', return_status: '', platform: '', store_id: '', currency: '', sku: '', platform_status: '', case_type: '', warehouse:'', carrier:'', date_type:'', tracking:'', route:'', sort:''  });
++const query = reactive({ external_order_id: '', source_type: '', stock_group: '', platform: '', store_id: '', currency: '', sku: '', phase_group: '', type_group: '', warehouse:'', carrier:'', date_type:'', tracking:'', route:'', sort:''  });
+ const settings = reactive({ version: 0, interval_minutes: 60, is_enabled: false, warehouse_bound: false });
+ const warehouses = ref([]), receiptSearch = ref(''), unmatchedOnly = ref(true);
+ const platforms = computed(() => [...new Set(stores.value.map(item => item.platform_type))]);
+@@ -316,25 +316,27 @@
+ const applied = shallowRef({});
+ let statsSeq = 0;
+ const sources = { '':'全部', refund_return:'退款退货', cancelled:'取消订单', warehouse_return:'仓库退回' };
+-const types = { refund_only:'仅退款',return_refund:'退货退款',refund_return:'退货退款',exchange:'换货',replacement:'补发',cancelled:'取消订单',order:'异常退回',platform_validation:'平台验货' };
+-const phases = { pending:'待处理',processing:'处理中',completed:'已完成',disputed:'争议中',closed:'已关闭',cancelled:'已取消',canceled:'已取消',approved:'已批准',rejected:'已拒绝',refunded:'已退款' };
++const types = { return_refund:'退货退款',refund_only:'仅退款',order:'异常退回',cancelled:'取消订单',platform_validation:'平台验货',exchange:'换货',replacement:'补发',unknown:'待核对' };
++const phases = { pending:'待卖家处理',negotiating:'协商中',disputed:'平台介入',processing:'处理中',completed:'已完成',rejected:'已拒绝',cancelled:'已取消',closed:'已关闭',unknown:'待核对' };
++const stockGroups = { pending:'待入库',partial:'部分入库',received:'已入库',failed:'入库失败',not_required:'无需入库',review:'待人工核对',unknown:'待核对' };
+ const routes = { validation:'平台验货',none:'无需退回',closed:'已关闭',returned:'已退回',partial:'部分退回',waiting:'待退回',unknown:'待核对' };
+ const scopeStores = computed(() => stores.value.filter(item => !query.platform || item.platform_type === query.platform));
+ const visibleStores = computed(() => expanded.value ? scopeStores.value : scopeStores.value.filter((item,i) => i < 10 || item.id === query.store_id));
+ const counts = computed(() => {
+-  const result = {store_id:{},case_type:{},normalized_status:{},route:{},stock_state:{}};
++  const result = {store_id:{},type_group:{},phase_group:{},route:{},stock_group:{}};
+   for (const [platform, fields] of Object.entries(stats.value?.facets || {})) {
+     if (query.platform && query.platform!==platform) continue;
+     for (const [field,values] of Object.entries(fields)) {
++      if (!Object.hasOwn(result, field)) continue;
+       for (const [key,n] of Object.entries(values)) result[field][key]=(result[field][key] || 0)+n;
+     }
+   }
+   return result;
+ });
+ const groups = computed(() => [
+-  ['case_type','售后类型','case_type',types],['platform_status','售后状态','normalized_status',phases],
+-  ['route','退货状态','route',routes],['return_status','入库状态','stock_state',states],
+-].map(([field,label,stat,labels]) => ({field,label,stat,labels,keys:stats.value ? Object.keys(counts.value[stat]).filter(Boolean) : Object.keys(labels)})));
++  ['type_group','售后类型','type_group',types],['phase_group','售后状态','phase_group',phases],
++  ['route','退货状态','route',routes],['stock_group','入库状态','stock_group',stockGroups],
++].map(([field,label,stat,labels]) => ({field,label,stat,labels,keys:stats.value ? Object.keys(labels).filter(key => counts.value[stat][key]) : Object.keys(labels)})));
+ function channelCount(platform) {
+   return Object.entries(stats.value.facets).reduce((n,[key,data])=>n+(!platform || platform===key ? Object.values(data.store_id).reduce((a,b)=>a+b,0):0),0);
+ }
+@@ -345,9 +347,12 @@
+   const id=++statsSeq;
+   statsFailed.value=false;
+   try {
+-    const data=await api({url:BASE,params:{facets:1},timeout:25000});
+-    if (!disposed && id===statsSeq) stats.value=data;
+-  } catch { if (!disposed && id===statsSeq) { stats.value=null; statsFailed.value=true; } }
++    const data=await api({url:BASE,params:{facets:1,unified:1},timeout:25000});
++    if (!disposed && id===statsSeq) {
++      stats.value=data;
++      if (total.value===null) total.value=channelCount();
++    }
++  } catch { if (!disposed && id===statsSeq) { stats.value=null; statsFailed.value=true; if (total.value===null && !loading.value) load(); } }
+ }
+ function refreshList() { loadStats(); load(); }
+ function exportRows() {
+@@ -368,16 +373,16 @@
+ function quantityLabel(row) { if (row.restriction) return '—'; if (row.return_status === 'not_required') return '不适用'; if (row.return_status === 'unknown') return '待确认'; const lines = row.tracking?.lines; return lines?.length ? `${lines.reduce((sum, item) => sum + item.received, 0)} / ${lines.reduce((sum, item) => sum + item.expected, 0)}` : '待确认'; }
+ async function api(config) { const result = await requestApi({ noMockFallback: true, ...config }); if (!result.success) throw new Error(result.message || '请求未成功，请重试。'); return result.data; }
+ async function action(fn) { if (busy.value) return; busy.value = true; error.value = ''; feedback.value = ''; try { await fn(); } catch (e) { error.value = e.message || '操作未完成，请核对后重试。'; } finally { busy.value = false; } }
+-async function load() {
++async function load(initial = false) {
+     actionKey.value=null;
+   const id = ++sequence; loading.value = true; error.value = '';
+   try {
+-    const params = tab.value === 'cases' ? { ...query, combined_search:1, date_from: dates.value?.[0], date_to: dates.value?.[1] } : { search: receiptSearch.value, unmatched: String(unmatchedOnly.value) };
+-    const data = await api({ url: BASE + (tab.value === 'receipts' ? 'receipts/' : ''), params: { ...params, page: page.value, page_size: 20 } });
++    const params = tab.value === 'cases' ? { ...query, unified:1, combined_search:1, date_from: dates.value?.[0], date_to: dates.value?.[1] } : { search: receiptSearch.value, unmatched: String(unmatchedOnly.value) };
++    const data = await api({ url: BASE + (tab.value === 'receipts' ? 'receipts/' : ''), params: { ...params, ...(initial === true ? {defer_count:1} : {}), page: page.value, page_size: 20 } });
+     if (disposed || id !== sequence) return;
+     if (tab.value==='cases') applied.value=params;
+     else if (unmatchedOnly.value && !receiptSearch.value) unmatched.value=data.count;
+-    rows.value = data.results || []; total.value = data.count || 0;
++    rows.value = data.results || []; total.value = data.count === null ? (stats.value ? channelCount() : null) : data.count || 0;
+   } catch (e) { if (!disposed && id === sequence) { error.value = e.message; rows.value = []; total.value = 0; } }
+   finally { if (!disposed && id === sequence) loading.value = false; }
+ }
+@@ -502,7 +507,7 @@
+   return action(async () => { await api({ method: 'post', url: BASE + `allocations/${item.id}/unlink/`, data: { expected_version: row.version, reason } }); feedback.value = '关联已解除，实收记录和操作历史均保留。'; await load(); });
+ }
+ onMounted(async () => {
+-  await load();
++  await load(true);
+   if (disposed) return;
+   if (statsSeq === 0) loadStats();
+   loadOptions();
+diff --git a/backend/tests/test_groups_r26.py b/backend/tests/test_groups_r26.py
+new file mode 100644
+--- /dev/null
++++ b/backend/tests/test_groups_r26.py
+@@ -0,0 +1,34 @@
++import pytest
++
++from tests.test_aftersales_actions import BASE, client_for, example
++
++
++@pytest.mark.django_db
++@pytest.mark.parametrize('kind,status,category,phase', [
++    ('RETURN', 'buyer_return_item', 'return_refund', 'processing'),
++    ('RETURN_AND_REFUND', 'refund_success', 'return_refund', 'completed'),
++    ('return_refund', 'seller_dispute', 'return_refund', 'disputed'),
++    ('refund', 'accepted', 'refund_only', 'processing'),
++    ('REFUND', 'requested', 'refund_only', 'pending'),
++    ('refund_only', 'judging', 'refund_only', 'disputed'),
++    ('future_type', 'future_status', 'unknown', 'unknown'),
++])
++def test_groups(example, kind, status, category, phase):
++    user, _, refund, _ = example
++    refund.case_type = kind
++    refund.normalized_status = status
++    refund.save(update_fields=['case_type', 'normalized_status'])
++    api = client_for(user)
++    facets = api.get(BASE, {'unified':1, 'facets':1}).json()['data']['facets']
++    group = next(iter(facets.values()))
++    assert group['type_group'] == {category:1}
++    assert group['phase_group'] == {phase:1}
++    params = {'unified':1, 'type_group':category, 'phase_group':phase,
++              'stock_group':next(iter(group['stock_group']))}
++    result = api.get(BASE, params).json()['data']
++    assert result['count'] == 1
++    row = result['results'][0]
++    assert (row['case_type'], row['platform_status']) == (kind, status)
++    assert all(row[name] == params[name] for name in ('stock_group','type_group','phase_group'))
++    assert api.get(BASE, dict(params, phase_group='closed')).json()['data']['count'] == 0
++    assert api.get(BASE, dict(params, phase_group='bogus')).status_code == 400
