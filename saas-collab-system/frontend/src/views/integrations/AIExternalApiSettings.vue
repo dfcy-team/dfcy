@@ -70,8 +70,24 @@ function openHandoff(row){handoffTarget.value=row;handoffVisible.value=true}
 async function copyHandoff(){try{await navigator.clipboard.writeText(handoffText.value);ElMessage.success('已复制接入参数（不含密钥）')}catch{ElMessage.warning('复制失败，请手动选中下方内容复制')}}
 async function copySecret(){if(!oneTimeCredential.value?.client_secret)return;try{await navigator.clipboard.writeText(oneTimeCredential.value.client_secret);ElMessage.success('密钥已复制，请粘贴到调用方服务端的安全凭据库')}catch{ElMessage.error('复制失败，请在关闭窗口前手动复制密钥')}}
 onMounted(load);
+async function requestSpuCertificate() {
+  const answer = await ElMessageBox.prompt(
+    '只读商品主档，不含成本。证书有效期最多 180 天，须由其他管理员审核并启用。',
+    '申请 SPU 快照证书', {
+      inputPlaceholder: '客户端证书 SHA256 指纹（64 位十六进制）',
+      inputPattern: /^[a-fA-F0-9]{64}$/, inputErrorMessage: '请核对指纹，勿粘贴私钥',
+    }).catch(() => null);
+  if (!answer) return;
+  const pin = answer.value.toLowerCase();
+  const result = await createInternalReadonlyClient({ spu_certificate_sha256: pin });
+  if (!result.success || result.data?.spu_certificate_sha256 !== pin)
+    return ElMessage.error(result.message || '未收到证书登记回执');
+  await load();
+  ElMessage.success('已登记，待另一位管理员审核并启用');
+}
 </script>
 <template><main class="api-page">
+ <div><el-button @click="requestSpuCertificate">申请 SPU 快照证书</el-button></div>
  <header class="page-header"><div><p class="path">系统管理 · API 数据接入</p><h1>内部系统数据接口</h1><p>管理员可配置调用系统、最小读取范围和独立凭据；本系统不接收调用方回写，调用方始终不能回写业务数据。</p></div><el-tag type="success" size="large" effect="plain">强制只读</el-tag></header>
  <el-alert v-if="readinessKnown" :title="`业务只读 API 已接入 ${readyCodes.size} 个数据块；其他数据块仍可配置但尚不可读取。`" type="warning" :closable="false" show-icon/>
  <el-alert v-else title="无法核实业务只读 API 的实时状态；创建凭据和勾选数据块不代表已经可读取。请以恢复后的服务端能力目录为准。" type="warning" :closable="false" show-icon/>
