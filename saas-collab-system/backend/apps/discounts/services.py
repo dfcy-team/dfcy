@@ -633,7 +633,10 @@ def _run_batch(batch_id, sync_guard=None):
                     attempt.target.pop("validation", None)
                     attempt.target.update(activities=0, items=0, unavailable_activities=0)
                 attempt.target["started_at"] = timezone.now().isoformat()
-                Attempt.objects.filter(pk=attempt.pk).update(target=attempt.target, message="正在同步此店铺")
+                message = "正在同步此店铺"
+                if batch.source == "quick_check":
+                    message = f"正在核对商品与价格 · 续跑 {attempt.target.get('sync_slices', 0)} 次"
+                Attempt.objects.filter(pk=attempt.pk).update(target=attempt.target, message=message)
                 def observed(passed, reason):
                     previous = attempt.target.get("validation", {})
                     # A later successful read must not conceal an earlier failure in this run.

@@ -66,7 +66,7 @@
           <el-table-column prop="sku_count" label="SKU 数" width="82" align="right"/>
           <el-table-column label="执行结果" min-width="214"><template #default="{row}">
             <span class="batch-state" :data-state="row.status">{{ label(row.status) }}</span>
-            <small>{{ countText(row.result_counts || row.counts) }}</small>
+            <small>{{ row.source==='quick_check' && active(row) ? '按店铺核对中' : countText(row.result_counts || row.counts) }}</small>
             <small v-if="row.message" class="short-reason" :title="batchReason(row)">{{ batchReason(row) }}</small>
           </template></el-table-column>
           <el-table-column label="耗时" min-width="82"><template #default="{row}">{{ elapsed(row) }}</template></el-table-column>
@@ -120,7 +120,7 @@
     <aside v-if="runningRecord" class="record-progress" aria-live="polite">
       <strong>{{ sourceLabel(runningRecord.source) }} · {{ stageText(runningRecord) }}</strong>
       <el-button link @click="collapsed=!collapsed">{{ collapsed?'展开':'收起' }}</el-button>
-      <div v-if="!collapsed">{{ countText(runningRecord.result_counts || runningRecord.counts) }} <el-button link type="primary" @click="openRecord(runningRecord)">查看进度</el-button></div>
+      <div v-if="!collapsed">{{ runningRecord.source==='quick_check' ? stageText(runningRecord) : countText(runningRecord.result_counts || runningRecord.counts) }} <el-button link type="primary" @click="openRecord(runningRecord)">查看进度</el-button></div>
     </aside>
     <el-drawer class="discount-overlay record-drawer" v-model="recordOpen" title="执行详情" size="min(1280px,96vw)">
       <template #header>
@@ -142,8 +142,9 @@
           <span v-if="record.notification">{{ noticeText(record.notification) }}</span>
           <button class="batch-copy" :title="record.id" @click="copyId(record.id)">批次 {{ String(record.id).slice(0,8) }} · 复制</button>
         </div>
-        <p v-if="record.message">{{ batchReason(record) }}</p>
-        <div v-if="record.result_counts" class="record-totals" aria-label="整批结果">
+        <p v-if="record.source==='quick_check' && active(record)" aria-live="polite">{{ stageText(record) }}</p>
+        <p v-else-if="record.message">{{ batchReason(record) }}</p>
+        <div v-if="record.result_counts && !(record.source==='quick_check' && active(record))" class="record-totals" aria-label="整批结果">
           <b>整批结果</b>
           <span v-if="record.configs?.length">配置 <b>{{ record.configs.length }}</b> 行</span>
           <span v-for="(count,key) in record.result_counts" :key="key" :data-state="key" class="total-item">{{ label(key) }} <b>{{ count }}</b></span>
@@ -194,7 +195,7 @@
           <el-table-column label="匹配 SKU" width="114"><template #default="{row}">
             {{ row.matched }}<small v-if="row.covered">已被覆盖 {{ row.covered }} 项</small>
           </template></el-table-column>
-          <el-table-column label="处理结果" min-width="182"><template #default="{row}">{{ countText(row.result_counts || row.counts) || '—' }}
+          <el-table-column label="处理结果" min-width="182"><template #default="{row}">{{ row.source==='quick_check' && active(row) ? '按店铺核对中' : countText(row.result_counts || row.counts) || '—' }}
             <small v-if="row.counts.skipped && row.hint">相近 SKU {{ row.hint }}，仅供核对</small>
           </template></el-table-column>
           <el-table-column label="操作" fixed="right" width="108"><template #default="{row}">
@@ -249,7 +250,7 @@
                   </details>
                 </template>
                 <template v-else-if="row.result==='submitting'"><span class="batch-state" data-state="running">{{ label(row.result) }}</span></template>
-                <template v-else><span class="batch-state" :data-state="row.status">{{ label(row.status) }}</span><small>{{ row.message }}</small></template>
+                <template v-else><span class="batch-state" :data-state="row.status">{{ record.source==='quick_check' && row.id===record.checking?.id && record.status==='running' ? '核对中' : label(row.status) }}</span><small>{{ row.message }}</small></template>
               </template>
             </el-table-column>
             <template v-if="hasPrices">
@@ -542,7 +543,7 @@ const active=row=>['queued','running'].includes(row?.status);
 const beijing=s=>s?new Date(s).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—';
 const elapsed=r=>r.finished_at?Math.max(0,Math.round((Date.parse(r.finished_at)-Date.parse(r.created_at))/1000))+' 秒':active(r)?'进行中':'—';
 const noticeText=s=>({sent:'飞书已发送',unbound:'飞书未绑定或不可用',failed:'飞书发送失败',pending:'飞书等待发送',processing:'飞书发送中'})[s]||'';
-const stageText=r=>r.source==='quick_check'?'核对商品与价格':r.result_counts?.submitting?'提交及回读中':r.status==='queued'?'等待执行':'执行中';
+const stageText=r=>r.source==='quick_check'?(r.checking?.message ? r.checking.store__code+' · '+r.checking.message : '核对商品与价格'):r.result_counts?.submitting?'提交及回读中':r.status==='queued'?'等待执行':'执行中';
 const priceColumns=[
   {name:'原价',value:t=>t.before?.original_price},
   {name:'原折扣价',value:t=>t.before?.price},
@@ -602,7 +603,17 @@ function track(row){
     try{
       const data=await get('execution','batches/'+row.id+'/',{progress:1});
       if(turn!==generation||runningRecord.value?.id!==row.id)return;
-      if(active(data)){track(data);return;}
+      if(active(data)){
+        if(recordOpen.value && record.value?.id===row.id && record.value.source==='quick_check'){
+          if(data.source==='quick_check'){
+            record.value={...record.value,...data,rows:record.value.rows.map(item=>
+              item.id===data.checking?.id ? {...item,message:data.checking.message} : item)};
+          }else{
+            await openRecord(data,1,1,true);
+          }
+        }
+        track(data);return;
+      }
       runningRecord.value=null;
       sheetDrafts.value?.finished(data);
       if(recordOpen.value && record.value?.id===row.id)await openRecord(data,1,1,true);

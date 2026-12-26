@@ -347,8 +347,8 @@ class DiscountAdapter:
         if getattr(self, "_sp_index_key", None) != key:
             pages = SyncRawEnvelope.objects.filter(tenant_id=self.store.tenant_id, store=self.store,
                 platform="shopee", sync_run=run).order_by("sequence")
-            ids = list(pages.values_list("pk", flat=True)[:11])
-            if not ids or len(ids) > 10:
+            ids = list(pages.values_list("pk", flat=True)[:17])
+            if not ids or len(ids) > 16:
                 return empty
             labels, stamps, invalid = {}, {}, set()
             incomplete = set()

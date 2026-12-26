@@ -70,6 +70,7 @@ def read(adapter, attempt):
         read_sp(adapter, attempt)
         return "succeeded", "已核对商品和价格"
     checkpoint = SyncCheckpoint(attempt)
+    checkpoint.track_quick(adapter)
     state = checkpoint.state
     configs = attempt.target["configs"]
     collected = state.setdefault("collected", [])
@@ -77,13 +78,19 @@ def read(adapter, attempt):
 
     evidence = state.setdefault("evidence", {"gap": bool(state["seen"])}) if platform == "lazada" else None
 
+    by_prefix = {}
+    for rule in configs:
+        by_prefix.setdefault(rule["spu"].strip().partition("-")[0], []).append(rule)
+
     def collect(key, meta, items):
+        state["sku_count"] = state.get("sku_count", 0) + len(items)
         if platform == "lazada" and not items:
             evidence["gap"] = True
         for item in items:
+            rules = by_prefix.get(str(item.get("seller_sku") or "").strip().partition("-")[0], ())
             if platform == "lazada":
-                observe(evidence, configs, item, platform)
-            if any(matches(rule, item, platform) for rule in configs):
+                observe(evidence, rules, item, platform)
+            if any(matches(rule, item, platform) for rule in rules):
                 metadata[key] = {**meta, "store_id": attempt.store_id, "id": key}
                 collected.append({**item, "activity_id": key})
                 if len(collected) > MAX_TARGETS:

@@ -333,7 +333,11 @@ class Batches(APIView):
                 for status, result, n in attempts.order_by().values_list("status", records.outcome()).annotate(n=Count("pk")):
                     counts[status] = counts.get(status, 0) + n
                     results[result] = results.get(result, 0) + n
-                return success_response({**batch_row(obj), "counts": counts, "result_counts": results, "parent_id": None})
+                progress = None
+                if obj.source == "quick_check":
+                    progress = attempts.filter(status="queued").order_by("store_id", "pk").values(
+                        "id", "store__code", "message").first()
+                return success_response({**batch_row(obj), "checking": progress, "counts": counts, "result_counts": results, "parent_id": None})
             summary = {}
             if request.query_params.get("summary"):
                 summary["configs"] = records.lines(obj, attempts)

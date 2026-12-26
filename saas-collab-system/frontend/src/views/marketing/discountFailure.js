@@ -127,6 +127,8 @@ export function failureReason(platform, row) {
   } else {
     reason = '未记录具体原因';
   }
+  const example = message.match(/；实际编码示例：(.+)$/);
+  if (row.status === 'skipped' && example) reason += '；实际编码示例：' + example[1];
   if (/未提交/.test(message) && !before && !stage.includes('未提交') && !reason.includes('未提交') && !uncertain) stage += '，未提交';
   if (uncertain) {
     stage = readback ? '写后回读 · 待核对' : '结果待核对';

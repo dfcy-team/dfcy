@@ -54,3 +54,22 @@ it.each([
     expect(request.mock.calls.some(([c])=>c.method==='post')).toBe(false);
   }finally{w.unmount();}
 });
+
+
+it.each(['shopee','tiktok','lazada'])('%s shows live read progress without submitting',async platform=>{
+  const row={id:1,status:'queued',store__code:'SHOP',target:{op:'quick_check'},message:'等待核对'};
+  const record={id:'progress',status:'running',source:'quick_check',rows:[row],result_counts:{queued:1}};
+  const checking={id:1,store__code:'SHOP',message:'已核对活动 3/4 · 限速等待 12 秒 · 续跑 2 次'};
+  request.mockReset().mockImplementation(async c=>({success:true,data:c.url.endsWith('batches/progress/')?
+    (c.params?.progress?{...record,checking}:record):{rows:[]}}));
+  const w=mount(Workspace,{props:{platform},attachTo:document.body,global:{plugins:[ElementPlus]}});
+  try{
+    await flushPromises();
+    vi.useFakeTimers({toFake:['setTimeout','clearTimeout']});
+    await w.vm.$.setupState.openRecord(record);
+    await vi.advanceTimersByTimeAsync(5001);
+    await flushPromises();
+    expect(document.body.textContent).toContain(checking.message);
+    expect(request.mock.calls.some(([c])=>c.method==='post')).toBe(false);
+  }finally{w.unmount();vi.useRealTimers();}
+});

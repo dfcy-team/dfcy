@@ -57,16 +57,22 @@ def observe(evidence, rules, item, platform):
                 evidence[key] = "exact"
             else:
                 evidence.setdefault(key, "spu")
+                if len(sku) <= 100 and sku.isprintable():
+                    samples = evidence.setdefault("samples", {}).setdefault(key, [])
+                    if len(samples) < 2 and sku not in samples:
+                        samples.append(sku)
 
 
 def unmatched(evidence, rule):
     found = evidence.get(str(rule.get("_row")))
+    examples = evidence.get("samples", {}).get(str(rule.get("_row")), [])
+    hint = "；实际编码示例：" + "、".join(examples) if examples else ""
     if evidence.get("gap"):
-        return "来源不完整，无法确认是否匹配"
+        return "来源不完整，无法确认是否匹配" + hint
     if found == "exact" and evidence.get("catalogue"):
         return "商品已找到，未参加所选活动"
     if found == "spu":
-        return "已找到SPU，规格不符，请核对Seller SKU原始编码"
+        return "已找到SPU，规格不符，请核对Seller SKU原始编码" + hint
     if evidence.get("catalogue"):
         return "店铺商品目录中查无商品"
     return "所选活动中未匹配到商品，店铺商品范围未知"
@@ -79,7 +85,12 @@ def matches(rule, item, platform):
         return False
     spec1, spec2 = code(rule.get("spec1")), code(rule.get("spec2"))
     if spec1 and spec2:
-        return sku == f"{spu}-{spec1}-{spec2}"
+        prefix, suffix = f"{spu}-{spec1}-", f"-{spec2}"
+        if sku == prefix + spec2:
+            return True
+        # Allow exactly one extra, non-empty segment between the specified ends.
+        middle = sku[len(prefix):-len(suffix)]
+        return sku.startswith(prefix) and sku.endswith(suffix) and bool(middle.strip()) and "-" not in middle
     tail = sku[len(spu) + 1:]
     if spec1:
         return tail == spec1 or tail.startswith(spec1 + "-")
@@ -105,9 +116,14 @@ def quick_targets(configs, activities, items, stores, platform, evidence=None):
         if not candidates:
             continue
         matched.update(i for i, _ in candidates)
-        priority = max(sum(bool(text(r.get(k))) for k in ("spec1", "spec2")) for _, r in candidates)
-        winners = [(i, r) for i, r in candidates
-                   if sum(bool(text(r.get(k))) for k in ("spec1", "spec2")) == priority]
+        def rank(rule):
+            first, last = code(rule.get("spec1")), code(rule.get("spec2"))
+            if first and last:
+                return 3 if code(item["seller_sku"]) == f"{code(rule['spu'])}-{first}-{last}" else 2
+            return int(bool(first or last))
+
+        priority = max(rank(r) for _, r in candidates)
+        winners = [(i, r) for i, r in candidates if rank(r) == priority]
         target = {"store_id": activity["store_id"], "activity_id": activity["id"],
                   "external_id": activity["external_id"], "activity_name": activity["name"],
                   "product_id": item.get("product_id"), "sku_id": item.get("sku_id"),
@@ -122,6 +138,10 @@ def quick_targets(configs, activities, items, stores, platform, evidence=None):
         encoded = set(item["seller_sku"].casefold().split("-")) & colors
         mismatch = actual in colors and encoded and actual not in encoded
         specified = bool(code(rule.get("spec1")) or encoded.intersection(code(rule.get("spu")).casefold().split("-")))
+        if priority == 2:
+            # A segment range (wood-*) does not select the intervening color.
+            specified = bool(colors.intersection(code(rule.get("spec1")).casefold().split("-"))
+                             or encoded.intersection(code(rule.get("spu")).casefold().split("-")))
         groups.setdefault((activity["store_id"], activity["id"], item["seller_sku"]), []).append((target, specified))
         if mismatch:
             target["warning"] = "编码颜色与实际规格疑似不符"

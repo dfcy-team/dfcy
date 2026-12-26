@@ -23,6 +23,11 @@ class SyncCheckpoint:
         if timezone.now() - timezone.datetime.fromisoformat(self.state["created_at"]) > timedelta(hours=24):
             raise PlatformFailure("同步检查点已超过24小时，请重新发起完整同步。")
 
+    def track_quick(self, adapter):
+        metrics = getattr(adapter, "metrics", None)
+        self.metrics = metrics if isinstance(metrics, dict) else {}
+        self.previous_wait = self.attempt.target.get("wait_ms", 0)
+
     def save(self):
         # One list page and one activity only; never keep a whole shop in memory.
         detail = self.state.get("detail") or {}
@@ -38,12 +43,15 @@ class SyncCheckpoint:
                 raise ValidationError("同步检查点超过8MiB安全上限。")
             checksum.update(chunk)
         del serialized
+        target = self.attempt.target
+        quick = target.get("op") == "quick_check"
+        if quick:
+            target["wait_ms"] = getattr(self, "previous_wait", 0) + getattr(self, "metrics", {}).get("pace_ms", 0)
         signature = (checksum.digest(), digest({k: v for k, v in self.attempt.target.items() if k != "checkpoint"}))
         alias = getattr(getattr(self.attempt, "_state", None), "db", None) or "default"
         in_transaction = connections[alias].in_atomic_block
         if not in_transaction and signature == self._saved_signature:
             return
-        target = self.attempt.target
         message = f"第{self.state['page']}页，已保存{target.get('activities', 0)}个活动、{target.get('items', 0)}个SKU"
         if detail.get("items"):
             message += f"，当前活动{len(detail['items'])}个SKU，已核对{detail.get('checked', 0)}个商品链接"
@@ -60,6 +68,20 @@ class SyncCheckpoint:
             elapsed = (timezone.now() - timezone.datetime.fromisoformat(self.state["created_at"])).total_seconds()
             if elapsed >= 5:
                 message += f"，余{total-done}项，均速{done*60/elapsed:.1f}项/分，预计还需{max(1,round((total-done)*elapsed/done))}秒"
+        if quick:
+            selected = target.get("selected") or {}
+            if selected:
+                done = self.state["index"] if "rows" in self.state else len(self.state["seen"])
+                message = f"已核对活动 {done}/{len(selected)}"
+                if "tk_catalogue" in self.state:
+                    message += f" · 商品目录 {self.state['tk_catalogue']['pages']} 页"
+                if detail:
+                    message += f" · 当前活动 {len(detail.get('items', []))} 条规格"
+            else:
+                message = f"已读取商品 {len(self.state['seen'])}"
+            if "rows" not in self.state:
+                message += f" · 已读取 {self.state.get('sku_count', 0)} 条规格"
+            message += f" · 限速等待 {target['wait_ms'] / 1000:.1f} 秒 · 续跑 {target.get('sync_slices', 0)} 次"
         type(self.attempt).objects.filter(pk=self.attempt.pk).update(target=target, message=message)
         self._saved_signature = None if in_transaction else signature
 

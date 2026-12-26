@@ -61,6 +61,7 @@ def enqueue(user, platform, request, request_id):
 
 def read(adapter, attempt):
     checkpoint = SyncCheckpoint(attempt)
+    checkpoint.track_quick(adapter)
     state = checkpoint.state
     state.setdefault("rows", list(attempt.target["selected"].values()))
     state.setdefault("collected", [])
@@ -71,7 +72,8 @@ def read(adapter, attempt):
         detail = state.get("detail") or {}
         attempt.target.update(activities=state["index"], items=len(detail.get("items", [])))
         checkpoint.save()
-        Attempt.objects.filter(pk=attempt.pk).update(message=f"正在读取预览：已完成{state['index']}/{len(state['rows'])}个活动；当前活动已取得{len(detail.get('items', []))}条规格，正在核对Seller SKU。")
+        if attempt.target.get("op") != "quick_check":
+            Attempt.objects.filter(pk=attempt.pk).update(message=f"正在读取预览：已完成{state['index']}/{len(state['rows'])}个活动；当前活动已取得{len(detail.get('items', []))}条规格，正在核对Seller SKU。")
 
     adapter.match_evidence = state.setdefault("evidence", {})
     adapter.save_checkpoint = save
