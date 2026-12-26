@@ -42,3 +42,26 @@ it('requires confirmation for a suggested reply and sends it only once', async (
   ]])
   wrapper.unmount()
 })
+
+it.each(['已同步 0 条', '同步未完成'])('polls through queue and running states until %s', async status => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  request.mockReset()
+  const page = status => ({ success: true, data: { status, manage: true, rows: [], settings: { rules: [], templates: [] } } })
+  request.mockResolvedValueOnce({ success: true, data: { stores: [{ id: 3, platform: 'lazada' }] } })
+    .mockResolvedValueOnce(page('已同步 1 条')).mockResolvedValueOnce({ success: true })
+    .mockResolvedValueOnce(page('已同步 1 条')).mockResolvedValueOnce(page('同步中')).mockResolvedValue(page(status))
+  const wrapper = shallowMount(SalesReviews, { global: { directives: { loading: () => {} } } })
+  try {
+    await flushPromises()
+    await wrapper.vm.submit('sync')
+    await flushPromises()
+    await wrapper.vm.submit('sync')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(wrapper.vm.result.status).toBe(status)
+    expect(request.mock.calls.filter(([c]) => c.method === 'post')).toHaveLength(1)
+    expect(request).toHaveBeenCalledTimes(6)
+  } finally {
+    wrapper.unmount()
+    vi.useRealTimers()
+  }
+})
