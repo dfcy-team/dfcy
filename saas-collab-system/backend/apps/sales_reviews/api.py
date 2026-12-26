@@ -1,4 +1,4 @@
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from django.db import transaction
@@ -124,6 +124,10 @@ class Reviews(APIView):
             return success_response()
         if action == "sync":
             config, _ = ReviewSettings.objects.get_or_create(store=store, defaults={"editor": request.user})
+            if (store.platform.platform_type == "lazada" and request.data.get("reuse_recent") is True
+                    and config.last_sync and config.status.startswith("已同步 ")
+                    and timedelta(0) <= timezone.now() - config.last_sync < timedelta(minutes=5)):
+                return success_response({"reused_at": config.last_sync})
             try:
                 sync_reviews.apply_async(args=[config.pk, request.user.pk], queue="sales-reviews", retry=False)
             except Exception:

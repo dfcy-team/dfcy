@@ -65,3 +65,20 @@ it.each(['已同步 0 条', '同步未完成'])('polls through queue and running
     vi.useRealTimers()
   }
 })
+
+it('shows the recent Lazada result without polling or queuing another task', async () => {
+  request.mockReset()
+  const last_sync = '2026-12-26T07:07:09Z'
+  const page = { success: true, data: { last_sync, status: '已同步 0 条', manage: true, rows: [], settings: { rules: [], templates: [] } } }
+  request.mockResolvedValueOnce({ success: true, data: { stores: [{ id: 3, platform: 'lazada' }] } })
+    .mockResolvedValueOnce(page).mockResolvedValueOnce({ success: true, data: { reused_at: last_sync } })
+    .mockResolvedValue(page)
+  const wrapper = shallowMount(SalesReviews, { global: { directives: { loading: () => {} } } })
+  await flushPromises()
+  await wrapper.vm.submit('sync')
+  await flushPromises()
+  expect(wrapper.vm.syncing).toBe(false)
+  expect(request.mock.calls[2][0].data).toEqual({ reuse_recent: true })
+  expect(wrapper.vm.result.last_sync).toBe(last_sync)
+  wrapper.unmount()
+})
