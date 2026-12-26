@@ -188,3 +188,23 @@ def test_review_dispatch_isolated_from_shared_workers(shop):
         dispatch_review_sync()
         enqueue.assert_called_once_with(args=[config.pk], queue="sales-reviews", retry=False)
     assert settings.CELERY_BEAT_SCHEDULE["dispatch-review-sync"]["options"]["queue"] == "sales-reviews"
+
+def test_lazada_empty_history_without_ids_or_total(shop):
+    from apps.sales_reviews.platforms import lazada_rows, ReviewUnavailable
+    from tests.test_sales_management import create_order
+    _, store, _, _ = shop
+    create_order(store.tenant, store, "empty")
+    client = Mock()
+    page = {"current": 1, "page_size": 10}
+    client._request.return_value = {"success": True, "data": page}
+    assert list(lazada_rows(client, store, None)) == []
+    for response in ({"success": False, "data": page}, {"success": True, "data": {**page, "total": 1}}):
+        client._request.return_value = response
+        with pytest.raises(ReviewUnavailable):
+            list(lazada_rows(client, store, None))
+
+
+def test_production_review_consumer():
+    from pathlib import Path
+    compose = Path(__file__).resolve().parents[2] / "deploy/production-control/production-compose.yml"
+    assert "  celery-sales-reviews:\n    <<: *sync-worker\n    command: celery -A config worker --queues=sales-reviews --concurrency=1" in compose.read_text(encoding="utf-8")

@@ -73,7 +73,13 @@ def lazada_rows(client, store, since):
     for item in products.exclude(platform_product_id="").order_by().values_list("platform_product_id", flat=True).distinct():
         for page in range(1, 51):
             query = dict(item_id=item, current=page, start_time=int(start.timestamp()*1000), end_time=int(end.timestamp()*1000))
-            data = client._request("/rest/review/seller/history/list", query)["data"]
+            result = client._request("/rest/review/seller/history/list", query)
+            data = result["data"]
+            if "id_list" not in data:
+                if (result.get("success") is True and page == 1 and data.get("current") == page
+                        and data.get("page_size", 0) > 0 and data.get("total", 0) == 0):
+                    break
+                raise ReviewUnavailable("平台评论分页数据不完整")
             ids = data["id_list"]
             for offset in range(0, len(ids), 10):
                 result = client._request("/rest/review/seller/list/v2", {"id_list": json.dumps(ids[offset:offset+10])})
