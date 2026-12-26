@@ -13,17 +13,35 @@ from django.test import SimpleTestCase, TransactionTestCase
 APP = "integrations"
 OLD = (APP, "0046_syncjob_ads_mapping")
 REPLACEMENT = (APP, "0046_syncjob_ads_mapping_compatible")
-LEAF = (APP, "0064_merge_video_spu")
+LEAF = (APP, "0065_influencer_collection_receipts")
 
 
 def migration(name):
     return import_module(f"apps.integrations.migrations.{name}").Migration(name, APP)
 
 
+class ReceiptMigrationTests(TransactionTestCase):
+    def test_preexisting_receipts_are_adopted_and_preserved_on_reverse(self):
+        from apps.integrations.models import CollectionUnitReceipt
+
+        recorder = MigrationRecorder(connection)
+        legacy = (APP, "0063_native_collection_receipts")
+        self.assertIn(CollectionUnitReceipt._meta.db_table, connection.introspection.table_names())
+        recorder.record_applied(*legacy)
+        self.addCleanup(recorder.record_unapplied, *legacy)
+        op = migration(LEAF[1]).operations[-1]
+        state = ProjectState.from_apps(CollectionUnitReceipt._meta.apps)
+        with connection.schema_editor() as editor:
+            op.database_forwards(APP, editor, state, state)
+            op.database_backwards(APP, editor, state, state)
+        self.assertIn(CollectionUnitReceipt._meta.db_table, connection.introspection.table_names())
+
+
 class ReplacementGraphTests(SimpleTestCase):
     def test_fresh_graph_has_one_leaf_and_uses_replacement(self):
         loader = MigrationLoader(None)
         self.assertEqual(loader.graph.leaf_nodes(APP), [LEAF])
+        self.assertIn((APP, "0064_merge_video_spu"), loader.graph.forwards_plan(LEAF))
         self.assertIn((APP, "0063_spu_certificate"), loader.graph.forwards_plan(LEAF))
         self.assertIn((APP, "0063_video_notification_outbox"), loader.graph.forwards_plan(LEAF))
         self.assertIn((APP, "0062_merge_warehouse_gmv_branches"), loader.graph.forwards_plan(LEAF))
