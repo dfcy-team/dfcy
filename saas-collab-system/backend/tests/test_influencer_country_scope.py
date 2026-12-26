@@ -79,17 +79,19 @@ def test_operational_records_keep_platform_store_and_warehouse_limits(scoped):
 
 def test_archive_evidence_only_visible_samples(scoped):
     from apps.influencers.archive_facts import enrich_archives
+    from apps.influencers.services import transition_sample_fulfillment
 
     d = scoped
     creator = d["creators"][0]
     rows = [{"id": creator.pk}]
-    for index, (store, status) in enumerate([
-        (d["outside_store"], "shipped"), (d["store"], "cancelled"), (d["store"], "shipped"),
-    ]):
-        SampleFulfillment.objects.create(
+    for index, store in enumerate([d["outside_store"], d["store"], d["store"]]):
+        sample = SampleFulfillment.objects.create(
             tenant=d["tenant"], fulfillment_no=f"history-{index}", request_key=f"history-{index}",
-            request_hash="test", influencer=creator, store=store, owner=d["user"], status=status,
+            request_hash="test", influencer=creator, store=store, owner=d["user"],
         )
+        if index == 1:
+            transition_sample_fulfillment(user=d["user"], fulfillment=sample, status="cancelled",
+                                          expected_version=sample.version, reason="test", confirm_terminal=True)
         enrich_archives(d["user"], rows)
         assert rows[0]["has_valid_sample"] is (index == 2)
         assert not rows[0]["has_settled_order"]
