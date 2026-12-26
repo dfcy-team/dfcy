@@ -214,6 +214,8 @@ class TikTokAffiliateOrderAdapter(ProductionReadonlyAdapter):
             raise ReadonlyConfigurationError("AFFILIATE_REQUIRED_SCOPE_MISSING")
         self.scope["affiliate_plan"] = build_plan(sync_job, self.authorization.store,
                                                   (sync_job.sync_scope or {}).get("affiliate", {}))
+        if getattr(sync_job, "_monthly_affiliate_history", False):
+            self.scope["affiliate_plan"]["monthly_history"] = True
 
     def fetch_page(self, sync_job, cursor_value=None):
         self.verified_day_digest = None
@@ -393,7 +395,7 @@ class TikTokAffiliateOrderAdapter(ProductionReadonlyAdapter):
             SyncCursor.objects.update_or_create(tenant_id=sync_job.tenant_id, sync_job=sync_job,
                 cursor_key="affiliate-next-new-day", defaults={"cursor_value": (_day(page["day"]) + timedelta(days=1)).isoformat()})
         changed = [item["order_snapshot_id"] for item in results if item["action"] in {"created", "updated"}]
-        if changed:
+        if changed and not plan.get("monthly_history"):
             bound = self._require_run()
             run = SyncRun.objects.select_for_update().get(pk=bound.pk, tenant_id=sync_job.tenant_id)
             log = dict(run.masked_log or {})

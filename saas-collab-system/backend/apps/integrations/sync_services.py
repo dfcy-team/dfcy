@@ -281,8 +281,9 @@ def run_sync_job(sync_job, adapter=None, idempotency_key=None, retry_wait=None, 
     )
     if history_segment:
         from .history_sync import history_validation_job
-        adapter.validate_configuration(history_validation_job(sync_job, history_segment))
-        if not sync_job.ads_mapping_id:
+        validation_job = history_validation_job(sync_job, history_segment)
+        adapter.validate_configuration(validation_job)
+        if not sync_job.ads_mapping_id and not getattr(validation_job, "_monthly_affiliate_history", False):
             adapter.scope = dict(history_segment.scope)
     else:
         if resume_sequence:

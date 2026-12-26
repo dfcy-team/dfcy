@@ -21,6 +21,18 @@ HISTORICAL_ATTRIBUTION_SOURCE = "bd_settlement_v2_history"
 HISTORICAL_ATTRIBUTION_BATCH_SIZE = 5000
 
 
+@shared_task(name="influencers.advance_monthly_affiliate_refresh")
+def advance_monthly_affiliate_refresh_task():
+    from django.conf import settings
+
+    from .monthly_affiliate import enrollments, run_monthly_refresh
+
+    results = {}
+    for tenant_id, actor_id in enrollments(settings.MONTHLY_AFFILIATE_REFRESH_ACTORS):
+        results[tenant_id] = run_monthly_refresh(tenant_id, actor_id)
+    return results
+
+
 @shared_task(name="influencers.refresh_affiliate_order_attributions")
 def refresh_affiliate_order_attributions_task(
     tenant_id, changed_since=None, order_ids=None, start_date=None, end_date=None,
