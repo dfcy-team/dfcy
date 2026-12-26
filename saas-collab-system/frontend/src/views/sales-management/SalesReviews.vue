@@ -113,7 +113,7 @@ const loading = ref(false), busy = ref(false), result = ref({}), settings = ref(
 const manage = computed(() => result.value.manage && platform.value !== 'tiktok')
 const filters = ref({ page: 1 }), dates = ref([])
 const dialog = ref(false), selected = ref(), template = ref(''), content = ref('')
-const date = value => value ? new Date(value).toLocaleString('zh-CN') : '—'
+const date = value => value ? new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }) : '—'
 const pictures = row => row.images.filter(src => typeof src === 'string' && src.startsWith('https://'))
 let sequence = 0
 
