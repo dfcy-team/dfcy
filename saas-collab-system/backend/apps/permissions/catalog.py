@@ -2,6 +2,10 @@ from functools import lru_cache
 
 
 PERMISSION_DEFINITIONS = (
+    {"code": "sales_management.reviews.view", "name": "查看商品评论", "module": "sales_management",
+     "action": "reviews.view", "description": "查看授权店铺的商品评论和回复记录。"},
+    {"code": "sales_management.reviews.manage", "name": "管理商品评论", "module": "sales_management",
+     "action": "reviews.manage", "description": "同步评论、发送回复及配置自动回复规则。"},
     {"code": "sales_management.aftersales.manage", "name": "管理订单售后回仓", "module": "sales_management",
      "action": "aftersales.manage", "description": "配置本地回仓同步、导入仓库实收记录及人工匹配；不执行平台退款、仓库写单或库存调整。"},
     *(

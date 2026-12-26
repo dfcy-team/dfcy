@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "catalog_hash": "ffc6a2fe9a133a2dcee78fa5d7c9adc33c1501dc6e9daab840169cb842764920",
+  "catalog_hash": "9dd9e878ee080619e5623e7510bd5e4601f2dec033739996b5008ca2265711e7",
   "references": [
     {
       "file": "src/components/HistorySyncBatches.vue",
@@ -808,6 +808,10 @@
     },
     {
       "file": "src/router/menu.js",
+      "permission_code": "menu.sales_management.sales_management_reviews.view"
+    },
+    {
+      "file": "src/router/menu.js",
       "permission_code": "menu.sales_management.sales_management_skus.view"
     },
     {
@@ -1041,6 +1045,10 @@
     {
       "file": "src/router/menu.js",
       "permission_code": "sales_management.returns.view"
+    },
+    {
+      "file": "src/router/menu.js",
+      "permission_code": "sales_management.reviews.view"
     },
     {
       "file": "src/router/menu.js",
@@ -1811,5 +1819,5 @@
       "permission_code": "workflow.exceptions.view"
     }
   ],
-  "surface_hash": "864babc13fd03b95338941d9c2624410c3291ab09265cc478d6701750c92f64f"
+  "surface_hash": "edca93f927a2f36103cc342a6683084021fb2c15430f8e094a5d133293bc8098"
 }
