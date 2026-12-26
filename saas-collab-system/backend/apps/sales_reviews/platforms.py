@@ -2,11 +2,14 @@
 import hashlib
 import hmac
 import json
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from threading import Lock
 
 from django.db import connections
 from django.utils import timezone
+from rest_framework.exceptions import ValidationError
 
 from apps.commerce.models import SalesOrderItem
 from apps.integrations.models import MarketplaceStoreAuthorization, marketplace_authorization_api_type
@@ -75,6 +78,23 @@ def lazada_rows(client, store, since):
     products = SalesOrderItem.objects.filter(sales_order__store=store, sales_order__tenant=store.tenant)
     items = list(products.exclude(platform_product_id="").order_by().values_list("platform_product_id", flat=True).distinct())
 
+    retries_left = 5
+    retry_lock = Lock()
+
+    def read_page(path, query):
+        nonlocal retries_left
+        for delay in (2, 4, 0):
+            try:
+                return client._request(path, query)
+            except ValidationError as error:
+                if getattr(error, "controlled_code", None) != "ApiCallLimit":
+                    raise
+                with retry_lock:
+                    if not delay or not retries_left:
+                        raise ReviewUnavailable("Lazada 评论接口限流，请稍后同步") from None
+                    retries_left -= 1
+                time.sleep(delay)
+
     def history(item):
         try:
             return list(history_pages(item))
@@ -84,7 +104,7 @@ def lazada_rows(client, store, since):
     def history_pages(item):
         for page in range(1, 51):
             query = dict(item_id=item, current=page, start_time=int(start.timestamp()*1000), end_time=int(end.timestamp()*1000))
-            result = client._request("/rest/review/seller/history/list", query)
+            result = read_page("/rest/review/seller/history/list", query)
             data = result["data"]
             if "id_list" not in data:
                 if (result.get("success") is True and page == 1 and data.get("current") == page
@@ -107,7 +127,7 @@ def lazada_rows(client, store, since):
 
     for ids in batches():
         for offset in range(0, len(ids), 10):
-            result = client._request("/rest/review/seller/list/v2", {"id_list": json.dumps(ids[offset:offset+10])})
+            result = read_page("/rest/review/seller/list/v2", {"id_list": json.dumps(ids[offset:offset+10])})
             for row in result["data"]["review_list"]:
                 if row["review_type"] != "PRODUCT_REVIEW":
                     continue

@@ -295,3 +295,26 @@ def test_lazada_history_error_preserves_sync_watermark(shop):
     config.refresh_from_db()
     assert config.last_sync == previous
     assert not ReviewReply.objects.exists()
+
+
+@pytest.mark.parametrize("limited", [1, 3])
+def test_lazada_retries_only_throttled_read_page(shop, limited):
+    from rest_framework.exceptions import ValidationError
+    from apps.sales_reviews.platforms import lazada_rows, ReviewUnavailable
+    from tests.test_sales_management import create_order
+
+    _, store, _, _ = shop
+    create_order(store.tenant, store, "limited")
+    client = Mock()
+    error = ValidationError("limited")
+    error.controlled_code = "ApiCallLimit"
+    client._request.side_effect = [error] * limited + [{"success": True, "data": {"current": 1, "page_size": 10}}]
+    with patch("time.sleep") as sleep:
+        if limited == 1:
+            assert list(lazada_rows(client, store, None)) == []
+        else:
+            with pytest.raises(ReviewUnavailable, match="限流"):
+                list(lazada_rows(client, store, None))
+    assert [c.args[0] for c in sleep.call_args_list] == [2, 4][:limited]
+    assert client._request.call_count == sleep.call_count + 1
+    assert all(c == client._request.call_args_list[0] for c in client._request.call_args_list)
