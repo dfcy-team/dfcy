@@ -53,10 +53,13 @@ def dispatch_review_sync():
         policy = getattr(cfg.store, "reviewpolicy", None)
         if policy and (now.hour - policy.hour) % policy.interval:
             continue
+        slot = f"schedule:{cfg.pk}:{now:%Y%m%d%H}"
+        if ReviewEvent.objects.filter(unique_key=slot).exists():
+            continue
         if not may_manage(cfg.editor, cfg.store_id):
             continue
         try:
-            submit_sync(cfg, cfg.editor, slot=f"schedule:{cfg.pk}:{now:%Y%m%d%H}")
+            submit_sync(cfg, cfg.editor, slot=slot)
         except ValidationError:
             continue
     scan_due()

@@ -193,8 +193,11 @@ def test_review_dispatch_isolated_from_shared_workers(shop):
         event.save()
         enqueue.reset_mock()
         dispatch_review_sync()
+        ReviewEvent.objects.filter(kind="sync").update(status="success")
+        dispatch_review_sync()
         enqueue.assert_called_once_with(args=[config.pk, None, ReviewEvent.objects.latest("pk").pk], queue="sales-reviews", retry=False)
     assert settings.CELERY_BEAT_SCHEDULE["dispatch-review-sync"]["options"]["queue"] == "sales-reviews"
+    assert settings.CELERY_BEAT_SCHEDULE["dispatch-review-sync"]["schedule"] == 60
 
 def test_lazada_empty_history_without_ids_or_total(shop):
     from apps.sales_reviews.platforms import lazada_rows, ReviewUnavailable

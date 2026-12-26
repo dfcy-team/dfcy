@@ -119,7 +119,10 @@ def record_stage(issue, stage, number=0):
         return
     if issue.review.stars not in issue.snapshot["stars"] and issue.reasons == [f"{issue.review.stars} 星"]:
         return
-    for route in routes(issue.review.store, issue.snapshot, issue.owner_id, stage, issue.level):
+    current = policy_for(issue.review.store)
+    if not current["enabled"]:
+        return
+    for route in routes(issue.review.store, current, issue.owner_id, stage, issue.level):
         key = f"alert:{issue.pk}:{issue.cycle}:{stage}:{number}:{route['channel']}:{route['id']}"
         ReviewEvent.objects.get_or_create(unique_key=key, defaults=dict(
             store=issue.review.store, review=issue.review, kind="alert", action=stage,
@@ -135,7 +138,8 @@ def scan_due():
             if not issue:
                 continue
             stage, issue.next_check = phase(issue, now)
-            if policy_for(issue.review.store)["enabled"]:
+            policy = policy_for(issue.review.store)
+            if policy["enabled"]:
                 record_stage(issue, stage)
             else:
                 issue.next_check = None
@@ -245,5 +249,5 @@ def preview_card(review, issue, product):
                 product=product, sku=review.sku, platform=review.platform, stars=review.stars,
                 posted=review.posted, state=issue.state, due=issue.due, stage=stage, historical=issue.historical,
                 links={"立即处理": path, "查看商品": path + "&focus=product", "详情": path + "&focus=detail"},
-                routes=routes(store, {**issue.snapshot, "enabled": policy_for(store)["enabled"]},
+                routes=routes(store, policy_for(store),
                               issue.owner_id, stage, issue.level), delivery=False)

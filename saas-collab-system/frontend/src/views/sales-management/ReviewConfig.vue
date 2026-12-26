@@ -45,7 +45,7 @@ async function applyCopy(){
   if(copy.value!==c)return
   busy.value=true
   try {
-    const data=structuredClone(JSON.parse(JSON.stringify(c.dest)))
+    const data=JSON.parse(JSON.stringify(c.dest))
     if(c.rules)data.rules.push(...c.items)
     else data.templates.push(...c.templates.filter(t=>!t.conflict))
     await post(c.id,'configure',data)
