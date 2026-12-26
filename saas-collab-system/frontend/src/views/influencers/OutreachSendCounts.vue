@@ -1,12 +1,14 @@
 <template>
   <section class="outreach-sends" aria-label="建联发送成功次数">
     <b>建联发送成功次数</b>
-    <strong>{{ sends.total == null ? (sends.pending ? '待核验' : '未匹配') : sends.total + ' 次' }}</strong>
-    <span>邀请函 {{ sends.invite ?? '—' }} · 私信 {{ sends.message ?? '—' }}</span>
+    <strong>{{ sends.total == null ? (sends.pending || sends.invite_source ? '待核验' : '未匹配') : sends.total + ' 次' }}</strong>
+    <span v-if="sends.invite_source">TikTok 邀请人次 {{ sends.invite ?? '待核验' }} · 飞书私信 {{ sends.message ?? '—' }}</span>
+    <span v-else>飞书邀请函 {{ sends.invite ?? '—' }} · 私信 {{ sends.message ?? '—' }}</span>
+    <small v-if="sends.invite_captured">邀请函创建时间从下发至 {{ sends.invite_captured }}（北京） · 去重 {{ sends.invited_people }} 人 · 匹配送样 {{ sends.matched_samples }} 单</small>
     <small v-if="sends.window_start">统计 {{ sends.window_start }} 至 {{ sends.window_end || sends.captured.slice(0, 10) }}</small>
     <small v-if="sends.pending">另有 {{ sends.pending }} 条待核，未计入</small>
     <small v-if="sends.running">部分记录运行中，显示当前进度</small>
-    <small>同步 {{ sends.captured }}（北京） · 非去重人数</small>
+    <small>飞书同步 {{ sends.captured || '待同步' }}（北京） · 非去重人数</small>
   </section>
 </template>
 
