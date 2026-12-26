@@ -77,6 +77,25 @@ def test_operational_records_keep_platform_store_and_warehouse_limits(scoped):
     assert [row['fulfillment_no'] for row in r.data['data']['results']] == ['f0']
 
 
+def test_archive_evidence_only_visible_samples(scoped):
+    from apps.influencers.archive_facts import enrich_archives
+
+    d = scoped
+    creator = d["creators"][0]
+    rows = [{"id": creator.pk}]
+    for index, (store, status) in enumerate([
+        (d["outside_store"], "shipped"), (d["store"], "cancelled"), (d["store"], "shipped"),
+    ]):
+        SampleFulfillment.objects.create(
+            tenant=d["tenant"], fulfillment_no=f"history-{index}", request_key=f"history-{index}",
+            request_hash="test", influencer=creator, store=store, owner=d["user"], status=status,
+        )
+        enrich_archives(d["user"], rows)
+        assert rows[0]["has_valid_sample"] is (index == 2)
+        assert not rows[0]["has_settled_order"]
+        assert rows[0]["account_fetched_at"] is None
+
+
 def test_sample_orders_exact_scoped_filter(scoped):
     from apps.influencers.services import soft_delete_sample_fulfillment
     d = scoped
