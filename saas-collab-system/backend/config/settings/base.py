@@ -316,6 +316,7 @@ INSTALLED_APPS = [
     "apps.reports",
     "apps.commerce",
     "apps.sales_management",
+    "apps.sales_reviews",
     "apps.alerts",
     "apps.replenishment",
     "apps.configcenter",
@@ -472,6 +473,10 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'apps.finance.tasks.dispatch_platform_wallet_sync',
         'schedule': 60.0,
         'options': {'queue': 'platform-wallet', 'expires': 55},
+    },
+    'dispatch-review-sync': {
+        'task': 'apps.sales_reviews.tasks.dispatch_review_sync', 'schedule': 3600.0,
+        'options': {'queue': 'sales-reviews', 'expires': 3500},
     },
     'dispatch-order-aftersales-sync': {
         'task': 'apps.sales_management.tasks.dispatch_aftersales_sync',

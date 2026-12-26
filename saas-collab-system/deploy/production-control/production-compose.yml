@@ -141,6 +141,10 @@ services:
     <<: *sync-worker
     command: celery -A config worker --queues=sync-history --concurrency=1 --prefetch-multiplier=1 --hostname=history@%h --loglevel=info
 
+  celery-sales-reviews:
+    <<: *sync-worker
+    command: celery -A config worker --queues=sales-reviews --concurrency=1 --prefetch-multiplier=1 --hostname=sales-reviews@%h --loglevel=info
+
   celery-background:
     <<: *sync-worker
     command: celery -A config worker --queues=celery --concurrency=1 --prefetch-multiplier=1 --hostname=background@%h --loglevel=info
