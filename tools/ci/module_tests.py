@@ -1,5 +1,6 @@
-"""Select module suites only for a verified PR merge. Empty outputs mean full CI."""
+"""Select covered suites for a verified PR merge. Empty outputs mean full CI."""
 
+import hashlib
 import json
 import os
 import re
@@ -14,7 +15,7 @@ MODULES = {
     "demo_sync": "demo_data_sync",
     "development": "competitor",
     "finance": "gcash ledger payment refund reconciliation",
-    "influencers": "influencer bd outreach sample creator sample_fulfillment sample_import",
+    "influencers": "influencer bd outreach sample creator sample_fulfillment sample_import target_invites",
     "integrations": "integration affiliate tiktok lazada shopee jifeng feishu",
     "listings": "listing",
     "packing": "packaging",
@@ -109,6 +110,18 @@ def select(changed, files, read):
         if module not in MODULES:
             return None
         modules.add(module)
+    if len(modules) > 1 and all(p.startswith(ROOT + "frontend/src/views/") for p in changed):
+        # Only independent page paths may combine scopes. Require both suites
+        # for each module, not just coverage somewhere in the union.
+        combined = {"frontend": set(), "backend": set()}
+        for name in sorted(modules):
+            group = [p for p in changed if module_for(p[len(ROOT):]) == name]
+            scoped = select(group, files, read)
+            if not scoped:
+                return None
+            for layer, paths in scoped[1].items():
+                combined[layer].update(paths)
+        return "+".join(sorted(modules)), {k: sorted(v) for k, v in combined.items()}
     if len(modules) != 1:
         return None
 
@@ -133,11 +146,32 @@ def select(changed, files, read):
     return module, suites
 
 
+# Only this reviewed, read-only timer template belongs to the outreach suite.
+# Any changed unit, collector or new operation must get full verification.
+TIMER = ROOT + "operations/target-invites/"
+TIMER_INPUTS = {
+    TIMER + "refresh.py": "9e971fab96221653759fbb08ea4f1e4befe6f689a58b5f4ed3ffa41b919def14",
+    TIMER + "saas-target-invites.service": "cec4b3f5427b42ab4811635e84b488662d8b7695547b144b0bc56bd11cdf5e7c",
+    TIMER + "saas-target-invites.timer": "308a0efb78a15b374366867d6a79b0fc6148881b6f647c063ac9798ac508c952",
+}
+COLLECTOR = ROOT + "backend/apps/influencers/target_invites.py"
+
+
+def verified_scope(changed):
+    if set(changed) != TIMER_INPUTS.keys():
+        return changed
+    for path, expected in {**TIMER_INPUTS, COLLECTOR: "a03718e7269b88506336378c871f9760b1d5622c81d0120d39ba5002d1343f46"}.items():
+        source = Path(path)
+        if source.is_symlink() or hashlib.sha256(source.read_bytes()).hexdigest() != expected:
+            return []
+    return [COLLECTOR, ROOT + "backend/tests/test_target_invites.py"]
+
+
 def plan():
     if os.environ.get("GITHUB_EVENT_NAME") != "pull_request":
         return None
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-    changed = changed_files(event)
+    changed = verified_scope(changed_files(event))
     if not changed:
         return None
     paths = git("ls-files", "-z", "--", ROOT + "backend", ROOT + "frontend").split("\0")
@@ -155,7 +189,7 @@ def main():
         print(f"Cannot verify PR scope ({type(error).__name__}); running full suites.")
         result = None
     if not result:
-        print("Full suites: not a single covered application module.")
+        print("Full suites: scope or coverage could not be verified.")
         return
     module, suites = result
     print(f"Module: {module}; backend: {len(suites['backend'])}; frontend: {len(suites['frontend'])}")
