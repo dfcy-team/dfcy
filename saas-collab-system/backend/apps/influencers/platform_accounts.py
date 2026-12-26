@@ -52,14 +52,14 @@ def require_influencer_form_access(user):
     require_scope(user, "influencers.manage")
 
 
-def require_influencer_nickname_access(user):
+def require_influencer_nickname_access(user, *, cache=None):
     if not (
         user and user.is_authenticated and user.is_active and user.tenant_id
         and user.user_type == CustomUser.UserType.INTERNAL
-        and check_user_permission(user, "influencers.view")
+        and check_user_permission(user, "influencers.view", cache=cache)
     ):
         raise PermissionDenied("Nickname identifiers require internal influencers.view access.")
-    require_scope(user, "influencers.view")
+    require_scope(user, "influencers.view", cache=cache)
 
 
 def map_identity_alias(data, alias, field, *, normalize=None, max_length):
