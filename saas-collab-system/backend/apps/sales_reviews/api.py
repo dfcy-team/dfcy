@@ -1,3 +1,6 @@
+from datetime import datetime, time
+from zoneinfo import ZoneInfo
+
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -69,8 +72,12 @@ class Reviews(APIView):
         filters.is_valid(raise_exception=True)
         f = filters.validated_data
         qs = ProductReview.objects.filter(store=store).select_related("attempt__operator")
-        for key, lookup in (("stars", "stars"), ("product", "product__icontains"), ("sku", "sku__icontains"),
-                            ("start", "posted__date__gte"), ("end", "posted__date__lte")):
+        beijing = ZoneInfo("Asia/Shanghai")
+        if "start" in f:
+            qs = qs.filter(posted__gte=datetime.combine(f["start"], time.min, beijing))
+        if "end" in f:
+            qs = qs.filter(posted__lte=datetime.combine(f["end"], time.max, beijing))
+        for key, lookup in (("stars", "stars"), ("product", "product__icontains"), ("sku", "sku__icontains")):
             if key in f:
                 qs = qs.filter(**{lookup: f[key]})
         if f.get("state") == "history":
