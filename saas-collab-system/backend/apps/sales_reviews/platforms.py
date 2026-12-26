@@ -3,8 +3,11 @@ import hashlib
 import hmac
 import json
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from copy import copy
 from datetime import UTC, datetime, timedelta
+from itertools import islice
 from threading import Lock
 
 from django.db import connections
@@ -72,7 +75,55 @@ def shopee_rows(client):
     raise ReviewUnavailable("平台分页游标重复")
 
 
+class _LazadaReviewReads:
+    """One sync only. Leave the original client and all reply calls untouched."""
+
+    def __init__(self, client):
+        self._custody = client.custody
+        self._http = client.http
+        self._values = {}
+        self._lock = Lock()
+        self._gate = Lock()
+        self._next_start = 0
+
+    def _resolve(self, kind, key, loader):
+        with self._lock:
+            entry = self._values.get(kind)
+            if entry is None or entry[0] != key or time.monotonic() >= entry[1]:
+                value = loader(key)
+                entry = self._values[kind] = (key, time.monotonic() + 30, value)
+            return entry[2]
+
+    def retrieve_secret(self, key):
+        return self._resolve("secret", key, self._custody.retrieve_secret)
+
+    def retrieve_access_token(self, key):
+        return self._resolve("access", key, self._custody.retrieve_access_token)
+
+    def defer(self, delay):
+        with self._gate:
+            self._next_start = max(self._next_start, time.monotonic() + delay)
+
+    def request(self, *args, **kwargs):
+        with self._gate:
+            pause = self._next_start - time.monotonic()
+            if pause > 0:
+                time.sleep(pause)
+            self._next_start = time.monotonic() + 0.25
+        return self._http.request(*args, **kwargs)
+
+
 def lazada_rows(client, store, since):
+    client = copy(client)
+    reads = _LazadaReviewReads(client)
+    client.custody = client.http = reads
+    try:
+        yield from _lazada_rows(client, store, since)
+    finally:
+        reads._values.clear()
+
+
+def _lazada_rows(client, store, since):
     end = timezone.now()
     start = max(since - timedelta(minutes=5), end - timedelta(days=7)) if since else end - timedelta(days=7)
     products = SalesOrderItem.objects.filter(sales_order__store=store, sales_order__tenant=store.tenant)
@@ -93,6 +144,7 @@ def lazada_rows(client, store, since):
                     if not delay or not retries_left:
                         raise ReviewUnavailable("Lazada 评论接口限流，请稍后同步") from None
                     retries_left -= 1
+                client.http.defer(delay)
                 time.sleep(delay)
 
     def history(item):
@@ -121,14 +173,24 @@ def lazada_rows(client, store, since):
     def batches():
         workers = 4
         pending = []
+        seen = set()
+        remaining = iter(items)
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            for i in range(0, len(items), workers):
-                for pages in pool.map(history, items[i:i + workers]):
-                    for ids in pages:
-                        pending.extend(ids)
-                        while len(pending) >= 10:
-                            yield pending[:10]
-                            del pending[:10]
+            active = deque(pool.submit(history, item) for item in islice(remaining, workers))
+            while active:
+                pages = active.popleft().result()
+                for item in islice(remaining, 1):
+                    active.append(pool.submit(history, item))
+                for ids in pages:
+                    for review_id in ids:
+                        key = str(review_id)
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        pending.append(review_id)
+                        if len(pending) == 10:
+                            yield pending
+                            pending = []
         if pending:
             yield pending
 
