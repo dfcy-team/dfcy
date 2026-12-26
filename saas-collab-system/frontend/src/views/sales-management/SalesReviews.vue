@@ -9,12 +9,12 @@
         <el-option v-for="s in shops" :key="s.id" :label="s.name" :value="s.id" />
       </el-select>
       <el-button :disabled="!store || busy" @click="load()">刷新</el-button>
-      <el-button v-if="manage" type="primary" :disabled="busy" @click="submit('sync')">同步评论</el-button>
+      <el-button v-if="manage" type="primary" :disabled="busy || syncing" @click="submit('sync')">同步评论</el-button>
     </header>
     <el-empty v-if="!store" description="暂无授权店铺" />
     <el-alert v-else-if="platform === 'tiktok'" type="warning" :closable="false" title="TikTok Shop 卖家评论接口尚未核实，暂不可同步或回复。" />
     <template v-else>
-      <p>最近同步 {{ date(result.last_sync) }}　{{ result.status }}　{{ platform === 'lazada' ? '按已有订单商品同步最近七天的评论' : '' }}</p>
+      <p>最近同步 {{ date(result.last_sync) }}　{{ queued ? '等待同步' : result.status }}　{{ platform === 'lazada' ? '按已有订单商品同步最近七天的评论' : '' }}</p>
       <el-tabs v-model="tab" @tab-change="changeTab">
         <el-tab-pane label="评论列表" name="list" />
         <el-tab-pane v-if="manage" label="回复模板" name="templates" />
@@ -99,7 +99,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { requestApi } from '../../api/request'
 
@@ -115,7 +115,17 @@ const filters = ref({ page: 1 }), dates = ref([])
 const dialog = ref(false), selected = ref(), template = ref(''), content = ref('')
 const date = value => value ? new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }) : '—'
 const pictures = row => row.images.filter(src => typeof src === 'string' && src.startsWith('https://'))
-let sequence = 0
+const queued = ref(false)
+const syncing = computed(() => queued.value || result.value.status === '同步中')
+let sequence = 0, timer, deadline = 0
+
+function stopPolling() {
+  clearTimeout(timer)
+  queued.value = false
+  deadline = 0
+  sequence++
+}
+onBeforeUnmount(stopPolling)
 
 onMounted(async () => {
   const response = await requestApi({ method: 'get', url: base })
@@ -126,6 +136,7 @@ onMounted(async () => {
 })
 
 function switchStore(id) {
+  stopPolling()
   store.value = id
   tab.value = 'list'
   result.value = {}
@@ -141,17 +152,31 @@ function search() {
   filters.value.page = 1
   load()
 }
-async function load(reset = false) {
+async function load(reset = false, silent = false) {
+  clearTimeout(timer)
   const requestId = ++sequence
   if (!store.value || platform.value === 'tiktok') { loading.value = false; return }
-  loading.value = true
+  loading.value = !silent
   const params = { ...filters.value, start: dates.value?.[0], end: dates.value?.[1] }
   if (tab.value === 'history') params.state = 'history'
   const response = await requestApi({ method: 'get', url: base + store.value + '/', params })
   if (requestId !== sequence) return
   loading.value = false
-  if (!response.success) return ElMessage.error(response.message)
-  result.value = response.data
+  if (!response.success) {
+    stopPolling()
+    return ElMessage.error(response.message)
+  }
+  const next = response.data
+  if (next.status !== result.value.status || next.last_sync !== result.value.last_sync) queued.value = false
+  result.value = next
+  if (syncing.value) {
+    if (!deadline) deadline = Date.now() + 120000
+    if (Date.now() < deadline) timer = setTimeout(() => load(false, true), 1000)
+    else {
+      stopPolling()
+      ElMessage.warning('同步结果尚未确认，请稍后刷新')
+    }
+  } else deadline = 0
   if (reset || !settings.value) settings.value = structuredClone(response.data.settings)
 }
 function addRule() {
@@ -164,7 +189,7 @@ function openReply(row) {
   dialog.value = true
 }
 async function submit(action, data = {}) {
-  if (busy.value) return
+  if (busy.value || (action === 'sync' && syncing.value)) return
   const id = store.value
   if (action === 'settings' && data.auto_enabled) {
     const ok = await ElMessageBox.confirm('保存后，符合规则的新五星评论会直接向买家发送模板内容。确认启用？', '自动回复').catch(() => false)
@@ -177,7 +202,10 @@ async function submit(action, data = {}) {
   if (action === 'reply') {
     dialog.value = false
     ElMessage[response.data.status === 'sent' ? 'success' : 'warning'](statuses[response.data.status])
-  } else ElMessage.success(action === 'sync' ? '同步任务已提交，请稍后刷新' : '已保存')
+  } else if (action === 'sync') {
+    if (id === store.value) queued.value = true
+    ElMessage.success('同步任务已提交')
+  } else ElMessage.success('已保存')
   if (id === store.value) load(action === 'settings')
 }
 </script>
