@@ -1,0 +1,249 @@
+"""Review follow-up and non-deliverable notification previews."""
+import re
+from datetime import timedelta
+from hashlib import sha256
+
+from django.db import transaction
+from django.utils import timezone
+from rest_framework.exceptions import ValidationError
+
+from apps.accounts.models import CustomUser
+from apps.audit.models import NotificationMessage
+from apps.integrations.feishu_delivery import active_user, card, REVIEW_PREVIEW
+from apps.integrations.models import FeishuConfigRule, FeishuConnection, FeishuIdentity
+from .models import ReviewCase, ReviewEvent, ReviewPolicy
+from .rules import _normalize
+
+LEVELS = {1: "紧急", 2: "高优先", 3: "普通", 4: "关键词"}
+DEFAULT = dict(enabled=False, stars=[1, 2, 3], negative=[], severe=[], hours=[2, 4, 24, 12],
+               auto_assign=False, owner=None, supervisor=None, recipients=[], channels=["internal"],
+               threshold=80, repeat=4)
+SCENE = REVIEW_PREVIEW
+
+
+def policy_for(store):
+    try:
+        return {**DEFAULT, **store.reviewpolicy.alerts}
+    except ReviewPolicy.DoesNotExist:
+        return DEFAULT.copy()
+
+
+def risk(stars, text, policy):
+    value = _normalize(text or "")
+    hits = []
+    if stars <= 3 or stars in policy["stars"]:
+        hits.append((min(stars, 4), f"{stars} 星"))
+    for group, rank in (("negative", 4), ("severe", 1)):
+        for term in policy[group]:
+            if _normalize(term) and _normalize(term) in value:
+                hits.append((rank, term))
+    return min((n for n, _ in hits), default=None), list(dict.fromkeys(t for _, t in hits))
+
+
+def eligible(store, pk):
+    from .service import may_manage
+    if not pk:
+        return None
+    user = CustomUser.objects.filter(pk=pk, tenant_id=store.tenant_id, is_active=True).first()
+    if active_user(user) and may_manage(user, store.pk):
+        return user
+
+
+def default_owner(store, policy):
+    if policy["auto_assign"]:
+        return eligible(store, policy["owner"]) or eligible(store, store.operator_id)
+
+
+def track(issue, action, actor=None, **data):
+    return ReviewEvent.objects.create(store=issue.review.store, review=issue.review, kind="issue",
+                                      cycle=issue.cycle, actor=actor, status=issue.state, action=action, data=data)
+
+
+def warning_at(issue):
+    return issue.started + (issue.due - issue.started) * (issue.snapshot["threshold"] / 100)
+
+
+def phase(issue, now):
+    if issue.state == "resolved":
+        return "已解决", None
+    if now < warning_at(issue):
+        return "首次预警", warning_at(issue)
+    if now < issue.due:
+        return "即将超时", issue.due
+    step = timedelta(hours=issue.snapshot["repeat"])
+    elapsed = now - issue.due
+    n = elapsed // step
+    escalation = timedelta(hours=24)
+    following = issue.due + (n + 1) * step
+    if elapsed < escalation:
+        following = min(following, issue.due + escalation)
+    elif n * step <= escalation:
+        return "超时24小时升级", following
+    return (f"超时提醒 {n}" if n else "到期升级"), following
+
+
+def routes(store, policy, owner_id, stage, level=None):
+    ids = [owner_id, *policy["recipients"]] if stage not in ("转交", "指派") else [owner_id]
+    if (level == 1 and stage == "首次预警") or not eligible(store, owner_id) or stage.startswith(("到期", "超时24")) or stage in ("转交", "指派"):
+        ids.append(policy["supervisor"] if eligible(store, policy["supervisor"]) else store.leader_id)
+    connection = FeishuConnection.objects.filter(tenant_id=store.tenant_id, enabled=True).exclude(
+        app_id="").exclude(app_secret_ref="").exists()
+    rules = FeishuConfigRule.objects.filter(tenant_id=store.tenant_id, kind="notification",
+                                             enabled=True, config__scene=SCENE)
+    targets = {pk for rule in rules for pk in rule.config.get("recipient_user_ids", [])}
+    bound = set(FeishuIdentity.objects.filter(tenant_id=store.tenant_id, status="active",
+                                             user_id__in=ids).exclude(open_id="").values_list("user_id", flat=True))
+    result = []
+    for pk in dict.fromkeys(i for i in ids if i):
+        user = eligible(store, pk)
+        for channel in policy["channels"]:
+            reason = "仅预览，禁止投递"
+            if not user:
+                reason = "员工停用或无店铺权限"
+            elif not policy["enabled"]:
+                reason = "通知关闭"
+            elif channel == "feishu":
+                if not connection:
+                    reason = "应用连接未启用"
+                elif pk not in bound:
+                    reason = "未绑定飞书"
+                elif pk not in targets:
+                    reason = "未命中已启用的销售评论场景规则"
+            result.append(dict(channel=channel, name=(user.full_name or user.username) if user else "不可用",
+                               id=pk if user else None, reason=reason))
+    return result or [dict(id=None, name="无有效接收人", channel="—", reason="未配置接收人或渠道")]
+
+
+def record_stage(issue, stage, number=0):
+    if issue.historical or not issue.snapshot["enabled"] or issue.state == "resolved":
+        return
+    if issue.review.stars not in issue.snapshot["stars"] and issue.reasons == [f"{issue.review.stars} 星"]:
+        return
+    for route in routes(issue.review.store, issue.snapshot, issue.owner_id, stage, issue.level):
+        key = f"alert:{issue.pk}:{issue.cycle}:{stage}:{number}:{route['channel']}:{route['id']}"
+        ReviewEvent.objects.get_or_create(unique_key=key, defaults=dict(
+            store=issue.review.store, review=issue.review, kind="alert", action=stage,
+            cycle=issue.cycle, status="preview", data=route))
+
+
+def scan_due():
+    now = timezone.now()
+    for pk in ReviewCase.objects.filter(next_check__lte=now).order_by("next_check").values_list("pk", flat=True)[:200]:
+        with transaction.atomic():
+            issue = ReviewCase.objects.select_for_update().select_related("review__store").filter(
+                pk=pk, next_check__lte=now).first()
+            if not issue:
+                continue
+            stage, issue.next_check = phase(issue, now)
+            if policy_for(issue.review.store)["enabled"]:
+                record_stage(issue, stage)
+            else:
+                issue.next_check = None
+            issue.save(update_fields=["next_check"])
+
+
+def detect(review, policy, historical=False):
+    level, reasons = risk(review.stars, review.text, policy)
+    if not level:
+        return
+    due = review.posted + timedelta(hours=policy["hours"][level - 1])
+    issue = ReviewCase.objects.select_for_update().filter(review=review).first()
+    if issue:
+        if issue.level > level or set(reasons) - set(issue.reasons):
+            issue.level = min(level, issue.level)
+            issue.reasons = list(dict.fromkeys(issue.reasons + reasons))
+            issue.due = min(issue.due, due)
+            if issue.next_check:
+                issue.next_check = min(issue.next_check, warning_at(issue))
+            issue.version += 1
+            issue.save()
+            track(issue, "风险变化")
+        return issue
+    owner = None if historical else default_owner(review.store, policy)
+    issue = ReviewCase.objects.create(review=review, owner=owner, state="working" if owner else "unassigned",
+                                      started=review.posted, due=due, snapshot=policy, level=level,
+                                      reasons=reasons, historical=historical)
+    track(issue, "存量跟进" if historical else "发现风险")
+    if not historical and policy["enabled"]:
+        stage, issue.next_check = phase(issue, timezone.now())
+        issue.save(update_fields=["next_check"])
+        record_stage(issue, stage)
+    return issue
+
+
+def transition(review, actor, action, version, owner_id=None, note=""):
+    issue = ReviewCase.objects.select_for_update().filter(review=review).first()
+    if not issue and version == 0:
+        issue = detect(review, policy_for(review.store), historical=True)
+    elif not issue or issue.version != version:
+        raise ValidationError("记录已变化，请刷新后重试")
+    if not issue:
+        raise ValidationError("此评价没有跟进事项")
+    before = issue.state
+    allowed = {"unassigned": ("assign", "note"), "working": ("assign", "note", "submit", "resolve"),
+               "checking": ("return", "resolve", "note", "assign"), "resolved": ("reopen",)}
+    if action not in allowed[before] or (action in ("note", "return", "resolve") and not note.strip()):
+        raise ValidationError("阶段不允许该操作，或缺少必要说明")
+    now = timezone.now()
+    if action == "assign":
+        owner = eligible(review.store, owner_id)
+        if not owner:
+            raise ValidationError("负责人无效或无该店铺权限")
+        issue.owner = owner
+        issue.state = "working"
+    elif action == "reopen":
+        issue.cycle += 1
+        issue.historical = False
+        issue.resolved = issue.resolved_by = None
+        issue.owner = eligible(review.store, issue.owner_id)
+        issue.state = "working" if issue.owner else "unassigned"
+        issue.started = now
+        issue.snapshot = policy_for(review.store)
+        issue.due = now + timedelta(hours=issue.snapshot["hours"][issue.level - 1])
+        issue.next_check = warning_at(issue) if issue.snapshot["enabled"] else None
+    elif action != "note":
+        if not eligible(review.store, issue.owner_id):
+            raise ValidationError("请先重新分配有效负责人")
+        issue.state = {"submit": "checking", "return": "working", "resolve": "resolved"}[action]
+        if action == "resolve":
+            issue.resolved, issue.resolved_by, issue.next_check = now, actor, None
+    issue.version += 1
+    issue.save()
+    label = {"assign": "指派" if before == "unassigned" else "转交", "note": "内部备注",
+             "resolve": "解决", "submit": "提交复核", "return": "退回", "reopen": "重开"}[action]
+    track(issue, label, actor, previous=before, owner=issue.owner_id, note=note)
+    if action in ("assign", "reopen") and policy_for(review.store)["enabled"]:
+        record_stage(issue, label, issue.version)
+    return issue
+
+
+def translation(review):
+    cached = getattr(review, "translation", None)
+    if not review.text.strip():
+        return "", "仅评分"
+    if cached and cached.source_digest == sha256(review.text.encode()).hexdigest():
+        return cached.chinese, "翻译失败" if cached.failed else "中文译文"
+    return "", "未翻译 · 暂无获准的翻译服务"
+
+
+def redact(text):
+    return re.sub(r"https?://\S+|\S*@\S+|[+\d][\d ().-]{4,}|[A-Za-z0-9_-]{18,}", "＊＊＊", text)[:120]
+
+
+def preview_card(review, issue, product):
+    store = review.store
+    stage, _ = phase(issue, timezone.now())
+    path = f"/sales-management/reviews?review={review.pk}&store={store.pk}"
+    title = f"{LEVELS[issue.level]} · {stage} · {store.name}"
+    snippet = redact(review.text) or "仅评分"
+    message = NotificationMessage(tenant_id=store.tenant_id, title=title, message=snippet, message_type=SCENE)
+    try:
+        payload = card(title, f"{review.platform} · {review.stars} 星 · {redact(product)} · {redact(review.sku)}\n{snippet}", path)
+    except ValidationError:
+        payload = None
+    return dict(feishu=payload, title=message.title, text=message.message, chinese=redact(translation(review)[0]),
+                product=product, sku=review.sku, platform=review.platform, stars=review.stars,
+                posted=review.posted, state=issue.state, due=issue.due, stage=stage, historical=issue.historical,
+                links={"立即处理": path, "查看商品": path + "&focus=product", "详情": path + "&focus=detail"},
+                routes=routes(store, {**issue.snapshot, "enabled": policy_for(store)["enabled"]},
+                              issue.owner_id, stage, issue.level), delivery=False)

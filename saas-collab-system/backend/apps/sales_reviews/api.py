@@ -10,12 +10,13 @@ from rest_framework.views import APIView
 
 from apps.common.responses import success_response
 from apps.permissions.api_permissions import DeclaredApplicationPermission
-from .models import ProductReview, ReviewSettings
+from .models import ProductReview, ReviewSettings, ReviewPolicy, ReviewEvent
 from .service import READ, MANAGE, stores, may_manage, send, decision, ReviewUnavailable
-from .tasks import sync_reviews
+from .tasks import submit_sync
 
 
 class Template(serializers.Serializer):
+    enabled = serializers.BooleanField(default=True)
     name = serializers.CharField(max_length=60)
     language = serializers.CharField(max_length=30)
     content = serializers.CharField(max_length=500)
@@ -38,7 +39,8 @@ class SettingsInput(serializers.Serializer):
 
     def validate(self, data):
         names = {t["name"] for t in data["templates"]}
-        if len(names) != len(data["templates"]) or any(r["template"] not in names for r in data["rules"]):
+        live = {t["name"] for t in data["templates"] if t.get("enabled", True)}
+        if len(names) != len(data["templates"]) or any(r["template"] not in live for r in data["rules"]):
             raise ValidationError("模板名须唯一，规则须引用有效模板。")
         if data["auto_enabled"] and not any(r["enabled"] and 5 in r["stars"] for r in data["rules"]):
             raise ValidationError("请先启用五星回复规则。")
@@ -61,10 +63,14 @@ class Reviews(APIView):
     write_permission_code = MANAGE
 
     def get(self, request, store_id=None):
+        if "view" in request.query_params:
+            from .workspace import read
+            return success_response(read(request))
         visible = stores(request.user, READ)
         if store_id is None:
-            return success_response({"stores": [
-                dict(id=s.pk, name=s.name, platform=s.platform.platform_type) for s in visible.order_by("name")
+            managed = set(stores(request.user, MANAGE).values_list("pk", flat=True))
+            return success_response({"outbound": False, "stores": [
+                dict(id=s.pk, name=s.name, platform=s.platform.platform_type, site=s.country_code, manage=s.pk in managed) for s in visible.order_by("name")
             ]})
         store = get_object_or_404(visible, pk=store_id)
         config = ReviewSettings.objects.filter(store=store).first() or ReviewSettings(store=store)
@@ -100,7 +106,7 @@ class Reviews(APIView):
                 stars=review.stars, text=review.text, images=review.images, response=review.response,
                 replied=review.replied, suggested=decision(review, config)[1] if manage else "",
                 attempt=dict(status=attempt.status, content=attempt.content, time=attempt.created,
-                             operator=attempt.operator.username, automatic=attempt.automatic) if attempt else None,
+                             operator=attempt.operator.username, automatic=attempt.automatic) if attempt and manage else None,
             ))
         return success_response(dict(rows=rows, count=qs.count(), manage=manage, status=config.status,
                                      last_sync=config.last_sync, settings=SettingsInput(config).data if manage else None))
@@ -121,18 +127,16 @@ class Reviews(APIView):
                 for key, value in data.items():
                     setattr(config, key, value)
                 config.save()
+                policy, _ = ReviewPolicy.objects.select_for_update().get_or_create(store=store, defaults={"editor": request.user})
+                policy.version += 1
+                policy.editor = request.user
+                policy.save()
+                ReviewEvent.objects.create(store=store, actor=request.user, kind="config", action="兼容配置保存",
+                                           status="saved", data={"version": policy.version})
             return success_response()
         if action == "sync":
             config, _ = ReviewSettings.objects.get_or_create(store=store, defaults={"editor": request.user})
-            if (store.platform.platform_type == "lazada" and request.data.get("reuse_recent") is True
-                    and config.last_sync and config.status.startswith("已同步 ")
-                    and timedelta(0) <= timezone.now() - config.last_sync < timedelta(minutes=5)):
-                return success_response({"reused_at": config.last_sync})
-            try:
-                sync_reviews.apply_async(args=[config.pk, request.user.pk], queue="sales-reviews", retry=False)
-            except Exception:
-                raise ValidationError("同步任务投递未确认，请核对任务状态。") from None
-            return success_response()
+            return success_response(submit_sync(config, request.user, reuse=request.data.get("reuse_recent") is True))
         if action == "reply":
             pk = serializers.IntegerField(min_value=1).run_validation(request.data.get("id"))
             content = serializers.CharField(max_length=500).run_validation(request.data.get("content"))
@@ -142,4 +146,5 @@ class Reviews(APIView):
             except ReviewUnavailable as error:
                 raise ValidationError(str(error)) from None
             return success_response({"status": status})
-        raise ValidationError("不支持的操作。")
+        from .workspace import write
+        return success_response(write(request, store, action))

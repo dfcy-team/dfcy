@@ -1,0 +1,162 @@
+from datetime import timedelta
+from unittest.mock import patch
+
+import pytest
+from django.utils import timezone
+
+from apps.sales_reviews.models import ProductReview, ReviewReply, ReviewSettings
+from apps.sales_reviews.service import READ, MANAGE
+from tests.test_sales_management import create_scope, user_for, grant, client_for
+
+pytestmark = pytest.mark.django_db
+BASE = "/api/internal/sales-management/reviews/"
+
+
+@pytest.fixture
+def setup():
+    tenant, _, store, _ = create_scope("rev3")
+    actor = user_for(tenant, "review_manager")
+    grant(actor, READ)
+    grant(actor, MANAGE)
+    review = ProductReview.objects.create(store=store, shop="9", platform="shopee", stars=1, external_id="123",
+                                          text="Bad", replied=False, posted=timezone.now())
+    return client_for(actor), actor, store, review
+
+
+def test_outbound_guard(setup):
+    client, actor, store, row = setup
+    with patch("apps.sales_reviews.service.client_for", side_effect=AssertionError), patch(
+            "apps.integrations.feishu_delivery.enqueue_rule", side_effect=AssertionError):
+        assert client.post(f"{BASE}{store.pk}/reply/", dict(id=row.pk, content="No"), format="json").status_code == 403
+        assert not ReviewReply.objects.exists()
+
+
+def test_scope(setup):
+    client, actor, store, row = setup
+    other = create_scope("external")[2]
+    r = client.get(BASE, {"view": "issues", "stores": str(other.pk)})
+    assert r.status_code == 403
+    assert client.get(BASE, {"view": "issues"}).data["data"]["count"] == 1
+
+
+
+def test_case_cycle_and_stats(setup):
+    client, actor, store, row = setup
+    def follow(operation, version):
+        return client.post(f"{BASE}{store.pk}/follow/", dict(operation=operation, id=row.pk, version=version,
+                           owner=actor.pk, note="test"), format="json")
+    assert follow("assign", 0).status_code == 200
+    assert follow("note", 0).status_code == 400
+    assert follow("submit", 2).status_code == 200
+    assert follow("resolve", 3).status_code == 200
+    assert client.get(BASE, {"view": "issues"}).data["data"]["badge"] == 0
+    assert follow("reopen", 4).status_code == 200
+    data = client.get(BASE, {"view": "detail", "review": row.pk}).data["data"]
+    assert data["issue"]["cycle"] == 2 and not data["card"]["delivery"]
+    stats = client.get(BASE, {"view": "stats"}).data["data"]
+    assert stats["total"] == stats["low"] == stats["products"]["count"] == 1
+    assert sum(day["low"] for day in stats["trend"]) == 1
+    assert not ReviewReply.objects.exists()
+
+
+def test_config_and_trial(setup):
+    client, actor, store, row = setup
+    config = client.get(BASE, {"view": "config", "store": store.pk}).data["data"]
+    config["alerts"].update(owner=actor.pk, severe=["broken"], auto_assign=True, enabled=True)
+    config.update(text="ＢＲＯＫＥＮ", stars=5)
+    result = client.post(f"{BASE}{store.pk}/trial/", config, format="json").data["data"]
+    assert result["level"] == 1 and result["mode"] == "manual"
+    assert not ReviewSettings.objects.exists()
+    assert client.post(f"{BASE}{store.pk}/configure/", config, format="json").status_code == 200
+    assert client.post(f"{BASE}{store.pk}/configure/", config, format="json").status_code == 400
+
+
+
+def test_due_stages_dedup_and_recovery(setup):
+    from apps.sales_reviews.alerts import DEFAULT, detect, scan_due, warning_at
+    from apps.sales_reviews.models import ReviewPolicy, ReviewEvent
+    from apps.integrations.models import FeishuDelivery
+    client, actor, store, row = setup
+    policy = dict(DEFAULT, enabled=True, auto_assign=True, owner=actor.pk, supervisor=actor.pk,
+                  channels=["internal", "feishu"])
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts=policy)
+    with patch("apps.integrations.feishu_delivery.enqueue_rule", side_effect=AssertionError):
+        issue = detect(row, policy)
+        assert detect(row, policy).pk == issue.pk
+        events = ReviewEvent.objects.filter(kind="alert")
+        assert events.count() == 2
+        for i, (instant, name) in enumerate([
+            (warning_at(issue), "即将超时"), (issue.due, "到期升级"),
+            (issue.due+timedelta(hours=4), "超时提醒 1"),
+            (issue.due+timedelta(hours=24), "超时24小时升级"),
+            (issue.due+timedelta(hours=72), "超时提醒 18"),
+        ]):
+            with patch("apps.sales_reviews.alerts.timezone.now", return_value=instant):
+                scan_due()
+                scan_due()
+                assert events.filter(action=name).count() == 2
+                assert events.count() == 4+2*i
+        assert not FeishuDelivery.objects.exists()
+        assert not ReviewReply.objects.exists()
+
+
+def test_stats_over_page_and_unknown(setup):
+    client, actor, store, row = setup
+    ProductReview.objects.bulk_create([
+        ProductReview(store=store, shop="9", platform="shopee", stars=5, external_id=f"r{i}",
+                      posted=row.posted, replied=None) for i in range(40)])
+    stats = client.get(BASE, {"view": "stats"}).data["data"]
+    assert stats["total"] == 41 and stats["good"] == stats["unknown"] == 40
+    assert stats["unanswered"] == stats["low"] == 1
+    for key in ["unanswered", "unknown"]:
+        assert client.get(BASE, {"view": "list", "state": key}).data["data"]["count"] == stats[key]
+    assert client.get(BASE, {"view": "list", "metric": "good", "page": 2}).data["data"]["count"] == 40
+    assert client.get(BASE, {"view": "list", "mapped": 999}).data["data"]["count"] == 0
+
+
+def test_read_only_cannot_see_notes_or_change_case(setup):
+    client, actor, store, row = setup
+    from apps.sales_reviews.models import ReviewEvent
+    ReviewEvent.objects.create(store=store, review=row, actor=actor, kind="issue", action="内部备注",
+                               data={"note": "private"}, status="working")
+    reader = user_for(store.tenant, "reader")
+    grant(reader, READ)
+    client = client_for(reader)
+    data = client.get(BASE, {"view": "detail", "review": row.pk}).data["data"]
+    assert not data["manage"] and "staff" not in data and "card" not in data
+    assert data["events"][0]["data"] == {}
+    for action in ("sync", "preview", "follow", "configure", "reply", "trial"):
+        assert client.post(f"{BASE}{store.pk}/{action}/", {}, format="json").status_code == 403
+
+
+def test_history_never_queues_outside_supported_range(setup):
+    client, actor, store, row = setup
+    with patch("apps.sales_reviews.tasks.sync_reviews.apply_async", side_effect=AssertionError):
+        assert client.post(f"{BASE}{store.pk}/history/", {"start":"2020-01-01","end":"2020-01-02"},
+                           format="json").status_code == 400
+
+
+def test_risk_upgrade_keeps_notes_and_deadline(setup):
+    from apps.sales_reviews.alerts import detect, DEFAULT
+    client, actor, store, row = setup
+    policy = dict(DEFAULT, negative=["broken"], severe=["fire"])
+    row.stars, row.text = 5, "ＢＲＯＫＥＮ"
+    issue = detect(row, policy)
+    assert issue.level == 4
+    row.text = "fire broken"
+    raised = detect(row, policy)
+    assert raised.pk == issue.pk and raised.level == 1 and raised.due < issue.due
+    row.text = "broken"
+    assert detect(row, policy).due == raised.due
+
+
+
+def test_log_union_and_batch_versions(setup):
+    client, actor, store, row = setup
+    ReviewReply.objects.create(review=row, operator=actor, content="fixture", automatic=False, status="rejected")
+    payload = dict(items=[dict(id=row.pk, version=0)], owner=actor.pk)
+    assert client.post(f"{BASE}{store.pk}/assign/", payload, format="json").data["data"]["rows"][0]["state"] == "working"
+    assert client.post(f"{BASE}{store.pk}/assign/", payload, format="json").data["data"]["rows"][0]["reason"]
+    result = client.get(BASE, {"view": "logs"}).data["data"]
+    assert result["count"] == 3 and result["rows"][-1]["data"]["content"] == "fixture"
+    assert client.get(BASE, {"view": "logs", "kind": "reply"}).data["data"]["count"] == 1

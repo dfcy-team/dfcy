@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from unicodedata import normalize
 
 
+OUTBOUND_ALLOWED = False
+
 MANUAL_TERMS = (
     "退款", "投诉", "质量问题", "破损", "差评", "refund", "complaint", "complain",
     "broken", "defective", "poor quality", "damaged", "return item", "sira",
@@ -48,6 +50,6 @@ def decide_reply(*, store_id, platform, stars, text, replied, rules, auto_enable
             continue
         if not rule.template.strip():
             return "manual", ""
-        action = "auto" if stars == 5 and auto_enabled else "confirm"
+        action = "auto" if stars == 5 and auto_enabled and content else "confirm"
         return action, rule.template
     return "manual", ""

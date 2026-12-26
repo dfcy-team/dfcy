@@ -1,30 +1,105 @@
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
 from celery import shared_task
+from django.db import transaction
+from django.utils import timezone
+from rest_framework.exceptions import ValidationError
+
+from .models import ReviewEvent, ReviewSettings
+
+BJ = ZoneInfo("Asia/Shanghai")
+
+
+def finish(event, status, **data):
+    event.status = status
+    event.finished = timezone.now()
+    event.data = {**event.data, **data}
+    event.save(update_fields=["finished", "status", "data"])
+
+
+def submit_sync(config, actor, *, window=None, reuse=False, slot=None):
+    with transaction.atomic():
+        cfg = ReviewSettings.objects.select_for_update().get(pk=config.pk)
+        events = ReviewEvent.objects.filter(store_id=cfg.store_id, kind="sync")
+        current = events.filter(status__in=["queued", "running", "unknown"]).order_by("-pk").first()
+        if current:
+            return dict(task=current.pk, state=current.status)
+        if slot and events.filter(unique_key=slot).exists():
+            return dict(state="duplicate")
+        data = dict(source="scheduled" if slot else "history" if window else "manual",
+                    window=[d.isoformat() for d in window] if window else [], last=cfg.last_sync and cfg.last_sync.isoformat())
+        if (reuse and not window and config.store.platform.platform_type == "lazada" and cfg.last_sync
+                and cfg.status.startswith("已同步 ") and timedelta(0) <= timezone.now()-cfg.last_sync < timedelta(minutes=5)):
+            event = events.create(store_id=cfg.store_id, actor=actor, kind="sync", action="复用", status="reused",
+                                  data=data, finished=timezone.now())
+            return dict(reused_at=cfg.last_sync, state="reused", task=event.pk)
+        event = events.create(store_id=cfg.store_id, actor=actor, kind="sync", action="同步", status="queued",
+                              data=data, unique_key=slot)
+    try:
+        sync_reviews.apply_async(args=[cfg.pk, None if slot else actor.pk, event.pk], queue="sales-reviews", retry=False)
+    except Exception:
+        events.filter(pk=event.pk, status="queued").update(status="unknown")
+        raise ValidationError("同步投递结果未知，请先核对任务记录") from None
+    return dict(task=event.pk, state="queued")
 
 
 @shared_task
 def dispatch_review_sync():
-    from .models import ReviewSettings
-    for pk in ReviewSettings.objects.filter(scheduled=True).values_list("pk", flat=True):
-        sync_reviews.apply_async(args=[pk], queue="sales-reviews", retry=False)
+    from .alerts import scan_due
+    from .service import may_manage
+    now = timezone.now().astimezone(BJ)
+    for cfg in ReviewSettings.objects.filter(scheduled=True).select_related("store__reviewpolicy", "editor"):
+        policy = getattr(cfg.store, "reviewpolicy", None)
+        if policy and (now.hour - policy.hour) % policy.interval:
+            continue
+        if not may_manage(cfg.editor, cfg.store_id):
+            continue
+        try:
+            submit_sync(cfg, cfg.editor, slot=f"schedule:{cfg.pk}:{now:%Y%m%d%H}")
+        except ValidationError:
+            continue
+    scan_due()
 
 
 @shared_task
-def sync_reviews(pk, actor_id=None):
+def sync_reviews(pk, actor_id=None, event_id=None):
     from apps.accounts.models import CustomUser
-    from .models import ReviewSettings
     from .service import may_manage, synchronize, ReviewUnavailable
-    config = ReviewSettings.objects.select_related("store__platform", "editor").get(pk=pk)
-    if actor_id is None and not config.scheduled:
-        return
-    actor = CustomUser.objects.get(pk=actor_id) if actor_id else config.editor
-    if not may_manage(actor, config.store_id):
-        ReviewSettings.objects.filter(pk=pk).update(status="店铺管理权限已失效")
+    config = ReviewSettings.objects.select_related("store__platform", "store__reviewpolicy", "editor").get(pk=pk)
+    actor = CustomUser.objects.filter(pk=actor_id).first() if actor_id else config.editor
+    if event_id:
+        with transaction.atomic():
+            event = ReviewEvent.objects.select_for_update().filter(
+                pk=event_id, store_id=config.store_id, kind="sync", status__in=["queued", "unknown"]).first()
+            if not event:
+                return
+            if not actor or actor.pk != event.actor_id or (not actor_id and not config.scheduled):
+                finish(event, "skipped", reason="调度已关闭或执行人变更")
+                return
+            event.status = "running"
+            event.data["started"] = timezone.now().isoformat()
+            event.save(update_fields=["status", "data"])
+    else:
+        if not actor_id and not config.scheduled:
+            return
+        event = ReviewEvent.objects.create(store_id=config.store_id, kind="sync", actor=actor,
+                                           action="同步", status="running")
+    if not actor or not may_manage(actor, config.store_id):
+        finish(event, "skipped", reason="店铺管理权限已失效")
         return
     if not ReviewSettings.objects.filter(pk=pk).exclude(status="同步中").update(status="同步中"):
+        finish(event, "skipped", reason="已有任务运行")
         return
+    metrics = {}
     try:
-        synchronize(config)
+        window = [datetime.fromisoformat(v) for v in event.data.get("window", [])]
+        result = synchronize(config, window=window or None, metrics=metrics)
+        finish(event, "success", **result)
+        return
     except ReviewUnavailable as error:
-        ReviewSettings.objects.filter(pk=pk).update(status=str(error))
+        reason = str(error)
     except Exception:
-        ReviewSettings.objects.filter(pk=pk).update(status="同步未完成，请核对平台授权及接口状态")
+        reason = "同步未完成，请核对平台授权及接口状态"
+    ReviewSettings.objects.filter(pk=pk).update(status=reason[:80])
+    finish(event, "failed", reason=reason, **metrics)

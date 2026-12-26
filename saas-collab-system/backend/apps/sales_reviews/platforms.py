@@ -113,22 +113,25 @@ class _LazadaReviewReads:
         return self._http.request(*args, **kwargs)
 
 
-def lazada_rows(client, store, since):
+def lazada_rows(client, store, since, window=None, metrics=None):
     client = copy(client)
     reads = _LazadaReviewReads(client)
     client.custody = client.http = reads
     try:
-        yield from _lazada_rows(client, store, since)
+        yield from _lazada_rows(client, store, since, window, metrics if metrics is not None else {})
     finally:
         reads._values.clear()
 
 
-def _lazada_rows(client, store, since):
+def _lazada_rows(client, store, since, window, metrics):
     end = timezone.now()
     start = max(since - timedelta(minutes=5), end - timedelta(days=7)) if since else end - timedelta(days=7)
+    if window:
+        start, end = window[0], min(window[1], end)
     products = SalesOrderItem.objects.filter(sales_order__store=store, sales_order__tenant=store.tenant)
     items = list(products.exclude(platform_product_id="").order_by().values_list("platform_product_id", flat=True).distinct())
 
+    metrics.update(products=len(items), history_calls=0, detail_calls=0, limits=0)
     retries_left = 5
     retry_lock = Lock()
 
@@ -136,11 +139,14 @@ def _lazada_rows(client, store, since):
         nonlocal retries_left
         for delay in (2, 4, 0):
             try:
+                with retry_lock:
+                    metrics["history_calls" if "item_id" in query else "detail_calls"] += 1
                 return client._request(path, query)
             except ValidationError as error:
                 if getattr(error, "controlled_code", None) != "ApiCallLimit":
                     raise
                 with retry_lock:
+                    metrics["limits"] += 1
                     if not delay or not retries_left:
                         raise ReviewUnavailable("Lazada 评论接口限流，请稍后同步") from None
                     retries_left -= 1
@@ -214,6 +220,9 @@ def _lazada_rows(client, store, since):
 
 
 def post_reply(client, review, content):
+    from .rules import OUTBOUND_ALLOWED
+    if not OUTBOUND_ALLOWED:
+        raise ReviewUnavailable("评论外发关闭")
     auth, config = client.authorization, client.config
     client.preflight()
     if (auth.store_id != review.store_id or auth.platform != review.platform or

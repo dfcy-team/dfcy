@@ -1,0 +1,460 @@
+"""Authorized review workspace. All previews are read-only and never enqueue delivery."""
+from datetime import datetime, time, timedelta
+from urllib.parse import urlparse
+
+from django.db import transaction
+from django.db.models import Avg, Case, Count, F, IntegerField, Q, Value, When, DateTimeField, OuterRef, Subquery
+from django.db.models import DateField, Min
+from django.db.models.functions import Cast, Coalesce
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from rest_framework import serializers as sz
+from rest_framework.exceptions import PermissionDenied, ValidationError
+
+from apps.accounts.models import CustomUser
+from apps.integrations.models import FeishuIdentity
+from apps.listings.models import PlatformProductDetail
+from .alerts import (DEFAULT, default_owner, eligible, policy_for, preview_card, risk,
+                     routes, transition, translation, warning_at)
+from .api import SettingsInput
+from .models import ProductReview, ReviewCase, ReviewEvent, ReviewPolicy, ReviewReply, ReviewSettings
+from .service import READ, MANAGE, stores, decision
+from .tasks import BJ, submit_sync
+from .platforms import client_for, ReviewUnavailable
+
+
+def valid(serializer, data):
+    obj = serializer(data=data)
+    obj.is_valid(raise_exception=True)
+    return obj.validated_data
+
+
+def number(value):
+    return sz.IntegerField(min_value=1, max_value=2**63-1).run_validation(value)
+
+
+def ids(values):
+    return sz.ListField(child=sz.IntegerField(min_value=1, max_value=2**63-1),
+                        allow_empty=False, max_length=500).run_validation(values)
+
+
+def day(value):
+    return datetime.combine(sz.DateField().run_validation(value), time.min, BJ)
+
+
+def window(params):
+    start = day(params["start"]) if params.get("start") else None
+    end = day(params["end"]) + timedelta(days=1) if params.get("end") else None
+    if start and end and start >= end:
+        raise ValidationError("起始日期不得晚于结束日期")
+    return start, end
+
+
+def dated(qs, field, params):
+    start, end = window(params)
+    if start:
+        qs = qs.filter(**{field+"__gte": start})
+    if end:
+        qs = qs.filter(**{field+"__lt": end})
+    return qs
+
+
+def page(qs, params, render):
+    offset = (number(params.get("page", 1))-1)*30
+    return dict(count=qs.count(), rows=render(list(qs[offset:offset+30])))
+
+
+def image(url):
+    if not isinstance(url, str):
+        return ""
+    try:
+        parsed = urlparse(url)
+        if (parsed.scheme == "https" and not parsed.username and parsed.port in (443, None)
+                and (parsed.hostname or "").endswith((".susercontent.com", ".slatic.net", ".shopee.ph",
+                                                      ".shopee.com", ".lazada.com", ".alicdn.com"))):
+            return url
+    except ValueError:
+        pass
+    return ""
+
+
+def staff(store):
+    bound = set(FeishuIdentity.objects.filter(tenant=store.tenant_id, status="active").exclude(
+        open_id="").values_list("user_id", flat=True))
+    from .service import may_manage
+    return [dict(id=u.pk, name=u.full_name or u.username, bound=u.pk in bound)
+            for u in CustomUser.objects.filter(tenant_id=store.tenant_id, user_type="internal", is_active=True)
+            if may_manage(u, store.pk)]
+
+
+def config_data(store):
+    cfg = getattr(store, "reviewsettings", None) or ReviewSettings(store=store)
+    policy = getattr(store, "reviewpolicy", None) or ReviewPolicy(store=store)
+    return dict(**SettingsInput(cfg).data, alerts=policy_for(store), interval=policy.interval, hour=policy.hour,
+                version=policy.version, updated=policy.updated, last_sync=cfg.last_sync, status=cfg.status)
+
+
+def priority(qs):
+    # Existing low ratings remain visible without creating synthetic production tickets.
+    level = Coalesce("issue__level", "stars", output_field=IntegerField())
+    due = Case(*[When(stars=i+1, then=F("posted")+timedelta(hours=h))
+                 for i, h in enumerate(DEFAULT["hours"][:3])], output_field=DateTimeField())
+    warn = Case(*[When(stars=i+1, then=F("posted")+timedelta(hours=h*0.8))
+                  for i, h in enumerate(DEFAULT["hours"][:3])], output_field=DateTimeField())
+    return qs.filter(Q(stars__lte=3) | Q(issue__isnull=False)).annotate(
+        stage=Coalesce("issue__state", Value("unassigned")), rank=level,
+        deadline=Coalesce("issue__due", due), warning=Coalesce("issue__warning", warn))
+
+
+def mapped_reviews(qs):
+    mapping = PlatformProductDetail.objects.filter(store_id=OuterRef("store_id"), tenant_id=OuterRef("store__tenant_id"),
+        platform_product_id=OuterRef("product"), platform_sku=OuterRef("sku"), internal_sku__isnull=False
+    ).order_by().values("store_id").annotate(matches=Count("internal_sku_id", distinct=True),
+                                             key=Min("internal_sku_id")).filter(matches=1)
+    return qs.annotate(mapped=Subquery(mapping.values("key")[:1]))
+
+
+def filter_reviews(qs, p, now):
+    if p.get("mapped"):
+        qs = mapped_reviews(qs).filter(mapped=number(p["mapped"]))
+    elif "store_id" in p and "product" in p and "sku" in p:
+        qs = mapped_reviews(qs).filter(mapped__isnull=True)
+    qs = dated(qs, "posted", p)
+    if p.get("review"):
+        qs = qs.filter(pk=number(p["review"]))
+    if p.get("stars"):
+        qs = qs.filter(stars=sz.IntegerField(min_value=1, max_value=5).run_validation(p["stars"]))
+    if p.get("metric") in ("good", "low", "valid"):
+        qs = qs.filter(stars__range={"good": (4, 5), "low": (1, 3), "valid": (1, 5)}[p["metric"]])
+    for key in ("sku", "product", "store_id"):
+        if key in p:
+            qs = qs.filter(**{key: number(p[key]) if key == "store_id" else p[key]})
+    if p.get("q"):
+        word = p["q"][:240]
+        names = PlatformProductDetail.objects.filter(store_id=OuterRef("store_id"),
+            tenant_id=OuterRef("store__tenant_id"), platform_product_id=OuterRef("product"), title__icontains=word)
+        from django.db.models import Exists
+        from django.db.models.functions import SHA256
+        qs = qs.filter(Q(sku__icontains=word) | Q(text__icontains=word) | Q(product__icontains=word) |
+                       Q(translation__chinese__icontains=word, translation__source_digest=SHA256("text")) | Exists(names))
+    openable = Q(replied=False, attempt__isnull=True)
+    answered = Q(replied=True) | Q(attempt__status="sent")
+    conditions = {"unanswered": Q(replied=False) & ~answered, "open": openable, "sent": answered,
+                  "failed": Q(attempt__status__in=["unknown", "pending", "rejected"]),
+                  "blocked": ~answered & ~openable, "unknown": Q(replied__isnull=True) & ~answered}
+    if p.get("state") in conditions:
+        qs = qs.filter(conditions[p["state"]])
+    if p.get("view") == "issues":
+        qs = priority(qs)
+        stage = p.get("stage", "open")
+        if stage in ("open", "late", "soon"):
+            qs = qs.exclude(stage="resolved")
+        if stage == "late":
+            qs = qs.filter(deadline__lte=now)
+        elif stage == "soon":
+            qs = qs.filter(warning__lte=now, deadline__gt=now)
+        elif stage not in ("all", "open"):
+            qs = qs.filter(stage=stage)
+        if p.get("owner"):
+            owner = p["owner"][:80]
+            qs = qs.filter(Q(issue__owner__full_name__icontains=owner) | Q(issue__owner__username__icontains=owner))
+        if p.get("level"):
+            qs = qs.filter(rank=number(p["level"]))
+        return qs.order_by(Case(When(stage="resolved", then=2), When(deadline__lte=now, then=0), default=1),
+                           "deadline", "rank", "-pk")
+    if p.get("sort") in ("-posted", "posted", "stars", "-stars"):
+        return qs.order_by(p["sort"], "-pk")
+    return qs.order_by(Case(When(openable, then=0), default=1), "stars", "-posted", "-pk")
+
+
+def totals():
+    return dict(total=Count("pk"), valid=Count("pk", filter=Q(stars__range=(1, 5))),
+                good=Count("pk", filter=Q(stars__range=(4, 5))), low=Count("pk", filter=Q(stars__range=(1, 3))),
+                avg=Avg("stars", filter=Q(stars__range=(1, 5))),
+                unanswered=Count("pk", filter=Q(replied=False) & ~Q(attempt__status="sent")),
+                unknown=Count("pk", filter=Q(replied__isnull=True) & ~Q(attempt__status="sent")))
+
+
+def stats(qs, params, now):
+    qs = qs.order_by()
+    start, end = window(params)
+    end = end or datetime.combine(now.astimezone(BJ).date()+timedelta(days=1), time.min, BJ)
+    start = start or end-timedelta(days=7)
+    if not 0 < (end-start).days <= 366:
+        raise ValidationError("趋势图请选择 1–366 天")
+    qs = qs.filter(posted__gte=start, posted__lt=end)
+    daily = {d["date"]: d for d in qs.annotate(date=Cast(F("posted")+timedelta(hours=8), DateField())).values("date").annotate(**totals())}
+    trend = [daily.get(d, dict(date=d, good=0, low=0, total=0))
+             for d in (start.date()+timedelta(days=i) for i in range((end-start).days))]
+    distribution = dict(qs.values_list("stars").annotate(n=Count("pk")))
+    qs = mapped_reviews(qs)
+    groups = qs.annotate(
+        shop_key=Case(When(mapped__isnull=True, then=F("store_id"))),
+        product_key=Case(When(mapped__isnull=True, then=F("product")), default=Value("")),
+        sku_key=Case(When(mapped__isnull=True, then=F("sku")), default=Value(""))).values(
+            "mapped", "shop_key", "product_key", "sku_key").annotate(**totals()).order_by(
+                "-total" if params.get("sort") == "volume" else "avg", "mapped", "shop_key", "product_key", "sku_key")
+    return dict(**qs.aggregate(**totals()), trend=trend, distribution=distribution,
+                products=page(groups, params, list))
+
+
+def catalog(rows):
+    if not rows:
+        return {}
+    details = PlatformProductDetail.objects.filter(store_id__in={r.store_id for r in rows},
+        tenant_id=rows[0].store.tenant_id, platform_product_id__in={r.product for r in rows}).order_by("pk")
+    result = {}
+    for d in details.values("store_id", "platform_product_id", "platform_sku", "title", "platform_image_url"):
+        key = (d["store_id"], d["platform_product_id"])
+        value = (d["title"], image(d["platform_image_url"]))
+        result.setdefault(key, value)
+        result[key+(d["platform_sku"],)] = value
+    return result
+
+
+def issue_for(row):
+    issue = getattr(row, "issue", None)
+    if issue or row.stars > 3:
+        return issue
+    return ReviewCase(review=row, level=row.stars, reasons=[f"{row.stars} 星"], snapshot=DEFAULT,
+                      historical=True, version=0, started=row.posted,
+                      due=row.posted+timedelta(hours=DEFAULT["hours"][row.stars-1]))
+
+
+def serialize_rows(rows, managed, detail=False):
+    products = catalog(rows)
+    owners = {r.issue.owner_id for r in rows if getattr(r, "issue", None) and r.issue.owner_id}
+    bound = set(FeishuIdentity.objects.filter(tenant_id=rows[0].store.tenant_id, user_id__in=owners, status="active")
+                .exclude(open_id="").values_list("user_id", flat=True)) if owners else set()
+    results = []
+    for r in rows:
+        title, picture = products.get((r.store_id, r.product, r.sku), products.get((r.store_id, r.product), ("", "")))
+        issue = issue_for(r)
+        attempt = getattr(r, "attempt", None)
+        chinese, note = translation(r)
+        can = r.store_id in managed
+        state = ("已回复" if r.replied or (attempt and attempt.status == "sent") else
+                 "平台拒绝" if attempt and attempt.status == "rejected" else "待核实" if attempt else
+                 "平台不可回复或状态未知" if r.replied is None else "待回复")
+        result = dict(id=r.pk, store=r.store_id, name=r.store.name, site=r.store.country_code,
+            platform=r.platform, title=title, picture=picture, product=r.product, sku=r.sku, posted=r.posted,
+            stars=r.stars, text=r.text, chinese=chinese, translation=note, manage=can,
+            images=[safe for src in (r.images or []) if (safe := image(src))], response=r.response,
+            replied=r.replied, reply_state=state, attempt=attempt.status if attempt else None)
+        if issue:
+            owner = issue.owner
+            result["issue"] = dict(level=issue.level, reasons=issue.reasons, due=issue.due, started=issue.started,
+                state=issue.state, cycle=issue.cycle, version=issue.version, historical=issue.historical,
+                warning=warning_at(issue), found=issue.found, resolved=issue.resolved, notes=r.notes,
+                owner=issue.owner_id, owner_name=(owner.full_name or owner.username) if owner else "",
+                bound=issue.owner_id in bound, notifications=r.notifications)
+            if detail and can:
+                result["card"] = preview_card(r, issue, title or r.product)
+        results.append(result)
+    return results
+
+
+
+def read(request):
+    p, user, now = request.query_params, request.user, timezone.now()
+    view = p["view"]
+    visible = stores(user, READ)
+    scopes = set(visible.values_list("pk", flat=True))
+    selected = set(ids(p["stores"].split(","))) if p.get("stores") else scopes
+    if selected - scopes:
+        raise PermissionDenied()
+    managed = set(stores(user, MANAGE).values_list("pk", flat=True)) & selected
+    all_reviews = ProductReview.objects.filter(store_id__in=scopes)
+    qs = all_reviews.filter(store_id__in=selected)
+    events = ReviewEvent.objects.filter(store_id__in=selected).select_related("store", "actor").order_by("-pk")
+
+    def logs(items):
+        return [dict(id=e.pk, store=e.store.name, store_id=e.store_id, review=e.review_id,
+                     actor=(e.actor.full_name or e.actor.username) if e.actor else "系统",
+                     action=e.action, kind=e.kind, status=e.status, created=e.created,
+                     finished=e.finished, cycle=e.cycle, data=e.data if e.store_id in managed else {})
+                for e in items]
+
+    if view == "logs":
+        events = dated(events, "created", p)
+        for key in ("kind", "status"):
+            if p.get(key):
+                events = events.filter(**{key: p[key]})
+        if p.get("actor"):
+            events = events.filter(Q(actor__full_name__icontains=p["actor"]) | Q(actor__username__icontains=p["actor"]))
+        if p.get("reason"):
+            events = events.filter(store_id__in=managed, data__reason__icontains=p["reason"])
+        if p.get("reason") or p.get("kind") not in (None, "", "reply"):
+            return page(events, p, logs)
+        replies = dated(ReviewReply.objects.filter(review__store_id__in=selected), "created", p)
+        if p.get("actor"):
+            replies = replies.filter(Q(operator__full_name__icontains=p["actor"]) | Q(operator__username__icontains=p["actor"]))
+        if p.get("status"):
+            replies = replies.filter(status=p["status"])
+        timeline = events.order_by().annotate(source=Value("event")).values_list("created", "source", "pk").union(
+            replies.order_by().annotate(source=Value("reply")).values_list("created", "source", "pk"),
+            all=True).order_by("-created", "source", "-pk")
+
+        def render(keys):
+            event_rows = logs(events.filter(pk__in=[pk for _, kind, pk in keys if kind == "event"]))
+            rows = {("event", e["id"]): e for e in event_rows}
+            for a in replies.select_related("operator", "review__store").filter(
+                    pk__in=[pk for _, kind, pk in keys if kind == "reply"]):
+                shop = a.review.store
+                rows["reply", a.pk] = dict(id=-a.pk, store=shop.name, store_id=shop.pk, review=a.review_id,
+                    actor=a.operator.full_name or a.operator.username, kind="reply", action="自动回复" if a.automatic else "人工回复",
+                    status=a.status, created=a.created, finished=None, cycle=0,
+                    data={"content": a.content} if shop.pk in managed else {})
+            return [rows[kind, pk] for _, kind, pk in keys if (kind, pk) in rows]
+        return page(timeline, p, render)
+    if view == "task":
+        return logs([get_object_or_404(events, pk=number(p.get("task")), kind="sync")])[0]
+    if view == "config":
+        shop = get_object_or_404(visible.filter(pk__in=selected), pk=number(p.get("store")))
+        data = config_data(shop)
+        if shop.pk not in managed:
+            for field in ("recipients", "owner", "supervisor"):
+                data["alerts"].pop(field, None)
+        else:
+            data["staff"] = staff(shop)
+        return data
+    if view == "stats":
+        return stats(qs, p, now)
+    if view not in ("list", "issues", "detail"):
+        raise ValidationError("未知视图")
+    qs = filter_reviews(qs, p, now).select_related("store__platform", "attempt", "translation", "issue__owner")
+    qs = qs.annotate(notes=Count("events", filter=Q(events__action="内部备注")),
+                     notifications=Count("events", filter=Q(events__kind="alert")))
+    if view == "detail":
+        row = get_object_or_404(qs, pk=number(p.get("review")))
+        result = serialize_rows([row], managed, True)[0]
+        result["events"] = logs(events.filter(review=row))
+        if row.store_id in managed and hasattr(row, "attempt"):
+            a = row.attempt
+            result["receipt"] = dict(content=a.content, operator=a.operator.full_name or a.operator.username,
+                                     automatic=a.automatic, status=a.status, created=a.created)
+        if row.store_id in managed:
+            cfg = getattr(row.store, "reviewsettings", None) or ReviewSettings(store=row.store)
+            result["templates"] = [t for t in cfg.templates if t.get("enabled", True)]
+            result["mode"], result["suggestion"] = decision(row, cfg)
+            result["staff"] = staff(row.store)
+        return result
+    return dict(**page(qs, p, lambda rows: serialize_rows(rows, managed)), now=now,
+                badge=priority(all_reviews).exclude(stage="resolved").count())
+
+
+class PolicyInput(sz.Serializer):
+    enabled = sz.BooleanField()
+    auto_assign = sz.BooleanField()
+    owner = sz.IntegerField(min_value=1, allow_null=True)
+    supervisor = sz.IntegerField(min_value=1, allow_null=True)
+    recipients = sz.ListField(child=sz.IntegerField(min_value=1), max_length=50)
+    channels = sz.ListField(child=sz.ChoiceField(choices=["internal", "feishu"]), max_length=2)
+    threshold = sz.IntegerField(min_value=1, max_value=99)
+    repeat = sz.IntegerField(min_value=1, max_value=48)
+    hours = sz.ListField(child=sz.IntegerField(min_value=1, max_value=168), min_length=4, max_length=4)
+    stars = sz.ListField(child=sz.IntegerField(min_value=1, max_value=5), max_length=5)
+    negative = sz.ListField(child=sz.CharField(max_length=80), max_length=100)
+    severe = sz.ListField(child=sz.CharField(max_length=80), max_length=100)
+
+
+def write(request, store, action):
+    d, user = request.data, request.user
+    version = sz.IntegerField(min_value=0)
+    if action == "history":
+        start, end = window(d)
+        today = timezone.now().astimezone(BJ).date()
+        if not start or not end or start.date() < today-timedelta(days=6) or end.date() > today+timedelta(days=1):
+            raise ValidationError("补同步仅支持最近七个北京时间自然日")
+        cfg, _ = ReviewSettings.objects.get_or_create(store=store, defaults={"editor": user})
+        return submit_sync(cfg, user, window=(start, end))
+    if action == "assign":
+        items = sz.ListField(child=sz.DictField(), allow_empty=False, max_length=30).run_validation(d.get("items"))
+        owner = number(d.get("owner"))
+        if not eligible(store, owner):
+            raise ValidationError("负责人无效或已失去权限")
+        keys = [number(i.get("id")) for i in items]
+        if ProductReview.objects.filter(store=store, pk__in=keys).count() != len(keys):
+            raise PermissionDenied()
+        results = []
+        for item, pk in zip(items, keys):
+            try:
+                with transaction.atomic():
+                    row = get_object_or_404(ProductReview.objects.select_for_update(), store=store, pk=pk)
+                    issue = transition(row, user, "assign", version.run_validation(item.get("version")), owner)
+                    results.append(dict(id=pk, state=issue.state))
+            except ValidationError:
+                results.append(dict(id=pk, reason="状态或版本变化，请刷新后单独核对"))
+        return dict(rows=results)
+    if action == "follow":
+        with transaction.atomic():
+            row = get_object_or_404(ProductReview.objects.select_for_update(), store=store, pk=number(d.get("id")))
+            note = sz.CharField(max_length=2000, allow_blank=True).run_validation(d.get("note", ""))
+            owner = number(d["owner"]) if d.get("owner") else None
+            issue = transition(row, user, d.get("operation"), version.run_validation(d.get("version")), owner, note)
+            return dict(version=issue.version, state=issue.state)
+    if action == "preview":
+        selected = ids(d.get("ids"))
+        if len(selected) > 30:
+            raise ValidationError("单次预览最多 30 条")
+        rows = ProductReview.objects.filter(store=store, pk__in=selected).select_related("attempt")
+        if len(rows) != len(set(selected)):
+            raise PermissionDenied()
+        cfg = getattr(store, "reviewsettings", None) or ReviewSettings(store=store)
+        try:
+            auth = client_for(store).authorization
+        except ReviewUnavailable:
+            auth = None
+        result = []
+        for row in rows:
+            mode, content = decision(row, cfg)
+            reason = ("已回复或状态未知" if row.replied is not False else "已有发送记录" if hasattr(row, "attempt")
+                      else "需人工处理" if mode in ("skip", "manual") else "")
+            if not reason and (not auth or auth.platform_store_id != row.shop or auth.platform != row.platform
+                               or (auth.expires_at and auth.expires_at <= timezone.now())):
+                reason = "授权无效或店铺绑定已变更"
+            language = next((t["language"] for t in cfg.templates if t["content"] == content and t.get("enabled", True)), "")
+            result.append(dict(id=row.pk, reason=reason, language=language, content="" if reason else content, mode=mode))
+        return dict(rows=result, outbound=False)
+    if action not in ("configure", "trial"):
+        raise ValidationError("不支持此操作")
+    alerts = valid(PolicyInput, d.get("alerts"))
+    for pk in set([alerts["owner"], alerts["supervisor"], *alerts["recipients"]]) - {None}:
+        if not eligible(store, pk):
+            raise ValidationError("请选择有本店权限的有效员工")
+    settings = valid(SettingsInput, d)
+    interval = sz.ChoiceField(choices=[1, 3, 24]).run_validation(d.get("interval"))
+    hour = sz.IntegerField(min_value=0, max_value=23).run_validation(d.get("hour"))
+    if action == "trial":
+        stars = sz.IntegerField(min_value=1, max_value=5).run_validation(d.get("stars"))
+        text = sz.CharField(max_length=3000, allow_blank=True).run_validation(d.get("text", ""))
+        level, reasons = risk(stars, text, alerts)
+        store.reviewpolicy = ReviewPolicy(alerts=alerts)
+        row = ProductReview(store=store, platform=store.platform.platform_type, stars=stars, text=text, replied=False)
+        row.posted = timezone.now()
+        mode, suggestion = decision(row, ReviewSettings(store=store, enabled_since=row.posted, **settings))
+        owner = default_owner(store, alerts)
+        return dict(level=level, reasons=reasons, mode=mode, suggestion=suggestion, outbound=False,
+                    routes=routes(store, alerts, owner and owner.pk, "首次预警", level) if level else [])
+    with transaction.atomic():
+        cfg, _ = ReviewSettings.objects.select_for_update().get_or_create(store=store, defaults={"editor": user})
+        policy, _ = ReviewPolicy.objects.select_for_update().get_or_create(store=store, defaults={"editor": user})
+        if policy.version != version.run_validation(d.get("version")):
+            raise ValidationError("配置已更新，请重新加载")
+        if settings["auto_enabled"] and not cfg.auto_enabled:
+            cfg.enabled_since = timezone.now()
+        changes = [key for key, value in settings.items() if getattr(cfg, key) != value]
+        for key, value in settings.items():
+            setattr(cfg, key, value)
+        cfg.editor = user
+        cfg.save()
+        for key, value in dict(alerts=alerts, interval=interval, hour=hour).items():
+            if getattr(policy, key) != value:
+                changes.append(key)
+            setattr(policy, key, value)
+        policy.editor = user
+        policy.version += 1
+        policy.save()
+        ReviewEvent.objects.create(store=store, actor=user, kind="config", action="保存配置", status="saved",
+                                   data=dict(version=policy.version, changed=changes))
+        return dict(version=policy.version)

@@ -36,7 +36,7 @@ def test_rules_and_backlog(shop):
                 rules=[dict(template="EN", stars=[4, 5], priority=1, enabled=True, include=[], exclude=[])])
     assert client.post(url+"settings/", data, format="json").status_code == 200
     config = ReviewSettings.objects.get()
-    review = ProductReview(store=store, platform="shopee", stars=5, posted=old, replied=False)
+    review = ProductReview(store=store, platform="shopee", stars=5, text="Great", posted=old, replied=False)
     assert decision(review, config) == ("confirm", "Thanks")
     review.posted = timezone.now()
     assert decision(review, config) == ("auto", "Thanks")
@@ -46,6 +46,7 @@ def test_rules_and_backlog(shop):
 
 
 @pytest.mark.parametrize("status", ["sent", "unknown", "rejected"])
+@patch("apps.sales_reviews.rules.OUTBOUND_ALLOWED", True)
 def test_single_attempt(shop, status):
     user, store, client, url = shop
     grant(user, MANAGE)
@@ -105,6 +106,7 @@ def test_lazada_detail_and_sku(shop):
     ("lazada", {"success": False}, "rejected"),
     ("lazada", {}, "unknown"),
 ])
+@patch("apps.sales_reviews.rules.OUTBOUND_ALLOWED", True)
 def test_reply_receipt(platform, payload, expected):
     from apps.sales_reviews.platforms import post_reply
     client = Mock(platform_config={"partner_id": 10, "app_key": "example"})
@@ -120,6 +122,7 @@ def test_reply_receipt(platform, payload, expected):
     assert client.http.request.call_args.kwargs["retry"] is False
 
 
+@patch("apps.sales_reviews.rules.OUTBOUND_ALLOWED", True)
 def test_automatic_replies_only_for_new_eligible_reviews(shop):
     from datetime import timedelta
     from apps.sales_reviews.service import synchronize
@@ -183,10 +186,14 @@ def test_review_dispatch_isolated_from_shared_workers(shop):
     config = ReviewSettings.objects.create(store=store, editor=user, scheduled=True)
     with patch("apps.sales_reviews.tasks.sync_reviews.apply_async") as enqueue:
         assert client.post(url+"sync/").status_code == 200
-        enqueue.assert_called_once_with(args=[config.pk, user.pk], queue="sales-reviews", retry=False)
+        from apps.sales_reviews.models import ReviewEvent
+        event = ReviewEvent.objects.get()
+        enqueue.assert_called_once_with(args=[config.pk, user.pk, event.pk], queue="sales-reviews", retry=False)
+        event.status = "success"
+        event.save()
         enqueue.reset_mock()
         dispatch_review_sync()
-        enqueue.assert_called_once_with(args=[config.pk], queue="sales-reviews", retry=False)
+        enqueue.assert_called_once_with(args=[config.pk, None, ReviewEvent.objects.latest("pk").pk], queue="sales-reviews", retry=False)
     assert settings.CELERY_BEAT_SCHEDULE["dispatch-review-sync"]["options"]["queue"] == "sales-reviews"
 
 def test_lazada_empty_history_without_ids_or_total(shop):

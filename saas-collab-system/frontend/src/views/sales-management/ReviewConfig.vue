@@ -1,0 +1,139 @@
+<script setup>
+import { computed, ref, watch } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { get, post, levels, stamp } from './reviewWorkspace'
+const props = defineProps({ store:Object, stores:Array, tab:String })
+const cfg = ref(), busy = ref(false), sample = ref(''), stars = ref(5), trial = ref(), target = ref(), copy = ref()
+const words = s => [...new Set(s.normalize('NFKC').toLowerCase().split(/[,，\n]/).map(v=>v.trim().replace(/\s+/g,' ')).filter(Boolean))]
+const editable = computed(()=>props.store.manage && props.store.platform !== 'tiktok')
+const references = t => cfg.value.rules.filter(r=>r.template===t.name).length
+const valid = computed(()=>cfg.value.templates.filter(t=>t.enabled !== false))
+let generation = 0
+async function load(){
+  const n=++generation
+  cfg.value=copy.value=trial.value=target.value=null
+  const data=await get({view:'config',store:props.store.id})
+  if(n===generation) cfg.value=data
+}
+watch(()=>props.store.id,load,{immediate:true})
+function addTemplate(){cfg.value.templates.push({name:'',language:'en',content:'',enabled:true})}
+function addRule(){cfg.value.rules.push({template:'',stars:[5],enabled:false,include:[],exclude:[],priority:100})}
+async function submit(test){
+  if(busy.value || !editable.value)return
+  busy.value=true
+  try{
+    const {templates,rules,auto_enabled,scheduled,alerts,interval,hour,version}=cfg.value
+    const data=await post(props.store.id,test?'trial':'configure',{templates,rules,auto_enabled,scheduled,alerts,interval,hour,version,stars:stars.value,text:sample.value})
+    if(test)trial.value=data
+    else {ElMessage.success('配置已保存');await load()}
+  }finally{busy.value=false}
+}
+async function plan(){
+  const id=target.value, source=cfg.value
+  const dest=await get({view:'config',store:id})
+  if(target.value!==id || source!==cfg.value)return
+  const rules=props.tab==='rules'
+  const names=new Set(dest.templates.map(t=>t.name))
+  const templates=source.templates.map(t=>({...t,enabled:false,conflict:names.has(t.name)}))
+  const missing=rules ? source.rules.filter(r=>!dest.templates.some(t=>t.name===r.template && t.enabled!==false)) : []
+  copy.value={id,dest,rules,templates,missing,items:source.rules.map(r=>({...r,enabled:false}))}
+}
+async function applyCopy(){
+  const c=copy.value
+  if(!c || busy.value || c.missing.length)return
+  await ElMessageBox.confirm('仅追加到目标店铺，新配置默认停用，保留已有配置。','确认复制')
+  if(copy.value!==c)return
+  busy.value=true
+  try {
+    const data=structuredClone(JSON.parse(JSON.stringify(c.dest)))
+    if(c.rules)data.rules.push(...c.items)
+    else data.templates.push(...c.templates.filter(t=>!t.conflict))
+    await post(c.id,'configure',data)
+    copy.value=null
+    ElMessage.success('已复制')
+  }finally{busy.value=false}
+}
+</script>
+<template>
+<section v-if="cfg" class="rc">
+  <header>{{store.name}} · {{editable?'可管理':'只读'}} · 版本 {{cfg.version}} · {{stamp(cfg.updated)}}</header>
+  <el-form :disabled="!editable || busy" label-position="top">
+    <template v-if="tab==='templates'">
+      <article v-for="(t,i) in cfg.templates" :key="i">
+        <div class="line">
+          <el-input v-model="t.name" placeholder="模板名称" maxlength="60" :disabled="!!references(t)"/>
+          <el-select v-model="t.language" filterable allow-create placeholder="语言"><el-option v-for="lang in ['en','fil','ms','id','th','vi','zh']" :key="lang" :value="lang"/></el-select>
+          <el-switch v-model="t.enabled" active-text="启用" :disabled="!!references(t)"/>
+          <span>引用 {{references(t)}} 条</span><el-button :disabled="!!references(t)" @click="cfg.templates.splice(i,1)">删除</el-button>
+        </div>
+        <el-input v-model="t.content" type="textarea" :rows="3" maxlength="500" show-word-limit/>
+        <blockquote>效果预览 · {{t.content}}</blockquote>
+      </article>
+      <el-button @click="addTemplate">新增模板</el-button> 有规则引用时须先解除引用才能改名、停用或删除。
+    </template>
+    <template v-else-if="tab==='rules'">
+      <div class="line"><el-switch v-model="cfg.scheduled" active-text="定时同步"/>
+        <el-select v-model="cfg.interval"><el-option v-for="n in [1,3,24]" :key="n" :value="n" :label="'每 '+n+' 小时'"/></el-select>
+        北京时间起始小时 <el-input-number v-model="cfg.hour" :min="0" :max="23"/>
+        <el-switch v-model="cfg.auto_enabled" active-text="五星自动规则（外发关闭）"/>
+      </div>
+      <p>四星仅人工确认，低星、风险词和排除词优先转人工。优先级数字越小越优先。</p>
+      <article v-for="(r,i) in cfg.rules" :key="i">
+        <div class="line"><el-switch v-model="r.enabled" active-text="启用"/>
+          <el-checkbox-group v-model="r.stars"><el-checkbox v-for="n in [4,5]" :key="n" :value="n">{{n}} 星</el-checkbox></el-checkbox-group>
+          <el-select v-model="r.template" placeholder="选择模板"><el-option v-for="t in valid" :key="t.name" :value="t.name" :label="t.name+' · '+t.language"/></el-select>
+          优先级 <el-input-number v-model="r.priority" :min="1" :max="999"/>
+          <el-button @click="cfg.rules.splice(i,1)">删除</el-button></div>
+        <el-form-item v-for="key in ['include','exclude']" :key="key" :label="key==='include'?'包含任一词':'排除任一词'">
+          <el-input type="textarea" :model-value="r[key].join(', ')" @change="v=>r[key]=words(v)" placeholder="用逗号或换行分隔"/>
+        </el-form-item>
+      </article>
+      <el-button @click="addRule">新增规则</el-button>
+    </template>
+    <template v-else>
+      <p>从平台评价时间起算，按首次发现时的配置跟进。历史回补不触发通知。关闭通知仍保留低星跟进。</p>
+      <div class="line"><el-switch v-model="cfg.alerts.enabled" active-text="预警预览"/>
+        <el-switch v-model="cfg.alerts.auto_assign" active-text="自动分配"/>
+        <el-checkbox-group v-model="cfg.alerts.channels"><el-checkbox value="internal">站内</el-checkbox><el-checkbox value="feishu">飞书</el-checkbox></el-checkbox-group>
+      </div>
+      <div class="line"><el-form-item v-for="[key,label] in [['owner','默认负责人'],['supervisor','主管'],['recipients','其他接收人']]" :key="key" :label="label">
+        <el-select v-model="cfg.alerts[key]" filterable clearable :value-on-clear="null" :multiple="key==='recipients'">
+          <el-option v-for="u in cfg.staff" :key="u.id" :value="u.id" :label="u.name+(u.bound?' · 飞书已绑定':' · 未绑定')"/>
+        </el-select></el-form-item></div>
+      <el-checkbox-group v-model="cfg.alerts.stars"><el-checkbox v-for="n in 5" :key="n" :value="n">{{n}} 星预警</el-checkbox></el-checkbox-group>
+      <el-form-item v-for="key in ['negative','severe']" :key="key" :label="key==='negative'?'普通风险词':'严重投诉词'">
+        <el-input type="textarea" :model-value="cfg.alerts[key].join(', ')" @change="v=>cfg.alerts[key]=words(v)" placeholder="用逗号或换行分隔"/>
+      </el-form-item>
+      <div class="line"><el-form-item v-for="n in 4" :key="n" :label="levels[n]+' · 时限（小时）'"><el-input-number v-model="cfg.alerts.hours[n-1]" :min="1" :max="168"/></el-form-item>
+        <el-form-item label="预警阈值 %"><el-input-number v-model="cfg.alerts.threshold" :min="1" :max="99"/></el-form-item>
+        <el-form-item label="超时重复间隔（小时）"><el-input-number v-model="cfg.alerts.repeat" :min="1" :max="48"/></el-form-item>
+      </div>
+      <p>飞书连接、身份绑定和通知规则由<a href="/integrations/feishu">飞书协同</a>维护。此处仅预览，不创建消息或重试任务。</p>
+      <p>群通知待核实机器人授权与成员范围，暂不可用。未取得已发消息标识，原卡片更新不可用，处理状态以本页为准。</p>
+    </template>
+    <article v-if="tab!=='templates'">
+      <div class="line"><el-input-number v-model="stars" :min="1" :max="5"/> 星
+        <el-input v-model="sample" placeholder="输入试算评价"/><el-button @click="submit(true)">规则试算</el-button></div>
+      <p v-if="trial">{{levels[trial.level] || '无风险'}} · {{trial.reasons.join('、')}} · {{trial.mode}} · {{trial.suggestion}}</p>
+      <p v-for="r in trial?.routes" :key="r.channel+r.name">{{r.name}} · {{r.channel}} · {{r.reason}}</p>
+    </article>
+    <div class="line"><el-button type="primary" @click="submit(false)">保存配置</el-button><el-button @click="load">重新加载</el-button>
+      <template v-if="tab!=='alerts'">
+        <el-select v-model="target" placeholder="复制到店铺" @change="copy=null"><el-option v-for="s in stores.filter(s=>s.manage && s.id!==store.id && s.platform!=='tiktok')" :key="s.id" :value="s.id" :label="s.name"/></el-select>
+        <el-button :disabled="!target" @click="plan">复制预览</el-button>
+      </template>
+    </div>
+    <article v-if="copy">
+      <template v-if="copy.rules">追加 {{copy.items.length}} 条停用规则。缺少启用模板 {{copy.missing.map(r=>r.template).join('、') || '无'}}</template>
+      <template v-else><p v-for="t in copy.templates" :key="t.name">{{t.name}} · {{t.conflict?'同名跳过':'以停用状态追加'}}</p></template>
+      <el-button :disabled="!!copy.missing.length" @click="applyCopy">确认复制</el-button>
+    </article>
+  </el-form>
+</section>
+</template>
+<style scoped>
+.rc article{padding:16px;border:1px solid #dae3ed;border-radius:10px;margin:14px 0}
+.line{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:14px 0}
+.line .el-input,.line .el-select{width:220px}
+blockquote{white-space:pre-wrap;margin:12px 0;color:#526984}
+</style>
