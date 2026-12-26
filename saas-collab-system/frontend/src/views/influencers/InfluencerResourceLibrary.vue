@@ -45,6 +45,19 @@
             </div>
           </template>
         </el-table-column>
+        <el-table-column label="历史表现" width="118">
+          <template #default="{ row }">
+            <span v-if="historyBadge(row)" class="history-badge" :class="{ ordered: historyBadge(row) === '历史出单' }">{{ historyBadge(row) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="账号数据更新（北京）" width="164">
+          <template #default="{ row }">
+            <template v-if="row.account_fetched_at">
+              <time :datetime="row.account_fetched_at">{{ accountTime(row.account_fetched_at) }}</time>
+            </template>
+            <small v-else>暂无同步时间</small>
+          </template>
+        </el-table-column>
         <el-table-column label="等级 / 粉丝" min-width="120"><template #default="{ row }"><b>{{ profileValue(row, 'level') }}</b><small>{{ formatCount(row.follower_count) }} 粉丝 · {{ profileValue(row, 'tier') }}</small></template></el-table-column>
         <el-table-column label="平均播放" min-width="105"><template #default="{ row }">{{ formatCount(row.profile?.average_video_views) }}</template></el-table-column>
         <el-table-column label="市场 / 赛道" min-width="145"><template #default="{ row }"><b>{{ profileValue(row, 'market') }}</b><small>{{ displayValue(row.category) }}</small></template></el-table-column>
@@ -54,7 +67,28 @@
         <el-table-column label="履约率" min-width="95"><template #default="{ row }">{{ formatRate(row.profile?.fulfillment_rate) }}</template></el-table-column>
         <el-table-column label="合作状态" width="110"><template #default="{ row }"><el-tag size="small" :type="cooperationTag(row.cooperation_status)">{{ cooperationLabel(row.cooperation_status) }}</el-tag></template></el-table-column>
         <el-table-column label="档案状态" min-width="155"><template #default="{ row }"><el-tag size="small" :type="row.is_blacklisted ? 'danger' : (row.status === 'active' ? (hasPlatformIdentity(row) ? 'success' : 'warning') : 'info')">{{ archiveStateLabel(row) }}</el-tag></template></el-table-column>
-        <el-table-column label="操作" width="410" fixed="right"><template #default="{ row }"><el-button link @click.stop="openDetail(row)">详情</el-button><template v-if="!row.is_deleted"><el-button link :disabled="!canManage || saving" @click.stop="openEdit(row)">编辑</el-button><el-button link :disabled="!canManage || row.is_blacklisted || saving" @click.stop="openRelatedCreate(row)">新建关联档案</el-button><el-button link :type="row.is_blacklisted ? 'success' : 'danger'" :disabled="!canManage || saving" @click.stop="toggleBlacklist(row)">{{ row.is_blacklisted ? '解除拉黑' : '加入黑名单' }}</el-button><el-button link :disabled="!canManage || saving" @click.stop="changeStatus(row, row.status === 'active' ? 'inactive' : 'active')">{{ row.status === 'active' ? '停用' : '启用' }}</el-button><el-button link type="danger" :disabled="!canManage || saving" @click.stop="changeArchiveDeletion(row)">删除档案</el-button></template><el-button v-else link type="primary" :disabled="!canManage || saving" @click.stop="changeArchiveDeletion(row, true)">恢复档案</el-button></template></el-table-column>
+        <el-table-column label="操作" width="158" fixed="right">
+          <template #default="{ row }">
+            <div class="archive-actions" @click.stop>
+              <el-button size="small" type="primary" plain @click="openDetail(row)">查看档案</el-button>
+              <el-dropdown v-if="canManage" trigger="click" :disabled="saving" @command="runArchiveAction(row, $event)">
+                <button type="button" class="archive-more" :disabled="saving" aria-label="更多档案操作">⋮</button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item v-if="row.is_deleted" command="restore">恢复档案</el-dropdown-item>
+                    <template v-else>
+                      <el-dropdown-item command="edit">编辑档案</el-dropdown-item>
+                      <el-dropdown-item command="related" :disabled="row.is_blacklisted">新建关联档案</el-dropdown-item>
+                      <el-dropdown-item command="status">{{ row.status === 'active' ? '停用' : '启用' }}</el-dropdown-item>
+                      <el-dropdown-item command="blacklist" divided>{{ row.is_blacklisted ? '解除拉黑' : '加入黑名单' }}</el-dropdown-item>
+                      <el-dropdown-item command="delete"><span class="archive-delete">删除档案</span></el-dropdown-item>
+                    </template>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+            </div>
+          </template>
+        </el-table-column>
       </el-table>
       <el-pagination v-if="total > 0" v-model:current-page="page" v-model:page-size="pageSize" :page-sizes="[20, 50, 100]" :total="total" layout="total, sizes, prev, pager, next" @current-change="load" @size-change="changePageSize" />
     </el-card>
@@ -115,6 +149,11 @@
       <div v-if="detailLoading" class="drawer-state">正在加载达人详情...</div>
       <el-alert v-else-if="detailError" type="error" :title="detailError" show-icon :closable="false" />
       <template v-else-if="detail">
+        <div class="archive-summary">
+          <div><strong>{{ accountNickname(detail) }}</strong> · {{ platformLabel(detail.platform) }}</div>
+          <span v-if="historyBadge(detail)" class="history-badge" :class="{ ordered: historyBadge(detail) === '历史出单' }">{{ historyBadge(detail) }}</span>
+          <small>账号数据更新（北京）：{{ accountTime(detail.account_fetched_at) }}</small>
+        </div>
         <el-alert v-if="!hasPlatformIdentity(detail)" title="身份待补全：尚无昵称 ID 或平台数字 ID。历史名称不等于平台账号，启用状态也不代表身份已经核实。" type="warning" show-icon :closable="false" />
         <p v-if="!hasPlatformIdentity(detail) && historicalName(detail)">{{ historicalNickname(detail) }}</p>
         <div v-if="!detail.is_deleted" class="drawer-actions"><el-button v-if="canManage" type="primary" plain @click="openEdit(detail)">编辑档案</el-button><el-button v-if="canManage" :type="detail.is_blacklisted ? 'success' : 'danger'" plain @click="toggleBlacklist(detail)">{{ detail.is_blacklisted ? '解除黑名单' : '加入黑名单' }}</el-button></div>
@@ -177,6 +216,7 @@
 </template>
 
 <script setup>
+import { accountTime, historyBadge } from './archiveSummary';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { hasPlatformIdentity, archiveStateLabel } from './recordEvidence';
 import { safeCreatorAvatar, creatorAvatarUrl, creatorAvatarInitial, creatorAvatarFrameStyle, creatorAvatarImageStyle,
@@ -400,6 +440,16 @@ async function save() {
   editVisible.value = false; ElMessage.success(wasEditing ? '达人档案已更新' : '达人档案已创建'); await load();
   if (detailVisible.value && detail.value) await openDetail(detail.value);
 }
+function runArchiveAction(row, command) {
+  if (!canManage.value || saving.value) return;
+  if (row.is_deleted) return command === 'restore' && changeArchiveDeletion(row, true);
+  if (command === 'edit') return openEdit(row);
+  if (command === 'related' && !row.is_blacklisted) return openRelatedCreate(row);
+  if (command === 'blacklist') return toggleBlacklist(row);
+  if (command === 'status') return changeStatus(row, row.status === 'active' ? 'inactive' : 'active');
+  if (command === 'delete') return changeArchiveDeletion(row);
+}
+
 async function openDetail(row) {
   const requestId = ++detailRequestId;
   detailVisible.value = true; detailLoading.value = true; detailError.value = ''; detail.value = { ...row, contacts: row.contacts || [], blacklist_history: row.blacklist_history || [] };
@@ -512,6 +562,15 @@ onMounted(load);
 </script>
 
 <style scoped>
+.archive-actions, .archive-summary { display: flex; align-items: center; gap: 8px; }
+.archive-summary { flex-wrap: wrap; padding: 14px; background: #f3f8fa; border-radius: 8px; margin-bottom: 14px; }
+.archive-summary small { width: 100%; color: #516477; }
+.history-badge { display: inline-block; padding: 2px 9px; border-radius: 6px; color: #455870; background: #edf2f7; font-size: 12px; font-weight: 600; }
+.history-badge.ordered { color: #096749; background: #def6e9; }
+.archive-more { font: bold 19px/26px sans-serif; width: 28px; border: 0; border-radius: 5px; background: transparent; color: #526477; cursor: pointer; }
+.archive-more:hover, .archive-more:focus-visible { color: #1252ab; background: #edf4ff; }
+.archive-delete { color: #bb3131; }
+time { font-variant-numeric: tabular-nums; font-size: 12px; }
 .resource-library { display: grid; gap: 14px; min-width: 0; }
 .creator-lookup-actions { display: flex; gap: 8px; margin: 10px 0; }.creator-lookup-actions .el-select { flex: 1; }.creator-snapshot { margin-top: 10px; }
 .list-error { margin-bottom: 12px; }

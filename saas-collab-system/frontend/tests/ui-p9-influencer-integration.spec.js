@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ElMessageBox } from 'element-plus';
+import { ElDropdown, ElDropdownItem, ElDropdownMenu, ElMessageBox } from 'element-plus';
 import { ref, watch } from 'vue';
 
 const requestMock = vi.hoisted(() => vi.fn());
@@ -186,17 +186,24 @@ describe('influencer integration workspace contracts', () => {
       };
     });
     const confirm = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValue(new Error('cancelled'));
-    const wrapper = mount(InfluencerResourceLibrary, { global: { stubs: resourceLibraryStubs } });
+    const wrapper = mount(InfluencerResourceLibrary, {
+      attachTo: document.body,
+      global: { components: { ElDropdown, ElDropdownItem, ElDropdownMenu }, stubs: resourceLibraryStubs }
+    });
 
     await flushPromises();
     const callsBeforeStatusChange = calls.length;
-    const statusButton = wrapper.findAll('button').find((button) => button.text().includes('停用'));
-    await statusButton.trigger('click');
+    await wrapper.get('button[aria-label="更多档案操作"]').trigger('click');
+    await flushPromises();
+    const menu = [...document.querySelectorAll('[role="menuitem"]')];
+    expect(menu.map(item => item.textContent.trim())).toEqual(['编辑档案', '新建关联档案', '停用', '加入黑名单', '删除档案']);
+    menu.find(item => item.textContent.includes('停用')).click();
     await flushPromises();
 
     expect(confirm).toHaveBeenCalled();
     expect(calls).toHaveLength(callsBeforeStatusChange);
     expect(calls.some(({ url }) => url.includes('/status/'))).toBe(false);
+    wrapper.unmount();
     confirm.mockRestore();
   });
 
