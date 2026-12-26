@@ -85,6 +85,42 @@ def read_snapshot(task, store, auth):
     return wire, [r for r in result["rows"] if r["reason"]], start.astimezone(utc.utc)
 
 
+def station_ready(task):
+    # Advisory only. RPA still owns assignment and rechecks eligibility at claim.
+    from apps.rpa import dispatch
+    from apps.rpa.models import RPAAccountLock, RPAAction, RPAStoreBinding, RPATask
+
+    api = service()
+    action = RPAAction.objects.select_related("module").filter(
+        module__tenant_id=task.tenant_id, module__code=api.MODULE, code=api.ACTION).first()
+    if not action or not api.opened(action):
+        raise Blocked("MODULE_PAUSED")
+    probe = SimpleNamespace(tenant_id=task.tenant_id, store_id=str(task.store_id), action=action)
+    if RPATask.objects.filter(tenant_id=task.tenant_id, action=action, store_id=probe.store_id,
+                              status__in=("pending", "retrying")).exists():
+        return False
+    if RPAAccountLock.objects.filter(tenant_id=task.tenant_id, platform="lazada",
+                                     account_alias=dispatch.digest(task.snapshot["seller"]),
+                                     lock_status=RPAAccountLock.LockStatus.HELD).exists():
+        return False
+    policy = dispatch.policy(probe)
+    bindings = RPAStoreBinding.objects.select_related("agent").filter(
+        agent__tenant_id=task.tenant_id, store_id=probe.store_id, platform="lazada",
+        status="verified", takeover=True, seller_ref=task.snapshot["seller"])
+    if policy and policy.mode not in ("auto", "preferred"):
+        bindings = bindings.filter(agent_id=policy.target_agent_id)
+    now = timezone.now()
+    return any(dispatch.eligible(b.agent, probe, now) for b in bindings)
+
+
+def wait_for_station(task):
+    if station_ready(task):
+        return False
+    Task.objects.filter(pk=task.pk, state="preparing", rpa_task=None,
+                        cancel_requested=False).exclude(reason="NO_CAPACITY").update(reason="NO_CAPACITY")
+    return True
+
+
 @shared_task
 def prepare(task_id):
     task = Task.objects.get(pk=task_id)
@@ -99,7 +135,11 @@ def prepare(task_id):
                 store, auth = resolve(task)
             except (APIException, get_user_model().DoesNotExist) as exc:
                 raise Blocked("SCOPE_CHANGED") from exc
+            if wait_for_station(task):
+                return
             wire, excluded, deadline = read_snapshot(task, store, auth)
+            if wire["rows"] and wait_for_station(task):
+                return
             if not wire["rows"]:
                 state, reason = "skipped", "NO_SKU"
         except Blocked as exc:

@@ -123,7 +123,8 @@ class BusinessTests(TestCase):
 
         auth = SimpleNamespace(integration_config=None, platform_store_id="seller")
         self.api.submit.side_effect = lambda context, request: dict(task_id=request["business_id"])
-        with patch.object(tasks, "actor", return_value=self.user), patch.object(tasks, "scoped", return_value=self.shops), \
+        with patch.object(tasks, "station_ready", return_value=True), \
+                patch.object(tasks, "actor", return_value=self.user), patch.object(tasks, "scoped", return_value=self.shops), \
                 patch.object(tasks, "authorized", return_value=auth), patch.object(tasks, "LazadaReadonlyClient") as client, \
                 patch.object(adapter, "get_module_status", return_value="enabled"):
             client.return_value._request.side_effect = read

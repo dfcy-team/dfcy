@@ -250,3 +250,50 @@ def test_prepare_distinguishes_scope_and_read_failure(joint, monkeypatch, stage,
     assert task.reason == expected
     assert task.state == ("skipped" if stage == "resolve" else "failed")
     assert not task.rpa_task
+
+
+@pytest.mark.parametrize("state", ["running", "manual_required", "offline"])
+def test_snapshot_waits_for_free_station(joint, monkeypatch, state):
+    agent = joint.agents[0]
+    if state == "offline":
+        agent.last_heartbeat_at = timezone.now() - timedelta(minutes=10)
+        agent.save()
+    else:
+        earlier = joint.create().tasks.get()
+        claim(agent)
+        dispatch.RPATask.objects.filter(pk=earlier.rpa_task).update(status=state)
+    read = Mock(wraps=tasks.read_snapshot)
+    monkeypatch.setattr(tasks, "read_snapshot", read)
+    batch = batches.create_batch(joint.user, dict(request_id=str(uuid4()), stores=[dict(store_id=101)]))
+    task = batch.tasks.get()
+    tasks.prepare(task.pk)
+    task.refresh_from_db()
+    read.assert_not_called()
+    assert task.state == "preparing" and task.reason == "NO_CAPACITY"
+    assert not task.rpa_task and not task.prepared_at and "wire" not in task.snapshot
+    if state == "offline":
+        agent.last_heartbeat_at = timezone.now()
+        agent.save()
+    else:
+        previous = dispatch.RPATask.objects.get(pk=earlier.rpa_task)
+        previous.claimed_by = None
+        previous.save()
+        tasks.prepare(task.pk)
+        read.assert_not_called()
+        dispatch.release_account_lock(previous)
+    tasks.prepare(task.pk)
+    tasks.prepare(task.pk)
+    task.refresh_from_db()
+    read.assert_called_once()
+    assert task.rpa_task and task.prepared_at and not task.reason
+    assert claim(agent, "after-release")["task_id"] == task.rpa_task
+
+
+def test_busy_during_inventory_does_not_publish_snapshot(joint, monkeypatch):
+    batch = batches.create_batch(joint.user, dict(request_id=str(uuid4()), stores=[dict(store_id=101)]))
+    task = batch.tasks.get()
+    monkeypatch.setattr(tasks, "station_ready", Mock(side_effect=[True, False]))
+    tasks.prepare(task.pk)
+    task.refresh_from_db()
+    assert task.reason == "NO_CAPACITY" and not task.prepared_at and not task.rpa_task
+    assert "wire" not in task.snapshot
