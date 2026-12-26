@@ -208,3 +208,90 @@ def test_production_review_consumer():
     from pathlib import Path
     compose = Path(__file__).resolve().parents[2] / "deploy/production-control/production-compose.yml"
     assert "  celery-sales-reviews:\n    <<: *sync-worker\n    command: celery -A config worker --queues=sales-reviews --concurrency=1" in compose.read_text(encoding="utf-8")
+
+
+def test_review_beijing_date_bounds(shop):
+    from datetime import datetime, UTC, timedelta
+    _, store, client, url = shop
+    midnight = datetime(2026, 12, 20, 16, tzinfo=UTC)
+    for i, offset in enumerate([-1, 0, 86399, 86400]):
+        ProductReview.objects.create(store=store, platform="shopee", shop="1", external_id=str(i),
+                                     product=str(i), stars=5, posted=midnight + timedelta(seconds=offset))
+    def products(**params):
+        return {r["product"] for r in client.get(url, params).data["data"]["rows"]}
+    assert products(start="2026-12-21", end="2026-12-21") == {"1", "2"}
+    assert products(start="2026-12-21") == {"1", "2", "3"}
+    assert products(end="2026-12-21") == {"0", "1", "2"}
+
+
+def test_shopee_sku_uses_order_identity(shop, django_assert_num_queries):
+    from apps.sales_reviews.platforms import shopee_rows
+    from tests.test_sales_management import create_order
+    _, store, _, _ = shop
+    create_order(store.tenant, store, "lookup")
+    client = Mock()
+    client.authorization = Mock(store_id=store.pk, store=store)
+    row = dict(comment_id=15, item_id="PRODUCT-lookup", order_sn="ORDER-lookup",
+               rating_star=5, create_time=1700000000)
+    client._request.return_value = {"response": {"more": False, "item_comment_list": [row]}}
+    with django_assert_num_queries(1) as queries:
+        (_, data), = shopee_rows(client)
+    assert data["sku"] == "SKU-lookup"
+    sql = queries.captured_queries[0]["sql"].lower()
+    assert all(field in sql for field in ("tenant_id", "platform_id", "store_id", "external_order_id"))
+
+
+
+def test_lazada_history_parallel_bounded_and_paginated(shop):
+    import json
+    from threading import Barrier, get_ident
+    from apps.sales_reviews.platforms import lazada_rows
+    from tests.test_sales_management import create_order
+
+    _, store, _, _ = shop
+    for index in range(5):
+        create_order(store.tenant, store, str(index))
+    main = get_ident()
+    first_batch = Barrier(4, timeout=3)
+    calls = []
+    client = Mock()
+
+    def request(path, query):
+        if path == "/rest/review/seller/history/list":
+            item, page = query["item_id"], query["current"]
+            calls.append((item, page, get_ident()))
+            if page == 1 and len(calls) <= 4:
+                first_batch.wait()
+            if item != "PRODUCT-0":
+                return {"success": True, "data": {"current": 1, "page_size": 10}}
+            return {"data": {"id_list": [page], "page_size": 1, "total": 2}}
+        assert path == "/rest/review/seller/list/v2" and get_ident() == main
+        row = dict(id=json.loads(query["id_list"])[0], product_id="PRODUCT-0", order_id="ORDER-0",
+                   review_type="PRODUCT_REVIEW", ratings={"product_rating": 5},
+                   submit_time=1700000000000, can_reply=True)
+        return {"data": {"review_list": [row]}}
+
+    client._request.side_effect = request
+    assert [(key, data["sku"]) for key, data in lazada_rows(client, store, None)] == [
+        ("1", "SKU-0"), ("2", "SKU-0")]
+    assert len({thread for _, _, thread in calls}) == 4
+    assert sorted((item, page) for item, page, _ in calls) == sorted(
+        [(f"PRODUCT-{i}", 1) for i in range(5)] + [("PRODUCT-0", 2)])
+
+
+def test_lazada_history_error_preserves_sync_watermark(shop):
+    from apps.sales_reviews.service import synchronize, ReviewUnavailable
+    from tests.test_sales_management import create_order
+
+    user, store, _, _ = shop
+    create_order(store.tenant, store, "failed")
+    previous = timezone.now()
+    config = ReviewSettings.objects.create(store=store, editor=user, last_sync=previous)
+    with patch("apps.sales_reviews.service.client_for") as factory:
+        factory.return_value.authorization.platform = "lazada"
+        factory.return_value._request.side_effect = ReviewUnavailable("history unavailable")
+        with pytest.raises(ReviewUnavailable):
+            synchronize(config)
+    config.refresh_from_db()
+    assert config.last_sync == previous
+    assert not ReviewReply.objects.exists()
