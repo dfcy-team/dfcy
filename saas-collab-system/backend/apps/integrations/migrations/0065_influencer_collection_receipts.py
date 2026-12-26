@@ -29,6 +29,17 @@ class Migration(migrations.Migration):
     dependencies = [("integrations", "0064_merge_video_spu")]
     operations = [
         migrations.AlterField(
+            model_name="connectioncapability", name="capability_code",
+            field=models.CharField(max_length=30, choices=[
+                ("PRODUCT", "Product"), ("CATEGORY", "Category"), ("LISTING", "Listing"),
+                ("PRICE", "Price"), ("ORDER", "Order"), ("INVENTORY", "Inventory"),
+                ("FULFILLMENT", "Fulfillment"), ("WAREHOUSE", "Warehouse"),
+                ("RETURN_REFUND", "Return and refund"), ("SETTLEMENT", "Settlement"),
+                ("PAYMENT", "Payment"), ("ADVERTISING", "Advertising"), ("AFFILIATE", "Affiliate"),
+                ("CREATOR", "TikTok creator"), ("VIDEO", "TikTok video"),
+                ("REVIEW", "Review"), ("REPORT", "Report"), ("WEBHOOK", "Webhook")]),
+        ),
+        migrations.AlterField(
             model_name="syncjob", name="resource_type",
             field=models.CharField(max_length=40, choices=[
                 ("advertising_report", "Advertising report"), ("platform_product", "Platform product"),
