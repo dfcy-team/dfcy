@@ -223,7 +223,8 @@ def flash_read(client, path, params):
             code = getattr(exc, "controlled_code", None)
             if not code:
                 raise
-            if code in {"ApiCallLimit", "Throttling", "ServiceUnavailable", "InternalError"}:
+            stock_unavailable = path == "/rest/products/get" and code == "1002"
+            if stock_unavailable or code in {"ApiCallLimit", "Throttling", "ServiceUnavailable", "InternalError"}:
                 if not attempt:
                     time.sleep(2)
                     continue
