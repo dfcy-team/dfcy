@@ -160,3 +160,28 @@ def test_log_union_and_batch_versions(setup):
     result = client.get(BASE, {"view": "logs"}).data["data"]
     assert result["count"] == 3 and result["rows"][-1]["data"]["content"] == "fixture"
     assert client.get(BASE, {"view": "logs", "kind": "reply"}).data["data"]["count"] == 1
+
+
+def test_catalog_mapping_and_drill_are_consistent(setup):
+    from apps.products.models import ProductSKU, ProductSPU
+    from apps.listings.models import PlatformProductDetail
+    client, actor, store, row = setup
+    tenant = store.tenant
+    spu = ProductSPU.objects.create(tenant=tenant, spu_code="SPU", product_name="Test")
+    sku = ProductSKU.objects.create(tenant=tenant, spu=spu, sku_code="MATCH", product_name="Test")
+    row.product, row.sku = "p1", "sku"
+    row.save()
+    ProductReview.objects.create(store=store, shop="9", platform="shopee", stars=5, external_id="second",
+                                 posted=row.posted, product="p2", sku="sku", replied=False)
+    for product in ["p1", "p2"]:
+        PlatformProductDetail.objects.create(tenant=tenant, store=store, platform=store.platform,
+            platform_product_id=product, platform_variant_id=product, platform_sku="sku", internal_sku=sku, title="Boot")
+    products = client.get(BASE, {"view": "stats"}).data["data"]["products"]
+    assert products["count"] == 1 and products["rows"][0]["avg"] == 3
+    assert client.get(BASE, {"view": "list", "mapped": sku.pk}).data["data"]["count"] == 2
+    assert client.get(BASE, {"view": "list", "q": "Boot"}).data["data"]["count"] == 2
+    another = ProductSKU.objects.create(tenant=tenant, spu=spu, sku_code="OTHER", product_name="Test")
+    PlatformProductDetail.objects.create(tenant=tenant, store=store, platform=store.platform,
+        platform_product_id="p1", platform_variant_id="extra", platform_sku="sku", internal_sku=another)
+    assert client.get(BASE, {"view": "stats"}).data["data"]["products"]["count"] == 2
+    assert client.get(BASE, {"view": "list", "mapped": sku.pk}).data["data"]["count"] == 1

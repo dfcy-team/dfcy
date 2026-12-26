@@ -236,17 +236,27 @@ def redact(text):
 
 def preview_card(review, issue, product):
     store = review.store
-    stage, _ = phase(issue, timezone.now())
+    now = timezone.now()
+    stage, _ = phase(issue, now)
     path = f"/sales-management/reviews?review={review.pk}&store={store.pk}"
     title = f"{LEVELS[issue.level]} · {stage} · {store.name}"
     snippet = redact(review.text) or "仅评分"
+    remaining = int((issue.due-now).total_seconds()/60)
+    countdown = "已解决" if issue.state == "resolved" else f"{'剩余' if remaining >= 0 else '超时'} {abs(remaining)} 分钟"
+    owner = eligible(store, issue.owner_id)
+    owner_name = (owner.full_name or owner.username) if owner else "待分配"
+    state = {"unassigned": "待分配", "working": "跟进中", "checking": "待复核", "resolved": "已解决"}[issue.state]
+    from .tasks import BJ
+    body = (f"{review.platform} · {review.stars} 星 · {redact(product)} · {redact(review.sku)}\n"
+            f"{review.posted.astimezone(BJ):%Y-%m-%d %H:%M} · {snippet}\n{redact(translation(review)[0])}\n"
+            f"{owner_name} · {state} · 截止 {issue.due.astimezone(BJ):%Y-%m-%d %H:%M} 北京时间 · {countdown}")
     message = NotificationMessage(tenant_id=store.tenant_id, title=title, message=snippet, message_type=SCENE)
     try:
-        payload = card(title, f"{review.platform} · {review.stars} 星 · {redact(product)} · {redact(review.sku)}\n{snippet}", path)
+        payload = card(title, body, path)
     except ValidationError:
         payload = None
-    return dict(feishu=payload, title=message.title, text=message.message, chinese=redact(translation(review)[0]),
-                product=product, sku=review.sku, platform=review.platform, stars=review.stars,
+    return dict(feishu=payload, countdown=countdown, title=message.title, text=message.message, chinese=redact(translation(review)[0]),
+                product=redact(product), sku=redact(review.sku), platform=review.platform, stars=review.stars,
                 posted=review.posted, state=issue.state, due=issue.due, stage=stage, historical=issue.historical,
                 links={"立即处理": path, "查看商品": path + "&focus=product", "详情": path + "&focus=detail"},
                 routes=routes(store, policy_for(store),

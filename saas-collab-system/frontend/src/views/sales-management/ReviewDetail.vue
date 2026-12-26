@@ -54,7 +54,7 @@ async function follow(operation){
       <b>站内 / 飞书卡片预览 · 不投递</b>
       <h3>{{row.card.title}}</h3>
       <p v-if="!row.card.feishu">飞书系统入口待配置，仅显示站内预览。</p>
-      <p v-else>{{row.card.feishu.elements[0].text.content}}</p>
+      <p>{{row.card.countdown}} · 评价于 {{stamp(row.card.posted)}}</p>
       <p>{{row.card.platform}} · {{row.card.product}} · {{row.card.sku}} · {{row.card.stars}} 星</p>
       <blockquote>{{row.card.text}} {{row.card.chinese}}</blockquote>
       <p>{{row.issue.owner_name || '待分配'}} · {{stages[row.card.state]}} · 截止 {{stamp(row.card.due)}}</p>

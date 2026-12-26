@@ -3,8 +3,8 @@ from datetime import datetime, time, timedelta
 from urllib.parse import urlparse
 
 from django.db import transaction
-from django.db.models import Avg, Case, Count, F, IntegerField, Q, Value, When, DateTimeField, OuterRef, Subquery
-from django.db.models import DateField, Min
+from django.db.models import Avg, Case, Count, F, IntegerField, Q, Value, When, DateTimeField
+from django.db.models import DateField, Min, Sum
 from django.db.models.functions import Cast, Coalesce
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -106,20 +106,30 @@ def priority(qs):
         deadline=Coalesce("issue__due", due), warning=Coalesce("issue__warning", warn))
 
 
-def mapped_reviews(qs):
-    mapping = PlatformProductDetail.objects.filter(store_id=OuterRef("store_id"), tenant_id=OuterRef("store__tenant_id"),
-        platform_product_id=OuterRef("product"), platform_sku=OuterRef("sku"), internal_sku__isnull=False
-    ).order_by().values("store_id").annotate(matches=Count("internal_sku_id", distinct=True),
-                                             key=Min("internal_sku_id")).filter(matches=1)
-    return qs.annotate(mapped=Subquery(mapping.values("key")[:1]))
+def mapped_products(qs):
+    # One catalogue query per scoped set. Correlated aggregates under GROUP BY
+    # otherwise scan the same variants for every review on MySQL.
+    pairs = qs.order_by().values("store_id", "product").distinct()
+    stores, products = set(), set()
+    for row in pairs:
+        stores.add(row["store_id"])
+        products.add(row["product"])
+    details = PlatformProductDetail.objects.filter(
+        store_id__in=stores, tenant_id=F("store__tenant_id"), platform_product_id__in=products,
+        internal_sku__isnull=False).order_by().values("store_id", "platform_product_id", "platform_sku").annotate(
+            matches=Count("internal_sku_id", distinct=True), key=Min("internal_sku_id")).filter(matches=1)
+    return {(d["store_id"], d["platform_product_id"], d["platform_sku"]): d["key"] for d in details}
 
 
 def filter_reviews(qs, p, now):
-    if p.get("mapped"):
-        qs = mapped_reviews(qs).filter(mapped=number(p["mapped"]))
-    elif "store_id" in p and "product" in p and "sku" in p:
-        qs = mapped_reviews(qs).filter(mapped__isnull=True)
     qs = dated(qs, "posted", p)
+    if p.get("mapped"):
+        target = number(p["mapped"])
+        scope = Q(pk__in=[])
+        for (store, product, sku), key in mapped_products(qs).items():
+            if key == target:
+                scope |= Q(store_id=store, product=product, sku=sku)
+        qs = qs.filter(scope)
     if p.get("review"):
         qs = qs.filter(pk=number(p["review"]))
     if p.get("stars"):
@@ -131,12 +141,14 @@ def filter_reviews(qs, p, now):
             qs = qs.filter(**{key: number(p[key]) if key == "store_id" else p[key]})
     if p.get("q"):
         word = p["q"][:240]
-        names = PlatformProductDetail.objects.filter(store_id=OuterRef("store_id"),
-            tenant_id=OuterRef("store__tenant_id"), platform_product_id=OuterRef("product"), title__icontains=word)
-        from django.db.models import Exists
+        names = Q(pk__in=[])
+        for shop in qs.order_by().values_list("store_id", flat=True).distinct():
+            matching = PlatformProductDetail.objects.filter(store_id=shop, tenant_id=F("store__tenant_id"),
+                                                           title__icontains=word).order_by()
+            names |= Q(store_id=shop, product__in=matching.values("platform_product_id"))
         from django.db.models.functions import SHA256
         qs = qs.filter(Q(sku__icontains=word) | Q(text__icontains=word) | Q(product__icontains=word) |
-                       Q(translation__chinese__icontains=word, translation__source_digest=SHA256("text")) | Exists(names))
+                       Q(translation__chinese__icontains=word, translation__source_digest=SHA256("text")) | names)
     openable = Q(replied=False, attempt__isnull=True)
     answered = Q(replied=True) | Q(attempt__status="sent")
     conditions = {"unanswered": Q(replied=False) & ~answered, "open": openable, "sent": answered,
@@ -187,15 +199,25 @@ def stats(qs, params, now):
     trend = [daily.get(d, dict(date=d, good=0, low=0, total=0))
              for d in (start.date()+timedelta(days=i) for i in range((end-start).days))]
     distribution = dict(qs.values_list("stars").annotate(n=Count("pk")))
-    qs = mapped_reviews(qs)
-    groups = qs.annotate(
-        shop_key=Case(When(mapped__isnull=True, then=F("store_id"))),
-        product_key=Case(When(mapped__isnull=True, then=F("product")), default=Value("")),
-        sku_key=Case(When(mapped__isnull=True, then=F("sku")), default=Value(""))).values(
-            "mapped", "shop_key", "product_key", "sku_key").annotate(**totals()).order_by(
-                "-total" if params.get("sort") == "volume" else "avg", "mapped", "shop_key", "product_key", "sku_key")
+    mapping = mapped_products(qs)
+    groups = {}
+    for row in qs.values("store_id", "product", "sku").annotate(
+            **totals(), points=Sum("stars", filter=Q(stars__range=(1, 5)))):
+        key = (row["store_id"], row["product"], row["sku"])
+        mapped = mapping.get(key)
+        group = groups.setdefault(mapped or key, dict(mapped=mapped, shop_key=key[0], product_key=key[1], sku_key=key[2]))
+        for field in ("points", "total", "good", "low", "valid", "unanswered", "unknown"):
+            group[field] = group.get(field, 0) + (row[field] or 0)
+        group["avg"] = group["points"]/group["valid"] if group["valid"] else None
+
+    def sort_key(g):
+        rank = -g["total"] if params.get("sort") == "volume" else g["avg"] or 6
+        return rank, g["mapped"] or 0, g["shop_key"], g["product_key"], g["sku_key"]
+
+    offset = (number(params.get("page", 1))-1)*30
+    products = sorted(groups.values(), key=sort_key)
     return dict(**qs.aggregate(**totals()), trend=trend, distribution=distribution,
-                products=page(groups, params, list))
+                products=dict(count=len(products), rows=products[offset:offset+30]))
 
 
 def catalog(rows):
@@ -435,6 +457,8 @@ def write(request, store, action):
         mode, suggestion = decision(row, ReviewSettings(store=store, enabled_since=row.posted, **settings))
         owner = default_owner(store, alerts)
         return dict(level=level, reasons=reasons, mode=mode, suggestion=suggestion, outbound=False,
+                    hours=alerts["hours"][level-1] if level else None,
+                    owner=(owner.full_name or owner.username) if owner else "",
                     routes=routes(store, alerts, owner and owner.pk, "首次预警", level) if level else [])
     with transaction.atomic():
         cfg, _ = ReviewSettings.objects.select_for_update().get_or_create(store=store, defaults={"editor": user})

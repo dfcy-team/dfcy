@@ -13,20 +13,30 @@ const query=ref({}), page=ref(1), result=ref(), badge=ref(0), checked=ref([]), t
 const loading=ref(false), error=ref(''), detail=ref(), sync=ref(false), batch=ref(), previous=ref(), alerts=ref(false)
 const assigning=ref(), assignee=ref()
 async function assignDialog(){
-  const n=generation
-  const data=await get({view:'config',store:store.value.id})
-  if(n===generation){
-    assignee.value=null
-    assigning.value={staff:data.staff,items:checked.value.map(r=>({id:r.id,version:r.issue.version}))}
-  }
+  const n=generation, rows=[...checked.value]
+  const groups=await Promise.all([...new Set(rows.map(r=>r.store))].map(async id=>{
+    const data=await get({view:'config',store:id})
+    const items=rows.filter(r=>r.store===id).map(r=>({id:r.id,version:r.issue.version}))
+    return {id,name:shops.value.find(s=>s.id===id).name,staff:data.staff || [],items,owner:null}
+  }))
+  if(n!==generation || !groups.length)return
+  const staff=groups[0].staff.filter(u=>groups.every(g=>g.staff.some(candidate=>candidate.id===u.id)))
+  assignee.value=null
+  assigning.value={staff,groups}
 }
 async function assign(){
   if(busy.value)return
   busy.value=true
   try{
     const plan=assigning.value
-    const response=await post(store.value.id,'assign',{items:plan.items,owner:assignee.value})
-    plan.results=response.rows
+    plan.results=(await Promise.all(plan.groups.map(async g=>{
+      try{
+        const response=await post(g.id,'assign',{items:g.items,owner:assignee.value || g.owner})
+        return response.rows
+      }catch{
+        return g.items.map(i=>({id:i.id,reason:'未确认成功，请刷新并核对权限与版本'}))
+      }
+    }))).flat()
     await load(false)
   }finally{busy.value=false}
 }
@@ -70,7 +80,7 @@ function change(key){
 }
 function apply(){
   selected.value=[...draft.value]
-  detail.value=batch.value=null
+  assigning.value=detail.value=batch.value=null
   alerts.value=sync.value=false
   previous.value=null
   query.value=tab.value==='issues'?{stage:'open'}:{}
@@ -141,7 +151,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
   <header><h2>评论管理</h2><span>外发关闭 · 买家回复与飞书通知仅可预览</span>
     <el-button v-if="tab==='list'" type="primary" :disabled="!shops.some(s=>s.manage && s.platform!=='tiktok')" @click="sync=true">同步评论</el-button>
   </header>
-  <el-tabs :model-value="tab" @tab-change="change">
+  <el-tabs :model-value="tab" @tab-click="pane=>change(pane.paneName)">
     <el-tab-pane v-for="(name,key) in tabs" :key="key" :name="key" :label="name+(key==='issues'?' · '+badge:'')"/>
   </el-tabs>
   <div class="bar">
@@ -182,7 +192,8 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
         <el-input v-model="query.owner" clearable placeholder="负责人姓名" @keyup.enter="load()"/>
       </template>
       <el-button type="primary" @click="load()">查询</el-button><el-button @click="change(tab)">重置</el-button>
-      <el-button v-if="tab==='issues' && checked.length && selected.length===1 && store.manage" @click="assignDialog">批量指派</el-button>
+      <el-button v-if="tab==='issues' && checked.length" @click="assignDialog">批量指派</el-button>
+      <el-button v-if="tab==='list'" @click="result?.rows.filter(r=>r.manage && !r.issue && r.replied===false && !r.attempt && r.platform!=='tiktok').forEach(r=>table.toggleRowSelection(r,true))">选择可操作项</el-button>
       <el-button v-if="checked.length" :loading="busy" @click="preview">批量预览（{{checked.length}}）</el-button>
     </div>
     <template v-if="tab==='stats'">
@@ -221,7 +232,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
         <template #default="{row:r}">
           <b class="stars">{{'★'.repeat(r.stars)}}</b> · {{stamp(r.posted)}}
           <el-tag v-if="tab==='list' && r.issue" type="warning">{{levels[r.issue.level]}}</el-tag>
-          <p :class="{clamp:!expanded.includes(r.id)}">{{r.text || '仅评分'}}</p>
+          <p :class="{clamp:r.text.length>80 && !expanded.includes(r.id)}">{{r.text || '仅评分'}}</p>
           <el-button v-if="r.text.length>80" link @click="expanded=expanded.includes(r.id)?expanded.filter(i=>i!==r.id):[...expanded,r.id]">{{expanded.includes(r.id)?'收起':'展开'}}</el-button>
           <p><small>{{r.chinese || r.translation}}</small></p>
           <el-image v-for="(src,i) in r.images" :key="src" :src="src" :preview-src-list="r.images" :initial-index="i" preview-teleported><template #error>失效</template></el-image>
@@ -244,11 +255,16 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
   </el-drawer>
   <el-dialog :model-value="!!assigning" title="批量指派 · 逐条核对版本" @close="assigning=null">
     <template v-if="assigning">
-      <p>{{store.name}} · {{assigning.items.length}} 条</p>
-      <el-select v-model="assignee" placeholder="选择负责人" filterable>
+      <el-select v-if="assigning.staff.length" v-model="assignee" placeholder="选择所有目标店铺均有权限的负责人" filterable>
         <el-option v-for="u in assigning.staff" :key="u.id" :value="u.id" :label="u.name"/>
       </el-select>
-      <el-button :disabled="!assignee || busy || !!assigning.results" @click="assign">确认指派</el-button>
+      <p v-else>没有共同负责人，请按店铺分别选择。</p>
+      <p v-for="g in assigning.groups" :key="g.id">{{g.name}} · {{g.items.length}} 条
+        <el-select v-if="!assigning.staff.length" v-model="g.owner" filterable placeholder="选择本店负责人">
+          <el-option v-for="u in g.staff" :key="u.id" :value="u.id" :label="u.name"/>
+        </el-select>
+      </p>
+      <el-button :disabled="busy || !!assigning.results || (!assignee && assigning.groups.some(g=>!g.owner))" @click="assign">确认指派</el-button>
       <p v-for="r in assigning.results" :key="r.id">#{{r.id}} · {{r.reason || stages[r.state]}}</p>
     </template>
   </el-dialog>

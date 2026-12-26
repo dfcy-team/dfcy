@@ -114,7 +114,7 @@ async function applyCopy(){
     <article v-if="tab!=='templates'">
       <div class="line"><el-input-number v-model="stars" :min="1" :max="5"/> 星
         <el-input v-model="sample" placeholder="输入试算评价"/><el-button @click="submit(true)">规则试算</el-button></div>
-      <p v-if="trial">{{levels[trial.level] || '无风险'}} · {{trial.reasons.join('、')}} · {{trial.mode}} · {{trial.suggestion}}</p>
+      <p v-if="trial">{{levels[trial.level] || '无风险'}} · {{trial.reasons.join('、')}} · {{trial.owner || '待分配'}} · {{trial.hours ? trial.hours+' 小时' : '无时限'}} · {{({manual:'转人工',auto:'命中自动规则，已禁发',confirm:'需确认',skip:'不可回复'})[trial.mode]}} · {{trial.suggestion}}</p>
       <p v-for="r in trial?.routes" :key="r.channel+r.name">{{r.name}} · {{r.channel}} · {{r.reason}}</p>
     </article>
     <div class="line"><el-button type="primary" @click="submit(false)">保存配置</el-button><el-button @click="load">重新加载</el-button>
