@@ -41,12 +41,13 @@
 +]
 --- a/backend/config/settings/base.py
 +++ b/backend/config/settings/base.py
-@@ -342,6 +342,7 @@
+@@ -342,6 +342,8 @@
      "apps.supply_chain.cutover.LegacySupplyWriteFence",
      "django.contrib.messages.middleware.MessageMiddleware",
      "django.middleware.clickjacking.XFrameOptionsMiddleware",
-+    "apps.sales_management.aftersales_read_routes.aftersales_read_routes",
  ]
++if (BASE_DIR / "apps/sales_management/aftersales_read_routes.py").is_file():
++    MIDDLEWARE.append("apps.sales_management.aftersales_read_routes.aftersales_read_routes")
 
  ROOT_URLCONF = "config.urls"
 --- /dev/null
