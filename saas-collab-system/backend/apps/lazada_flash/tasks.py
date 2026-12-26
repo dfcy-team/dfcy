@@ -95,14 +95,16 @@ def prepare(task_id):
         try:
             if task.snapshot["hint"].get("skip"):
                 raise Blocked("PREVIEW_UNAVAILABLE")
-            wire, excluded, deadline = read_snapshot(task, *resolve(task))
+            try:
+                store, auth = resolve(task)
+            except (APIException, get_user_model().DoesNotExist) as exc:
+                raise Blocked("SCOPE_CHANGED") from exc
+            wire, excluded, deadline = read_snapshot(task, store, auth)
             if not wire["rows"]:
                 state, reason = "skipped", "NO_SKU"
         except Blocked as exc:
             reason = str(exc)
             state = "expired" if reason == "STALE_SNAPSHOT" else "skipped"
-        except (APIException, get_user_model().DoesNotExist):
-            state, reason = "skipped", "SCOPE_CHANGED"
         except TimeoutError:
             state, reason = "failed", "READ_TIMEOUT"
         except Exception:

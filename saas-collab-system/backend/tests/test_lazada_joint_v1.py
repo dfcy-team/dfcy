@@ -236,3 +236,17 @@ def test_joint_concurrent_schedule(joint, monkeypatch):
     batch = adapter.Batch.objects.get(plan=plan)
     assert batch.request_id == f"schedule:{plan.tenant_id}:{plan.pk}:{int(due.timestamp())}"
     assert batch.tasks.count() == 1
+
+
+@pytest.mark.parametrize("stage,expected", [("resolve", "SCOPE_CHANGED"), ("read_snapshot", "READ_FAILED")])
+def test_prepare_distinguishes_scope_and_read_failure(joint, monkeypatch, stage, expected):
+    from rest_framework.exceptions import NotFound, ValidationError
+
+    batch = batches.create_batch(joint.user, dict(request_id=str(uuid4()), stores=[dict(store_id=101)]))
+    failure = NotFound() if stage == "resolve" else ValidationError("upstream rejected read")
+    monkeypatch.setattr(tasks, stage, Mock(side_effect=failure))
+    tasks.prepare(batch.tasks.get().pk)
+    task = batch.tasks.get()
+    assert task.reason == expected
+    assert task.state == ("skipped" if stage == "resolve" else "failed")
+    assert not task.rpa_task
