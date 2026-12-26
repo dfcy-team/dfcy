@@ -239,3 +239,59 @@ def test_shopee_sku_uses_order_identity(shop, django_assert_num_queries):
     assert data["sku"] == "SKU-lookup"
     sql = queries.captured_queries[0]["sql"].lower()
     assert all(field in sql for field in ("tenant_id", "platform_id", "store_id", "external_order_id"))
+
+
+
+def test_lazada_history_parallel_bounded_and_paginated(shop):
+    import json
+    from threading import Barrier, get_ident
+    from apps.sales_reviews.platforms import lazada_rows
+    from tests.test_sales_management import create_order
+
+    _, store, _, _ = shop
+    for index in range(5):
+        create_order(store.tenant, store, str(index))
+    main = get_ident()
+    first_batch = Barrier(4, timeout=3)
+    calls = []
+    client = Mock()
+
+    def request(path, query):
+        if path == "/rest/review/seller/history/list":
+            item, page = query["item_id"], query["current"]
+            calls.append((item, page, get_ident()))
+            if page == 1 and len(calls) <= 4:
+                first_batch.wait()
+            if item != "PRODUCT-0":
+                return {"success": True, "data": {"current": 1, "page_size": 10}}
+            return {"data": {"id_list": [page], "page_size": 1, "total": 2}}
+        assert path == "/rest/review/seller/list/v2" and get_ident() == main
+        row = dict(id=json.loads(query["id_list"])[0], product_id="PRODUCT-0", order_id="ORDER-0",
+                   review_type="PRODUCT_REVIEW", ratings={"product_rating": 5},
+                   submit_time=1700000000000, can_reply=True)
+        return {"data": {"review_list": [row]}}
+
+    client._request.side_effect = request
+    assert [(key, data["sku"]) for key, data in lazada_rows(client, store, None)] == [
+        ("1", "SKU-0"), ("2", "SKU-0")]
+    assert len({thread for _, _, thread in calls}) == 4
+    assert sorted((item, page) for item, page, _ in calls) == sorted(
+        [(f"PRODUCT-{i}", 1) for i in range(5)] + [("PRODUCT-0", 2)])
+
+
+def test_lazada_history_error_preserves_sync_watermark(shop):
+    from apps.sales_reviews.service import synchronize, ReviewUnavailable
+    from tests.test_sales_management import create_order
+
+    user, store, _, _ = shop
+    create_order(store.tenant, store, "failed")
+    previous = timezone.now()
+    config = ReviewSettings.objects.create(store=store, editor=user, last_sync=previous)
+    with patch("apps.sales_reviews.service.client_for") as factory:
+        factory.return_value.authorization.platform = "lazada"
+        factory.return_value._request.side_effect = ReviewUnavailable("history unavailable")
+        with pytest.raises(ReviewUnavailable):
+            synchronize(config)
+    config.refresh_from_db()
+    assert config.last_sync == previous
+    assert not ReviewReply.objects.exists()
