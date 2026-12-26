@@ -16,7 +16,7 @@ from apps.influencers.models import BdSampleAttributionSnapshot, SampleItem
 from apps.influencers.sample_costs import confirmed_sample_cost_for
 from apps.influencers.services import _recalculate_sample_costs, _replace_sample_items_from_source, update_sample_fulfillment
 from apps.influencers.tests.test_product_cost_snapshots import _records
-from apps.products.models import ProductCostVersion
+from apps.products.models import ProductCostVersion, ProductSKU
 
 
 pytestmark = pytest.mark.django_db
@@ -247,6 +247,27 @@ def test_non_item_edit_refreshes_legacy_cost_without_replacing_items():
     assert updated.notes == "Edited" and updated.calculated_cost == Decimal("25")
     assert item.cost_version_id == version.pk and item.cost_amount == snap.cost_amount == Decimal("25")
     assert updated.items.get().pk == item.pk
+
+
+def test_sample_sku_edit_refreshes_snapshot_using_first_saved_item():
+    tenant, user, sku, parent, _, wh, _ = setup("snapshot-sku-edit")
+    other = ProductSKU.objects.create(tenant=tenant, spu=sku.spu, sku_code="EDITED-SKU")
+    _recalculate_sample_costs(user=user, fulfillment=parent, item_payloads=[payload(sku, wh)])
+    snapshot = create_sample_attribution_snapshot(
+        tenant=tenant, fulfillment=parent, owner=user, influencer=parent.influencer, store=parent.store,
+    )
+    assert snapshot.sku_id == sku.sku_code
+
+    updated = update_sample_fulfillment(
+        user=user, fulfillment=parent, expected_version=parent.version,
+        validated_data={}, item_payloads=[payload(other, wh), payload(sku, wh)],
+    )
+    snapshot.refresh_from_db()
+    assert snapshot.sku_id == other.sku_code
+    assert snapshot.owner_id == user.pk
+    assert list(updated.items.order_by("id").values_list("requested_sku", flat=True)) == [
+        other.sku_code, sku.sku_code,
+    ]
 
 
 def test_reprice_whole_page_rolls_back_if_second_sample_audit_fails(tmp_path, monkeypatch):
