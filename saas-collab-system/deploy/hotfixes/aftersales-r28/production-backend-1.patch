@@ -27,6 +27,13 @@
      }),
  }
  GROUP_KEYS = {name: {code: key for key, codes in groups.items() for code in codes}
+@@ -250,5 +250,5 @@
+     if high is None:
+         return
+-    width = max(100000, (high - low) // 32 + 1)
++    width = max(500000, (high - low) // 32 + 1)
+     for start in range(low, high + 1, width):
+         yield group.filter(pk__gte=start, pk__lt=min(start + width, high + 1))
 @@ -295,6 +295,7 @@
      order = source.sales_order if refund else source
      if not order or (order.tenant_id, order.store_id, order.platform_id) != (source.tenant_id, source.store_id, source.platform_id):

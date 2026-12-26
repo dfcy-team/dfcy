@@ -1,7 +1,7 @@
 {
   "apps/sales_management/aftersales_api.py": {
     "base_lf": "c598f7cb9638c1b3036be70af5fadf957fdf067839e2865e79fcc03d660f09e2",
-    "candidate_lf": "c48f02189c030277fecb33a4b05df7ada13474df08e15296948aff44f9d5f24a",
+    "candidate_lf": "1369d01cf16a364f318344756a563f4a3575155166dc1495f55b1ff313ac31d3",
     "different": false
   },
   "apps/sales_management/aftersales_clients.py": {
