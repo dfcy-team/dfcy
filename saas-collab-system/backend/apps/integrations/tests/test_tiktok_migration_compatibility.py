@@ -13,7 +13,7 @@ from django.test import SimpleTestCase, TransactionTestCase
 APP = "integrations"
 OLD = (APP, "0046_syncjob_ads_mapping")
 REPLACEMENT = (APP, "0046_syncjob_ads_mapping_compatible")
-LEAF = (APP, "0062_merge_warehouse_gmv_branches")
+LEAF = (APP, "0063_spu_certificate")
 
 
 def migration(name):
@@ -24,6 +24,7 @@ class ReplacementGraphTests(SimpleTestCase):
     def test_fresh_graph_has_one_leaf_and_uses_replacement(self):
         loader = MigrationLoader(None)
         self.assertEqual(loader.graph.leaf_nodes(APP), [LEAF])
+        self.assertIn((APP, "0062_merge_warehouse_gmv_branches"), loader.graph.forwards_plan(LEAF))
         self.assertIn((APP, "0060_gmv_max_audit_lookup_index"), loader.graph.forwards_plan(LEAF))
         self.assertIn((APP, "0061_best_platform_master"), loader.graph.forwards_plan(LEAF))
         self.assertIn((APP, "0055_product_mapping_history"), loader.graph.forwards_plan(LEAF))
