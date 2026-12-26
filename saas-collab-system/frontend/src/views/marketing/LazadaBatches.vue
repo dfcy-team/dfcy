@@ -122,7 +122,7 @@ async function show(id,poll=false){
     detail.value=data;
     track();
     const idx=rows.value.findIndex(r=>r.id===id);
-    if(idx>=0 && !filters.value.store_id) rows.value[idx]=data;
+    if(idx>=0) rows.value[idx]=data;
     if(data.pending) timer=setTimeout(()=>show(id,true),10000);
   } catch(e){ if(turn===n) error.value=e.message; }
 }

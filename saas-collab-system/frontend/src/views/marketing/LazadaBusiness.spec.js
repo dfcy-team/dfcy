@@ -40,3 +40,26 @@ it('opens the requested business batch directly and stops polling on unmount',as
     expect(flashRequest.mock.calls.filter(c=>c[0]==='lazada/batches/12/')).toHaveLength(1);
   } finally { vi.useRealTimers(); }
 });
+
+it.each([false,true])('updates the filtered batch row while polling (minimized=%s)',async minimized=>{
+  vi.useFakeTimers({toFake:['setTimeout','clearTimeout']});
+  const row={id:12,status:'running',pending:1,returned:0,slots:1,tasks:[]};
+  const done={...row,status:'passed',pending:0,returned:1,consistent:270};
+  flashRequest.mockResolvedValueOnce(row).mockResolvedValueOnce({rows:[row]})
+    .mockResolvedValueOnce({rows:[]}).mockResolvedValueOnce(done);
+  const w=mount(LazadaBatches,{shallow:true,props:{initial:12,initialStore:50},
+    global:{stubs:{ElDialog:{template:'<div><slot/></div>'},ElTable:{name:'ElTable',props:['data'],template:'<div/>'}}}});
+  try {
+    await flushPromises();
+    expect(flashRequest.mock.calls[1][3].store_id).toBe(50);
+    const table=w.findComponent({name:'ElTable'});
+    expect(table.props('data')[0].status).toBe('running');
+    if(minimized) w.vm.minimize();
+    await vi.advanceTimersByTimeAsync(10000);
+    await flushPromises();
+    expect(w.text()).toContain('一致 270');
+    expect(table.props('data')[0]).toMatchObject({status:'passed',returned:1,pending:0});
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(flashRequest).toHaveBeenCalledTimes(4);
+  } finally { w.unmount(); vi.useRealTimers(); }
+});
