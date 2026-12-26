@@ -146,16 +146,18 @@ def collect(tenant, now):
                 results[str(task.pk)] = calculate(task, invites, now)
         except Exception as exc:
             for task in group:
-                failed[task.task_no] = type(exc).__name__ + (":" + str(exc) if type(exc) in (KeyError, ValueError) and str(exc).strip("'").isidentifier() else "")
+                failed[task.task_no] = type(exc).__name__
     return dict(tenant=tenant, captured=now.astimezone(BJ).strftime("%Y-%m-%d %H:%M:%S"),
                 results=results, failed=failed)
 
 def combined_counts(task, ledger):
     db = os.environ.get("OUTREACH_SEND_DB")
-    if not db or task.status != "in_progress" or task.is_deleted or not task.dispatch_time:
+    if task.status != "in_progress" or task.is_deleted:
         return ledger
     result = dict(ledger or {"message": None, "captured": "", "running": 0, "pending": 0})
     result.update(invite=None, total=None, invite_source="TikTok", invite_captured=None)
+    if not db or not task.dispatch_time:
+        return result
     try:
         path = Path(db).with_name(f"target-invites-{task.tenant_id}.json")
         snapshot = json.loads(path.read_text(encoding="utf-8"))

@@ -1,9 +1,0 @@
-[Unit]
-Description=Nightly outreach invitation refresh (Beijing)
-
-[Timer]
-OnCalendar=*-*-* 22:35:00 Asia/Shanghai
-Persistent=true
-
-[Install]
-WantedBy=timers.target

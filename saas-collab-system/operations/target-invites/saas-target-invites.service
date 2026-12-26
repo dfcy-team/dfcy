@@ -1,8 +1,0 @@
-[Unit]
-Description=Sync TikTok active outreach invitation recipients
-After=docker.service
-
-[Service]
-Type=oneshot
-TimeoutStartSec=55min
-ExecStart=/usr/bin/flock -n /run/lock/saas-target-invites.lock /usr/bin/python3 -I -B /opt/saas-collab/production/operations/target-invites/refresh.py 1 production-backend-1
