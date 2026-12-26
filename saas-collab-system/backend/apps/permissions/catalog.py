@@ -2,6 +2,9 @@ from functools import lru_cache
 
 
 PERMISSION_DEFINITIONS = (
+    *({"code": f"marketing.flash_sales.{action}", "name": f"{label}店内闪购", "module": "marketing",
+       "action": f"flash_sales.{action}", "description": "仅当前租户授权店铺；查看不授予平台写入权限。"}
+      for action, label in (("view", "查看"), ("configure", "配置"), ("execute", "执行"))),
     {"code": "sales_management.reviews.view", "name": "查看商品评论", "module": "sales_management",
      "action": "reviews.view", "description": "查看授权店铺的商品评论和回复记录。"},
     {"code": "sales_management.reviews.manage", "name": "管理商品评论", "module": "sales_management",
@@ -286,6 +289,15 @@ PERMISSION_DEFINITIONS = (
         "action": "tasks.manage",
         "description": "Assign manual review and authorize mock-only retries without executing platform actions.",
     },
+    *({"code": f"rpa.{action}", "name": name, "module": "rpa",
+       "action": action, "description": description}
+      for action, name, description in (
+          ("modules.view", "查看 RPA 模块", "查看授权范围内的模块、执行端和派发策略。"),
+          ("modules.manage", "管理 RPA 模块", "配置模块启用状态和执行端授权。"),
+          ("dispatch.manage", "管理 RPA 派发策略", "设置模块默认或指定店铺的派发策略。"),
+          ("devices.manage", "管理 RPA 执行端", "管理授权范围内的执行端配对和停用。"),
+          ("bindings.manage", "管理 RPA 店铺绑定", "查看和维护执行端的店铺绑定及接管状态。"),
+      )),
     {
         "code": "rpa.devices.view",
         "name": "View RPA devices",

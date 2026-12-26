@@ -114,3 +114,35 @@ def test_lazada_oauth_start_and_callback_create_store_authorization(lazada_conte
     assert authorization.platform_store_id == "laz-my-01"
     assert "credential_id" not in str(response.data)
     assert "token_id" not in str(response.data)
+
+
+def test_flash_store_list_uses_active_authorization_without_requiring_station(lazada_context):
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from django.utils import timezone
+    from apps.integrations.models import authorization_service_write
+    from apps.lazada_flash.lazada_views import LazadaWorkspace
+
+    client, store, config = lazada_context
+    request = SimpleNamespace(user=config.created_by, query_params={})
+
+    def listed():
+        with patch("apps.lazada_flash.lazada_views.visible_stores", return_value=StoreMaster.objects.all()):
+            return LazadaWorkspace().get(request).data["data"]["stores"]
+
+    assert listed() == []
+    start = client.post("/api/internal/integrations/store-authorizations/oauth/start/", {
+        "platform": "lazada", "integration_config_id": config.pk, "store_id": store.pk,
+        "region": "MY", "redirect_uri": config.callback_url, "scopes": [],
+    }, format="json")
+    APIClient().get("/api/internal/integrations/store-authorizations/oauth/callback/lazada/",
+                    start.data["data"]["simulation_callback"])
+    assert [(row["id"], row["bound"]) for row in listed()] == [(store.pk, False)]
+    StoreMaster.objects.filter(pk=store.pk).update(status="inactive")
+    assert listed() == []
+    StoreMaster.objects.filter(pk=store.pk).update(status="active")
+    with authorization_service_write():
+        MarketplaceStoreAuthorization.objects.filter(store=store).update(expires_at=timezone.now()-timedelta(days=1))
+    assert listed() == []

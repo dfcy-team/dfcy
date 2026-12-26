@@ -1,0 +1,64 @@
+{
+  "request": {
+    "schema_version": 1,
+    "module": "lazada_flash",
+    "action": "lazada_flash_preview",
+    "business_type": "lazada_flash_store_task",
+    "business_id": "501",
+    "batch_id": "301",
+    "display_no": "FL-301",
+    "store_id": "101",
+    "snapshot_version": 1,
+    "dedupe_key": "lazada_flash_preview:501:1",
+    "not_before": "2030-01-01T01:00:00Z",
+    "deadline": "2030-01-01T01:05:00Z",
+    "snapshot": {
+      "source": "901",
+      "slot": {
+        "start": "2030-01-01T12:00:00+08:00",
+        "action": "ready",
+        "activity_ids": []
+      },
+      "rows": [
+        {
+          "item_id": "701",
+          "sku_id": "801",
+          "seller_sku": "DEMO-A",
+          "promotion": "190.00",
+          "price": "200.00",
+          "sku_quantity": 10,
+          "available": 35
+        }
+      ]
+    }
+  },
+  "result": {
+    "schema_version": 1,
+    "task_id": "601",
+    "business_id": "501",
+    "snapshot_version": 1,
+    "attempt_no": 1,
+    "status": "success",
+    "checked": 1,
+    "total": 1,
+    "differences": [
+      {
+        "sku_id": "801",
+        "field": "available",
+        "expected": 35,
+        "actual": 33
+      }
+    ],
+    "finished_at": "2030-01-01T01:01:00Z"
+  },
+  "sizes": [
+    128,
+    96,
+    80
+  ],
+  "differences": [
+    0,
+    3,
+    0
+  ]
+}

@@ -1,5 +1,6 @@
 """Base settings shared by all backend environments."""
 from pathlib import Path
+import json
 import os
 
 from celery.schedules import crontab
@@ -297,6 +298,7 @@ INSTALLED_APPS = [
     "apps.accounts",
     "apps.permissions",
     "apps.rpa",
+    "apps.lazada_flash",
     "apps.integrations",
     "apps.demo_sync",
     "apps.audit",
@@ -541,6 +543,14 @@ CELERY_BEAT_SCHEDULE = {
         "args": (50,),
     },
 }
+LAZADA_FLASH_PREVIEW_ROUTES = json.loads(os.getenv("LAZADA_FLASH_PREVIEW_ROUTES") or "{}")
+LAZADA_FLASH_SUMMARY_ENABLED = env_bool("LAZADA_FLASH_SUMMARY_ENABLED", False)
+if LAZADA_FLASH_PREVIEW_ROUTES:
+    CELERY_BEAT_SCHEDULE["lazada-flash-preview-scan"] = {
+        "task": "apps.lazada_flash.tasks.scan",
+        "schedule": 60.0,
+    }
+
 if REPLENISHMENT_MAINTENANCE_ENABLED:
     CELERY_BEAT_SCHEDULE.update({
         "purge-expired-replenishment-calculations": {
@@ -638,3 +648,6 @@ if SALES_NINE_SNAPSHOT_ENABLED:
     CELERY_BEAT_SCHEDULE["capture-due-sales-nine"] = {
         "task": "apps.sales_management.tasks.capture_due_sales_nine", "schedule": 60.0,
     }
+
+FLASH_SALES_LIVE_ENABLED = os.getenv("FLASH_SALES_LIVE_ENABLED", "false").lower() == "true"
+LAZADA_FLASH_LIVE_ENABLED = os.getenv("LAZADA_FLASH_LIVE_ENABLED", "false").lower() == "true"
