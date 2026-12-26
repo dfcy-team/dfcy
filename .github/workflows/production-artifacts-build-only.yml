@@ -193,7 +193,7 @@ jobs:
               --directory "$RUNNER_TEMP" --release-sha "$RELEASE_SHA" \
               --tree-sha "$SOURCE_TREE" --migration-sha "$MIGRATION_SHA"
           else
-            [[ "$MIGRATION_SHA" == 1c0fd11fdf19fa1cdd03686532faa941f270f500e4fb38b127c4e79494e39a3f ]]
+            [[ "$MIGRATION_SHA" == 5799d2a22687d34b87b19e88f272067a40a1069462e2cbcb39c676f0189e7c8b ]]
           fi
 
   quality:
