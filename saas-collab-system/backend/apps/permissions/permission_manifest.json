@@ -32568,7 +32568,7 @@
         "VideoServicePermission"
       ],
       "owner": "integrations",
-      "guard_source_sha256": "e5e929fe8cabe1b38754e70876eb5a9058a5ba2c1446be7e6d538808cb232d7b"
+      "guard_source_sha256": "d117da410885a8ee4a61eb28aa723ef9831ef4cc55810ff58b82cfacaf9d0867"
     },
     {
       "route": "api/internal/integrations/feishu/video-notifications/<uuid:event_id>/",
@@ -32580,7 +32580,7 @@
         "VideoServicePermission"
       ],
       "owner": "integrations",
-      "guard_source_sha256": "5c19fac57c2091ec6dc9883d833150fbf2b84b663b5871f0ff49c279b88f352d"
+      "guard_source_sha256": "cffdd92a306050906dd162faa1c4a33fda9d808af885ea1af2b9aba9ac05d5d4"
     },
     {
       "route": "api/internal/integrations/feishu/video-notifications/<uuid:event_id>/",
@@ -32592,7 +32592,7 @@
         "VideoServicePermission"
       ],
       "owner": "integrations",
-      "guard_source_sha256": "5c19fac57c2091ec6dc9883d833150fbf2b84b663b5871f0ff49c279b88f352d"
+      "guard_source_sha256": "cffdd92a306050906dd162faa1c4a33fda9d808af885ea1af2b9aba9ac05d5d4"
     },
     {
       "route": "api/internal/integrations/feishu/video-notifications/<uuid:event_id>/",
@@ -56008,5 +56008,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "9dd9e878ee080619e5623e7510bd5e4601f2dec033739996b5008ca2265711e7"
+  "catalog_hash": "3ffa2f00ea0301d1be8b091d257c6c5a91f0ee003af2b9110a33e09f3fe7ae69"
 }
