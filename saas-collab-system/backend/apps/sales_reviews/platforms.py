@@ -3,8 +3,11 @@ import hashlib
 import hmac
 import json
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from copy import copy
 from datetime import UTC, datetime, timedelta
+from itertools import islice
 from threading import Lock
 
 from django.db import connections
@@ -72,12 +75,63 @@ def shopee_rows(client):
     raise ReviewUnavailable("平台分页游标重复")
 
 
-def lazada_rows(client, store, since):
+class _LazadaReviewReads:
+    """One sync only. Leave the original client and all reply calls untouched."""
+
+    def __init__(self, client):
+        self._custody = client.custody
+        self._http = client.http
+        self._values = {}
+        self._lock = Lock()
+        self._gate = Lock()
+        self._next_start = 0
+
+    def _resolve(self, kind, key, loader):
+        with self._lock:
+            entry = self._values.get(kind)
+            if entry is None or entry[0] != key or time.monotonic() >= entry[1]:
+                value = loader(key)
+                entry = self._values[kind] = (key, time.monotonic() + 30, value)
+            return entry[2]
+
+    def retrieve_secret(self, key):
+        return self._resolve("secret", key, self._custody.retrieve_secret)
+
+    def retrieve_access_token(self, key):
+        return self._resolve("access", key, self._custody.retrieve_access_token)
+
+    def defer(self, delay):
+        with self._gate:
+            self._next_start = max(self._next_start, time.monotonic() + delay)
+
+    def request(self, *args, **kwargs):
+        with self._gate:
+            pause = self._next_start - time.monotonic()
+            if pause > 0:
+                time.sleep(pause)
+            self._next_start = time.monotonic() + 0.25
+        return self._http.request(*args, **kwargs)
+
+
+def lazada_rows(client, store, since, window=None, metrics=None):
+    client = copy(client)
+    reads = _LazadaReviewReads(client)
+    client.custody = client.http = reads
+    try:
+        yield from _lazada_rows(client, store, since, window, metrics if metrics is not None else {})
+    finally:
+        reads._values.clear()
+
+
+def _lazada_rows(client, store, since, window, metrics):
     end = timezone.now()
     start = max(since - timedelta(minutes=5), end - timedelta(days=7)) if since else end - timedelta(days=7)
+    if window:
+        start, end = window[0], min(window[1], end)
     products = SalesOrderItem.objects.filter(sales_order__store=store, sales_order__tenant=store.tenant)
     items = list(products.exclude(platform_product_id="").order_by().values_list("platform_product_id", flat=True).distinct())
 
+    metrics.update(products=len(items), history_calls=0, detail_calls=0, limits=0)
     retries_left = 5
     retry_lock = Lock()
 
@@ -85,14 +139,18 @@ def lazada_rows(client, store, since):
         nonlocal retries_left
         for delay in (2, 4, 0):
             try:
+                with retry_lock:
+                    metrics["history_calls" if "item_id" in query else "detail_calls"] += 1
                 return client._request(path, query)
             except ValidationError as error:
                 if getattr(error, "controlled_code", None) != "ApiCallLimit":
                     raise
                 with retry_lock:
+                    metrics["limits"] += 1
                     if not delay or not retries_left:
                         raise ReviewUnavailable("Lazada 评论接口限流，请稍后同步") from None
                     retries_left -= 1
+                client.http.defer(delay)
                 time.sleep(delay)
 
     def history(item):
@@ -120,28 +178,51 @@ def lazada_rows(client, store, since):
     # Keep details, SKU lookups and writes on the task thread.
     def batches():
         workers = 4
+        pending = []
+        seen = set()
+        remaining = iter(items)
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            for i in range(0, len(items), workers):
-                for pages in pool.map(history, items[i:i + workers]):
-                    yield from pages
+            active = deque(pool.submit(history, item) for item in islice(remaining, workers))
+            while active:
+                pages = active.popleft().result()
+                for item in islice(remaining, 1):
+                    active.append(pool.submit(history, item))
+                for ids in pages:
+                    for review_id in ids:
+                        key = str(review_id)
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        pending.append(review_id)
+                        if len(pending) == 10:
+                            yield pending
+                            pending = []
+        if pending:
+            yield pending
 
     for ids in batches():
-        for offset in range(0, len(ids), 10):
-            result = read_page("/rest/review/seller/list/v2", {"id_list": json.dumps(ids[offset:offset+10])})
-            for row in result["data"]["review_list"]:
-                if row["review_type"] != "PRODUCT_REVIEW":
-                    continue
-                reply = row.get("seller_reply") or ""
-                yield str(row["id"]), dict(
-                    product=str(row["product_id"]), stars=int(row["ratings"]["product_rating"]),
-                    sku=order_sku(store, row.get("order_id"), row["product_id"]),
-                    text=row.get("review_content") or "", images=row.get("review_images") or [],
-                    posted=datetime.fromtimestamp(row["submit_time"]/1000, UTC),
-                    replied=True if reply else False if row["can_reply"] is True else None, response=reply,
-                )
+        result = read_page("/rest/review/seller/list/v2", {"id_list": json.dumps(ids)})
+        rows = result["data"]["review_list"]
+        if {str(row["id"]) for row in rows} != set(map(str, ids)):
+            raise ReviewUnavailable("平台评论详情不完整")
+        for row in rows:
+            if row["review_type"] != "PRODUCT_REVIEW":
+                continue
+            reply = row.get("seller_reply") or ""
+            yield str(row["id"]), dict(
+                product=str(row["product_id"]), stars=int(row["ratings"]["product_rating"]),
+                sku=order_sku(store, row.get("order_id"), row["product_id"]),
+                text=row.get("review_content") or "", images=row.get("review_images") or [],
+                posted=datetime.fromtimestamp(row["submit_time"]/1000, UTC),
+                replied=True if reply else False if row["can_reply"] is True else None, response=reply,
+            )
+
 
 
 def post_reply(client, review, content):
+    from .rules import OUTBOUND_ALLOWED
+    if not OUTBOUND_ALLOWED:
+        raise ReviewUnavailable("评论外发关闭")
     auth, config = client.authorization, client.config
     client.preflight()
     if (auth.store_id != review.store_id or auth.platform != review.platform or

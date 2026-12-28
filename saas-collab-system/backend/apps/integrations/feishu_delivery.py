@@ -20,7 +20,8 @@ from .models import FeishuConfigRule, FeishuConnection, FeishuDelivery, FeishuId
 from .security import sanitize_text
 
 
-SCENES = {"inventory_alert", "business_alert", "sync_failed", "approval_pending", "approval_result", "supply_payment_due"}
+REVIEW_PREVIEW = "sales_review_alert"
+SCENES = {REVIEW_PREVIEW, "inventory_alert", "business_alert", "sync_failed", "approval_pending", "approval_result", "supply_payment_due"}
 MANAGE_CODES = {"notification": "feishu.notification.manage", "report": "feishu.report.manage", "approval": "feishu.approval.manage"}
 
 
@@ -127,6 +128,9 @@ def reviewer_allowed(user, approval, *, pending=True):
 
 
 def enqueue_rule(rule, *, key, payload=None, user_ids=None, reference_type="rule", reference_id=None):
+    if (rule.config.get("scene") == REVIEW_PREVIEW or (payload or {}).get("scene") == REVIEW_PREVIEW
+            or reference_type in {"sales_review", REVIEW_PREVIEW}):
+        raise ValidationError({"detail": "评论预警仅供预览，禁止投递。"})
     if not rule.enabled:
         raise ValidationError({"detail": "规则已停用。"})
     validate_rule_config(rule.kind, rule.config, rule.tenant_id)
@@ -257,7 +261,15 @@ def card(title, text, path):
 DELIVERY_IDEMPOTENCY_WINDOW = timedelta(minutes=45)
 
 
+def review_preview_only(delivery):
+    return (delivery.operation.reference_type in {"sales_review", REVIEW_PREVIEW}
+            or (delivery.payload or {}).get("scene") == REVIEW_PREVIEW
+            or (delivery.rule_id and delivery.rule.config.get("scene") == REVIEW_PREVIEW))
+
+
 def retry_blocked_reason(delivery, *, now=None):
+    if review_preview_only(delivery):
+        return "评论预警仅供预览，禁止重试。"
     now = now or timezone.now()
     if delivery.operation.status != "failed":
         return "仅可重试失败的投递。"
@@ -278,6 +290,10 @@ def execute_delivery(pk, *, service=None):
     with transaction.atomic():
         delivery = FeishuDelivery.objects.select_for_update().select_related("operation", "rule", "user").get(pk=pk)
         operation = delivery.operation
+        if operation.status in {"pending", "failed", "processing"} and review_preview_only(delivery):
+            operation.status, operation.error_code = "skipped", "REVIEW_PREVIEW_ONLY"
+            operation.save(update_fields=["status", "error_code"])
+            return operation.status
         if operation.status not in {"pending", "failed", "processing"} or delivery.attempts >= 3:
             return operation.status
         if delivery.next_attempt_at and delivery.next_attempt_at > now or delivery.lease_until and delivery.lease_until > now:

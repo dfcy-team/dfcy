@@ -36,7 +36,7 @@ def test_rules_and_backlog(shop):
                 rules=[dict(template="EN", stars=[4, 5], priority=1, enabled=True, include=[], exclude=[])])
     assert client.post(url+"settings/", data, format="json").status_code == 200
     config = ReviewSettings.objects.get()
-    review = ProductReview(store=store, platform="shopee", stars=5, posted=old, replied=False)
+    review = ProductReview(store=store, platform="shopee", stars=5, text="Great", posted=old, replied=False)
     assert decision(review, config) == ("confirm", "Thanks")
     review.posted = timezone.now()
     assert decision(review, config) == ("auto", "Thanks")
@@ -46,6 +46,7 @@ def test_rules_and_backlog(shop):
 
 
 @pytest.mark.parametrize("status", ["sent", "unknown", "rejected"])
+@patch("apps.sales_reviews.rules.OUTBOUND_ALLOWED", True)
 def test_single_attempt(shop, status):
     user, store, client, url = shop
     grant(user, MANAGE)
@@ -105,6 +106,7 @@ def test_lazada_detail_and_sku(shop):
     ("lazada", {"success": False}, "rejected"),
     ("lazada", {}, "unknown"),
 ])
+@patch("apps.sales_reviews.rules.OUTBOUND_ALLOWED", True)
 def test_reply_receipt(platform, payload, expected):
     from apps.sales_reviews.platforms import post_reply
     client = Mock(platform_config={"partner_id": 10, "app_key": "example"})
@@ -120,6 +122,7 @@ def test_reply_receipt(platform, payload, expected):
     assert client.http.request.call_args.kwargs["retry"] is False
 
 
+@patch("apps.sales_reviews.rules.OUTBOUND_ALLOWED", True)
 def test_automatic_replies_only_for_new_eligible_reviews(shop):
     from datetime import timedelta
     from apps.sales_reviews.service import synchronize
@@ -183,11 +186,18 @@ def test_review_dispatch_isolated_from_shared_workers(shop):
     config = ReviewSettings.objects.create(store=store, editor=user, scheduled=True)
     with patch("apps.sales_reviews.tasks.sync_reviews.apply_async") as enqueue:
         assert client.post(url+"sync/").status_code == 200
-        enqueue.assert_called_once_with(args=[config.pk, user.pk], queue="sales-reviews", retry=False)
+        from apps.sales_reviews.models import ReviewEvent
+        event = ReviewEvent.objects.get()
+        enqueue.assert_called_once_with(args=[config.pk, user.pk, event.pk], queue="sales-reviews", retry=False)
+        event.status = "success"
+        event.save()
         enqueue.reset_mock()
         dispatch_review_sync()
-        enqueue.assert_called_once_with(args=[config.pk], queue="sales-reviews", retry=False)
+        ReviewEvent.objects.filter(kind="sync").update(status="success")
+        dispatch_review_sync()
+        enqueue.assert_called_once_with(args=[config.pk, None, ReviewEvent.objects.latest("pk").pk], queue="sales-reviews", retry=False)
     assert settings.CELERY_BEAT_SCHEDULE["dispatch-review-sync"]["options"]["queue"] == "sales-reviews"
+    assert settings.CELERY_BEAT_SCHEDULE["dispatch-review-sync"]["schedule"] == 60
 
 def test_lazada_empty_history_without_ids_or_total(shop):
     from apps.sales_reviews.platforms import lazada_rows, ReviewUnavailable
@@ -266,10 +276,11 @@ def test_lazada_history_parallel_bounded_and_paginated(shop):
                 return {"success": True, "data": {"current": 1, "page_size": 10}}
             return {"data": {"id_list": [page], "page_size": 1, "total": 2}}
         assert path == "/rest/review/seller/list/v2" and get_ident() == main
-        row = dict(id=json.loads(query["id_list"])[0], product_id="PRODUCT-0", order_id="ORDER-0",
+        assert json.loads(query["id_list"]) == [1, 2]
+        row = dict(id=1, product_id="PRODUCT-0", order_id="ORDER-0",
                    review_type="PRODUCT_REVIEW", ratings={"product_rating": 5},
                    submit_time=1700000000000, can_reply=True)
-        return {"data": {"review_list": [row]}}
+        return {"data": {"review_list": [row, dict(row, id=2)]}}
 
     client._request.side_effect = request
     assert [(key, data["sku"]) for key, data in lazada_rows(client, store, None)] == [
@@ -318,3 +329,110 @@ def test_lazada_retries_only_throttled_read_page(shop, limited):
     assert [c.args[0] for c in sleep.call_args_list] == [2, 4][:limited]
     assert client._request.call_count == sleep.call_count + 1
     assert all(c == client._request.call_args_list[0] for c in client._request.call_args_list)
+
+
+@pytest.mark.parametrize("age,status,reused", [
+    (250, "已同步 0 条", True), (300, "已同步 1 条", False),
+    (20, "同步未完成", False), (-1, "已同步 1 条", False),
+])
+def test_lazada_manual_sync_reuses_only_recent_success(shop, age, status, reused):
+    from datetime import timedelta
+
+    user, store, client, url = shop
+    grant(user, MANAGE)
+    store.platform.platform_type = "lazada"
+    store.platform.save(update_fields=["platform_type"])
+    previous = timezone.now() - timedelta(seconds=age)
+    config = ReviewSettings.objects.create(store=store, editor=user, last_sync=previous, status=status)
+    with patch("apps.sales_reviews.tasks.sync_reviews.apply_async") as enqueue:
+        result = client.post(url+"sync/", {"reuse_recent": True}, format="json")
+        assert result.status_code == 200
+        if reused:
+            enqueue.assert_not_called()
+            assert result.data["data"]["reused_at"] == previous
+        else:
+            enqueue.assert_called_once()
+    config.refresh_from_db()
+    assert config.last_sync == previous and config.status == status
+
+
+def test_lazada_partial_detail_batch_does_not_advance_sync(shop):
+    from apps.sales_reviews.service import synchronize, ReviewUnavailable
+    from tests.test_sales_management import create_order
+
+    user, store, _, _ = shop
+    create_order(store.tenant, store, "partial")
+    config = ReviewSettings.objects.create(store=store, editor=user)
+    with patch("apps.sales_reviews.service.client_for") as factory:
+        client = factory.return_value
+        client.authorization.platform = "lazada"
+        client._request.side_effect = [
+            {"data": {"id_list": [1, 2], "page_size": 10, "total": 2}},
+            {"data": {"review_list": [{"id": 1}]}},
+        ]
+        with pytest.raises(ReviewUnavailable, match="详情不完整"):
+            synchronize(config)
+    config.refresh_from_db()
+    assert config.last_sync is None and not ProductReview.objects.exists()
+
+
+def test_lazada_review_read_scope_expires_and_spaces_requests():
+    from apps.sales_reviews.platforms import _LazadaReviewReads
+
+    client = Mock()
+    client.custody.retrieve_access_token.side_effect = [object(), object(), object()]
+    client.custody.retrieve_secret.return_value = object()
+    scope = _LazadaReviewReads(client)
+    with patch("apps.sales_reviews.platforms.time.monotonic", return_value=100) as clock, patch("time.sleep") as sleep:
+        first = scope.retrieve_access_token("example")
+        assert scope.retrieve_access_token("example") is first
+        assert scope.retrieve_secret("example") is not first
+        assert scope.retrieve_access_token("different") is not first
+        scope.request("GET", "https://example.invalid")
+        scope.request("GET", "https://example.invalid")
+        sleep.assert_called_once_with(0.25)
+        clock.return_value += 31
+        scope.retrieve_access_token("different")
+    assert client.custody.retrieve_access_token.call_count == 3
+    assert client.http.request.call_count == 2
+
+
+def test_lazada_review_overlapping_pages_fetch_each_detail_once(shop):
+    from apps.sales_reviews.platforms import lazada_rows
+    from tests.test_sales_management import create_order
+
+    _, store, _, _ = shop
+    create_order(store.tenant, store, "overlap")
+    client = Mock()
+    client._request.side_effect = [
+        {"data": {"id_list": [1, 2], "page_size": 2, "total": 4}},
+        {"data": {"id_list": [2, 3], "page_size": 2, "total": 4}},
+        {"data": {"review_list": [dict(id=i, review_type="OTHER") for i in (1, 2, 3)]}},
+    ]
+    assert list(lazada_rows(client, store, None)) == []
+    assert client._request.call_args.args[1] == {"id_list": "[1, 2, 3]"}
+
+
+def test_lazada_scoped_client_is_discarded_on_error(shop):
+    from apps.sales_reviews.platforms import lazada_rows, ReviewUnavailable
+    from tests.test_sales_management import create_order
+
+    _, store, _, _ = shop
+    create_order(store.tenant, store, "cleanup")
+    used = []
+
+    class Client:
+        custody = Mock()
+        http = Mock()
+
+        def _request(self, path, query):
+            used.append(self)
+            self.custody.retrieve_access_token("example")
+            raise ReviewUnavailable("stop")
+
+    original = Client()
+    with pytest.raises(ReviewUnavailable, match="stop"):
+        list(lazada_rows(original, store, None))
+    assert used[0] is not original
+    assert used[0].custody._values == {}
+    assert original.custody is Client.custody and original.http is Client.http

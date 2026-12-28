@@ -5,6 +5,8 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from apps.masterdata.models import StoreMaster
 from apps.permissions.services import check_user_permission
 from .models import ProductReview, ReviewReply, ReviewSettings
+from .alerts import policy_for, risk, detect
+from . import rules
 from .platforms import client_for, post_reply, lazada_rows, shopee_rows, ReviewUnavailable
 from .rules import ReplyRule, decide_reply
 from apps.sales_management.scopes import filter_sales_queryset
@@ -14,26 +16,36 @@ MANAGE = "sales_management.reviews.manage"
 
 
 def stores(user, code):
-    qs = StoreMaster.objects.filter(tenant=user.tenant, platform__platform_type__in=["shopee", "lazada", "tiktok"])
+    if not user.is_active or (code == MANAGE and user.user_type != "internal") or not check_user_permission(user, code):
+        return StoreMaster.objects.none()
+    qs = StoreMaster.objects.filter(tenant=user.tenant, status="active", platform__tenant=user.tenant, platform__platform_type__in=["shopee", "lazada", "tiktok"])
+    if code == MANAGE:
+        qs = qs.filter(pk__in=stores(user, READ).order_by().values("pk"))
     return filter_sales_queryset(user, code, qs.select_related("platform"),
                                  {"store_ids": "pk", "platforms": "platform__platform_type", "regions": "country_code"})
 
 
 def may_manage(user, store_id):
-    return (user.is_active and check_user_permission(user, MANAGE)
+    return (user.is_active and user.user_type == "internal" and check_user_permission(user, MANAGE)
             and stores(user, MANAGE).filter(pk=store_id).exists())
 
 
 def decision(review, config):
-    templates = {t["name"]: t["content"] for t in config.templates}
+    if review.replied is not False or hasattr(review, "attempt"):
+        return "skip", ""
+    if risk(review.stars, review.text, policy_for(config.store))[0]:
+        return "manual", ""
+    templates = {t["name"]: t["content"] for t in config.templates if t.get("enabled", True)}
     rules = [ReplyRule(review.store_id, review.platform, templates[r["template"]], r["stars"],
-                       r["include"], r["exclude"], r["priority"]) for r in config.rules if r["enabled"]]
+                       r["include"], r["exclude"], r["priority"]) for r in config.rules if r["enabled"] and r["template"] in templates]
     return decide_reply(store_id=review.store_id, platform=review.platform, stars=review.stars,
                         text=review.text, replied=review.replied, rules=rules,
                         auto_enabled=bool(config.auto_enabled and config.enabled_since and review.posted >= config.enabled_since))
 
 
 def send(review_id, store, user, content=None):
+    if not rules.OUTBOUND_ALLOWED:
+        raise PermissionDenied("评论外发关闭，仅可预览")
     automatic = content is None
     if not may_manage(user, store.pk):
         raise PermissionDenied()
@@ -64,25 +76,48 @@ def send(review_id, store, user, content=None):
     return status
 
 
-def synchronize(config):
+def synchronize(config, window=None, metrics=None):
+    metrics = metrics if metrics is not None else {}
     store = config.store
     started = timezone.now()
     client = client_for(store)
     auth = client.authorization
-    rows = shopee_rows(client) if auth.platform == "shopee" else lazada_rows(client, store, config.last_sync)
-    count = 0
+    if auth.platform == "shopee":
+        rows = shopee_rows(client)
+    elif window:
+        rows = lazada_rows(client, store, None, window=window, metrics=metrics)
+    else:
+        rows = lazada_rows(client, store, config.last_sync, metrics=metrics)
+    policy = policy_for(store)
+    count = added = scanned = updated = 0
     for external_id, values in rows:
         if not external_id.isdecimal() or not 1 <= values["stars"] <= 5:
             raise ReviewUnavailable("平台评论格式异常")
+        scanned += 1
+        if window and not window[0] <= values["posted"] < window[1]:
+            continue
         with transaction.atomic():
             review, created = ProductReview.objects.select_for_update().get_or_create(
                 store=store, platform=auth.platform, shop=auth.platform_store_id, external_id=external_id, defaults=values)
+            changed = created or review.stars != values["stars"] or review.text != values.get("text", "")
             if not created:
                 if review.replied is True:
                     values.pop("replied")
                     values.pop("response")
-                ProductReview.objects.filter(pk=review.pk).update(**values)
-        if created and config.auto_enabled and decision(review, config)[0] == "auto":
+                if any(getattr(review, name) != value for name, value in values.items()):
+                    ProductReview.objects.filter(pk=review.pk).update(**values)
+                    updated += 1
+                for name, value in values.items():
+                    setattr(review, name, value)
+            if changed:
+                detect(review, policy, historical=bool(window) or not config.last_sync)
+            added += int(created)
+        if created and not window and config.auto_enabled and decision(review, config)[0] == "auto" and rules.OUTBOUND_ALLOWED:
             send(review.pk, store, config.editor)
         count += 1
-    ReviewSettings.objects.filter(pk=config.pk).update(last_sync=started, status=f"已同步 {count} 条")
+    result = dict(read=scanned, added=added, updated=updated, **metrics)
+    if window:
+        ReviewSettings.objects.filter(pk=config.pk).update(status=f"历史同步 {count} 条")
+    else:
+        ReviewSettings.objects.filter(pk=config.pk).update(last_sync=started, status=f"已同步 {count} 条")
+    return result

@@ -6,6 +6,7 @@ const API_ROOT = '/api/internal/influencers';
 export const OUTREACH_STATUS_LABELS = Object.freeze({
   pending: '待开始',
   in_progress: '进行中',
+  paused: '已暂停',
   completed: '已完成',
   cancelled: '已取消'
 });
@@ -110,7 +111,8 @@ export const INFLUENCER_PLATFORM_LABELS = Object.freeze({
   tiktok: 'TikTok',
   facebook: 'Facebook',
   instagram: 'Instagram',
-  youtube: 'YouTube'
+  youtube: 'YouTube',
+  shopee: 'Shopee'
 });
 
 export const INFLUENCER_CONTACT_CHANNEL_LABELS = Object.freeze({
@@ -209,11 +211,21 @@ export function sampleDuplicateWarning(influencer) {
   return `该达人已有${statuses.map((status) => labels[status]).join('、')}送样记录，请确认是否重复送样；仍可继续创建。`;
 }
 
+export const fetchDuplicateSampleRecords = (influencer, { signal } = {}) => requestWithMockFallback(
+  { signal, method: 'get', url: `${API_ROOT}/resolve/`, params: { duplicate_influencer: influencer } },
+  mockDetail({ records: [] }),
+  'influencers.resolve.duplicate-samples'
+);
+
 export const fetchInfluencers = (params = {}) => requestWithMockFallback(
   { method: 'get', url: `${API_ROOT}/`, params },
   () => influencerMocks.list(params),
   'influencers.list'
 );
+
+export const searchInfluencersByContact = (params, contact) => requestApi({
+  method: 'post', url: `${API_ROOT}/contact-search/`, params, data: contact
+});
 
 const emptyPerformance = () => ({
   success: true,
@@ -257,6 +269,14 @@ export const fetchInfluencerForm = (id) => requestApi({
   method: 'get', url: `${API_ROOT}/${encodeURIComponent(id)}/`, params: { include_form: 'true' }
 });
 
+export const deleteInfluencerArchive = (id, version) => requestApi({
+  method: 'delete', url: `${API_ROOT}/${encodeURIComponent(id)}/archive-deletion/`, ...ifMatchHeaders(version)
+});
+
+export const restoreInfluencerArchive = (id, version) => requestApi({
+  method: 'post', url: `${API_ROOT}/${encodeURIComponent(id)}/archive-deletion/`, ...ifMatchHeaders(version)
+});
+
 export const saveInfluencerForm = (id, payload, version) => requestApi({
   method: id ? 'patch' : 'post',
   url: id ? `${API_ROOT}/${encodeURIComponent(id)}/` : `${API_ROOT}/`,
@@ -281,6 +301,11 @@ export const fetchTikTokCreatorSnapshots = (id) => requestApi({
 export const queryTikTokCreator = (id, storeId) => requestApi({
   method: 'post', url: `${API_ROOT}/${encodeURIComponent(id)}/tiktok-creator/`,
   data: { store_id: storeId }, timeout: 20000
+});
+
+export const renameTikTokCreator = (id, token) => requestApi({
+  method: 'post', url: `${API_ROOT}/${encodeURIComponent(id)}/tiktok-creator/`,
+  data: { rename_token: token }
 });
 
 export const updateInfluencer = (id, payload, version) => requestWithMockFallback(
@@ -438,7 +463,7 @@ export const resolveOrCreateInfluencerNickname = (nickname, requestKey = '', sto
 
 export const fetchSampleFulfillmentOptions = (params = {}) => requestWithMockFallback(
   { method: 'get', url: `${API_ROOT}/sample-fulfillment-options/`, params },
-  () => ({ success: true, data: { tasks: [], influencers: [], owners: [] } }),
+  () => ({ success: true, data: { tasks: [], influencers: [], owners: [], stores: [] } }),
   'influencers.fulfillment.options'
 );
 

@@ -1,0 +1,51 @@
+<script setup>
+import { ref,onBeforeUnmount } from 'vue'
+import { get,post,date,states,stamp } from './reviewWorkspace'
+const props=defineProps({ stores:Array, selected:Array })
+const emit=defineEmits(['close','done','logs'])
+const shops=props.stores.filter(s=>s.manage && s.platform!=='tiktok')
+const ids=ref(shops.filter(s=>props.selected.includes(s.id)).map(s=>s.id))
+const range=ref([date(6),date()]), history=ref(false), busy=ref(false), jobs=ref([])
+let active=true
+onBeforeUnmount(()=>active=false)
+async function sync(s){
+  const i=jobs.value.push({shop:s.name,status:'queued',data:{}})-1
+  const job=jobs.value[i], start=performance.now()
+  try{
+    const res=history.value ? await post(s.id,'history',{start:range.value[0],end:range.value[1]}) : await post(s.id,'sync',{reuse_recent:true})
+    job.status=res.state
+    job.last=res.reused_at
+    while(active && ['queued','running'].includes(job.status)){
+      if(performance.now()-start>120000){job.status='仍在处理，请查看记录';break}
+      await new Promise(resolve=>setTimeout(resolve,800))
+      if(!active)return
+      Object.assign(job,await get({view:'task',task:res.task}))
+    }
+  }catch{job.status='结果未知，请查记录'}
+  job.elapsed=((performance.now()-start)/1000).toFixed(2)
+}
+async function run(){
+  if(busy.value)return
+  jobs.value=[]
+  busy.value=true
+  await Promise.all(shops.filter(s=>ids.value.includes(s.id)).map(sync))
+  busy.value=false
+  if(active)emit('done')
+}
+</script>
+<template>
+<el-dialog title="同步评论" :model-value="true" width="min(720px,96%)" @close="emit('close')">
+  <el-select v-model="ids" multiple filterable :disabled="busy"><el-option v-for="s in shops" :key="s.id" :label="s.name" :value="s.id"/></el-select>
+  <p><el-button :disabled="busy" @click="ids=shops.map(s=>s.id)">全部可管理店铺</el-button>
+  <el-switch v-model="history" :disabled="busy" active-text="历史补同步" inactive-text="增量"/></p>
+  <el-date-picker v-if="history" v-model="range" type="daterange" value-format="YYYY-MM-DD" :disabled="busy" :clearable="false"/>
+  <p>补同步限近七个北京时间自然日，受平台可查询范围限制。Lazada 增量五分钟内复用成功结果。</p>
+  <article v-for="j in jobs" :key="j.shop">
+    <b>{{j.shop}} · {{states[j.status] || j.status}}</b> {{j.elapsed ? j.elapsed+' 秒' : ''}}
+    <p>最近成功 {{stamp(j.status==='success'?j.finished:j.last || j.data.last)}} · 读取 {{j.data.read ?? '—'}} · 新增 {{j.data.added ?? '—'}} · 更新 {{j.data.updated ?? '—'}} {{j.data.reason}}</p>
+    <p v-if="j.data.products!=null">商品 {{j.data.products}} · 分页请求 {{j.data.history_calls}} · 详情请求 {{j.data.detail_calls}} · 限流 {{j.data.limits}} 次</p>
+  </article>
+  <el-button type="primary" :loading="busy" :disabled="!ids.length" @click="run">开始同步</el-button>
+  <el-button @click="emit('logs')">查看同步记录</el-button>
+</el-dialog>
+</template>
