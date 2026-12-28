@@ -26,5 +26,6 @@ urlpatterns = [
     path("v2/tasks/claim/", DeviceAPI.as_view(op="claim")),
     path("v2/attempts/<int:attempt_id>/heartbeat/", DeviceAPI.as_view(op="renew")),
     path("v2/attempts/<int:attempt_id>/events/", DeviceAPI.as_view(op="events")),
+    path("v2/attempts/<int:attempt_id>/query/", DeviceAPI.as_view(op="query")),
     path("v2/attempts/<int:attempt_id>/finish/", DeviceAPI.as_view(op="finish")),
 ]

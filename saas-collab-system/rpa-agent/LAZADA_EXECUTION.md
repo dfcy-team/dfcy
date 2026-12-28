@@ -53,3 +53,16 @@ python agents/lazada_flash_browser.py --helper-dir "<站斧工具目录>" --stor
 ## 离线验证
 
 在项目根目录运行 python -m pytest rpa-agent/tests/test_lazada_browser.py。需要本机已安装 Playwright Chromium。测试拦截浏览器全部请求，使用本地模拟页面，无需站斧或真实授权。
+
+## RPA2 正式执行的隔离验证
+
+正式入口为 apps.rpa.integration_v1.create_live_task(*, context, request)。动作、设备能力和去重键前缀均使用 lazada_flash_live。仅允许没有既有活动的 ready 场次。预览授权无法领取正式任务。服务端 RPA_LAZADA_FLASH_LIVE_ENABLED 默认关闭，执行端仅在进程配置 DFCY_STATION_LAZADA_LIVE 为 1 时声明正式能力。模块授权与策略接口使用 action=lazada_flash_live 查询参数，省略时沿用预览。正式设备要求 2.1.0 及以上、独立授权和已核验接管的店铺。
+
+业务适配器在 submit、claim、resume、before_submit 阶段接收 action 关键字，返回 allowed、store_id、snapshot_version、snapshot。设备通过 attempts/<id>/query/ 传入 generation、op 和 activity_id。lookup 仅查当前业务单的场次，detail 仅接受该次提交后唯一候选 ID。业务侧 live_query 负责限定租户、卖家、业务单和场次。
+
+BEFORE_SUBMIT 通过后取消返回 SUBMISSION_STARTED，禁止重放提交。设备只读核对活动 ID、状态、起止时间、SKU、价格和数量，服务端再次校验后才接受 VERIFY_ACTIVITY 和成功结果。回传附 action、verified、activity_id。结果未知时进入人工队列，禁止自动重跑。丢失签收响应时只补传原报文。
+
+隔离测试使用 SQLite、模拟业务适配器和拦截全部网络请求的浏览器页面。测试无需开启线上开关或配置真实设备。
+
+- backend/tests/test_rpa_live_v2.py 覆盖授权、空场、回执、取消边界及设备协议联调。
+- rpa-agent/tests/test_live_v2.py 覆盖页面填值、模拟点击、错误卖家、库存漂移、重复确认和活动明细不符。

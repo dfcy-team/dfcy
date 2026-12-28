@@ -2,7 +2,8 @@ import hashlib
 import json
 import re
 import uuid
-from datetime import timedelta
+from datetime import timedelta, timezone as tz
+from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
 from django.utils import timezone
@@ -34,7 +35,13 @@ def eligible(agent, task, now, running=False):
     if not running and (not agent.capacity or not agent.last_heartbeat_at or agent.last_heartbeat_at <= now - LEASE or
             RPATask.objects.filter(claimed_by=agent, status__in=ACTIVE).exists()):
         return None
-    if api.ACTION not in (agent.capabilities or []) or version(agent.client_version) < version(task.action.min_version):
+    if task.task_type != task.action.code or task.payload.get("action") != task.task_type:
+        return None
+    if task.execution_mode != ("production" if task.task_type == api.LIVE else "dry_run"):
+        return None
+    if task.task_type == api.LIVE and version(agent.client_version) < (2, 1, 0):
+        return None
+    if task.task_type not in (agent.capabilities or []) or version(agent.client_version) < version(task.action.min_version):
         return None
     grant = RPAAgentGrant.objects.filter(agent=agent, action=task.action, enabled=True).first()
     binding = RPAStoreBinding.objects.filter(agent=agent, store_id=task.store_id, status="verified",
@@ -51,7 +58,7 @@ def policy(task):
 
 def response(a):
     return dict(task_id=str(a.task_id), attempt_id=str(a.pk), attempt_no=a.attempt_no,
-        generation=str(a.generation), lease_until=a.lease_until.isoformat(), action=api.ACTION,
+        generation=str(a.generation), lease_until=a.lease_until.isoformat(), action=a.task.task_type,
         request=a.task.payload, environment_ref=a.versions["environment"], seller_ref=a.versions["seller"])
 
 
@@ -63,30 +70,36 @@ def wait(t, code):
 @transaction.atomic
 def claim(*, agent, request_id):
     require(api.ident(request_id))
-    action = RPAAction.objects.select_for_update().select_related("module").filter(
-        module__tenant_id=agent.tenant_id, module__code=api.MODULE, code=api.ACTION).first()
-    if not action:
+    actions = {action.pk: action for action in RPAAction.objects.select_for_update().select_related("module").filter(
+        module__tenant_id=agent.tenant_id, module__code=api.MODULE, code__in=[api.ACTION, api.LIVE]).order_by("pk")}
+    if not actions:
         return None
     current = RPAAgent.objects.select_for_update().get(pk=agent.pk, tenant_id=agent.tenant_id)
     require(current.identity_version == agent.identity_version, "FORBIDDEN")
     now = timezone.now()
     old = RPATaskAttempt.objects.filter(agent=current, claim_id=request_id).first()
     if old:
+        require(old.task.task_type != api.LIVE or not old.last_success_step, "LEASE_LOST")
         checked = eligible(current, old.task, now, True)
         require(checked and all(old.versions[k] == value for k,value in checked.items())
                 and old.task.deadline > now, "LEASE_LOST")
         require(old.status == "running" and old.lease_until > now and not old.task.cancel_requested
-                and api.opened(action) and eligible(current, old.task, now, True)
+                and api.opened(old.task.action) and eligible(current, old.task, now, True)
                 and old.versions["identity"] == current.identity_version, "LEASE_LOST")
         api.authorize(dict(old.task.origin, seller_ref=checked["seller"]), old.task.payload, "claim")
         return response(old)
     qs = RPATask.objects.select_for_update().filter(tenant_id=current.tenant_id, protocol_version=2,
-        action=action, business_type=api.BUSINESS, task_type=api.ACTION, execution_mode="dry_run",
+        action_id__in=actions.keys(), business_type=api.BUSINESS,
         status__in=("pending", "retrying"), not_before__lte=now).order_by("-priority", "deadline", "created_at", "pk")
     for t in qs:
+        action = actions[t.action_id]
         t.action = action
+        if action.code not in (current.capabilities or []):
+            continue
+        if action.code == api.LIVE and (t.status != "pending" or t.attempts.exists()):
+            continue
         if not RPAAgentGrant.objects.filter(agent=current, action=action, enabled=True).exists():
-            return None
+            continue
         if t.deadline <= now:
             t.status, t.finished_at = "cancelled", now
             wait(t, "DEADLINE_EXCEEDED")
@@ -160,6 +173,11 @@ def live(t, a, current, now):
         reason = "MODULE_PAUSED"
     else:
         v = eligible(current, t, now, True)
+        if t.task_type == api.LIVE:
+            rule = policy(t)
+            if (a.versions["action"] != t.action.version or a.versions["module"] != t.action.module.version
+                    or a.versions["policy"] != (rule.version if rule else 0)):
+                v = None
         if not v or any(a.versions[k] != val for k, val in v.items()):
             reason = "SCOPE_CHANGED"
         else:
@@ -192,11 +210,22 @@ def heartbeat(*, agent, attempt_id, generation, event=None):
                 and api.quantity(event["total"]) and api.quantity(event["attempt_no"])
                 and api.quantity(event["checked"]) and event["checked"] <= event["total"]
                 and event["total"] == len(t.payload["snapshot"]["rows"]))
+        if t.task_type == api.LIVE:
+            require(event["status"] == "success" and event["seq"] <= seq + 1)
         if event["seq"] <= seq:
             require(t.step_logs.get(attempt=a, seq=event["seq"]).progress == event, "DUPLICATE_CONFLICT")
+            if event["step_code"] == "BEFORE_SUBMIT":
+                return dict(proceed=True, ack=seq, replayed=True, lease_until=a.lease_until.isoformat())
         elif event["seq"] == seq+1:
-            index = api.STEPS.index(a.last_success_step)+1 if a.last_success_step else 0
-            require(index < len(api.STEPS) and api.STEPS[index] == event["step_code"])
+            steps = api.LIVE_STEPS if t.task_type == api.LIVE else api.STEPS
+            index = steps.index(a.last_success_step)+1 if a.last_success_step else 0
+            require(index < len(steps) and steps[index] == event["step_code"])
+            if event["step_code"] == "VERIFY_ACTIVITY":
+                require(a.versions.get("verified_id"), "RESULT_UNKNOWN")
+            if event["step_code"] == "BEFORE_SUBMIT":
+                require(a.versions.get("empty_slot"), "STALE_SNAPSHOT")
+                require(event["status"] == "success" and event["checked"] == event["total"])
+                api.authorize(dict(t.origin, seller_ref=a.versions["seller"]), t.payload, "before_submit")
             seq += 1
             RPATaskStepLog.objects.create(tenant_id=t.tenant_id, task=t, attempt=a, seq=seq,
                 step_name=event["step_code"], status=event["status"], progress=event)
@@ -215,7 +244,17 @@ def validate_result(t, a, r):
     keys = "schema_version task_id business_id snapshot_version attempt_no status checked total differences finished_at"
     if isinstance(r, dict) and r.get("status") in ("failed", "manual_required"):
         keys += " error_code last_success_step"
+    if t.task_type == api.LIVE:
+        keys += " action activity_id verified"
     api.exact(r, keys)
+    if t.task_type == api.LIVE:
+        require(r["action"] == api.LIVE and type(r["verified"]) is bool and isinstance(r["activity_id"], str))
+        if r["status"] == "success":
+            require(r["verified"] and a.versions.get("verified_id") == r["activity_id"] and re.fullmatch("[1-9][0-9]{0,23}", r["activity_id"]) and not r["differences"])
+        else:
+            require(not r["verified"] and r["activity_id"] == "")
+            if a.last_success_step in ("BEFORE_SUBMIT", "VERIFY_ACTIVITY", "REPORT"):
+                require(r["status"] == "manual_required" and r["error_code"] == "RESULT_UNKNOWN")
     api.stamp(r["finished_at"])
     rows = {x["sku_id"]: x for x in t.payload["snapshot"]["rows"]}
     require(all(api.quantity(r[k]) for k in ("schema_version","snapshot_version","attempt_no","total")))
@@ -273,6 +312,8 @@ def finish(*, agent, attempt_id, generation, result):
     t.delivery_state = "delivered"
     t.result = dict(checked=result["checked"], receipt_id=a.receipt_id,
                     differences=len({d["sku_id"] for d in result["differences"]}))
+    if t.task_type == api.LIVE:
+        t.result.update(activity_id=result["activity_id"], verified=result["verified"])
     if t.status == "manual_required":
         isolate(t, a, result["error_code"])
     else:
@@ -292,3 +333,61 @@ def expire():
             isolate(t, a, "LEASE_LOST")
     return RPATask.objects.filter(protocol_version=2, status__in=("pending","retrying"),
                                   deadline__lte=now).update(status="cancelled", wait_reason="DEADLINE_EXCEEDED", finished_at=now)
+
+@transaction.atomic
+def live_query(*, agent, attempt_id, generation, op, activity_id):
+    t, a, current = locked(agent, attempt_id, generation)
+    require(t.task_type == api.LIVE and not t.cancel_requested, "FORBIDDEN")
+    reason = live(t, a, current, timezone.now())
+    if reason:
+        return {"error": reason}
+    require(op in ("lookup", "detail") and isinstance(activity_id, str))
+    if op == "detail":
+        require(a.last_success_step == "BEFORE_SUBMIT" and a.versions.get("candidate") == activity_id and re.fullmatch("[1-9][0-9]{0,23}", activity_id))
+    else:
+        require(activity_id == "" and a.last_success_step in ("CHECK_STOCK", "BEFORE_SUBMIT"))
+    try:
+        data = api.adapter().live_query(context=dict(t.origin, seller_ref=a.versions["seller"]),
+            business_id=t.business_id, op=op, activity_id=activity_id)
+    except api.IntegrationError:
+        raise
+    except Exception:
+        raise api.IntegrationError("ADAPTER_UNAVAILABLE") from None
+    require(isinstance(data, dict))
+    if op == "lookup":
+        require(isinstance(data.get("hits"), list))
+        hits = data["hits"]
+        if a.last_success_step == "CHECK_STOCK":
+            a.versions["empty_slot"] = not hits
+        else:
+            a.versions.pop("candidate", None)
+            a.versions.pop("verified_id", None)
+            if len(hits) == 1 and hits[0].get("status") == "NOT_START":
+                a.versions["candidate"] = str(hits[0]["id"])
+        data = {"hits": [{"id": str(h["id"]), "status": h["status"]} for h in hits]}
+    else:
+        require(str(data.get("id")) == activity_id)
+        verify_activity(t.payload["snapshot"], data)
+        a.versions["verified_id"] = activity_id
+        data = {k: data[k] for k in ("id", "status", "period_start_time", "period_end_time", "sku_model_list")}
+        data["sku_model_list"] = [{k: row[k] for k in ("item_id", "sku_id", "price", "sku_quantity")}
+                                  for row in data["sku_model_list"]]
+    a.save(update_fields=["versions"])
+    return data
+
+
+def verify_activity(snapshot, detail):
+    start = api.stamp(snapshot["slot"]["start"]).astimezone(tz(timedelta(hours=8))).replace(tzinfo=None)
+    require(detail.get("status") == "NOT_START" and detail.get("period_start_time") == str(start)
+            and detail.get("period_end_time") == str(start + timedelta(hours=6)), "RESULT_UNKNOWN")
+
+    def contents(rows):
+        return {(str(row["item_id"]), str(row["sku_id"])): (Decimal(str(row["price"])),
+                Decimal(str(row["sku_quantity"]))) for row in rows}
+
+    try:
+        actual = detail["sku_model_list"]
+        require(isinstance(actual, list) and len(actual) == len(snapshot["rows"])
+                and contents(actual) == contents(snapshot["rows"]), "RESULT_UNKNOWN")
+    except (KeyError, TypeError, InvalidOperation):
+        raise IntegrationError("RESULT_UNKNOWN") from None

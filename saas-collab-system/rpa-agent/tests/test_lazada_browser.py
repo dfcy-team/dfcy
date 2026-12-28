@@ -199,3 +199,253 @@ def test_register_redirects_only_to_official_login_then_returns_to_settings():
         assert read_seller(page) == "12345"
         assert visited == [HOME + "apps/setting/index", LOGIN, HOME + "apps/setting/index"]
         browser.close()
+
+@pytest.mark.parametrize("html", [
+    "<button>选择SKU (0)</button>",
+    "<button hidden>选择SKU (1)</button>",
+    "<button>选择SKU (2)</button>" * 2,
+])
+def test_sku_gate_rejects_invalid_controls(html):
+    from playwright.sync_api import Error
+    from lazada_flash_browser import wait_preview_sku
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page()
+        page.set_default_timeout(600)
+        page.set_content(html)
+        stats = {}
+        with pytest.raises(Error):
+            wait_preview_sku(page, stats)
+        assert "未观测到接口的页面等待" in stats["segments"]
+        browser.close()
+
+
+@pytest.mark.parametrize("change", ["block", "replace", "hide"])
+def test_sku_gate_survives_render_stall(change):
+    from lazada_flash_browser import wait_preview_sku
+    scripts = {
+        "block": "const end = performance.now()+1400; while(performance.now()<end) {}",
+        "replace": "b.remove(); setTimeout(()=>document.body.append(b.cloneNode(true)),1400)",
+        "hide": "b.hidden=true; setTimeout(()=>b.hidden=false,1400)",
+    }
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page()
+        page.set_default_timeout(5000)
+        page.set_content("""<button hidden>选择SKU (270)</button>
+            <script>const b = document.querySelector('button');
+            setTimeout(()=>{b.hidden=false; setTimeout(()=>{%s},0)},300)</script>""" % scripts[change])
+        stats = {}
+        wait_preview_sku(page, stats)
+        assert page.locator("button").is_visible()
+        assert list(stats["clock"]) == ["SKU 采样初始化", "SKU 页面就绪", "SKU 定位与唯一性", "SKU 可见性复核"]
+        if change == "block":
+            assert stats["segments"]["主线程长任务重叠"] >= 1300
+        if change == "replace":
+            assert stats["replaced"]
+        browser.close()
+
+
+@pytest.mark.parametrize("mode", ["delay", "blocked", "duplicate", "remount", "late_echo"])
+def test_preview_start_control_timing(mode):
+    from playwright.sync_api import Error
+    from lazada_flash_browser import select_preview_start
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page()
+        page.set_default_timeout(4000)
+        page.set_content("""<input placeholder="开始时间" readonly>
+            <section hidden><div class="time_popup_item">08:00</div>
+            <div class="time_popup_item" id="target">18:00</div></section>
+            <script>
+              const mode='%s', field=document.querySelector('input'), menu=document.querySelector('section');
+              if(mode==='remount'){
+                const item=target;
+                item.remove();
+                document.body.insertAdjacentHTML('beforeend','<span hidden>18:00</span>');
+                setTimeout(()=>menu.append(item),350);
+              }
+              window.clicks=0;
+              if(mode==='duplicate') menu.append(target.cloneNode(true));
+              field.onclick=()=>setTimeout(()=>menu.hidden=false,mode==='delay'?350:0);
+              menu.onclick=e=>{
+                window.clicks++;
+                if(mode==='blocked'){const end=performance.now()+500;while(performance.now()<end){}}
+                menu.hidden=true;
+                setTimeout(()=>{
+                  if(mode==='late_echo'){
+                    const copy=field.cloneNode();copy.value=e.target.textContent;field.replaceWith(copy);
+                  }else field.value=e.target.textContent;
+                },mode==='late_echo'?5500:150);
+              }
+            </script>""" % mode)
+        result = {}
+        if mode == "duplicate":
+            with pytest.raises(Error):
+                select_preview_start(page, "18:00", result)
+            assert page.locator("input").input_value() == ""
+        else:
+            select_preview_start(page, "18:00", result)
+            assert page.locator("input").input_value() == "18:00"
+            assert page.evaluate("window.clicks") == 1
+            clock = result["clock"]
+            if mode == "delay":
+                assert clock["定位开始时间选项"] - clock["打开开始时间"] >= .3
+            if mode == "blocked":
+                assert result["segments"]["开始时间主线程长任务"] >= 450
+        browser.close()
+
+
+def test_preview_date_waits_for_remount_without_second_click():
+    from contextlib import nullcontext
+    from lazada_flash_browser import select_preview_date
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page()
+        page.set_content("""<input placeholder="选择日期" readonly>
+        <button title="2030-12-27">27</button><script>
+        window.clicks = 0;
+        document.querySelector('button').onclick = () => {
+            window.clicks++;
+            const field = document.querySelector('input');
+            field.value = '2030-12-26';
+            setTimeout(() => {
+                const replacement = field.cloneNode();
+                replacement.value = '2030-12-27';
+                field.replaceWith(replacement);
+            }, 5500);
+        };
+        </script>""")
+        select_preview_date(page, "2030-12-27", nullcontext)
+        assert page.evaluate("window.clicks") == 1
+        assert page.locator("input").input_value() == "2030-12-27"
+        browser.close()
+
+
+def test_calendar_late_render_single_click():
+    from contextlib import contextmanager
+    from lazada_flash_browser import select_preview_date
+    observed = {}
+
+    @contextmanager
+    def timer(name):
+        stats = {}
+        yield stats
+        observed.update(stats)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page()
+        page.set_content("""<input placeholder="选择日期"><button title="2030-12-27" hidden>27</button>
+            <script>
+            const day=document.querySelector("button"), input=document.querySelector("input");
+            window.opens=0;window.picks=0;
+            input.onclick=()=>{opens++;setTimeout(()=>day.hidden=false,5500)};
+            day.onclick=()=>{picks++;input.value=day.title};
+            </script>""")
+        select_preview_date(page, "2030-12-27", timer)
+        assert page.evaluate("[opens,picks]") == [1,1]
+        assert observed["calendar"]["click"] is not None
+        assert observed["calendar"]["after"] >= 5400
+        browser.close()
+
+
+def test_next_select_clears_placeholders_and_keeps_values_in_date_row():
+    from lazada_flash_browser import _PREVIEW_FIELDS, select_preview_start
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page()
+        page.set_content("""<div class="next-select-values"><em>18:00</em></div>
+          <div class="next-box">
+            <div class="next-date-picker"><input placeholder="选择日期" value="2030-12-27"></div>
+            <span class="next-select-values"><span class="next-select-trigger-search"><input placeholder="开始时间"></span></span>
+            <span class="next-select-values"><span class="next-select-trigger-search"><input placeholder="选择小时"></span></span>
+          </div>
+          <div class="time_popup_item">18:00</div>
+          <script>
+            const [start,hours]=document.querySelectorAll('.next-box .next-select-values');
+            function choose(control,value){
+              control.querySelector('input').placeholder='';
+              const em=document.createElement('em');em.textContent=value;control.prepend(em);
+            }
+            document.querySelector('.time_popup_item').onclick=e=>{
+              e.target.hidden=true;choose(start,'18:00');
+            };
+          </script>""")
+        stats = {}
+        select_preview_start(page, "18:00", stats)
+        assert stats["start_state"] == "二十四小时制 18:00"
+        page.evaluate("choose(hours,'6')")
+        read = "time => {" + _PREVIEW_FIELDS + "return [startState(),field('选择小时')]}"
+        assert page.evaluate(read, "18:00") == ["二十四小时制 18:00", "6"]
+        page.evaluate("start.querySelector('em').textContent='17:00'")
+        assert page.evaluate(read, "18:00")[0] == "二十四小时制 17:00"
+        page.evaluate("choose(start,'18:00'); hours.querySelector('em').hidden=true")
+        assert page.evaluate(read, "18:00") == ["控件不可读", None]
+        browser.close()
+
+
+def test_sku_recheck_after_initial_wait_has_own_budget(monkeypatch):
+    import lazada_flash_browser as browser_module
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page()
+        page.set_default_timeout(3000)
+        page.set_content("<button>选择SKU (270)</button>")
+        original = page.wait_for_function
+        calls = 0
+
+        def wait(*args, **kwargs):
+            nonlocal calls
+            result = original(*args, **kwargs)
+            calls += 1
+            if calls == 1:
+                page.evaluate("""() => {
+                    const b = document.querySelector('button');
+                    b.remove();setTimeout(()=>document.body.append(b.cloneNode(true)),300);
+                }""")
+                now = browser_module.perf_counter
+                monkeypatch.setattr(browser_module, "perf_counter", lambda: now() + 21)
+            return result
+
+        monkeypatch.setattr(page, "wait_for_function", wait)
+        stats = {}
+        browser_module.wait_preview_sku(page, stats)
+        assert stats["replaced"] and page.locator("button").is_visible()
+        browser.close()
+
+
+def test_six_hour_preview_click_once_and_fail_closed():
+    from contextlib import nullcontext
+    from playwright.sync_api import Error
+    from lazada_flash_browser import click_preview_six
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page()
+        wait = page.wait_for_function
+        page.wait_for_function = lambda js, **kw: wait(js, **dict(kw, timeout=900))
+        for mode in ("moving", "replace", "blocked", "disabled", "duplicate", "delayed"):
+            page.set_content("""<input placeholder="选择小时"><div class="time_popup_item">5</div>
+                <div class="time_popup_item" id="six" style="width:60px">6</div>
+                <style>@keyframes shift{from{transform:translateX(1px)}to{transform:translateX(50px)}}</style>
+                <script>
+                window.clicks=[];
+                document.onclick=e=>clicks.push(e.target.innerText);
+                if('%s'==='moving')six.style.animation='shift 1s infinite linear';
+                if('%s'==='disabled')six.setAttribute('aria-disabled','true');
+                if('%s'==='duplicate')six.after(six.cloneNode(true));
+                if(['blocked','replace','delayed'].includes('%s')){
+                    const cover=document.createElement('div');
+                    cover.style='position:fixed;inset:0;background:white';document.body.append(cover);
+                    if('%s'==='replace')setTimeout(()=>six.replaceWith(six.cloneNode(true)),100);
+                    if('%s'!=='blocked')setTimeout(()=>cover.remove(),250);
+                }
+                </script>""" % ((mode,)*6))
+            if mode in ("disabled","blocked","duplicate"):
+                with pytest.raises(Error):
+                    click_preview_six(page, nullcontext)
+                assert page.evaluate("clicks") == []
+            else:
+                click_preview_six(page, nullcontext)
+                assert page.evaluate("clicks") == ["6"]
+        browser.close()

@@ -112,9 +112,9 @@ class DeviceAPI(APIView):
     def execute(self, agent, data, attempt_id):
         if self.op == "heartbeat":
             v = data.get("client_version")
-            api.require(type(v) is str and dispatch.version(v) and data.get("capabilities") == [api.ACTION])
+            api.require(type(v) is str and dispatch.version(v) and data.get("capabilities") in ([api.ACTION], [api.ACTION, api.LIVE]))
             count = RPAAgent.objects.filter(pk=agent.pk, identity_version=agent.identity_version,
-                revoked_at=None).update(client_version=v, capabilities=[api.ACTION], last_heartbeat_at=timezone.now())
+                revoked_at=None).update(client_version=v, capabilities=data["capabilities"], last_heartbeat_at=timezone.now())
             api.require(count, "FORBIDDEN")
             agent.client_version = v
             rows = RPAStoreBinding.objects.filter(agent=agent, status="pending",
@@ -128,6 +128,8 @@ class DeviceAPI(APIView):
         if self.op == "claim":
             return {"task": dispatch.claim(agent=agent, request_id=data.get("request_id"))}
         kw = dict(agent=agent, attempt_id=attempt_id, generation=data.get("generation"))
+        if self.op == "query":
+            return dispatch.live_query(**kw, op=data.get("op"), activity_id=data.get("activity_id"))
         if self.op == "finish":
             return dispatch.finish(**kw, result=data.get("result"))
         if self.op == "events":

@@ -91,23 +91,26 @@ def scan_one(rows, store, inspect):
     except Exception:
         return {"state": "unverified"}
 
-def preview_one(post, store, identity, page, preview):
+def preview_one(post, store, identity, page, preview, repeat=False):
     path = str(store["id"]) + "/worker/"
     payload = dict(store=store["code"], shop=identity["shop"], mall=identity["mall"], seller=identity["seller"])
-    plan = post(path, op="claim_draft", **payload)
-    if plan.get("status") == "empty":
-        return
-    result = {"verified": 0, "stock_differences": []}
-    try:
-        if plan["store"] != store["code"] or read_seller(page) != identity["seller"]:
-            raise ValueError
-        result = preview(page, plan)
-    finally:
-        post(path, op="finish_draft", task_id=plan["task_id"], verified=result["verified"],
-             differences=len(result["stock_differences"]), **payload)
+    while True:
+        plan = post(path, op="claim_draft", **payload)
+        if plan.get("status") == "empty":
+            return
+        result = {"verified": 0, "stock_differences": []}
+        try:
+            if plan["store"] != store["code"] or read_seller(page) != identity["seller"]:
+                raise ValueError
+            result = preview(page, plan)
+        finally:
+            post(path, op="finish_draft", task_id=plan["task_id"], verified=result["verified"],
+                 differences=len(result["stock_differences"]), **payload)
+        if not repeat:
+            return
 
 
-def cycle(post, rows, open_page, preview):
+def cycle(post, rows, open_page, preview, close_shop=None):
     work = post("discovery/", op="poll")
     for store in work["stores"]:
         pages = []
@@ -121,10 +124,13 @@ def cycle(post, rows, open_page, preview):
             result = scan_one(rows, store, inspect)
             reply = post("discovery/", op="report", id=store["id"], revision=work["revision"], **result)
             if store["preview"] and reply["state"] == "verified":
-                preview_one(post, store, result, pages[0], preview)
+                preview_one(post, store, result, pages[0], preview, repeat=close_shop is not None)
         except Exception:
             print("Station check failed for store", store["id"])
         finally:
+            if close_shop:
+                close_shop()
+                pages.clear()
             for page in pages:
                 try:
                     if page.url.split("?")[0] == LOGIN:

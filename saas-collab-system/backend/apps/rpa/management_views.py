@@ -40,18 +40,24 @@ class ModuleView(Management):
         if not any(s["scope_type"] == "all" for s in get_permission_data_scopes(request.user, code)):
             raise PermissionDenied()
 
+    def action_code(self, request):
+        code = request.query_params.get("action", api.ACTION)
+        api.require(code in (api.ACTION, api.LIVE))
+        return code
+
     def get(self, request):
         self.allowed(request, self.read_permission_code)
+        code = self.action_code(request)
         action = RPAAction.objects.filter(module__tenant=request.user.tenant, module__code=api.MODULE,
-                                          code=api.ACTION).first()
+                                          code=code).first()
         agents = self.devices(request, self.read_permission_code).filter(status="active")
         grants = RPAAgentGrant.objects.filter(action=action, enabled=True).values_list("agent_id", flat=True)
         return success_response(dict(action_id=action.pk if action else None,
             version=action.version if action else 0, enabled=bool(action and action.enabled and action.module.enabled),
-            queued=RPATask.objects.filter(tenant=request.user.tenant, protocol_version=2,
+            queued=RPATask.objects.filter(tenant=request.user.tenant, protocol_version=2, task_type=code,
                 status__in=["pending","retrying"]).count(),
             devices=[dict(id=a.pk, name=a.name, granted=a.pk in grants,
-                capable=api.ACTION in (a.capabilities or []) and version(a.client_version) >= (2,0,0),
+                capable=code in (a.capabilities or []) and version(a.client_version) >= ((2,1,0) if code == api.LIVE else (2,0,0)),
                 stores=list(a.rpastorebinding_set.filter(status="verified", takeover=True).values_list(
                     "store_id", flat=True))) for a in agents],
             policies=list(RPADispatchPolicy.objects.filter(action=action).values(
@@ -66,13 +72,15 @@ class ModuleView(Management):
                     and all(type(pk) is int for pk in data["agents"]))
         module, _ = RPAModule.objects.get_or_create(tenant=request.user.tenant, code=api.MODULE,
                                                     defaults={"owner_id":request.user.pk})
-        action, created = RPAAction.objects.select_for_update().get_or_create(module=module, code=api.ACTION)
+        code = self.action_code(request)
+        defaults = {"min_version": "2.1.0", "risk": "live"} if code == api.LIVE else {}
+        action, created = RPAAction.objects.select_for_update().get_or_create(module=module, code=code, defaults=defaults)
         old = 0 if created else action.version
         api.require(data["version"] == old, "DUPLICATE_CONFLICT")
         agents = self.devices(request, self.write_permission_code).select_for_update().filter(pk__in=data["agents"])
         api.require(agents.count() == len(data["agents"]), "FORBIDDEN")
         for agent in agents:
-            api.require(agent.status == "active" and not agent.revoked_at and api.ACTION in (agent.capabilities or [])
+            api.require(agent.status == "active" and not agent.revoked_at and code in (agent.capabilities or [])
                         and version(agent.client_version) >= version(action.min_version))
         for grant in action.rpaagentgrant_set.filter(enabled=True).exclude(agent_id__in=data["agents"]):
             grant.enabled = False
@@ -85,11 +93,16 @@ class ModuleView(Management):
                 grant.enabled, grant.granted_by_id = True, request.user.pk
                 grant.version += 1
                 grant.save()
-        module.enabled = action.enabled = data["enabled"]
-        module.version = action.version = old+1
-        module.save()
+        action.enabled = data["enabled"]
+        action.version = old+1
+        if code == api.ACTION:
+            module.enabled = action.enabled
+            module.version = action.version
+            module.save()
+        else:
+            api.require(module.enabled or not action.enabled, "MODULE_PAUSED")
         action.save()
-        _audit(request, "preview.grants", "RPAAction", action.pk, dict(data, version=action.version))
+        _audit(request, "live.grants" if code == api.LIVE else "preview.grants", "RPAAction", action.pk, dict(data, version=action.version))
         return success_response({"version":action.version})
 
 
@@ -100,7 +113,7 @@ class PolicyView(ModuleView):
     def patch(self, request, action_id):
         self.allowed(request, self.write_permission_code)
         action = get_object_or_404(RPAAction.objects.select_for_update(), pk=action_id,
-            module__tenant=request.user.tenant, module__code=api.MODULE, code=api.ACTION)
+            module__tenant=request.user.tenant, module__code=api.MODULE, code=self.action_code(request))
         d = request.data
         api.exact(d,"scope_key mode target_agent_id version")
         key, mode = d["scope_key"], d["mode"]
@@ -115,13 +128,13 @@ class PolicyView(ModuleView):
             target = get_object_or_404(self.devices(request, self.write_permission_code),
                 pk=d["target_agent_id"], status="active", revoked_at=None,
                 rpaagentgrant__action=action, rpaagentgrant__enabled=True)
-            api.require(bindings.filter(agent=target).exists() and api.ACTION in (target.capabilities or [])
+            api.require(bindings.filter(agent=target).exists() and action.code in (target.capabilities or [])
                         and version(target.client_version) >= version(action.min_version),"NO_BINDING")
         p, created = RPADispatchPolicy.objects.get_or_create(action=action, scope_key=key)
         api.require((0 if created else p.version) == d["version"], "DUPLICATE_CONFLICT")
         p.mode, p.target_agent, p.version = mode, target, d["version"]+1
         p.save()
-        _audit(request,"preview.policy","RPADispatchPolicy",p.pk,dict(d,version=p.version))
+        _audit(request,"live.policy" if action.code == api.LIVE else "preview.policy","RPADispatchPolicy",p.pk,dict(d,version=p.version))
         return success_response({"version":p.version})
 
     def get(self, request, action_id):
@@ -153,7 +166,7 @@ class ResolveView(Management):
         t = get_object_or_404(filter_rpa_tasks(request.user,qs,self.write_permission_code),pk=task_id)
         d = request.data
         api.exact(d,"attempt_no unexecuted cleaned reason")
-        api.require(t.status == "manual_required" and d["unexecuted"] is True and d["cleaned"] is True
+        api.require(t.task_type == api.ACTION and t.status == "manual_required" and d["unexecuted"] is True and d["cleaned"] is True
                     and type(d["reason"]) is str and 0 < len(d["reason"].strip()) <= 300)
         a = t.attempts.select_for_update().order_by("-attempt_no").first()
         api.require(a and a.attempt_no == d["attempt_no"] and not a.receipt_id and not t.cancel_requested
@@ -208,7 +221,7 @@ class BindingView(Management):
             Q(store_id=store) | Q(business_type="lazada_store", business_id=store), tenant=agent.tenant,
             status__in=(["claimed","running","manual_required"] if op == "recheck" else
                         ["claimed","running","manual_required","pending","retrying"]),
-            task_type__in=[api.ACTION, "lazada_flash_execute"]).exists(), "ACCOUNT_LOCKED")
+            task_type__in=[api.ACTION, api.LIVE, "lazada_flash_execute"]).exists(), "ACCOUNT_LOCKED")
         if op == "takeover":
             api.require(agent.status == "active" and not agent.revoked_at and agent.identity_version
                         and agent.device_digest and api.ACTION in (agent.capabilities or []), "FORBIDDEN")

@@ -57004,6 +57004,29 @@
       "guard_source_sha256": "d138793528c6da32687b71701c0e8e5c89ab1ad11af4619c377131d488b3a91e"
     },
     {
+      "route": "api/rpa/v2/attempts/<int:attempt_id>/query/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa"
+    },
+    {
+      "route": "api/rpa/v2/attempts/<int:attempt_id>/query/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa",
+      "guard_source_sha256": "d138793528c6da32687b71701c0e8e5c89ab1ad11af4619c377131d488b3a91e"
+    },
+    {
       "route": "api/rpa/v2/discovery/",
       "method": "OPTIONS",
       "action": "exempt",
@@ -57208,5 +57231,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "458c5b6836891ee5483e962654b02ab4985abca79e4057657914b904478ef4b1"
+  "catalog_hash": "6f61f6730cac4c5a2282127e9ff64c41e36390abe95f4b4be8349902753ebf36"
 }

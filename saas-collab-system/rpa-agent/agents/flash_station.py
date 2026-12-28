@@ -21,6 +21,7 @@ from lazada_bindings import cycle, environments
 from lazada_flash_browser import preview_copy
 
 API = "https://xtsy.dingfengchuangyu.com/api/internal/marketing/flash-sales/lazada/"
+V2 = "https://xtsy.dingfengchuangyu.com/api/rpa/v2/"
 ROOT = Path(os.environ["LOCALAPPDATA"]) / "DFCYStation"
 KEY = ROOT / "station.dat"
 SETTINGS = ROOT / "settings.json"
@@ -99,7 +100,77 @@ def driver(action, mall):
     return body.get("returnObj")
 
 
-def open_page(pw, mall):
+def browser_processes():
+    # Snapshot process IDs only. No command lines or browser profile data.
+    if not hasattr(ctypes, "windll"):
+        return None
+    ids = (wintypes.DWORD * 32768)()
+    size = wintypes.DWORD()
+    if not ctypes.windll.psapi.EnumProcesses(ids, ctypes.sizeof(ids), ctypes.byref(size)):
+        return None
+    if size.value == ctypes.sizeof(ids):
+        return None
+    return set(ids[:size.value // ctypes.sizeof(wintypes.DWORD)])
+
+
+def started_here(context, before):
+    if before is None:
+        return False
+    try:
+        session = context.browser.new_browser_cdp_session()
+        try:
+            processes = session.send("SystemInfo.getProcessInfo")["processInfo"]
+            pid, = [p["id"] for p in processes if p["type"] == "browser"]
+            return pid > 0 and pid not in before
+        finally:
+            session.detach()
+    except Exception:
+        return False
+
+
+class ShopWindow:
+    def __init__(self, pw):
+        self.pw = pw
+        self.context = self.current = self.key = None
+        self.startup = []
+
+    def page(self, store, mall, seller):
+        key = (store, mall, seller)
+        if key != self.key:
+            self.close()
+            before = browser_processes()
+            self.context = open_shop(self.pw, mall)
+            self.key = key
+            pages = self.context.pages
+            if len(pages) == 1 and started_here(self.context, before):
+                self.startup = [(pages[0], pages[0].url)]
+        previous = self.current
+        self.current = self.context.new_page()
+        if previous and not previous.is_closed():
+            previous.close()
+        return self.current
+
+    def close(self):
+        pages = self.startup
+        if self.current:
+            pages.append((self.current, None))
+        self.context = self.current = self.key = None
+        self.startup = []
+        for page, original in pages:
+            try:
+                if not page.is_closed() and (original is None or page.url == original):
+                    page.close()
+            except Exception:
+                NOTICE.put(("log", "店铺窗口关闭未确认，请检查。"))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+
+def open_shop(pw, mall):
     driver("OpenBrowser", mall)
     for _ in range(6):
         time.sleep(1)
@@ -108,7 +179,7 @@ def open_page(pw, mall):
             port = int((info.get("data") or info)["WebDriverPort"])
             if 0 < port < 65536:
                 browser = pw.chromium.connect_over_cdp("http://127.0.0.1:" + str(port), timeout=12000)
-                return browser.contexts[0].new_page()
+                return browser.contexts[0]
         except (KeyError, TypeError, ValueError, AttributeError):
             continue
     raise OSError
@@ -148,12 +219,12 @@ def run_round(key, stop, rescan):
         return data
 
     rows = environments()
-    with sync_playwright() as pw:
+    with sync_playwright() as pw, ShopWindow(pw) as shop:
         def inspect(name, mall):
             if stop.is_set():
                 raise InterruptedError
-            return open_page(pw, mall)
-        cycle(post, rows, inspect, preview_copy)
+            return shop.page(name, mall, None)
+        cycle(post, rows, inspect, preview_copy, close_shop=shop.close)
 
 
 def run(code, name, path, flags, stop, wake):
@@ -162,12 +233,14 @@ def run(code, name, path, flags, stop, wake):
             NOTICE.put(("state", "正在配对"))
             try:
                 protect(b"check")
-                res = requests.post(API + "pair/", json={"code": code, "name": name},
+                modern = len(code) == 32
+                body = {"protocol_version":2, "code":code} if modern else {"code":code, "name":name}
+                res = requests.post((V2 if modern else API) + "pair/", json=body,
                                     timeout=(8, 30), allow_redirects=False)
                 if res.status_code != 200:
                     NOTICE.put(("log", "绑定未完成，请检查绑定码、有效期和在途任务。"))
                     return
-                save(KEY, protect(res.json()["data"]["credential"].encode()))
+                save(KEY, protect((("v2:" if modern else "") + res.json()["data"]["credential"]).encode()))
                 NOTICE.put(("log", "配对成功，设备凭据已由 Windows 加密保存。"))
             except Exception:
                 NOTICE.put(("log", "配对结果未知，请先在 SaaS 查看设备状态。"))
@@ -182,7 +255,11 @@ def run(code, name, path, flags, stop, wake):
                 if not available():
                     raise OSError
                 NOTICE.put(("state", "正在检查"))
-                run_round(key, stop, rescan)
+                if key.startswith("v2:"):
+                    from preview_v2 import station_round
+                    station_round(key[3:], stop, sys.modules[__name__])
+                else:
+                    run_round(key, stop, rescan)
                 NOTICE.put(("state", "运行中 · 等待任务"))
             except Disabled:
                 NOTICE.put(("log", "设备已迁移、停用或授权失效，请重新配对。"))
@@ -192,7 +269,7 @@ def run(code, name, path, flags, stop, wake):
                 NOTICE.put(("log", "请检查站斧登录、45008 端口及 SaaS 网络。"))
                 if not flags["recover"] or stop.is_set():
                     break
-            rescan = wake.wait(60)
+            rescan = wake.wait(30 if key.startswith("v2:") else 60)
             wake.clear()
     except Exception:
         NOTICE.put(("log", "无法读取本机设备凭据，请在当前 Windows 用户下重新配对。"))
@@ -259,7 +336,7 @@ def main():
             return
         data = {k: v.get() for k, v in flags.items()}
         data.update(name=name.get().strip(), path=path.get().strip())
-        if not data["name"] or (value and not re.fullmatch(r"[1-9][0-9]{0,17}\.[A-F0-9]{24}", value)):
+        if not data["name"] or (value and not re.fullmatch(r"[1-9][0-9]{0,17}\.[A-F0-9]{24}|[A-Za-z0-9_-]{32}", value)):
             messagebox.showwarning("设备配对", "请检查设备名称及绑定码格式。")
             return
         if data["launch"] and not available() and not Path(data["path"]).is_file():

@@ -1,8 +1,10 @@
 """In-process contract. Context is constructed by trusted backend code only."""
 import re
 from datetime import datetime, timezone as tz
+from decimal import Decimal
 from importlib import import_module
 
+from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
@@ -10,9 +12,13 @@ from apps.common.module_gate import get_module_status
 from .models import RPAAction, RPATask
 
 ACTION = "lazada_flash_preview"
+LIVE = "lazada_flash_live"
 MODULE = "lazada_flash"
 BUSINESS = "lazada_flash_store_task"
 STEPS = "CLAIM OPEN_ENV VERIFY_SELLER LOCATE_SOURCE CHECK_SLOT CHECK_ITEMS CHECK_STOCK REPORT".split()
+
+
+LIVE_STEPS = STEPS[:-1] + ["BEFORE_SUBMIT", "VERIFY_ACTIVITY", "REPORT"]
 
 
 class IntegrationError(Exception):
@@ -35,13 +41,17 @@ def adapter():
 
 def authorize(context, request, phase):
     try:
-        decision = adapter().authorize(context=context, business_id=request["business_id"], phase=phase)
+        extra = {"action": LIVE} if request["action"] == LIVE else {}
+        decision = adapter().authorize(context=context, business_id=request["business_id"], phase=phase, **extra)
     except IntegrationError:
         raise
     except Exception:
         raise IntegrationError("ADAPTER_UNAVAILABLE", context["trace_id"], True) from None
     require(isinstance(decision, dict) and decision.get("allowed") is True, "FORBIDDEN")
     require(decision.get("snapshot_version") == request["snapshot_version"], "STALE_SNAPSHOT")
+    if request["action"] == LIVE:
+        require(str(decision.get("store_id")) == request["store_id"], "SCOPE_CHANGED")
+        require(decision.get("snapshot") == request["snapshot"], "STALE_SNAPSHOT")
 
 
 def exact(data, keys):
@@ -69,19 +79,23 @@ def money(value):
     return type(value) is str and re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,2})?", value)
 
 
-def validate(r):
+def validate(r, code=ACTION):
     exact(r, "schema_version module action business_type business_id batch_id display_no store_id "
              "snapshot_version dedupe_key not_before deadline snapshot")
     require(type(r["schema_version"]) is int and r["schema_version"] == 1, "UNSUPPORTED_VERSION")
-    require((r["module"], r["action"], r["business_type"]) == (MODULE, ACTION, BUSINESS))
+    require((r["module"], r["action"], r["business_type"]) == (MODULE, code, BUSINESS))
     require(all(ident(r[k]) for k in ("business_id", "batch_id", "store_id", "display_no")))
     require(quantity(r["snapshot_version"]) and r["snapshot_version"] > 0)
-    require(r["dedupe_key"] == f"{ACTION}:{r['business_id']}:{r['snapshot_version']}")
+    require(r["dedupe_key"] == f"{code}:{r['business_id']}:{r['snapshot_version']}")
     require(stamp(r["not_before"]) < stamp(r["deadline"]))
     snap = r["snapshot"]
     exact(snap, "source slot rows")
     exact(snap["slot"], "start action activity_ids")
-    stamp(snap["slot"]["start"])
+    start = stamp(snap["slot"]["start"])
+    if code == LIVE:
+        require(stamp(r["deadline"]) <= start and start.minute == start.second == start.microsecond == 0)
+        require((start.hour + 8) % 6 == 0 and isinstance(snap["source"], str)
+                and re.fullmatch("[0-9]{1,24}", snap["source"]))
     require(ident(snap["source"]) and snap["slot"]["action"] == "ready" and snap["slot"]["activity_ids"] == [])
     rows = snap["rows"]
     require(type(rows) is list and rows)
@@ -90,6 +104,8 @@ def validate(r):
         require(ident(row["sku_id"]) and ident(row["item_id"]))
         require(type(row["seller_sku"]) is str and 0 < len(row["seller_sku"].strip()) <= 150)
         require(money(row["price"]) and money(row["promotion"]))
+        if code == LIVE:
+            require(0 < Decimal(row["price"]) <= Decimal(row["promotion"]))
         require(quantity(row["available"]) and quantity(row["sku_quantity"])
                 and 0 < row["sku_quantity"] <= row["available"])
     require(len({row["sku_id"] for row in rows}) == len(rows))
@@ -105,17 +121,26 @@ def scope(context):
 def opened(action):
     return (get_module_status("rpa") == get_module_status("marketing") == "enabled"
             and action.enabled and action.module.enabled and action.schema_version == 1
-            and action.code == ACTION and action.module.code == MODULE)
+            and action.module.code == MODULE and (action.code == ACTION or
+                (action.code == LIVE and getattr(settings, "RPA_LAZADA_FLASH_LIVE_ENABLED", False) is True)))
+
+
+def submit(*, context, request):
+    return _submit(context, request, ACTION)
+
+
+def create_live_task(*, context, request):
+    return _submit(context, request, LIVE)
 
 
 @transaction.atomic
-def submit(*, context, request):
+def _submit(context, request, code):
     qs = scope(context)
     try:
-        validate(request)
+        validate(request, code)
         authorize(context, request, "submit")
         action = RPAAction.objects.select_for_update().select_related("module").filter(
-            module__tenant_id=context["tenant_id"], module__code=MODULE, code=ACTION).first()
+            module__tenant_id=context["tenant_id"], module__code=MODULE, code=code).first()
         require(action, "MODULE_PAUSED")
         task = qs.filter(dedupe_key=request["dedupe_key"]).first()
         replay = bool(task)
@@ -127,11 +152,11 @@ def submit(*, context, request):
             require(not RPATask.objects.filter(tenant_id=context["tenant_id"],
                     dedupe_key=request["dedupe_key"]).exists(), "DUPLICATE_CONFLICT")
             task = RPATask.objects.create(tenant_id=context["tenant_id"], action=action, protocol_version=2,
-                business_type=BUSINESS, business_id=request["business_id"], task_type=ACTION,
+                business_type=BUSINESS, business_id=request["business_id"], task_type=code,
                 store_id=request["store_id"], dedupe_key=request["dedupe_key"], payload=request,
                 origin={k: context[k] for k in ("actor_id", "tenant_id", "trace_id", "identity") if k in context},
                 not_before=stamp(request["not_before"]), deadline=stamp(request["deadline"]),
-                max_retry_count=0, execution_mode="dry_run")
+                max_retry_count=0, execution_mode="production" if code == LIVE else "dry_run")
         return dict(task_id=str(task.pk), status=task.status, dedupe_key=task.dedupe_key, replayed=replay)
     except IntegrationError as exc:
         exc.trace_id = context["trace_id"]
@@ -175,6 +200,9 @@ def cancel(*, context, task_id, request_id, reason):
     if task.status in ("pending", "retrying"):
         task.status, task.wait_reason, task.finished_at = "cancelled", "CANCELLED", timezone.now()
     elif task.status in ("running", "claimed"):
+        if task.task_type == LIVE and task.attempts.filter(
+                last_success_step__in=["BEFORE_SUBMIT", "VERIFY_ACTIVITY", "REPORT"]).exists():
+            return dict(status=task.status, cancel_requested=False, reason="SUBMISSION_STARTED")
         task.cancel_requested = True
     task.save()
     return dict(status=task.status, cancel_requested=task.cancel_requested)
@@ -182,5 +210,8 @@ def cancel(*, context, task_id, request_id, reason):
 
 def get_receipt(*, context, task_id):
     task = lookup(context, task_id)
-    return dict(delivery_state=task.delivery_state, receipt_id=task.result.get("receipt_id"),
+    extra = {}
+    if task.task_type == LIVE:
+        extra = dict(activity_id=task.result.get("activity_id", ""), verified=task.result.get("verified", False))
+    return dict(**extra, delivery_state=task.delivery_state, receipt_id=task.result.get("receipt_id"),
                 finished_at=task.finished_at.isoformat() if task.finished_at else None)
