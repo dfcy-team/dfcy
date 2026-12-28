@@ -30,7 +30,6 @@ jobs:
     name: Repository safety and forbidden file guard
     runs-on: ubuntu-latest
     outputs:
-      backend: ${{ steps.scope.outputs.backend }}
       frontend: ${{ steps.scope.outputs.frontend }}
     steps:
       - uses: actions/checkout@v4
@@ -78,33 +77,16 @@ jobs:
           pip install -r requirements.txt
       - name: Production control workflow evidence contract
         run: python -m pytest -q ../deploy/production-control/tests/test_v330_workflow_contract.py ../deploy/production-control/tests/test_batch_preflight.py ../deploy/production-control/tests/test_v629_worker_lifecycle.py ../deploy/production-control/tests/test_v629_migration_state.py ../deploy/production-control/tests/test_v629_artifact_gate.py ../deploy/production-control/tests/test_v629_data_readonly.py
-      - name: Django system and migration checks
+      # Phase 2 owns Django checks and backend pytest discovery (including Phase 3).
+      - name: Validate fresh migrations and permissions
         run: |
-          python manage.py check
-          python manage.py makemigrations --check --dry-run
           python manage.py migrate --noinput
           python manage.py sync_permissions
           python manage.py sync_permissions --check
           python manage.py sync_permissions --check --strict-orphans --report-json
           python manage.py check_permission_manifest --check apps/permissions/permission_manifest.json
-      # Phase 2 runs the selected backend files, including related Phase 3 cases.
-      - name: Phase 3 focused test suites
-        if: needs.repository-guard.outputs.backend == ''
-        run: |
-          python -m pytest -q \
-            tests/test_phase3_bi_metrics.py \
-            tests/test_phase3_inventory_alerts.py \
-            tests/test_phase3_replenishment.py \
-            tests/test_phase3_product_lifecycle.py \
-            tests/test_phase3_business_alerts.py \
-            tests/test_phase3_config_center.py \
-            tests/test_phase3_report_finance_exports.py \
-            tests/test_phase3_data_quality.py
       - name: Phase 3 persisted data quality
         run: python manage.py check_phase3_data_quality
-      - name: Full backend pytest suite
-        if: needs.repository-guard.outputs.backend == ''
-        run: python -m pytest -q
 
   frontend-build:
     name: Frontend build without dependency lifecycle scripts
