@@ -1,6 +1,5 @@
 import hashlib
 import re
-from datetime import timedelta
 import secrets
 
 from django.contrib.auth.hashers import make_password
@@ -11,6 +10,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.exceptions import ValidationError
 
 from apps.common.responses import success_response
+from .spu_grant_term import certificate_expiry
 from apps.permissions.api_permissions import (
     IsInternalAPIClientAuditViewer,
     IsInternalAPIClientApprover,
@@ -38,7 +38,9 @@ def _request_certificate(request):
                 caller_type=InternalAPIClient.CallerType.INTERNAL_SYSTEM,
                 secret_hash=make_password(None), secret_prefix="", secret_fingerprint="",
                 resources=VIDEO_GRANT if video else {"products": sorted(INTERNAL_API_RESOURCE_FIELDS["products"])},
-                allowed_cidrs=[], expires_at=timezone.now() + timedelta(days=180),
+                allowed_cidrs=[], expires_at=certificate_expiry(
+                    tenant_id=request.user.tenant_id, pin=pin, video=video, now=timezone.now(),
+                ),
                 status=InternalAPIClient.Status.DISABLED, approval_status=InternalAPIClient.ApprovalStatus.PENDING,
             )
             scope = "video_only" if video else "products_only"
