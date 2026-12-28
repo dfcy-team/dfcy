@@ -9,6 +9,26 @@ import module_tests as ci
 
 
 class SelectionTests(unittest.TestCase):
+    def test_backend_checks_run_once_across_required_workflows(self):
+        workflows = Path(__file__).resolve().parents[2] / ".github/workflows"
+        phase2, phase3 = [
+            (workflows / f"phase{n}-ci.yml").read_text(encoding="utf8")
+            for n in (2, 3)
+        ]
+        self.assertIn("name: Django and pytest\n", phase2)
+        self.assertIn("name: Phase 3 Django, data quality, and pytest\n", phase3)
+        self.assertIn("if: needs.repository-guard.outputs.backend == ''\n"
+                      "        run: python -m pytest -q\n", phase2)
+        self.assertIn("if: needs.repository-guard.outputs.backend != ''", phase2)
+        self.assertIn('python -m pytest -q -- "${files[@]}"', phase2)
+        self.assertIn("pytest -q ../deploy/production-control/tests/", phase3)
+        for command in ("python -m pytest -q\n", "python manage.py check\n",
+                        "python manage.py makemigrations --check --dry-run",
+                        "python manage.py migrate --noinput", "python manage.py sync_permissions\n",
+                        "python manage.py check_phase3_data_quality"):
+            self.assertEqual((phase2 + phase3).count(command), 1, command)
+        self.assertNotIn("tests/test_phase3_", phase3)
+
     def test_page_union_requires_individual_coverage(self):
         paths = [ci.ROOT + "frontend/src/views/" + name + "/List.vue"
                  for name in ("influencers", "suppliers")]

@@ -72,17 +72,8 @@ jobs:
         run: python manage.py check
       - name: Migration consistency
         run: python manage.py makemigrations --check --dry-run
-      # Phase 3 always applies migrations and validates the permission catalog.
-      - name: Apply migrations to temporary SQLite database
-        if: needs.repository-guard.outputs.backend == ''
-        run: python manage.py migrate --noinput
-      - name: Synchronize application permission catalog
-        if: needs.repository-guard.outputs.backend == ''
-        run: python manage.py sync_permissions
-      - name: Validate application permission catalog
-        if: needs.repository-guard.outputs.backend == ''
-        run: python manage.py sync_permissions --check
-      - name: Phase 1 and Phase 2 pytest suite
+      # pytest-django builds its own test DB. Phase 3 checks the persisted DB.
+      - name: Full backend pytest suite (all phases)
         if: needs.repository-guard.outputs.backend == ''
         run: python -m pytest -q
       - name: Module and related backend tests
