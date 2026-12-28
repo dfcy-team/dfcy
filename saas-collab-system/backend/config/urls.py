@@ -51,6 +51,7 @@ urlpatterns = [
     path("api/external/supplier/consolidations/", include("apps.consolidation.urls_supplier")),
     path("api/external/supplier/", include("apps.suppliers.urls_external")),
     path("api/rpa/", include("apps.rpa.urls")),
+    path("api/internal/marketing/flash-sales/", include("apps.lazada_flash.urls")),
     path("api/platform/", include("apps.integrations.urls_platform")),
     path("api/wechat/", include("apps.integrations.urls_wechat")),
     path("api/feishu/", include("apps.integrations.urls_feishu")),

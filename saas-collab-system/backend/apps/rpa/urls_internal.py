@@ -17,7 +17,14 @@ from apps.rpa.internal_views import (
 )
 
 
+from .management_views import BindingView, ModuleView, PairView, PolicyView, ResolveView
+
 urlpatterns = [
+    path("devices/<int:device_id>/bindings/", BindingView.as_view()),
+    path("modules/lazada_flash/", ModuleView.as_view()),
+    path("actions/<int:action_id>/policies/", PolicyView.as_view()),
+    path("devices/<int:device_id>/pairings/", PairView.as_view()),
+    path("tasks/<int:task_id>/resolve/", ResolveView.as_view()),
     path("tasks/", TaskCollectionView.as_view(), name="internal-rpa-task-list"),
     path("tasks/<int:task_id>/", TaskDetailView.as_view(), name="internal-rpa-task-detail"),
     path("tasks/<int:task_id>/assign-manual/", AssignManualView.as_view(), name="internal-rpa-assign-manual"),

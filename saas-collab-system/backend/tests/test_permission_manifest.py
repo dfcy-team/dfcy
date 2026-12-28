@@ -106,3 +106,21 @@ def test_duplicate_permission_codes_rejected_and_real_risk_metadata_used():
     manifest = build_manifest([{"code": "products.master.freeze", "action": "master.freeze", "metadata": {"path": "/products"}, "registry_status": "active"}], [])
     p = manifest["permissions"][0]
     assert p["risk"] == "high" and p["menu_path"] == "/products" and p["lifecycle"] == "active"
+
+def test_rpa_management_routes_use_registered_permissions():
+    from django.urls import resolve
+    from apps.permissions.catalog import runtime_permission_definitions
+
+    catalog = {row["code"]: row for row in runtime_permission_definitions()}
+    for suffix, method, expected in [
+        ("modules/lazada_flash/", "GET", "rpa.modules.view"),
+        ("modules/lazada_flash/", "PATCH", "rpa.modules.manage"),
+        ("actions/1/policies/", "PATCH", "rpa.dispatch.manage"),
+        ("devices/1/pairings/", "POST", "rpa.devices.manage"),
+        ("devices/1/bindings/", "POST", "rpa.bindings.manage"),
+        ("tasks/1/resolve/", "POST", "rpa.tasks.manage"),
+    ]:
+        path = "/api/internal/rpa/" + suffix
+        rows = classify_endpoint(path, resolve(path).func, catalog)
+        assert expected in catalog
+        assert [row["permission_code"] for row in rows if row["method"] == method] == [expected]

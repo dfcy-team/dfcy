@@ -311,3 +311,99 @@ def test_task_detail_sanitizes_payload_and_exposes_separate_task_run_states():
     assert task_response.data["data"]["status"] == RPATask.Status.RUNNING
     assert task_response.data["data"]["payload"]["token"] == "***"
     assert run_response.data["data"]["status"] == RPATaskAttempt.Status.CLAIMED
+
+
+def test_dry_agent_cannot_claim_production():
+    tenant = Tenant.objects.create(name="Tenant", code="production-claim")
+    robot = create_user(tenant, "robot", CustomUser.UserType.RPA)
+    create_device(tenant, user=robot)
+    task = create_task(tenant, execution_mode="production")
+    response = client_for(robot).post("/api/rpa/tasks/claim/", {}, format="json")
+    assert response.data["data"]["status"] == "empty"
+    task.refresh_from_db()
+    assert task.status == "pending"
+
+
+def test_production_task_cannot_be_requeued_as_mock():
+    tenant = Tenant.objects.create(name="Tenant", code="retry-production")
+    manager = create_user(tenant, "manager")
+    grant(manager, "rpa.tasks.manage")
+    task = create_task(tenant, "failed", execution_mode="production")
+    response = client_for(manager).post(f"/api/internal/rpa/tasks/{task.pk}/retry-mock/", {}, format="json")
+    task.refresh_from_db()
+    assert response.status_code == 422
+    assert task.status == "failed"
+
+
+def test_station_heartbeat_and_scoped_package(tmp_path, settings, monkeypatch):
+    import hashlib
+    from django.utils import timezone
+    from apps.rpa.models import RPATool
+
+    tenant = Tenant.objects.create(name="Tenant", code="station-test")
+    viewer = create_user(tenant, "viewer")
+    agent = create_device(tenant, execution_mode="production")
+    other = create_device(tenant, name="other", execution_mode="production")
+    grant(viewer, "rpa.devices.view", scope_type=DataScope.ScopeType.CUSTOM, config={"rpa_device_ids": [agent.pk]})
+    policy = RPATool.objects.create(tenant=tenant, code="lazada-discovery", name="Station",
+        config={"agent": agent.pk, "heartbeat": timezone.now().timestamp(), "device": {"active": True}})
+    client = client_for(viewer)
+    path = f"/api/internal/rpa/devices/{agent.pk}/"
+    assert client.get(path).data["data"]["availability"] == "online"
+    assert client.get("/api/internal/rpa/devices/").data["data"]["results"][0]["availability"] == "online"
+    settings.BASE_DIR = tmp_path
+    assert client.get(path + "?download=windows").status_code == 404
+    assert client.get(f"/api/internal/rpa/devices/{other.pk}/?download=windows").status_code == 404
+    (tmp_path / "private").mkdir()
+    (tmp_path / "private" / "DFCY-Station-Windows.zip").write_bytes(b"fixture")
+    assert client.get(path + "?download=windows").status_code == 404
+    monkeypatch.setattr("apps.rpa.internal_views.WINDOWS_SHA256", hashlib.sha256(b"fixture").hexdigest())
+    response = client.get(path + "?download=windows")
+    assert b"".join(response.streaming_content) == b"fixture"
+    assert client.get(f"/api/internal/rpa/devices/{other.pk}/?download=windows").status_code == 404
+    policy.config["heartbeat"] -= 181
+    policy.save()
+    assert client.get(path).data["data"]["availability"] == "offline"
+    policy.config["device"]["active"] = False
+    policy.save()
+    assert client.get(path).data["data"]["availability"] == "disabled"
+
+
+@pytest.mark.parametrize("state, expected", [("disabled", 403), ("mock_only", 403), ("pilot_readonly", 200)])
+def test_rpa_release_gate_blocks_mutations(monkeypatch, state, expected):
+    from apps.common import module_gate
+
+    monkeypatch.setattr(module_gate, "get_module_status", lambda code: state)
+    tenant = Tenant.objects.create(name="Tenant", code="rpa-gate")
+    user = create_user(tenant, "operator")
+    grant(user, "rpa.devices.view", "rpa.devices.dry_run")
+    device = create_device(tenant)
+    client = client_for(user)
+    assert client.get("/api/internal/rpa/devices/").status_code == expected
+    assert client.post(f"/api/internal/rpa/devices/{device.pk}/dry-run/", {}, format="json").status_code == 403
+
+
+def test_v2_management_permissions_and_scope():
+    from apps.rpa.models import RPAModule
+    tenant = Tenant.objects.create(name="Tenant",code="manage-preview")
+    viewer = create_user(tenant,"observe")
+    grant(viewer,"rpa.modules.view")
+    path = "/api/internal/rpa/modules/lazada_flash/"
+    payload = dict(enabled=True, agents=[], version=0)
+    client = client_for(viewer)
+    assert client.get(path).status_code == 200
+    assert client.patch(path,payload,format="json").status_code == 403
+    manager = create_user(tenant,"manage")
+    grant(manager,"rpa.modules.manage","rpa.modules.view","rpa.dispatch.manage")
+    client = client_for(manager)
+    assert client.patch(path,payload,format="json").status_code == 200
+    assert RPAModule.objects.get(tenant=tenant).enabled
+    assert client.patch(path,payload,format="json").status_code != 200
+    data = client.get(path).data["data"]
+    policy = f"/api/internal/rpa/actions/{data['action_id']}/policies/"
+    assert client.patch(policy,dict(scope_key="default",mode="auto",version=0,target_agent_id=None),
+                        format="json").status_code == 200
+    other = Tenant.objects.create(name="Other",code="outside-preview")
+    foreign = create_device(other,execution_mode="production")
+    assert client.patch(path,dict(payload,agents=[foreign.pk],version=1),format="json").status_code != 200
+    assert client.get(f"/api/internal/rpa/devices/{foreign.pk}/bindings/").status_code == 403

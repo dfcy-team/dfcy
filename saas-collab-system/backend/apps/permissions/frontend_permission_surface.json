@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "catalog_hash": "5ccf465d53457a026dd19a74667b1540e68dc2fb8eae14e4b92000bf40efe1d8",
+  "catalog_hash": "24ce794481779cb375da7ddf75730840f4362c16a90f541f611b991bf898db4c",
   "references": [
     {
       "file": "src/components/HistorySyncBatches.vue",
@@ -1331,6 +1331,30 @@
       "permission_code": "products.lifecycle.confirm"
     },
     {
+      "file": "src/views/marketing/LazadaFlashRules.vue",
+      "permission_code": "marketing.flash_sales.configure"
+    },
+    {
+      "file": "src/views/marketing/LazadaFlashRules.vue",
+      "permission_code": "marketing.flash_sales.execute"
+    },
+    {
+      "file": "src/views/marketing/LazadaFlashWorkspace.vue",
+      "permission_code": "marketing.flash_sales.configure"
+    },
+    {
+      "file": "src/views/marketing/LazadaFlashWorkspace.vue",
+      "permission_code": "marketing.flash_sales.execute"
+    },
+    {
+      "file": "src/views/marketing/LazadaFlashWorkspace.vue",
+      "permission_code": "rpa.devices.view"
+    },
+    {
+      "file": "src/views/marketing/PlatformCampaigns.vue",
+      "permission_code": "marketing.flash_sales.view"
+    },
+    {
       "file": "src/views/masterdata/CountrySiteMasterList.vue",
       "permission_code": "masterdata.manage"
     },
@@ -1819,5 +1843,5 @@
       "permission_code": "workflow.exceptions.view"
     }
   ],
-  "surface_hash": "f77f7b57f07ae198a72e9426e32812aa00401ff1d83a55eba9142aa8531b3c28"
+  "surface_hash": "ffadd71e069386d03e0dc7e87e10b0f0a9cb1cc1a84001d580f31a815f4f9a9d"
 }

@@ -2748,6 +2748,60 @@
       "owner": "listings"
     },
     {
+      "code": "marketing.flash_sales.configure",
+      "name": "配置店内闪购",
+      "module": "marketing",
+      "action": "flash_sales.configure",
+      "permission_type": "action",
+      "description": "仅当前租户授权店铺；查看不授予平台写入权限。",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "",
+      "menu_code": "marketing.flash_sales.configure",
+      "resource_code": "marketing.flash_sales",
+      "scope_adapter": "resource_policy_v1",
+      "allowed_dimensions": [
+        "store_ids"
+      ],
+      "owner": "marketing"
+    },
+    {
+      "code": "marketing.flash_sales.execute",
+      "name": "执行店内闪购",
+      "module": "marketing",
+      "action": "flash_sales.execute",
+      "permission_type": "action",
+      "description": "仅当前租户授权店铺；查看不授予平台写入权限。",
+      "risk": "high",
+      "lifecycle": "active",
+      "menu_path": "",
+      "menu_code": "marketing.flash_sales.execute",
+      "resource_code": "marketing.flash_sales",
+      "scope_adapter": "resource_policy_v1",
+      "allowed_dimensions": [
+        "store_ids"
+      ],
+      "owner": "marketing"
+    },
+    {
+      "code": "marketing.flash_sales.view",
+      "name": "查看店内闪购",
+      "module": "marketing",
+      "action": "flash_sales.view",
+      "permission_type": "action",
+      "description": "仅当前租户授权店铺；查看不授予平台写入权限。",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "",
+      "menu_code": "marketing.flash_sales.view",
+      "resource_code": "marketing.flash_sales",
+      "scope_adapter": "resource_policy_v1",
+      "allowed_dimensions": [
+        "store_ids"
+      ],
+      "owner": "marketing"
+    },
+    {
       "code": "masterdata.manage",
       "name": "维护基础档案与服务商标识",
       "module": "masterdata",
@@ -6085,6 +6139,22 @@
       "owner": "reports"
     },
     {
+      "code": "rpa.bindings.manage",
+      "name": "管理 RPA 店铺绑定",
+      "module": "rpa",
+      "action": "bindings.manage",
+      "permission_type": "action",
+      "description": "查看和维护执行端的店铺绑定及接管状态。",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "",
+      "menu_code": "rpa.bindings.manage",
+      "resource_code": "legacy_resource",
+      "scope_adapter": "existing_business_adapter",
+      "allowed_dimensions": [],
+      "owner": "rpa"
+    },
+    {
       "code": "rpa.devices.dry_run",
       "name": "Run RPA device dry-run checks",
       "module": "rpa",
@@ -6101,6 +6171,22 @@
       "owner": "rpa"
     },
     {
+      "code": "rpa.devices.manage",
+      "name": "管理 RPA 执行端",
+      "module": "rpa",
+      "action": "devices.manage",
+      "permission_type": "action",
+      "description": "管理授权范围内的执行端配对和停用。",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "",
+      "menu_code": "rpa.devices.manage",
+      "resource_code": "legacy_resource",
+      "scope_adapter": "existing_business_adapter",
+      "allowed_dimensions": [],
+      "owner": "rpa"
+    },
+    {
       "code": "rpa.devices.view",
       "name": "View RPA devices",
       "module": "rpa",
@@ -6111,6 +6197,54 @@
       "lifecycle": "active",
       "menu_path": "",
       "menu_code": "rpa.devices.view",
+      "resource_code": "legacy_resource",
+      "scope_adapter": "existing_business_adapter",
+      "allowed_dimensions": [],
+      "owner": "rpa"
+    },
+    {
+      "code": "rpa.dispatch.manage",
+      "name": "管理 RPA 派发策略",
+      "module": "rpa",
+      "action": "dispatch.manage",
+      "permission_type": "action",
+      "description": "设置模块默认或指定店铺的派发策略。",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "",
+      "menu_code": "rpa.dispatch.manage",
+      "resource_code": "legacy_resource",
+      "scope_adapter": "existing_business_adapter",
+      "allowed_dimensions": [],
+      "owner": "rpa"
+    },
+    {
+      "code": "rpa.modules.manage",
+      "name": "管理 RPA 模块",
+      "module": "rpa",
+      "action": "modules.manage",
+      "permission_type": "action",
+      "description": "配置模块启用状态和执行端授权。",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "",
+      "menu_code": "rpa.modules.manage",
+      "resource_code": "legacy_resource",
+      "scope_adapter": "existing_business_adapter",
+      "allowed_dimensions": [],
+      "owner": "rpa"
+    },
+    {
+      "code": "rpa.modules.view",
+      "name": "查看 RPA 模块",
+      "module": "rpa",
+      "action": "modules.view",
+      "permission_type": "action",
+      "description": "查看授权范围内的模块、执行端和派发策略。",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "",
+      "menu_code": "rpa.modules.view",
       "resource_code": "legacy_resource",
       "scope_adapter": "existing_business_adapter",
       "allowed_dimensions": [],
@@ -36944,6 +37078,672 @@
       "owner": "listings"
     },
     {
+      "route": "api/internal/marketing/flash-sales/lazada/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "74870578ba914d05a1a2185212586b36b1988e8e7b1ae1ae442fc856b5b9a626"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "74870578ba914d05a1a2185212586b36b1988e8e7b1ae1ae442fc856b5b9a626"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/checks/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "9757b5ac1ae4b44cd1f4ccda0b9ac5d20979fec7076874950b47cda490aacea2"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/checks/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "9757b5ac1ae4b44cd1f4ccda0b9ac5d20979fec7076874950b47cda490aacea2"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/checks/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/checks/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "e9f31cbb298360421a181efca31b9420b36a1cac0ddd4828ba3dd9b3faf4f954"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/execution/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "29a7688c3d435ba87e4b919496709c53f3d86246850cb91c7eea8cff03b30ad0"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/execution/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "29a7688c3d435ba87e4b919496709c53f3d86246850cb91c7eea8cff03b30ad0"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/execution/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/execution/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "35891e7ad0b41ae8eb5b417930b52566629e7ef4111b0ea6188410412c6d5b7d"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/rules/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "d609d5b8cb92941ac13dd1303c685eb135a4a79a8283b3963ca437482362cba1"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/rules/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "d609d5b8cb92941ac13dd1303c685eb135a4a79a8283b3963ca437482362cba1"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/rules/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/rules/",
+      "method": "PATCH",
+      "action": "update",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "98961fd0c9d0e98e48e64934233394a1767739bb9d62519a90d9cfa50aa7d9e2"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/rules/",
+      "method": "PUT",
+      "action": "update",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "6e254ba9e505e375b3336bb6685364ef853c6b00faf70438f85a3923d8348ff9"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/sku-preview/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "3956b6cf9b6fc0a109d8c49ffe0c920d4afd0202c588b45f712905502e209e2f"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/sku-preview/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "3956b6cf9b6fc0a109d8c49ffe0c920d4afd0202c588b45f712905502e209e2f"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/sku-preview/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/slots/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "fe4ca72238ac183ccb01ade231c1eb3d9f85d1a0237ad78c0ac7d61c1f155192"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/slots/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "fe4ca72238ac183ccb01ade231c1eb3d9f85d1a0237ad78c0ac7d61c1f155192"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/slots/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/transition/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/transition/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "b3a2738e5d201e55508436eb981ba203c6411249e2e79fea3e3d5d85065c2814"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/worker/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsRPAAgent"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "7db65b3563e24cf35b1f8479203d32fd79239f26c8bf96d0073a3948b686e34e"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/batches/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "2d2c3fa1a81498bbd2f1f38d932de29f0b2fb57c7ab25a540800a79765aa4a78"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/batches/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "2d2c3fa1a81498bbd2f1f38d932de29f0b2fb57c7ab25a540800a79765aa4a78"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/batches/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/batches/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "37b7f3d05ad4386af9ade2da288bd905fd6a9fb3e15ef60705fa057044758d0d"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/batches/<int:pk>/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "2d2c3fa1a81498bbd2f1f38d932de29f0b2fb57c7ab25a540800a79765aa4a78"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/batches/<int:pk>/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "2d2c3fa1a81498bbd2f1f38d932de29f0b2fb57c7ab25a540800a79765aa4a78"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/batches/<int:pk>/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/batches/<int:pk>/cancel/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/batches/<int:pk>/cancel/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "1fe39ae5e0fc0fef4eee050d22fdff127d1f262e41a62a83760470203462f52c"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/batches/<int:pk>/notify/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/batches/<int:pk>/notify/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "5c641ca254bb97d20013b9e4b45a58f40475c877ab5427b888deaa75b5d8a12f"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/bindings/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "b5d52ba646319bab71c7cc1948809714c71dc8f5f3040a596092f8277c9e2906"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/bindings/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "b5d52ba646319bab71c7cc1948809714c71dc8f5f3040a596092f8277c9e2906"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/bindings/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/bindings/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "723bf341af573b936333b827799d65bb18ac8a646d2cb2c2c81c6e415bff5a72"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/device/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/device/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "d2cfdb335565fbccaaa34ca20efe7bddf8bd5fcc292fa7b75d41668366ecdb82"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/discovery/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsRPAAgent"
+      ],
+      "owner": "lazada_flash"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/discovery/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsRPAAgent"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "70e6cfb8386839c0b58cdb7197f32c8a44922628114716430064ca138da33b37"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/pair/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "lazada_flash"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/pair/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "a80fa13177e629497aba9be255fa904358e90fba7061d0a5f2177536e7b01b6f"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/plans/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "723c6decfea37833426fb2bfd299cb5c6dec2b697fa5ca3ae85c5eb5c7185c4b"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/plans/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "723c6decfea37833426fb2bfd299cb5c6dec2b697fa5ca3ae85c5eb5c7185c4b"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/plans/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/plans/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "8214203c78c696e05289e2be7d5ec134e9eab01fb61336def298e851d5a16420"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/plans/<int:pk>/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "723c6decfea37833426fb2bfd299cb5c6dec2b697fa5ca3ae85c5eb5c7185c4b"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/plans/<int:pk>/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "723c6decfea37833426fb2bfd299cb5c6dec2b697fa5ca3ae85c5eb5c7185c4b"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/plans/<int:pk>/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/plans/<int:pk>/",
+      "method": "PATCH",
+      "action": "update",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "1b162a55221739a777a6f9d09eb573e263d70d3385a2b8384ae5d688d20f4ede"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/store-tasks/<int:pk>/differences/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "3a5fbe421e4c90f203284d4dc116ad3a2588f5e291061376381ca2019312a51b"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/store-tasks/<int:pk>/differences/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash",
+      "guard_source_sha256": "3a5fbe421e4c90f203284d4dc116ad3a2588f5e291061376381ca2019312a51b"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/store-tasks/<int:pk>/differences/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "lazada_flash"
+    },
+    {
       "route": "api/internal/master-data/<str:resource>/",
       "method": "GET",
       "action": "read",
@@ -42406,7 +43206,8 @@
       "permission_code": "rpa.stability.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42418,7 +43219,8 @@
       "permission_code": "rpa.stability.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42430,9 +43232,61 @@
       "permission_code": null,
       "policy": "framework_options_exemption",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa"
+    },
+    {
+      "route": "api/internal/rpa/actions/<int:action_id>/policies/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "rpa.modules.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/rpa/actions/<int:action_id>/policies/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "rpa.modules.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/rpa/actions/<int:action_id>/policies/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa"
+    },
+    {
+      "route": "api/internal/rpa/actions/<int:action_id>/policies/",
+      "method": "PATCH",
+      "action": "update",
+      "permission_code": "rpa.dispatch.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa",
+      "risk": "normal"
     },
     {
       "route": "api/internal/rpa/devices/",
@@ -42441,7 +43295,8 @@
       "permission_code": "rpa.devices.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42453,7 +43308,8 @@
       "permission_code": "rpa.devices.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42465,7 +43321,8 @@
       "permission_code": null,
       "policy": "framework_options_exemption",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa"
     },
@@ -42476,7 +43333,8 @@
       "permission_code": "rpa.devices.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42488,7 +43346,8 @@
       "permission_code": "rpa.devices.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42500,9 +43359,61 @@
       "permission_code": null,
       "policy": "framework_options_exemption",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa"
+    },
+    {
+      "route": "api/internal/rpa/devices/<int:device_id>/bindings/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "rpa.bindings.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/rpa/devices/<int:device_id>/bindings/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "rpa.bindings.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/rpa/devices/<int:device_id>/bindings/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa"
+    },
+    {
+      "route": "api/internal/rpa/devices/<int:device_id>/bindings/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "rpa.bindings.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa",
+      "risk": "normal"
     },
     {
       "route": "api/internal/rpa/devices/<int:device_id>/dry-run/",
@@ -42511,7 +43422,8 @@
       "permission_code": null,
       "policy": "framework_options_exemption",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa"
     },
@@ -42522,7 +43434,33 @@
       "permission_code": "rpa.devices.dry_run",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/rpa/devices/<int:device_id>/pairings/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa"
+    },
+    {
+      "route": "api/internal/rpa/devices/<int:device_id>/pairings/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "rpa.devices.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42534,7 +43472,8 @@
       "permission_code": "rpa.tasks.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42546,7 +43485,8 @@
       "permission_code": "rpa.tasks.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42558,9 +43498,61 @@
       "permission_code": null,
       "policy": "framework_options_exemption",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa"
+    },
+    {
+      "route": "api/internal/rpa/modules/lazada_flash/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "rpa.modules.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/rpa/modules/lazada_flash/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "rpa.modules.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/rpa/modules/lazada_flash/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa"
+    },
+    {
+      "route": "api/internal/rpa/modules/lazada_flash/",
+      "method": "PATCH",
+      "action": "update",
+      "permission_code": "rpa.modules.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa",
+      "risk": "normal"
     },
     {
       "route": "api/internal/rpa/page-signatures/",
@@ -42569,7 +43561,8 @@
       "permission_code": "rpa.stability.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42581,7 +43574,8 @@
       "permission_code": "rpa.stability.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42593,7 +43587,8 @@
       "permission_code": null,
       "policy": "framework_options_exemption",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa"
     },
@@ -42604,7 +43599,8 @@
       "permission_code": "rpa.tasks.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42616,7 +43612,8 @@
       "permission_code": "rpa.tasks.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42628,7 +43625,8 @@
       "permission_code": null,
       "policy": "framework_options_exemption",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa"
     },
@@ -42639,7 +43637,8 @@
       "permission_code": "rpa.tasks.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42651,7 +43650,8 @@
       "permission_code": "rpa.tasks.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42663,7 +43663,8 @@
       "permission_code": null,
       "policy": "framework_options_exemption",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa"
     },
@@ -42674,7 +43675,8 @@
       "permission_code": "rpa.stability.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42686,7 +43688,8 @@
       "permission_code": "rpa.stability.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42698,7 +43701,8 @@
       "permission_code": null,
       "policy": "framework_options_exemption",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa"
     },
@@ -42709,7 +43713,8 @@
       "permission_code": "rpa.tasks.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42721,7 +43726,8 @@
       "permission_code": "rpa.tasks.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42733,7 +43739,8 @@
       "permission_code": null,
       "policy": "framework_options_exemption",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa"
     },
@@ -42744,7 +43751,8 @@
       "permission_code": "rpa.tasks.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42756,7 +43764,8 @@
       "permission_code": "rpa.tasks.view",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42768,7 +43777,8 @@
       "permission_code": null,
       "policy": "framework_options_exemption",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa"
     },
@@ -42779,7 +43789,8 @@
       "permission_code": null,
       "policy": "framework_options_exemption",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa"
     },
@@ -42790,7 +43801,33 @@
       "permission_code": "rpa.tasks.manage",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/rpa/tasks/<int:task_id>/resolve/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
+      ],
+      "owner": "rpa"
+    },
+    {
+      "route": "api/internal/rpa/tasks/<int:task_id>/resolve/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "rpa.tasks.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -42802,7 +43839,8 @@
       "permission_code": null,
       "policy": "framework_options_exemption",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa"
     },
@@ -42813,7 +43851,8 @@
       "permission_code": "rpa.tasks.manage",
       "policy": "catalog_permission",
       "permission_classes": [
-        "DeclaredApplicationPermission"
+        "DeclaredApplicationPermission",
+        "RPAReleasePermission"
       ],
       "owner": "rpa",
       "risk": "normal"
@@ -56354,6 +57393,190 @@
       "guard_source_sha256": "3127f0cfd63efdd5d0c240cdbc5a2e80f3561eb64ff132e7614a4443f835606c"
     },
     {
+      "route": "api/rpa/v2/attempts/<int:attempt_id>/events/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa"
+    },
+    {
+      "route": "api/rpa/v2/attempts/<int:attempt_id>/events/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa",
+      "guard_source_sha256": "d138793528c6da32687b71701c0e8e5c89ab1ad11af4619c377131d488b3a91e"
+    },
+    {
+      "route": "api/rpa/v2/attempts/<int:attempt_id>/finish/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa"
+    },
+    {
+      "route": "api/rpa/v2/attempts/<int:attempt_id>/finish/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa",
+      "guard_source_sha256": "d138793528c6da32687b71701c0e8e5c89ab1ad11af4619c377131d488b3a91e"
+    },
+    {
+      "route": "api/rpa/v2/attempts/<int:attempt_id>/heartbeat/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa"
+    },
+    {
+      "route": "api/rpa/v2/attempts/<int:attempt_id>/heartbeat/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa",
+      "guard_source_sha256": "d138793528c6da32687b71701c0e8e5c89ab1ad11af4619c377131d488b3a91e"
+    },
+    {
+      "route": "api/rpa/v2/attempts/<int:attempt_id>/query/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa"
+    },
+    {
+      "route": "api/rpa/v2/attempts/<int:attempt_id>/query/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa",
+      "guard_source_sha256": "d138793528c6da32687b71701c0e8e5c89ab1ad11af4619c377131d488b3a91e"
+    },
+    {
+      "route": "api/rpa/v2/discovery/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa"
+    },
+    {
+      "route": "api/rpa/v2/discovery/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa",
+      "guard_source_sha256": "d138793528c6da32687b71701c0e8e5c89ab1ad11af4619c377131d488b3a91e"
+    },
+    {
+      "route": "api/rpa/v2/heartbeat/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa"
+    },
+    {
+      "route": "api/rpa/v2/heartbeat/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa",
+      "guard_source_sha256": "d138793528c6da32687b71701c0e8e5c89ab1ad11af4619c377131d488b3a91e"
+    },
+    {
+      "route": "api/rpa/v2/pair/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa"
+    },
+    {
+      "route": "api/rpa/v2/pair/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa",
+      "guard_source_sha256": "d138793528c6da32687b71701c0e8e5c89ab1ad11af4619c377131d488b3a91e"
+    },
+    {
+      "route": "api/rpa/v2/tasks/claim/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa"
+    },
+    {
+      "route": "api/rpa/v2/tasks/claim/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "public_handler_guard",
+      "permission_classes": [
+        "AllowAny"
+      ],
+      "owner": "rpa",
+      "guard_source_sha256": "d138793528c6da32687b71701c0e8e5c89ab1ad11af4619c377131d488b3a91e"
+    },
+    {
       "route": "api/supply-notifications/files/<int:attempt_id>/<str:token>/",
       "method": "GET",
       "action": "read",
@@ -56466,5 +57689,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "5ccf465d53457a026dd19a74667b1540e68dc2fb8eae14e4b92000bf40efe1d8"
+  "catalog_hash": "24ce794481779cb375da7ddf75730840f4362c16a90f541f611b991bf898db4c"
 }

@@ -73,7 +73,7 @@ def release_expired_account_locks(now=None, tenant=None):
     now = now or timezone.now()
     locks = RPAAccountLock.objects.filter(
         lock_status=RPAAccountLock.LockStatus.HELD,
-        expires_at__lte=now,
+        expires_at__lte=now, task__protocol_version__isnull=True,
     )
     if tenant is not None:
         locks = locks.filter(tenant=tenant)
@@ -189,7 +189,7 @@ def mark_heartbeat_timeouts(timeout_seconds=300, now=None):
     cutoff = now - timedelta(seconds=timeout_seconds)
     attempts = RPATaskAttempt.objects.select_for_update().select_related("task").filter(
         status__in=(RPATaskAttempt.Status.CLAIMED, RPATaskAttempt.Status.RUNNING),
-        heartbeat_at__lt=cutoff,
+        heartbeat_at__lt=cutoff, task__protocol_version__isnull=True,
         finished_at__isnull=True,
         task__status__in=ACTIVE_TASK_STATUSES,
     )

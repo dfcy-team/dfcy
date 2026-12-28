@@ -29,6 +29,12 @@ class RPATool(models.Model):
 
 
 class RPAAgent(models.Model):
+    client_version = models.CharField(max_length=32, blank=True, db_default="")
+    capabilities = models.JSONField(default=list, null=True)
+    capacity = models.PositiveIntegerField(default=1, db_default=1)
+    identity_version = models.PositiveIntegerField(default=0, db_default=0)
+    device_digest = models.CharField(max_length=64, blank=True, db_default="")
+    revoked_at = models.DateTimeField(null=True)
     class Status(models.TextChoices):
         ACTIVE = "active", "Active"
         INACTIVE = "inactive", "Inactive"
@@ -93,6 +99,16 @@ class BigSellerAccount(models.Model):
 
 
 class RPATask(models.Model):
+    protocol_version = models.PositiveIntegerField(null=True)
+    action = models.ForeignKey("RPAAction", null=True, on_delete=models.PROTECT)
+    store_id = models.CharField(max_length=64, null=True)
+    not_before = models.DateTimeField(null=True)
+    deadline = models.DateTimeField(null=True)
+    wait_reason = models.CharField(max_length=64, blank=True, db_default="")
+    delivery_state = models.CharField(max_length=32, blank=True, db_default="")
+    dedupe_key = models.CharField(max_length=160, null=True)
+    origin = models.JSONField(default=dict, null=True)
+    cancel_requested = models.BooleanField(default=False, db_default=False)
     class ExecutionMode(models.TextChoices):
         MOCK = "mock", "Mock"
         DRY_RUN = "dry_run", "Dry run"
@@ -145,7 +161,9 @@ class RPATask(models.Model):
 
     class Meta:
         ordering = ["-priority", "created_at"]
+        constraints = [models.UniqueConstraint(fields=["tenant", "dedupe_key"], name="rpa_unique_submission")]
         indexes = [
+            models.Index(fields=["tenant", "protocol_version", "status", "not_before", "priority"], name="rpa_v2_queue"),
             models.Index(fields=["tenant", "status"], name="idx_rpa_task_tenant_status"),
             models.Index(fields=["business_type", "business_id"], name="idx_rpa_task_business_ref"),
         ]
@@ -155,6 +173,9 @@ class RPATask(models.Model):
 
 
 class RPATaskStepLog(models.Model):
+    attempt = models.ForeignKey("RPATaskAttempt", null=True, on_delete=models.CASCADE)
+    seq = models.PositiveIntegerField(null=True)
+    progress = models.JSONField(default=dict, null=True)
     class Status(models.TextChoices):
         PENDING = "pending", "Pending"
         RUNNING = "running", "Running"
@@ -171,12 +192,21 @@ class RPATaskStepLog(models.Model):
 
     class Meta:
         ordering = ["created_at"]
+        constraints = [models.UniqueConstraint(fields=["attempt", "seq"], name="rpa_event_seq")]
 
     def __str__(self):
         return f"{self.task_id}:{self.step_name}"
 
 
 class RPATaskAttempt(models.Model):
+    lease_until = models.DateTimeField(null=True)
+    generation = models.UUIDField(null=True)
+    claim_id = models.CharField(max_length=96, null=True)
+    versions = models.JSONField(default=dict, null=True)
+    result_digest = models.CharField(max_length=64, blank=True, db_default="")
+    receipt_id = models.CharField(max_length=128, null=True)
+    received_at = models.DateTimeField(null=True)
+    conflict = models.BooleanField(default=False, db_default=False)
     class Status(models.TextChoices):
         CLAIMED = "claimed", "Claimed"
         RUNNING = "running", "Running"
@@ -203,6 +233,7 @@ class RPATaskAttempt(models.Model):
         ordering = ["task_id", "attempt_no"]
         constraints = [
             models.UniqueConstraint(fields=["task", "attempt_no"], name="uniq_rpa_task_attempt_no"),
+            models.UniqueConstraint(fields=["agent", "claim_id"], name="rpa_claim_request"),
         ]
 
     def __str__(self):
@@ -299,3 +330,74 @@ class RPAPageSignature(models.Model):
 
     class Meta:
         ordering = ["tenant_id", "platform", "page_type", "-created_at"]
+
+
+class RPAModule(models.Model):
+    tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE)
+    code = models.CharField(max_length=64)
+    enabled = models.BooleanField(default=False)
+    owner_id = models.PositiveBigIntegerField()
+    version = models.PositiveIntegerField(default=1)
+
+    class Meta:
+        unique_together = ("tenant", "code")
+
+
+class RPAAction(models.Model):
+    module = models.ForeignKey(RPAModule, on_delete=models.CASCADE)
+    code = models.CharField(max_length=64)
+    enabled = models.BooleanField(default=False)
+    min_version = models.CharField(max_length=32, default="2.0.0")
+    schema_version = models.PositiveIntegerField(default=1)
+    risk = models.CharField(max_length=20, default="preview")
+    version = models.PositiveIntegerField(default=1)
+
+    class Meta:
+        unique_together = ("module", "code")
+
+
+class RPAAgentGrant(models.Model):
+    agent = models.ForeignKey(RPAAgent, on_delete=models.CASCADE)
+    action = models.ForeignKey(RPAAction, on_delete=models.CASCADE)
+    enabled = models.BooleanField(default=False)
+    granted_by_id = models.PositiveBigIntegerField()
+    version = models.PositiveIntegerField(default=1)
+
+    class Meta:
+        unique_together = ("agent", "action")
+
+
+class RPAStoreBinding(models.Model):
+    agent = models.ForeignKey(RPAAgent, on_delete=models.CASCADE)
+    store_id = models.CharField(max_length=64)
+    platform = models.CharField(max_length=32, default="lazada")
+    environment_ref = models.CharField(max_length=120, null=True)
+    seller_ref = models.CharField(max_length=120)
+    verified_at = models.DateTimeField(null=True)
+    status = models.CharField(max_length=20, default="pending")
+    version = models.PositiveIntegerField(default=1)
+    history = models.JSONField(default=list)
+    takeover = models.BooleanField(default=False)
+
+    class Meta:
+        unique_together = [("agent", "store_id"), ("agent", "environment_ref")]
+
+
+class RPADispatchPolicy(models.Model):
+    action = models.ForeignKey(RPAAction, on_delete=models.CASCADE)
+    scope_key = models.CharField(max_length=80, default="default")
+    mode = models.CharField(max_length=16, default="auto")
+    target_agent = models.ForeignKey(RPAAgent, null=True, on_delete=models.PROTECT)
+    version = models.PositiveIntegerField(default=1)
+
+    class Meta:
+        unique_together = ("action", "scope_key")
+
+
+class RPADevicePairing(models.Model):
+    agent = models.ForeignKey(RPAAgent, on_delete=models.CASCADE)
+    issued_by_id = models.PositiveBigIntegerField()
+    digest = models.CharField(max_length=64, unique=True)
+    expires_at = models.DateTimeField()
+    consumed_at = models.DateTimeField(null=True)
+    revoked_at = models.DateTimeField(null=True)
