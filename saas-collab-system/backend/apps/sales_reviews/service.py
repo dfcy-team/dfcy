@@ -30,16 +30,16 @@ def may_manage(user, store_id):
             and stores(user, MANAGE).filter(pk=store_id).exists())
 
 
-def decision(review, config):
+def decision(review, config, trace=None):
     if review.replied is not False or hasattr(review, "attempt"):
         return "skip", ""
     if risk(review.stars, review.text, policy_for(config.store))[0]:
         return "manual", ""
     templates = {t["name"]: t["content"] for t in config.templates if t.get("enabled", True)}
     rules = [ReplyRule(review.store_id, review.platform, templates[r["template"]], r["stars"],
-                       r["include"], r["exclude"], r["priority"]) for r in config.rules if r["enabled"] and r["template"] in templates]
+                       r["include"], r["exclude"], r["priority"], r["template"]) for r in config.rules if r["enabled"] and r["template"] in templates]
     return decide_reply(store_id=review.store_id, platform=review.platform, stars=review.stars,
-                        text=review.text, replied=review.replied, rules=rules,
+                        text=review.text, replied=review.replied, rules=rules, trace=trace,
                         auto_enabled=bool(config.auto_enabled and config.enabled_since and review.posted >= config.enabled_since))
 
 

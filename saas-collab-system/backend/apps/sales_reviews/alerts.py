@@ -84,8 +84,17 @@ def phase(issue, now):
 
 def routes(store, policy, owner_id, stage, level=None):
     ids = [owner_id, *policy["recipients"]] if stage not in ("转交", "指派") else [owner_id]
-    if (level == 1 and stage == "首次预警") or not eligible(store, owner_id) or stage.startswith(("到期", "超时24")):
-        ids.append(policy["supervisor"] if eligible(store, policy["supervisor"]) else store.leader_id)
+    escalation = ""
+    if not eligible(store, owner_id):
+        escalation = "无人负责或需重新指派"
+    elif stage.startswith(("到期", "超时24")):
+        escalation = stage
+    elif stage == "严重投诉升级" or (level == 1 and stage == "首次预警"):
+        escalation = "紧急风险"
+    supervisor = None
+    if escalation:
+        supervisor = policy["supervisor"] if eligible(store, policy["supervisor"]) else store.leader_id
+        ids.append(supervisor)
     connection = FeishuConnection.objects.filter(tenant_id=store.tenant_id, enabled=True).exclude(
         app_id="").exclude(app_secret_ref="").exists()
     rules = FeishuConfigRule.objects.filter(tenant_id=store.tenant_id, kind="notification",
@@ -109,7 +118,14 @@ def routes(store, policy, owner_id, stage, level=None):
                     reason = "未绑定飞书"
                 elif pk not in targets:
                     reason = "未命中已启用的销售评论场景规则"
-            role = "当前负责人" if pk == owner_id else "指定接收人" if pk in policy["recipients"] else "主管升级"
+            roles = []
+            if pk == owner_id:
+                roles.append("当前负责人")
+            if pk in policy["recipients"] and stage not in ("转交", "指派"):
+                roles.append("指定接收人")
+            if pk == supervisor:
+                roles.append(f"主管 · {escalation}")
+            role = " / ".join(roles)
             result.append(dict(channel=channel, role=role, name=(user.full_name or user.username) if user else "不可用",
                                id=pk if user else None, reason=reason))
     return result or [dict(id=None, name="无有效接收人", channel="—", reason="未配置接收人或渠道")]
@@ -168,6 +184,7 @@ def detect(review, policy, historical=False):
     issue = ReviewCase.objects.select_for_update().filter(review=review).first()
     if issue:
         if issue.level > level or set(reasons) - set(issue.reasons):
+            urgent = level == 1 and issue.level > level
             issue.level = min(level, issue.level)
             issue.reasons = list(dict.fromkeys(issue.reasons + reasons))
             issue.due = min(issue.due, due)
@@ -176,6 +193,8 @@ def detect(review, policy, historical=False):
             issue.version += 1
             issue.save()
             track(issue, "风险变化")
+            if urgent and not historical:
+                record_stage(issue, "严重投诉升级")
         return issue
     owner = None if historical else default_owner(review.store, policy)
     issue = ReviewCase.objects.create(review=review, owner=owner, state="working" if owner else "unassigned",
@@ -273,7 +292,7 @@ def preview_card(review, issue, product):
     now = timezone.now()
     stage, _ = phase(issue, now)
     path = f"/sales-management/reviews?review={review.pk}&store={store.pk}"
-    title = f"{LEVELS[issue.level]} · {stage} · {store.name}"
+    title = f"{LEVELS[issue.level]} · {stage} · {redact(store.name)}"
     snippet = redact(review.text) or "仅评分"
     seconds = (issue.due - now).total_seconds()
     direction = "剩余" if seconds > 0 else "超时"

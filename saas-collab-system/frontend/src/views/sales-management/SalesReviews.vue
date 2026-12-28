@@ -19,7 +19,7 @@ async function assignDialog(){
     const items=rows.filter(r=>r.store===id).map(r=>({id:r.id,version:r.issue.version}))
     return {id,name:shops.value.find(s=>s.id===id).name,staff:data.staff || [],items,owner:null}
   }))
-  if(n!==generation || !groups.length)return
+  if(n!==generation || pending.value || !groups.length)return
   const staff=groups[0].staff.filter(u=>groups.every(g=>g.staff.some(candidate=>candidate.id===u.id)))
   assignee.value=null
   assigning.value={staff,groups}
@@ -71,8 +71,9 @@ async function nextReview(id){
   if(id){detail.value=id;return}
   if(!hasNextPage.value)return
   page.value++
+  const current=detail.value
   await load(false)
-  if(result.value?.rows?.length)detail.value=result.value.rows[0].id
+  if(detail.value===current && result.value?.rows?.length)detail.value=result.value.rows[0].id
 }
 let generation=0, timer
 async function load(reset=true){
@@ -101,6 +102,8 @@ async function load(reset=true){
 }
 let beforeConfig
 function change(key){
+  sync.value=alerts.value=false
+  detail.value=assigning.value=null
   if(!config.value && ['templates','rules'].includes(key)){
     beforeConfig={selected:selected.value,draft:draft.value,platform:platform.value,multi:multi.value}
   }else if(config.value && !['templates','rules'].includes(key) && beforeConfig){
@@ -165,7 +168,7 @@ async function preview(){
       const list=reason?group.map(r=>({id:r.id,reason})):(await post(id,'preview',{ids:group.map(r=>r.id)})).rows
       return {shop:group[0].name,list,eligible:list.filter(r=>!r.reason).length}
     }))
-    if(n===generation)batch.value=items
+    if(n===generation && !pending.value)batch.value=items
   }finally{busy.value=false}
 }
 onMounted(()=>{
@@ -204,6 +207,12 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
     <el-select v-model="platform" clearable placeholder="全部平台" @change="platformChanged">
       <el-option v-for="g in groups" :key="g" :label="g" :value="g"/>
     </el-select>
+    <details v-if="multi && draft.length" class="shop-summary">
+      <summary>已选 {{draft.length}} 家 · 查看明细</summary>
+      <div v-for="s in options.filter(s=>draft.includes(s.id))" :key="s.id">
+        {{s.code}} · {{s.name}} · {{s.site}} {{s.manage?'':'只读'}}
+      </div>
+    </details>
     <el-select no-match-text="没有匹配的店铺编号或名称" :key="String(multi)" :model-value="multi?draft:draft[0]" :multiple="multi"
       filterable clearable collapse-tags collapse-tags-tooltip placeholder="全部可见店铺" style="width:300px"
       @update:model-value="value=>draft=multi?(value || []):value?[value]:[]">
@@ -236,6 +245,16 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       <el-button @click="reset">全部未结案</el-button>
       <el-checkbox v-model="query.no_receiver" true-value="1" false-value="0">可管理店铺 · 无合格飞书接收人</el-checkbox>
     </div>
+    <div v-if="tab==='issues' && result?.handoff" class="bar">
+      <b>主管交班</b><small>当前店铺 · {{query.mine?'本人':'全部'}}未结案 · 不限日期</small>
+      <el-button v-for="key in ['unassigned','soon','late','late24']" :key="key"
+        @click="query={stage:key,mine:query.mine};range=[];apply()">{{stages[key]}} {{result.handoff[key]}}</el-button>
+      <el-button @click="query={stage:'open',no_receiver:'1',mine:query.mine};range=[];apply()">无人可通知</el-button>
+      <el-button v-if="result.handoff.backlog" @click="query={stage:'backlog',mine:query.mine};range=[];apply()">
+        待扫描 {{result.handoff.backlog}} · 最早 {{stamp(result.handoff.waiting_since)}}
+      </el-button>
+      <small v-if="result.handoff.oldest!=null">最久已超时 {{Math.floor(result.handoff.oldest/60)}} 小时 {{result.handoff.oldest%60}} 分钟</small>
+    </div>
     <div v-if="previous" class="bar"><el-button @click="back">返回原统计</el-button>统计明细 · {{query.metric || replies[query.state] || query.sku || '当前范围'}}</div>
     <div v-if="tab==='issues'" class="bar">
       <el-radio-group v-model="query.stage" @change="apply"><el-radio-button v-for="(label,key) in stages" :key="key" :value="key">{{label}}</el-radio-button></el-radio-group>
@@ -253,7 +272,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       </template>
 
       <el-button :disabled="pending" v-if="tab==='issues' && checked.length" @click="assignDialog">批量指派</el-button>
-      <el-button v-if="tab==='list'" @click="result?.rows.filter(r=>r.manage && !r.issue && r.replied===false && !r.attempt && r.platform!=='tiktok').forEach(r=>table.toggleRowSelection(r,true))">选择可操作项</el-button>
+      <el-button v-if="tab==='list'" :disabled="pending" @click="result?.rows.filter(r=>r.manage && !r.issue && r.replied===false && !r.attempt && r.platform!=='tiktok').forEach(r=>table.toggleRowSelection(r,true))">选择可操作项</el-button>
       <el-button :disabled="pending" v-if="checked.length" :loading="busy" @click="preview">批量预览（{{checked.length}}）</el-button>
     </div>
     <template v-if="tab==='stats'">

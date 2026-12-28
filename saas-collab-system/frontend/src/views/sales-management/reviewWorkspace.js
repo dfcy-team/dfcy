@@ -17,7 +17,7 @@ export const post = (id, action, data) => call({ method: 'post', url: base + id 
 export const date = (offset = 0) => new Date(Date.now() + 28800000 - offset * 86400000).toISOString().slice(0, 10)
 export const stamp = value => value ? new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '—'
 export const levels = ['', '紧急', '高优先', '普通', '关键词']
-export const stages = { open: '未解决', late: '已超时', soon: '即将超时', unassigned: '待分配', working: '跟进中', checking: '待复核', resolved: '已解决', all: '全部' }
+export const stages = { open: '未解决', late: '已超时', late24: '超时满24小时', backlog: '待扫描', soon: '即将超时', unassigned: '待分配', working: '跟进中', checking: '待复核', resolved: '已解决', all: '全部' }
 export const actions = { assign: '分配 / 转交', note: '内部备注', submit: '提交复核', return: '退回', resolve: '解决', reopen: '重开' }
 export const allowed = { unassigned: ['assign','note'], working: ['assign','note','submit','resolve'], checking: ['assign','note','return','resolve'], resolved: ['reopen'] }
 export const kinds = { sync: '同步', issue: '差评', alert: '预警预览', config: '配置', reply: '回复' }
