@@ -23,10 +23,10 @@ COUNTRY_NAMES = {
 SEPARATORS = r"[,，、;/；|\s]+"
 
 
-def _scopes(user, code):
-    if not check_user_permission(user, code):
+def _scopes(user, code, *, cache=None):
+    if not check_user_permission(user, code, cache=cache):
         return []
-    return get_permission_data_scopes(user, code)
+    return get_permission_data_scopes(user, code, cache=cache)
 
 
 def has_all_scope(user, code):
@@ -34,8 +34,11 @@ def has_all_scope(user, code):
 
 
 def authorized_warehouses(user, code):
+    return _authorized_warehouses(user, _scopes(user, code))
+
+
+def _authorized_warehouses(user, scopes):
     rows = WarehouseMaster.objects.filter(tenant_id=user.tenant_id, status="active")
-    scopes = _scopes(user, code)
     if any(s["scope_type"] == "all" for s in scopes):
         return rows
     # Do not infer warehouses from platform grants: countries are an explicit
@@ -46,15 +49,16 @@ def authorized_warehouses(user, code):
     return rows.filter(pk__in=ids)
 
 
-def allowed_countries(user, code):
-    if has_all_scope(user, code):
+def allowed_countries(user, code, *, cache=None):
+    scopes = _scopes(user, code, cache=cache)
+    if any(s["scope_type"] == "all" for s in scopes):
         return None
     return frozenset(str(c).strip().upper() for c in
-                     authorized_warehouses(user, code).values_list("country_code", flat=True) if c)
+                     _authorized_warehouses(user, scopes).values_list("country_code", flat=True) if c)
 
 
-def require_scope(user, code):
-    if allowed_countries(user, code) == frozenset():
+def require_scope(user, code, *, cache=None):
+    if allowed_countries(user, code, cache=cache) == frozenset():
         raise PermissionDenied("当前权限未配置有效仓库国家范围，请联系管理员。")
 
 
@@ -79,10 +83,10 @@ def market_filter(countries):
     return query
 
 
-def filter_queryset(user, queryset, code):
+def filter_queryset(user, queryset, code, *, cache=None):
     from .models import Influencer, OutreachTask, OutreachTarget, SampleFulfillment, SampleItem, SkuPriceSnapshot
     queryset = queryset.all().filter(tenant_id=user.tenant_id)
-    countries = allowed_countries(user, code)
+    countries = allowed_countries(user, code, cache=cache)
     if countries is None:
         return queryset
     if not countries:
