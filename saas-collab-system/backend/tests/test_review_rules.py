@@ -5,7 +5,7 @@ from apps.sales_reviews.rules import ReplyRule, decide_reply
 
 class ReviewRulesTest(TestCase):
     def decide(self, **changes):
-        params = dict(store_id=1, platform="shopee", stars=5, text="", replied=False,
+        params = dict(store_id=1, platform="shopee", stars=5, text="Great", replied=False,
                       auto_enabled=True, rules=[ReplyRule(1, "shopee", "Thanks")])
         return decide_reply(**{**params, **changes})
 
@@ -13,7 +13,7 @@ class ReviewRulesTest(TestCase):
         for stars in range(1, 4):
             self.assertEqual(self.decide(stars=stars), ("manual", ""))
         self.assertEqual(self.decide(stars=4), ("confirm", "Thanks"))
-        self.assertEqual(self.decide(), ("auto", "Thanks"))
+        self.assertEqual(self.decide(text=""), ("confirm", "Thanks"))
         self.assertEqual(self.decide(text="Great!"), ("auto", "Thanks"))
 
     def test_disabled_or_already_replied(self):

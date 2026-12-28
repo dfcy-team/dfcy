@@ -1,0 +1,84 @@
+<script setup>
+import { ref, watch } from 'vue'
+import { get, post, stamp, stages, actions, allowed, levels, states } from './reviewWorkspace'
+const props=defineProps({ id:Number, nextId:Number })
+const emit=defineEmits(['close','next','changed'])
+const row=ref(), text=ref(''), note=ref(''), owner=ref(null), busy=ref(false), preview=ref(false)
+let generation=0
+async function load(){
+  const n=++generation
+  row.value=null
+  preview.value=false
+  note.value=''
+  owner.value=null
+  const r=await get({view:'detail',review:props.id})
+  if(n!==generation)return
+  row.value=r
+  text.value=r.suggestion || ''
+}
+watch(()=>props.id,load,{immediate:true})
+async function follow(operation){
+  const r=row.value
+  if(busy.value)return
+  busy.value=true
+  try{
+    await post(r.store,'follow',{id:r.id,version:r.issue.version,operation,note:note.value,owner:owner.value})
+    emit('changed')
+    if(props.id===r.id)await load()
+  }finally{busy.value=false}
+}
+</script>
+<template>
+<el-drawer :model-value="true" size="min(650px,100%)" title="评价详情与跟进" @close="emit('close')">
+  <section v-if="row" class="detail">
+    <h3>{{row.title || row.product}} · {{row.sku}}</h3>
+    <p>{{row.name}} · {{row.site}} · {{row.stars}} 星 · {{stamp(row.posted)}}</p>
+    <blockquote>{{row.text || '仅评分'}}</blockquote>
+    <p>{{row.chinese || row.translation}}</p>
+    <el-image v-for="(src,i) in row.images" :key="src" :src="src" :preview-src-list="row.images" :initial-index="i" preview-teleported style="width:74px;height:74px"/>
+    <p>{{row.reply_state}} · {{row.response || '无历史回复'}}</p>
+    <p v-if="row.receipt">{{row.receipt.automatic?'自动':'人工'}} · {{row.receipt.operator}} · {{stamp(row.receipt.created)}} · {{row.receipt.status}} · {{row.receipt.content}}</p>
+    <article v-if="row.issue">
+      <h3>{{levels[row.issue.level]}} · {{row.issue.reasons.join('、')}} · {{stages[row.issue.state]}}</h3>
+      <p>{{row.issue.owner_name || '待分配'}} · 周期 {{row.issue.cycle}} · 截止 {{stamp(row.issue.due)}}</p>
+      <p>发现 {{stamp(row.issue.found)}} · 起算 {{stamp(row.issue.started)}} · 解决 {{stamp(row.issue.resolved)}}</p>
+      <template v-if="row.manage">
+        <el-select v-if="row.issue.state!=='resolved'" v-model="owner" filterable placeholder="选择负责人">
+          <el-option v-for="u in row.staff" :key="u.id" :value="u.id" :label="u.name+(u.bound?' · 已绑定':' · 未绑定飞书')"/>
+        </el-select>
+        <el-input v-model="note" type="textarea" maxlength="2000" placeholder="内部备注、退回理由或解决说明"/>
+        <el-button v-for="key in allowed[row.issue.state]" :key="key" :disabled="busy || (key==='assign' && !owner) || (['return','note','resolve'].includes(key) && !note.trim())" @click="follow(key)">{{actions[key]}}</el-button>
+      </template>
+    </article>
+    <article v-if="row.card">
+      <b>站内 / 飞书卡片预览 · 不投递</b>
+      <h3>{{row.card.title}}</h3>
+      <p v-if="!row.card.feishu">飞书系统入口待配置，仅显示站内预览。</p>
+      <p>{{row.card.countdown}} · 评价于 {{stamp(row.card.posted)}}</p>
+      <p>{{row.card.platform}} · {{row.card.product}} · {{row.card.sku}} · {{row.card.stars}} 星</p>
+      <blockquote>{{row.card.text}} {{row.card.chinese}}</blockquote>
+      <p>{{row.issue.owner_name || '待分配'}} · {{stages[row.card.state]}} · 截止 {{stamp(row.card.due)}}</p>
+      <p v-for="r in row.card.routes" :key="r.channel+r.name">{{r.channel}} · {{r.name}} · {{r.reason}}</p>
+      <a v-for="(url,label) in row.card.links" :key="url" :href="url">{{label}}</a>
+    </article>
+    <article v-if="row.manage && row.platform!=='tiktok'">
+      <h3>人工回复预览</h3>
+      <el-button v-for="t in row.templates" :key="t.name" @click="text=t.content;preview=false">{{t.name}} · {{t.language}}</el-button>
+      <el-input v-model="text" type="textarea" :rows="4" maxlength="500" show-word-limit @input="preview=false"/>
+      <blockquote v-if="preview">{{text}}</blockquote>
+      <el-button :disabled="!text.trim()" @click="preview=true">预览</el-button>
+      <el-button disabled>确认发送（禁发）</el-button>
+    </article>
+    <el-button :disabled="!nextId" @click="emit('next',nextId)">下一条</el-button>
+    <h3>操作与通知轨迹</h3>
+    <p v-for="e in row.events" :key="e.id">{{stamp(e.created)}} · {{e.actor}} · {{e.action}} · {{states[e.status]}} {{e.data.note}} {{e.data.channel}} {{e.data.name}} {{e.data.reason}}</p>
+  </section>
+</el-drawer>
+</template>
+<style scoped>
+.detail article{padding:14px 18px;margin:16px 0;border:1px solid #dbe5ef;border-radius:10px}
+.detail h3{font-size:16px}
+.detail blockquote{margin:10px 0;background:#f4f7fa;white-space:pre-wrap;overflow-wrap:anywhere;padding:12px}
+.detail a{margin-right:14px;color:#1469ce}
+.detail .el-textarea{margin:12px 0}
+</style>
