@@ -83,3 +83,54 @@ it('separates read-only stores and requests only previews',async()=>{
   expect(request).toHaveBeenCalledTimes(3)
   w.unmount()
 })
+
+
+it('keeps the applied scope until query, clears incompatible shops and resets',async()=>{
+  request.mockResolvedValueOnce(ok({stores})).mockResolvedValue(ok({rows:[],count:0}))
+  const w=mount(SalesReviews,{global})
+  await flushPromises()
+  w.vm.draft=[3]
+  await w.vm.$nextTick()
+  expect(w.vm.pending).toBe(true)
+  expect(w.vm.selected).toEqual([3,7])
+  expect(w.text()).toContain('尚未查询')
+  w.vm.platform='shopee'
+  w.vm.platformChanged()
+  expect(w.vm.draft).toEqual([])
+  w.vm.apply()
+  expect(w.vm.selected).toEqual([7])
+  w.vm.reset()
+  expect(w.vm.selected).toEqual([3,7])
+  w.unmount()
+})
+
+it('preserves both draft fields on cancelled navigation',async()=>{
+  request.mockResolvedValue(ok({id:1,manage:true,events:[],templates:[],images:[]}))
+  const w=shallowMount(ReviewDetail,{global,props:{id:1}})
+  await flushPromises()
+  const confirm=vi.spyOn(window,'confirm').mockReturnValue(false)
+  w.vm.text='reply'
+  w.vm.note='internal'
+  expect(w.vm.mayLeave()).toBe(false)
+  expect([w.vm.text,w.vm.note]).toEqual(['reply','internal'])
+  confirm.mockRestore()
+  w.unmount()
+})
+
+
+it('continues across the page boundary and shows exact deadline states',async()=>{
+  request.mockResolvedValueOnce(ok({stores})).mockResolvedValueOnce(ok({rows:[{id:30}],count:31}))
+    .mockResolvedValueOnce(ok({rows:[{id:31}],count:31}))
+  const w=shallowMount(SalesReviews,{global})
+  await flushPromises()
+  w.vm.detail=30
+  expect(w.vm.hasNextPage).toBe(true)
+  await w.vm.nextReview()
+  expect(w.vm.detail).toBe(31)
+  expect(w.vm.page).toBe(2)
+  const now=Date.now()
+  w.vm.now=now
+  expect([-59000,0,1000].map(ms=>w.vm.remaining({due:new Date(now+ms).toISOString()})))
+    .toEqual(['超时不足1分钟','已到期','剩余不足1分钟'])
+  w.unmount()
+})

@@ -14,7 +14,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from apps.accounts.models import CustomUser
 from apps.integrations.models import FeishuIdentity
 from apps.listings.models import PlatformProductDetail
-from .alerts import (DEFAULT, default_owner, eligible, policy_for, preview_card, risk,
+from .alerts import (DEFAULT, default_owner, eligible, policy_for, preview_card, preview_routes, phase, risk,
                      routes, transition, translation, warning_at)
 from .api import SettingsInput
 from .models import ProductReview, ReviewCase, ReviewEvent, ReviewPolicy, ReviewReply, ReviewSettings
@@ -82,9 +82,16 @@ def staff(store):
     bound = set(FeishuIdentity.objects.filter(tenant=store.tenant_id, status="active").exclude(
         open_id="").values_list("user_id", flat=True))
     from .service import may_manage
-    return [dict(id=u.pk, name=u.full_name or u.username, bound=u.pk in bound)
-            for u in CustomUser.objects.filter(tenant_id=store.tenant_id, user_type="internal", is_active=True)
-            if may_manage(u, store.pk)]
+    result = []
+    users = CustomUser.objects.filter(tenant_id=store.tenant_id, user_type="internal", is_active=True)
+    for user in users.select_related("internal_profile__department"):
+        if may_manage(user, store.pk):
+            profile = getattr(user, "internal_profile", None)
+            department = profile.department if profile and profile.tenant_id == store.tenant_id else None
+            team = department.name if department and department.tenant_id == store.tenant_id else "未设部门"
+            result.append(dict(id=user.pk, name=f"{user.full_name or user.username} · {team} · #{user.pk}",
+                               bound=user.pk in bound))
+    return result
 
 
 def config_data(store):
@@ -119,6 +126,16 @@ def mapped_products(qs):
         internal_sku__isnull=False).order_by().values("store_id", "platform_product_id", "platform_sku").annotate(
             matches=Count("internal_sku_id", distinct=True), key=Min("internal_sku_id")).filter(matches=1)
     return {(d["store_id"], d["platform_product_id"], d["platform_sku"]): d["key"] for d in details}
+
+
+def unavailable_owners(qs):
+    pairs = qs.filter(issue__owner__isnull=False).exclude(issue__state="resolved").order_by().values_list(
+        "store_id", "issue__owner_id").distinct()
+    blocked = Q(pk__in=[])
+    for store, owner in pairs:
+        if not eligible(qs.filter(store_id=store).first().store, owner):
+            blocked |= Q(store_id=store, issue__owner_id=owner)
+    return blocked
 
 
 def filter_reviews(qs, p, now):
@@ -165,6 +182,8 @@ def filter_reviews(qs, p, now):
             qs = qs.filter(deadline__lte=now)
         elif stage == "soon":
             qs = qs.filter(warning__lte=now, deadline__gt=now)
+        elif stage == "unassigned":
+            qs = qs.filter(Q(stage=stage) | unavailable_owners(qs))
         elif stage not in ("all", "open"):
             qs = qs.filter(stage=stage)
         if p.get("owner"):
@@ -211,13 +230,21 @@ def stats(qs, params, now):
         group["avg"] = group["points"]/group["valid"] if group["valid"] else None
 
     def sort_key(g):
-        rank = -g["total"] if params.get("sort") == "volume" else g["avg"] or 6
+        rank = {"volume": -g["total"], "low": -g["low"], "rate": -g["low"] / max(g["valid"], 1)}.get(
+            params.get("sort"), g["avg"] or 6)
         return rank, g["mapped"] or 0, g["shop_key"], g["product_key"], g["sku_key"]
 
     offset = (number(params.get("page", 1))-1)*30
     products = sorted(groups.values(), key=sort_key)
+    shown = products[offset:offset+30]
+    catalog_rows = PlatformProductDetail.objects.filter(
+        store_id__in={g["shop_key"] for g in shown}, tenant_id=F("store__tenant_id"),
+        platform_product_id__in={g["product_key"] for g in shown}).order_by("pk")
+    names = {(s, p): title for s, p, title in catalog_rows.values_list("store_id", "platform_product_id", "title")}
+    for g in shown:
+        g["title"] = names.get((g["shop_key"], g["product_key"]), "")
     return dict(**qs.aggregate(**totals()), trend=trend, distribution=distribution,
-                products=dict(count=len(products), rows=products[offset:offset+30]))
+                products=dict(count=len(products), rows=shown))
 
 
 def catalog(rows):
@@ -265,10 +292,12 @@ def serialize_rows(rows, managed, detail=False):
             replied=r.replied, reply_state=state, attempt=attempt.status if attempt else None)
         if issue:
             owner = issue.owner
+            revoked = bool(owner and issue.state != "resolved" and not eligible(r.store, owner.pk))
             result["issue"] = dict(level=issue.level, reasons=issue.reasons, due=issue.due, started=issue.started,
                 state=issue.state, cycle=issue.cycle, version=issue.version, historical=issue.historical,
                 warning=warning_at(issue), found=issue.found, resolved=issue.resolved, notes=r.notes,
-                owner=issue.owner_id, owner_name=(owner.full_name or owner.username) if owner else "",
+                owner=None if revoked else issue.owner_id,
+                owner_name="需重新指派" if revoked else (owner.full_name or owner.username) if owner else "",
                 bound=issue.owner_id in bound, notifications=r.notifications)
             if detail and can:
                 result["card"] = preview_card(r, issue, title or r.product)
@@ -344,7 +373,18 @@ def read(request):
         return stats(qs, p, now)
     if view not in ("list", "issues", "detail"):
         raise ValidationError("未知视图")
+    if view == "issues" and p.get("mine") == "1":
+        qs = qs.filter(issue__owner=user, store_id__in=managed).exclude(issue__state="resolved")
     qs = filter_reviews(qs, p, now).select_related("store__platform", "attempt", "translation", "issue__owner")
+    if view == "issues" and p.get("no_receiver") == "1":
+        missing = []
+        active = qs.filter(store_id__in=managed, issue__historical=False).exclude(issue__state="resolved")
+        for review in active.select_related("store__reviewpolicy").iterator(chunk_size=200):
+            stage, _ = phase(review.issue, now)
+            blocked, _, receivers = preview_routes(review, review.issue, stage)
+            if not blocked and not receivers:
+                missing.append(review.pk)
+        qs = qs.filter(pk__in=missing)
     qs = qs.annotate(notes=Count("events", filter=Q(events__action="内部备注")),
                      notifications=Count("events", filter=Q(events__kind="alert")))
     if view == "detail":

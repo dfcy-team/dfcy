@@ -1,12 +1,18 @@
 <script setup>
-import { ref, watch } from 'vue'
+import { ref, watch, onBeforeUnmount, nextTick } from 'vue'
 import { get, post, stamp, stages, actions, allowed, levels, states } from './reviewWorkspace'
-const props=defineProps({ id:Number, nextId:Number })
+const props=defineProps({ id:Number, nextId:Number, hasNextPage:Boolean })
 const emit=defineEmits(['close','next','changed'])
 const row=ref(), text=ref(''), note=ref(''), owner=ref(null), busy=ref(false), preview=ref(false)
+function mayLeave(){
+  return !busy.value && ((!note.value && text.value===(row.value?.suggestion || '')) ||
+    window.confirm('内部备注或回复草稿尚未保存，确认放弃？'))
+}
+const changed=ref(false), unavailable=ref(false)
 let generation=0
 async function load(){
   const n=++generation
+  changed.value=unavailable.value=false
   row.value=null
   preview.value=false
   note.value=''
@@ -15,30 +21,60 @@ async function load(){
   if(n!==generation)return
   row.value=r
   text.value=r.suggestion || ''
+  await nextTick()
+  const focus=new URLSearchParams(location.search)
+  if(Number(focus.get('review'))===props.id){
+    const target={product:'product',detail:'detail'}[focus.get('focus')] || 'follow'
+    document.getElementById('review-'+target)?.scrollIntoView?.({block:'start'})
+  }
 }
 watch(()=>props.id,load,{immediate:true})
+const refresh=setInterval(async()=>{
+  if((!row.value?.issue && !unavailable.value) || busy.value || document.hidden)return
+  const n=++generation
+  try{
+    const latest=await get({view:'detail',review:props.id})
+    if(n!==generation || busy.value)return
+    if(!latest.manage){text.value=note.value='';owner.value=null}
+    if(row.value?.issue?.version!==latest.issue?.version){
+      owner.value=null
+      changed.value=true
+    }
+    unavailable.value=false
+    row.value=latest
+  }catch{
+    if(n===generation && !busy.value){row.value=null;unavailable.value=true}
+  }
+},15000)
+onBeforeUnmount(()=>{generation++;clearInterval(refresh)})
 async function follow(operation){
   const r=row.value
-  if(busy.value)return
+  if(busy.value || changed.value)return
   busy.value=true
   try{
     await post(r.store,'follow',{id:r.id,version:r.issue.version,operation,note:note.value,owner:owner.value})
     emit('changed')
-    if(props.id===r.id)await load()
+    if(props.id===r.id){
+      const draft=text.value
+      await load()
+      if(props.id===r.id)text.value=draft
+    }
   }finally{busy.value=false}
 }
 </script>
 <template>
-<el-drawer :model-value="true" size="min(650px,100%)" title="评价详情与跟进" @close="emit('close')">
+<el-drawer :model-value="true" size="min(650px,100%)" title="评价详情与跟进" :before-close="done=>mayLeave() && done()" @close="emit('close')">
+  <p v-if="unavailable">详情暂不可用，正在重新核对访问权限。</p>
+  <p v-if="changed">跟进状态已变更，请核对最新内容。<el-button @click="changed=false">已核对</el-button></p>
   <section v-if="row" class="detail">
-    <h3>{{row.title || row.product}} · {{row.sku}}</h3>
+    <h3 id="review-product">{{row.title || row.product}} · {{row.sku}}</h3>
     <p>{{row.name}} · {{row.site}} · {{row.stars}} 星 · {{stamp(row.posted)}}</p>
-    <blockquote>{{row.text || '仅评分'}}</blockquote>
+    <blockquote id="review-detail">{{row.text || '仅评分'}}</blockquote>
     <p>{{row.chinese || row.translation}}</p>
     <el-image v-for="(src,i) in row.images" :key="src" :src="src" :preview-src-list="row.images" :initial-index="i" preview-teleported style="width:74px;height:74px"/>
     <p>{{row.reply_state}} · {{row.response || '无历史回复'}}</p>
     <p v-if="row.receipt">{{row.receipt.automatic?'自动':'人工'}} · {{row.receipt.operator}} · {{stamp(row.receipt.created)}} · {{row.receipt.status}} · {{row.receipt.content}}</p>
-    <article v-if="row.issue">
+    <article id="review-follow" v-if="row.issue">
       <h3>{{levels[row.issue.level]}} · {{row.issue.reasons.join('、')}} · {{stages[row.issue.state]}}</h3>
       <p>{{row.issue.owner_name || '待分配'}} · 周期 {{row.issue.cycle}} · 截止 {{stamp(row.issue.due)}}</p>
       <p>发现 {{stamp(row.issue.found)}} · 起算 {{stamp(row.issue.started)}} · 解决 {{stamp(row.issue.resolved)}}</p>
@@ -47,18 +83,20 @@ async function follow(operation){
           <el-option v-for="u in row.staff" :key="u.id" :value="u.id" :label="u.name+(u.bound?' · 已绑定':' · 未绑定飞书')"/>
         </el-select>
         <el-input v-model="note" type="textarea" maxlength="2000" placeholder="内部备注、退回理由或解决说明"/>
-        <el-button v-for="key in allowed[row.issue.state]" :key="key" :disabled="busy || (key==='assign' && !owner) || (['return','note','resolve'].includes(key) && !note.trim())" @click="follow(key)">{{actions[key]}}</el-button>
+        <el-button v-for="key in allowed[row.issue.state]" :key="key" :disabled="busy || changed || (key==='assign' && !owner) || (['return','note','resolve'].includes(key) && !note.trim())" @click="follow(key)">{{actions[key]}}</el-button>
       </template>
     </article>
     <article v-if="row.card">
       <b>站内 / 飞书卡片预览 · 不投递</b>
-      <h3>{{row.card.title}}</h3>
+      <h3>{{row.card.title}} · 未投递</h3>
+      <p>飞书可接收 {{row.card.receivable}} 人 · {{row.card.blocked || '仅预览'}} · 生成于 {{stamp(row.card.generated)}}</p>
       <p v-if="!row.card.feishu">飞书系统入口待配置，仅显示站内预览。</p>
-      <p>{{row.card.countdown}} · 评价于 {{stamp(row.card.posted)}}</p>
+      <p v-if="!row.card.receivable && !row.card.blocked">请检查负责人绑定，或联系管理员核对飞书协同中的销售评论通知规则。</p>
+      <p>生成时 {{row.card.countdown}} · 北京时间 · 评价于 {{stamp(row.card.posted)}}</p>
       <p>{{row.card.platform}} · {{row.card.product}} · {{row.card.sku}} · {{row.card.stars}} 星</p>
       <blockquote>{{row.card.text}} {{row.card.chinese}}</blockquote>
-      <p>{{row.issue.owner_name || '待分配'}} · {{stages[row.card.state]}} · 截止 {{stamp(row.card.due)}}</p>
-      <p v-for="r in row.card.routes" :key="r.channel+r.name">{{r.channel}} · {{r.name}} · {{r.reason}}</p>
+      <p>{{row.card.owner_name}} · {{stages[row.card.state]}} · 截止 {{stamp(row.card.due)}}</p>
+      <p v-for="r in row.card.routes" :key="r.channel+r.name">{{r.channel}} · {{r.role}} · {{r.name}} · {{r.reason}}</p>
       <a v-for="(url,label) in row.card.links" :key="url" :href="url">{{label}}</a>
     </article>
     <article v-if="row.manage && row.platform!=='tiktok'">
@@ -69,7 +107,7 @@ async function follow(operation){
       <el-button :disabled="!text.trim()" @click="preview=true">预览</el-button>
       <el-button disabled>确认发送（禁发）</el-button>
     </article>
-    <el-button :disabled="!nextId" @click="emit('next',nextId)">下一条</el-button>
+    <el-button :disabled="!nextId && !hasNextPage" @click="mayLeave() && emit('next',nextId)">下一条</el-button>
     <h3>操作与通知轨迹</h3>
     <p v-for="e in row.events" :key="e.id">{{stamp(e.created)}} · {{e.actor}} · {{e.action}} · {{states[e.status]}} {{e.data.note}} {{e.data.channel}} {{e.data.name}} {{e.data.reason}}</p>
   </section>

@@ -185,3 +185,67 @@ def test_catalog_mapping_and_drill_are_consistent(setup):
         platform_product_id="p1", platform_variant_id="extra", platform_sku="sku", internal_sku=another)
     assert client.get(BASE, {"view": "stats"}).data["data"]["products"]["count"] == 2
     assert client.get(BASE, {"view": "list", "mapped": sku.pk}).data["data"]["count"] == 1
+
+
+@pytest.mark.parametrize("seconds,label", [
+    (-1, "剩余不足1分钟"), (0, "已到期"), (1, "超时不足1分钟"),
+    (59, "超时不足1分钟"), (60, "超时 1 分钟"),
+])
+def test_card_deadline(setup, seconds, label):
+    from apps.sales_reviews.alerts import DEFAULT, detect, preview_card
+    _, _, _, row = setup
+    issue = detect(row, DEFAULT)
+    with patch("apps.sales_reviews.alerts.timezone.now", return_value=issue.due + timedelta(seconds=seconds)):
+        result = preview_card(row, issue, "demo")
+    assert result["countdown"] == label
+    assert result["receivable"] == 0 and not result["delivery"]
+
+
+def test_scan_resumes_after_200_without_delivery(setup):
+    from apps.sales_reviews.alerts import DEFAULT, scan_due
+    from apps.sales_reviews.models import ReviewCase, ReviewPolicy, ReviewEvent
+    from apps.integrations.models import FeishuDelivery
+    _, actor, store, row = setup
+    policy = dict(DEFAULT, enabled=True, channels=["feishu"])
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts=policy)
+    now = timezone.now()
+    ProductReview.objects.bulk_create([
+        ProductReview(store=store, shop="9", platform="shopee", stars=1, external_id=f"batch-{n}", posted=now)
+        for n in range(200)])
+    ReviewCase.objects.bulk_create([
+        ReviewCase(review=r, level=1, snapshot=policy, started=now-timedelta(hours=2), due=now, next_check=now)
+        for r in ProductReview.objects.filter(store=store)])
+    with patch("apps.integrations.feishu_delivery.enqueue_rule", side_effect=AssertionError):
+        for expected in (200, 201, 201):
+            scan_due()
+            assert ReviewEvent.objects.filter(kind="alert", action="到期升级").values("review").distinct().count() == expected
+    assert not FeishuDelivery.objects.exists() and not ReviewReply.objects.exists()
+
+
+def test_transfer_excludes_old_recipient_then_revocation(setup):
+    from apps.sales_reviews.alerts import DEFAULT, detect, stage_routes, transition
+    from apps.sales_reviews.models import ReviewPolicy
+    client, actor, store, row = setup
+    other = user_for(store.tenant, "replacement")
+    grant(other, READ)
+    grant(other, MANAGE)
+    policy = dict(DEFAULT, enabled=True, auto_assign=True, owner=actor.pk, recipients=[actor.pk])
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts=policy)
+    issue = detect(row, policy)
+    assert client.get(BASE, {"view": "issues", "mine": "1"}).data["data"]["count"] == 1
+    issue = transition(row, actor, "assign", issue.version, other.pk)
+    assert {r["id"] for r in stage_routes(issue, "即将超时")} == {other.pk}
+    other.is_active = False
+    other.save(update_fields=["is_active"])
+    data = client.get(BASE, {"view": "issues", "stage": "unassigned"}).data["data"]
+    assert data["rows"][0]["issue"]["owner_name"] == "需重新指派"
+
+
+def test_reference_totals(setup):
+    client, _, store, row = setup
+    row.delete()
+    for n, stars in enumerate([5, 5, 5, 5, 4, 4, 3, 2, 1, 1]):
+        ProductReview.objects.create(store=store, shop="9", platform="shopee", stars=stars, external_id=str(n),
+                                     posted=timezone.now(), replied=None if n == 9 else n < 4)
+    data = client.get(BASE, {"view": "stats", "sort": "rate"}).data["data"]
+    assert [data[k] for k in ("total", "avg", "good", "low", "unanswered", "unknown")] == [10, 3.5, 6, 4, 5, 1]

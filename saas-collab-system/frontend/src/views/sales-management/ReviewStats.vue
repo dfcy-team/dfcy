@@ -32,12 +32,15 @@ const peak = computed(() => Math.max(1,...props.data.trend.map(d => d.total)))
   <el-table :data="data.products.rows">
     <el-table-column label="商品 / SKU" min-width="240"><template #default="{row:r}">
       <el-button link type="primary" @click="emit('drill',r.mapped ? {mapped:r.mapped} : {store_id:r.shop_key,product:r.product_key,sku:r.sku_key})">
-        {{r.mapped ? '内部 SKU #'+r.mapped : [r.shop_key,r.product_key,r.sku_key].join(' / ')}}
+        {{r.title}} {{r.mapped ? '内部 SKU #'+r.mapped : [r.shop_key,r.product_key,r.sku_key].join(' / ')}}
       </el-button></template></el-table-column>
     <el-table-column prop="total" label="评价数"/>
     <el-table-column label="评分"><template #default="{row}">{{row.avg?.toFixed(2) ?? '—'}}</template></el-table-column>
     <el-table-column label="好评率"><template #default="{row}">{{rate(row.good,row.valid)}}</template></el-table-column>
-    <el-table-column prop="low" label="低星"/><el-table-column prop="unanswered" label="未回复"/>
+    <el-table-column label="差评率"><template #default="{row}">{{rate(row.low,row.valid)}}</template></el-table-column>
+    <el-table-column label="低星"><template #default="{row:r}">
+      <el-button link @click="emit('drill',{metric:'low',...(r.mapped ? {mapped:r.mapped} : {store_id:r.shop_key,product:r.product_key,sku:r.sku_key})})">{{r.low}}</el-button>
+    </template></el-table-column><el-table-column prop="unanswered" label="未回复"/>
   </el-table>
 </template>
 <style scoped>

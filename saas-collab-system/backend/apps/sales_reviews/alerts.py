@@ -84,7 +84,7 @@ def phase(issue, now):
 
 def routes(store, policy, owner_id, stage, level=None):
     ids = [owner_id, *policy["recipients"]] if stage not in ("转交", "指派") else [owner_id]
-    if (level == 1 and stage == "首次预警") or not eligible(store, owner_id) or stage.startswith(("到期", "超时24")) or stage in ("转交", "指派"):
+    if (level == 1 and stage == "首次预警") or not eligible(store, owner_id) or stage.startswith(("到期", "超时24")):
         ids.append(policy["supervisor"] if eligible(store, policy["supervisor"]) else store.leader_id)
     connection = FeishuConnection.objects.filter(tenant_id=store.tenant_id, enabled=True).exclude(
         app_id="").exclude(app_secret_ref="").exists()
@@ -109,9 +109,21 @@ def routes(store, policy, owner_id, stage, level=None):
                     reason = "未绑定飞书"
                 elif pk not in targets:
                     reason = "未命中已启用的销售评论场景规则"
-            result.append(dict(channel=channel, name=(user.full_name or user.username) if user else "不可用",
+            role = "当前负责人" if pk == owner_id else "指定接收人" if pk in policy["recipients"] else "主管升级"
+            result.append(dict(channel=channel, role=role, name=(user.full_name or user.username) if user else "不可用",
                                id=pk if user else None, reason=reason))
     return result or [dict(id=None, name="无有效接收人", channel="—", reason="未配置接收人或渠道")]
+
+
+def stage_routes(issue, stage):
+    store = issue.review.store
+    policy = policy_for(store)
+    if issue.pk and issue.owner_id:
+        previous = ReviewEvent.objects.filter(review=issue.review, cycle=issue.cycle, action="转交").values_list(
+            "data__previous_owner", flat=True)
+        excluded = set(previous) - {issue.owner_id}
+        policy["recipients"] = [pk for pk in policy["recipients"] if pk not in excluded]
+    return routes(store, policy, issue.owner_id, stage, issue.level)
 
 
 def record_stage(issue, stage, number=0):
@@ -122,7 +134,9 @@ def record_stage(issue, stage, number=0):
     current = policy_for(issue.review.store)
     if not current["enabled"]:
         return
-    for route in routes(issue.review.store, current, issue.owner_id, stage, issue.level):
+    if issue.review.stars not in current["stars"] and issue.reasons == [f"{issue.review.stars} 星"]:
+        return
+    for route in stage_routes(issue, stage):
         key = f"alert:{issue.pk}:{issue.cycle}:{stage}:{number}:{route['channel']}:{route['id']}"
         ReviewEvent.objects.get_or_create(unique_key=key, defaults=dict(
             store=issue.review.store, review=issue.review, kind="alert", action=stage,
@@ -189,6 +203,7 @@ def transition(review, actor, action, version, owner_id=None, note=""):
     if action not in allowed[before] or (action in ("note", "return", "resolve") and not note.strip()):
         raise ValidationError("阶段不允许该操作，或缺少必要说明")
     now = timezone.now()
+    previous_owner = issue.owner_id
     if action == "assign":
         owner = eligible(review.store, owner_id)
         if not owner:
@@ -215,7 +230,7 @@ def transition(review, actor, action, version, owner_id=None, note=""):
     issue.save()
     label = {"assign": "指派" if before == "unassigned" else "转交", "note": "内部备注",
              "resolve": "解决", "submit": "提交复核", "return": "退回", "reopen": "重开"}[action]
-    track(issue, label, actor, previous=before, owner=issue.owner_id, note=note)
+    track(issue, label, actor, previous=before, previous_owner=previous_owner, owner=issue.owner_id, note=note)
     if action in ("assign", "reopen") and policy_for(review.store)["enabled"]:
         record_stage(issue, label, issue.version)
     return issue
@@ -234,6 +249,25 @@ def redact(text):
     return re.sub(r"https?://\S+|\S*@\S+|[+\d][\d ().-]{4,}|[A-Za-z0-9_-]{18,}", "＊＊＊", text)[:120]
 
 
+def preview_routes(review, issue, stage):
+    store = review.store
+    policy = policy_for(store)
+    blocked = ""
+    if issue.state == "resolved":
+        blocked = "已解决"
+    elif issue.historical:
+        blocked = "历史回补"
+    elif not policy["enabled"] or not issue.snapshot["enabled"]:
+        blocked = "通知关闭"
+    elif issue.reasons == [f"{review.stars} 星"] and any(
+            review.stars not in p["stars"] for p in (policy, issue.snapshot)):
+        blocked = "星级未启用"
+    candidates = stage_routes(issue, stage) if not blocked else []
+    receivers = {item["id"] for item in candidates
+                 if item["channel"] == "feishu" and item["reason"] == "仅预览，禁止投递"}
+    return blocked, candidates, receivers
+
+
 def preview_card(review, issue, product):
     store = review.store
     now = timezone.now()
@@ -241,10 +275,15 @@ def preview_card(review, issue, product):
     path = f"/sales-management/reviews?review={review.pk}&store={store.pk}"
     title = f"{LEVELS[issue.level]} · {stage} · {store.name}"
     snippet = redact(review.text) or "仅评分"
-    remaining = int((issue.due-now).total_seconds()/60)
-    countdown = "已解决" if issue.state == "resolved" else f"{'剩余' if remaining >= 0 else '超时'} {abs(remaining)} 分钟"
+    seconds = (issue.due - now).total_seconds()
+    direction = "剩余" if seconds > 0 else "超时"
+    countdown = "已到期" if not seconds else (
+        direction + "不足1分钟" if abs(seconds) < 60 else f"{direction} {int(abs(seconds) // 60)} 分钟")
+    blocked, candidates, receivers = preview_routes(review, issue, stage)
+    if issue.state == "resolved":
+        countdown = "已解决"
     owner = eligible(store, issue.owner_id)
-    owner_name = (owner.full_name or owner.username) if owner else "待分配"
+    owner_name = (owner.full_name or owner.username) if owner else ("需重新指派" if issue.owner_id else "待分配")
     state = {"unassigned": "待分配", "working": "跟进中", "checking": "待复核", "resolved": "已解决"}[issue.state]
     from .tasks import BJ
     body = (f"{review.platform} · {review.stars} 星 · {redact(product)} · {redact(review.sku)}\n"
@@ -258,6 +297,5 @@ def preview_card(review, issue, product):
     return dict(feishu=payload, countdown=countdown, title=message.title, text=message.message, chinese=redact(translation(review)[0]),
                 product=redact(product), sku=redact(review.sku), platform=review.platform, stars=review.stars,
                 posted=review.posted, state=issue.state, due=issue.due, stage=stage, historical=issue.historical,
-                links={"立即处理": path, "查看商品": path + "&focus=product", "详情": path + "&focus=detail"},
-                routes=routes(store, policy_for(store),
-                              issue.owner_id, stage, issue.level), delivery=False)
+                links={"处理这条评价": path}, generated=now, owner_name=owner_name,
+                blocked=blocked, receivable=len(receivers), routes=candidates, delivery=False)
