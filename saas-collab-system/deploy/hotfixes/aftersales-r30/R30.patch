@@ -1,0 +1,347 @@
+--- a/backend/apps/sales_management/aftersales_api.py
++++ b/backend/apps/sales_management/aftersales_api.py
+@@ -398,9 +398,19 @@
+     if case and case.warehouse_id and case.warehouse.tenant_id == case.tenant_id:
+         row['warehouse_name'] = case.warehouse.name
+     if case:
+-        row['receipts'] = [{'at': a.line.receipt.received_at, 'sku': a.case_sku,
+-            'quality': a.line.quality if a.quantity == a.line.received_quantity else None}
+-            for a in case.allocations.all() if a.line.receipt.tenant_id == case.tenant_id][:20]
++        row['receipts'] = []
++        for allocation in case.allocations.all():
++            line = allocation.line
++            if line.receipt.tenant_id != case.tenant_id:
++                continue
++            if len(row['receipts']) == 20:
++                row['more_receipts'] = True
++                break
++            quality = line.quality if allocation.quantity == line.received_quantity else None
++            pending = (quality and line.receipt.received_at and allocation.recovered_cny is None
++                       and not row.get('restriction') and case.return_status != 'cancelled')
++            row['receipts'].append({'at': line.receipt.received_at, 'sku': allocation.case_sku,
++                'quality': quality, 'pending_bad': quality.get('bad', 0) if pending else 0})
+     if isinstance(source, RefundReturn) and source.shipment_record_id and source.shipment_record.tenant_id == source.tenant_id and source.shipment_record.store_id == source.store_id:
+         row['carrier'] = source.shipment_record.carrier_code
+         row['shipped_at'] = source.shipment_record.shipped_at_utc
+--- a/frontend/src/views/sales-management/OrderAftersales.vue
++++ b/frontend/src/views/sales-management/OrderAftersales.vue
+@@ -1,31 +1,15 @@
+ <template>
+   <section class="aftersales" :aria-busy="loading">
+     <header class="page-header">
+-      <div><h1>订单售后</h1><p>统一核对退款退货、取消订单和仓库回仓。平台处理状态与实际入库状态分别展示。</p></div>
++      <div><h1>订单售后</h1><p>查仓和登记不会发起退款或调整库存。正式店铺售后操作须单独确认。</p></div>
++      <el-button @click="rulesOpen=true">平台规则与示例</el-button>
++      <el-button :loading="loading" @click="refreshList" title="重新读取 SaaS 已同步数据">刷新</el-button>
+       <AftersalesRequests ref="requestsPanel" @registered="loadStats" :manage="canManage" :decide="auth.hasPermission('sales_management.aftersales.decide')" />
+-      <el-button :loading="loading" @click="refreshList">刷新</el-button>
++      <el-button v-if="canManage" @click="configOpen=true">查仓设置</el-button>
+     </header>
+-    <el-alert title="查仓和登记不会发起退款或调整库存。正式店铺售后操作须单独确认。" type="info" :closable="false" show-icon />
+     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon role="alert" />
+     <el-alert v-if="feedback" :title="feedback" type="success" :closable="false" show-icon role="status" />
+     <p v-if="optionsError" class="warning" role="status">{{ optionsError }} <el-button link @click="loadOptions">重试选项</el-button></p>
+-    <details v-if="canManage" class="sync-settings">
+-      <summary>仓库退货接口与同步配置 · {{ warehouseSummary }}</summary>
+-      <p>默认每小时查询已知回仓单，周期可调整。极风可按退货运单、退货单或唯一 ERP 依据核对；百世 GLINK 按已核对的退货单批量查询，也可用退货运单补查。华磊手动按入库单号查询，定时只核对已同步入库单。ESTP 手动按商品查询近 28 天库存变动，定时只查已同步流水。两者仅提供核对线索。未启用历史补采。</p>
+-      <el-alert v-if="settingsError" :title="settingsError" type="warning" :closable="false" />
+-      <el-form v-if="fullAccess" inline label-position="top" @submit.prevent="saveSettings">
+-        <el-form-item label="同步周期（分钟）"><el-input-number v-model="settings.interval_minutes" :min="5" :max="10080" :disabled="busy" aria-label="同步周期（分钟）" /></el-form-item>
+-        <el-form-item label="仓库授权">
+-          <el-select v-model="selectedAuth" :disabled="busy" placeholder="选择仓库后单独保存" @change="chooseWarehouse">
+-            <el-option v-for="a in syncOptions" :key="a.id" :value="a.id" :label="a.name + ' · ' + ({best_ecapi:'百世',jifeng_wms:'极风',hualei_wms:'华磊',estp_wms:'ESTP'}[a.provider] || a.provider)" />
+-          </el-select>
+-        </el-form-item>
+-        <el-form-item label="定时同步"><el-switch v-model="settings.is_enabled" :disabled="busy || !settings.warehouse_bound" active-text="开启" inactive-text="关闭" /></el-form-item>
+-        <el-form-item><el-button native-type="submit" type="primary" :loading="busy">保存周期</el-button></el-form-item>
+-        <el-form-item><el-button :disabled="busy || !settings.warehouse_bound" @click="manualSync">手动同步</el-button></el-form-item>
+-      </el-form>
+-      <p v-if="fullAccess" class="secondary">上次执行：{{ time(settings.last_run_at) }} · 下次计划：{{ time(settings.next_run_at) }}<span v-if="settings.last_error_code"> · {{ syncError(settings.last_error_code) }}</span></p>
+-    </details>
+     <el-tabs v-if="fullAccess" :model-value="tab" aria-label="订单售后分区" @tab-change="changeTab">
+       <el-tab-pane name="cases" label="订单售后"><template #label>订单售后 <span v-if="stats" class="num">{{ channelCount('') }}</span></template></el-tab-pane>
+       <el-tab-pane label="待匹配回仓" name="receipts"><template #label>待匹配回仓 <span v-if="unmatched!=null" class="num">{{ unmatched }}</span></template></el-tab-pane>
+@@ -37,6 +21,10 @@
+             <i v-if="platform" class="picon" :class="platform">{{ platformName(platform).slice(0,1) }}</i>{{ platformName(platform) || '全部' }}<em v-if="stats">({{ channelCount(platform) }})</em>
+           </button>
+           <button @click="requestsPanel.showList()"><i class="picon">手</i>手工售后单<em v-if="stats">({{ stats.manual }})</em></button>
++        </div>
++        <div class="facet workqueue"><span>快捷筛选</span>
++          <button v-for="(label,key) in queues" :key="key" :class="{on:queueKey===key}" :aria-pressed="queueKey===key" @click="chooseQueue(key)">{{ label }}</button>
++          <small v-if="!stats && !statsFailed">分类统计中…</small>
+         </div>
+         <div class="facet"><span>店铺</span>
+           <button :class="{on:!query.store_id}" @click="pick('store_id','')">全部</button>
+@@ -77,7 +65,6 @@
+         <select v-model="query.sort" aria-label="排序" @change="search"><option value="">申请时间降序</option><option value="old">申请时间升序</option><option value="due">回仓期限优先</option><option value="platform">平台截止优先</option></select>
+         <el-button v-if="auth.hasPermission('sales_management.export')" :disabled="!total || loading || busy" @click="exportRows">导出 CSV</el-button>
+         <el-button v-if="canManage && fullAccess" :disabled="busy || !settings.warehouse_bound" @click="confirmLookup">批量查仓</el-button>
+-        <el-button type="primary" :loading="loading" @click="refreshList" title="重新读取 SaaS 已同步数据">刷新售后</el-button>
+         <template v-if="syncJobs.length">
+           <small v-if="selectedJob">上次执行 {{ time(selectedJob.last) }} · {{ selectedJob.next ? '下次 '+time(selectedJob.next) : '暂无下次排程' }}</small>
+           <el-button :disabled="busy || !selectedJob || selectedJob.status==='running' || submitted.has(selectedJob.id)" @click="syncReturns">
+@@ -109,21 +96,22 @@
+               <small v-if="!row.products?.length">未关联商品明细</small>
+             </div>
+             <div data-h="金额"><small>{{ row.source_type==='refund_return' && ['pending','negotiating','processing','disputed'].includes(row.phase_group) ? '申请退款' : '退款金额' }}</small><b>{{ row.refund_amount == null ? '不适用' : row.refund_amount+' '+row.currency }}</b></div>
+-            <div data-h="售后">{{ types[row.type_group] || '待核对' }}<small v-if="row.buyer_offer">买家提议 · {{ row.buyer_offer.kind==='REFUND'?'仅退款':'退货退款' }} {{ row.buyer_offer.amount }} {{ row.buyer_offer.currency }}<template v-if="!row.offer_deadline"> · 协商截止时间待核对</template></small><small v-else-if="row.offer_deadline">协商待响应 · 具体方案待核对</small><small v-if="sourceLabel(row.source_type)!==types[row.type_group]">{{ sourceLabel(row.source_type) }}</small></div>
++            <div data-h="售后">{{ types[row.type_group] || '待核对' }}<small v-if="row.buyer_offer">买家提议 · {{ row.buyer_offer.kind==='REFUND'?'仅退款':'退货退款' }} {{ row.buyer_offer.amount }} {{ row.buyer_offer.currency }}<template v-if="!row.offer_deadline"> · 协商截止时间待核对</template></small><small v-else-if="row.offer_deadline">协商待响应 · 具体方案待核对</small><small v-if="row.source_type!=='refund_return' && sourceLabel(row.source_type)!==types[row.type_group]">{{ sourceLabel(row.source_type) }}</small></div>
+             <div data-h="状态">{{ phases[row.phase_group] || '待核对' }}<small v-if="row.platform==='tiktok' && row.reverse_case_status">{{ reverseLabel(row.reverse_case_status) }}</small><small title="根据售后类型和回仓记录判断，不代表承运商实时轨迹">退货　{{ routes[row.route] || '待核对' }}</small><small v-if="row.tracking?.timed_out_at" class="attn">曾超时，保留历史</small></div>
+-            <div data-h="退货">{{ row.tracking?.tracking_no || '—' }}<small v-for="(leg,i) in row.reverse_legs" :key="i">
++            <div data-h="退货"><span v-if="row.tracking?.tracking_no">{{ row.tracking.tracking_no }}</span><small v-for="(leg,i) in row.reverse_legs" :key="i">
+                 {{ row.platform==='lazada' ? '退货单行' : '买家退货物流' }}　{{ leg.carrier }}
+                 {{ leg.number!==row.tracking?.tracking_no ? leg.number : '' }} {{ reverseLabel(leg.status) }}
+                 <template v-if="leg.updated"> · {{ time(leg.updated) }}</template>
+               </small>
+               <small v-if="row.reverse_more">其余退货记录见详情</small>
+-              <small v-if="row.carrier">关联发货物流　{{ row.carrier }}</small><small v-else-if="!row.reverse_legs">暂无物流信息</small>
++              <small v-if="row.carrier">关联发货物流　{{ row.carrier }}</small><small v-else-if="!row.reverse_legs?.length && !row.tracking?.tracking_no">暂无物流信息</small>
+               <small v-if="row.tracking?.last_checked_at">上次查仓 {{ time(row.tracking.last_checked_at) }}</small>
+               <small v-if="lookupWarnings[row.tracking?.lookup_state]" class="attn">{{ lookupWarnings[row.tracking.lookup_state] }}</small>
+               <small v-if="row.tracking?.requires_return && row.tracking.lines?.length">未收 {{ row.tracking.lines.reduce((n,l)=>n+l.remaining,0) }} 件</small>
+               <small>{{ quantityLabel(row) }}</small>
+               <small v-if="row.return_status==='failed' && row.tracking?.lines?.length" class="attn">入库失败 {{ row.tracking.lines.reduce((n,l)=>n+l.remaining,0) }} 件</small>
+-              <small v-for="(entry,index) in row.receipts" :key="index">{{ entry.sku }} · {{ time(entry.at) }}<template v-if="entry.quality"> 良品 {{ entry.quality.good }} / 不良 {{ entry.quality.bad }} / 销毁 {{ entry.quality.destroyed }}</template><template v-else> 品质待核</template></small>
++              <small v-for="(entry,index) in row.receipts" :key="index">{{ entry.sku }} · {{ time(entry.at) }}<template v-if="entry.quality"> 良品 {{ entry.quality.good }} / 不良 {{ entry.quality.bad }} / 销毁 {{ entry.quality.destroyed }}</template><template v-else> 品质待核</template><span v-if="entry.pending_bad" class="attn"> · 不良待核价 {{ entry.pending_bad }} 件</span></small>
++              <small v-if="row.more_receipts">其余入库记录见详情</small>
+             </div>
+             <div data-h="订单">
+               <small v-for="(due,action) in row.seller_deadlines" :key="action" class="attn">{{ sellerActionLabels[action] }} {{ time(due) }}</small>
+@@ -135,8 +123,8 @@
+             <div data-h="操作">
+               <button v-if="row.source_type==='refund_return' && row.restriction!=='exchange' && auth.hasPermission('sales_management.aftersales.decide')" class="linkbtn" @click="intent='';actionKey=actionKey===row.source_key ? null : row.source_key">{{ actionKey===row.source_key ? '收起处理' : '平台售后处理' }}</button>
+               <template v-if="actionKey!==row.source_key && row.source_type==='refund_return' && !row.restriction && ['pending','negotiating','processing','disputed'].includes(row.phase_group) && auth.hasPermission('sales_management.aftersales.decide')">
+-                <button v-if="row.platform==='shopee' && row.offer_deadline" class="linkbtn" @click="intent='accept';actionKey=row.source_key">核对买家方案</button>
+-                <button v-if="row.platform==='shopee' || row.platform==='lazada'" class="linkbtn" @click="intent='dispute';actionKey=row.source_key">核对争议资格</button>
++                <button v-if="row.platform==='shopee' && (row.buyer_offer || row.offer_deadline)" class="linkbtn" @click="intent='accept';actionKey=row.source_key">核对买家方案</button>
++                <button v-for="item in reviewLinks(row)" :key="item.name" class="linkbtn" @click="intent=item.name;actionKey=row.source_key">{{ item.label }}</button>
+               </template>
+               <button v-if="canManage && fullAccess && !row.restriction && row.tracking?.requires_return && !['received','cancelled'].includes(row.return_status)" class="linkbtn" :disabled="busy" @click="lookupRow(row)">查询回仓</button>
+               <button v-if="row.receipts?.length || row.tracking?.requires_return" class="linkbtn" @click="showReceipts(row.source_key)">入库明细</button>
+@@ -146,7 +134,7 @@
+           <AftersalesDecisions v-if="actionKey===row.source_key && row.source_type==='refund_return' && row.restriction!=='exchange' && auth.hasPermission('sales_management.aftersales.decide')" class="inline-actions" :intent="intent" :key="row.source_key" :detail="row" />
+           <div class="reasonline">原因　{{ row.reason || '未提供' }}<button class="linkbtn" @click="openCase(row.source_key)">查看详情</button></div>
+         </article>
+-        <p v-if="!rows.length" class="empty">{{ loading ? '正在读取售后记录…' : error ? '本次读取失败，不能据此判断没有数据。' : '当前筛选范围没有售后记录。' }}</p>
++        <p v-if="!rows.length" class="empty">{{ loading ? '正在读取售后记录…' : error ? '本次读取失败，不能据此判断没有数据。' : '当前筛选范围没有售后记录。' }} <button v-if="!loading && !error && activeCount" class="linkbtn" @click="reset">清空筛选</button><button v-if="!loading && error" class="linkbtn" @click="refreshList">重试读取</button></p>
+       </div></div>
+     </template>
+     <template v-else>
+@@ -168,6 +156,7 @@
+         <template #empty><span>{{ error ? '读取失败，请重试。' : '暂无待匹配回仓商品。尚未绑定仓库时不会自动拉取，可通过导出文件补充。' }}</span></template>
+       </el-table>
+     </template>
++    <div v-if="tab==='cases'" class="filter-note">当前租户 · 授权店铺范围 <template v-if="activeCount">　已用 {{ activeCount }} 项筛选　<button class="linkbtn" @click="reset">清空筛选</button></template></div>
+     <el-pagination v-if="total!==null && !error" v-model:current-page="page" :page-size="20" :total="total" layout="total, prev, pager, next" :disabled="loading" @current-change="load" />
+ 
+     <el-drawer v-model="detailOpen" title="订单售后详情" size="min(720px, 100vw)" @closed="clearDetail">
+@@ -319,6 +308,33 @@
+         </el-form>
+       </template>
+     </el-dialog>
++    <el-drawer v-model="rulesOpen" title="平台规则与示例" size="min(520px, 100vw)">
++      <section v-for="(rule,key) in platformRules" :key="key">
++        <h3>{{ platformName(key) }}</h3>
++        <p>{{ rule }}</p>
++        <p class="secondary">{{ ruleExamples[key] }}</p>
++      </section>
++      <p>以当前店铺授权、操作权限和本单最新资格为准。查仓记录不能替代平台处理结果。</p>
++    </el-drawer>
++    <el-drawer v-if="canManage" v-model="configOpen" title="查仓设置" size="min(640px, 100vw)">
++    <details open class="sync-settings">
++      <summary>仓库退货接口与同步配置 · {{ warehouseSummary }}</summary>
++      <p>默认每小时查询已知回仓单，周期可调整。极风可按退货运单、退货单或唯一 ERP 依据核对；百世 GLINK 按已核对的退货单批量查询，也可用退货运单补查。华磊手动按入库单号查询，定时只核对已同步入库单。ESTP 手动按商品查询近 28 天库存变动，定时只查已同步流水。两者仅提供核对线索。未启用历史补采。</p>
++      <el-alert v-if="settingsError" :title="settingsError" type="warning" :closable="false" />
++      <el-form v-if="fullAccess" inline label-position="top" @submit.prevent="saveSettings">
++        <el-form-item label="同步周期（分钟）"><el-input-number v-model="settings.interval_minutes" :min="5" :max="10080" :disabled="busy" aria-label="同步周期（分钟）" /></el-form-item>
++        <el-form-item label="仓库授权">
++          <el-select v-model="selectedAuth" :disabled="busy" placeholder="选择仓库后单独保存" @change="chooseWarehouse">
++            <el-option v-for="a in syncOptions" :key="a.id" :value="a.id" :label="a.name + ' · ' + ({best_ecapi:'百世',jifeng_wms:'极风',hualei_wms:'华磊',estp_wms:'ESTP'}[a.provider] || a.provider)" />
++          </el-select>
++        </el-form-item>
++        <el-form-item label="定时同步"><el-switch v-model="settings.is_enabled" :disabled="busy || !settings.warehouse_bound" active-text="开启" inactive-text="关闭" /></el-form-item>
++        <el-form-item><el-button native-type="submit" type="primary" :loading="busy">保存周期</el-button></el-form-item>
++        <el-form-item><el-button :disabled="busy || !settings.warehouse_bound" @click="manualSync">手动同步</el-button></el-form-item>
++      </el-form>
++      <p v-if="fullAccess" class="secondary">上次执行：{{ time(settings.last_run_at) }} · 下次计划：{{ time(settings.next_run_at) }}<span v-if="settings.last_error_code"> · {{ syncError(settings.last_error_code) }}</span></p>
++    </details>
++    </el-drawer>
+   </section>
+ </template>
+ 
+@@ -338,10 +354,15 @@
+ const loading = ref(false), busy = ref(false), error = ref(''), feedback = ref(''), settingsError = ref(''), fullAccess = ref(false);
+ const optionsError = ref('');
+ const showExempt = ref(false);
+-const query = reactive({ external_order_id: '', source_type: '', stock_group: '', platform: '', store_id: '', currency: '', sku: '', phase_group: '', type_group: '', warehouse:'', dispatch_warehouse:'', carrier:'', date_type:'', tracking:'', route:'', sort:''  });
++const configOpen = ref(false), rulesOpen = ref(false);
++const query = reactive({ external_order_id: '', source_type: 'refund_return', stock_group: '', platform: '', store_id: '', currency: '', sku: '', phase_group: 'pending', type_group: '', warehouse:'', dispatch_warehouse:'', carrier:'', date_type:'', tracking:'', route:'', sort:'platform'  });
+ const settings = reactive({ version: 0, interval_minutes: 60, is_enabled: false, warehouse_bound: false });
+ const warehouses = ref([]), receiptSearch = ref(''), unmatchedOnly = ref(true);
+-const platforms = computed(() => [...new Set(stores.value.map(item => item.platform_type))]);
++const platformOrder = ['shopee','tiktok','tiktok_shop','lazada'];
++const platforms = computed(() => {
++  const visible = new Set(stores.value.map(item => item.platform_type));
++  return [...platformOrder.filter(key => visible.has(key)), ...[...visible].filter(key => !platformOrder.includes(key))];
++});
+ const currencies = computed(() => [...new Set(stores.value.map(item => item.currency))]);
+ const detailOpen = ref(false), detailLoading = ref(false), detail = ref(null);
+ const review = reactive({ required: 'unknown', tracking_no: '', warehouse_return_no: '', warehouse_id: null, lines: [], reason: '' });
+@@ -351,6 +372,7 @@
+ let sequence = 0, detailSequence = 0, matchingSequence = 0, disposed = false;
+ 
+ const reverseLabels = {
++  IN_TRANSIT:'运输中', DELIVERED:'已送达', PICKED_UP:'已揽收',
+   AWAITING_BUYER_SHIP:'等待买家寄回', BUYER_SHIPPED_ITEM:'买家已寄出', REJECT_RECEIVE_PACKAGE:'拒绝收货',
+   RETURN_OR_REFUND_REQUEST_PENDING:'申请待处理', REFUND_OR_RETURN_REQUEST_REJECT:'申请已拒绝',
+   RETURN_OR_REFUND_REQUEST_CANCEL:'申请已取消', RETURN_OR_REFUND_REQUEST_COMPLETE:'售后已完成',
+@@ -382,11 +404,25 @@
+   tiktok:'退货申请、收货和退款分别审核。按具体处理动作附证，部分退款须有平台资格。补发先核实履约与已有出库单。',
+   lazada:'按逆向订单行核对退款。发起争议前先检查该行状态，已有争议的等待平台裁定。行更新时间不能作为退货批准时间。',
+ };
++const ruleExamples = {
++  shopee:'例如，买家提出仅退款时，先核对提议金额和有效期，再决定是否接受。',
++  tiktok:'例如，买家已寄出退货，需先核对仓库实收和商品品质，再审核收货退款。',
++  lazada:'例如，一单有两条退货明细，逐行核对金额和可用操作，不能重复处理整单。',
++};
+ const lookupWarnings = {
+   conflict:'实收凭证冲突，需人工核对', ambiguous:'多笔可能匹配，需人工核对',
+   unverified:'回仓凭证待核对', no_authorization:'缺少查仓授权', incomplete:'查仓未完成，保留上次结果',
+   failed:'查仓失败，请重试', error:'查仓失败，请重试'
+ };
++function reviewLinks(row) {
++  if (row.platform==='shopee') return [{name:'offer_refund',label:'核对协商方案'},{name:'dispute',label:'核对争议资格'}];
++  if (!['tiktok','lazada'].includes(row.platform)) return [];
++  if (row.platform==='tiktok' && row.reverse_case_status==='BUYER_SHIPPED_ITEM')
++    return [{name:'approve_received',label:'核对收货退款'}];
++  if (row.type_group==='refund_only') return [{name:'approve_refund',label:'核对退款申请'}];
++  if (row.type_group==='return_refund') return [{name:'approve_return',label:'核对退货申请'},{name:'reject_return',label:'核对拒绝退货资格'}];
++  return [];
++}
+ function nearestDeadline(row) {
+   const dates = [row.response_deadline,row.offer_deadline,...Object.values(row.seller_deadlines || {})]
+     .filter(Boolean).map(t=>Date.parse(t)).filter(Number.isFinite);
+@@ -420,13 +456,45 @@
+ const groups = computed(() => [
+   ['type_group','售后类型','type_group',types],['phase_group','售后状态','phase_group',phases],
+   ['route','退货状态','route',routes],['stock_group','入库状态','stock_group',stockGroups],
+-].map(([field,label,stat,labels]) => ({field,label,stat,labels,keys:stats.value ? Object.keys(labels).filter(key => counts.value[stat][key]) : Object.keys(labels)})));
++].map(([field,label,stat,labels]) => ({field,label,stat,labels,keys:stats.value ? Object.keys(labels).filter(key => query[field]===key || counts.value[stat][key]) : Object.keys(labels)})));
+ function channelCount(platform) {
+   return Object.entries(stats.value.facets).reduce((n,[key,data])=>n+(!platform || platform===key ? Object.values(data.store_id).reduce((a,b)=>a+b,0):0),0);
+ }
+ function platformName(value) { return ({ shopee:'Shopee', tiktok:'TikTok Shop', tiktok_shop:'TikTok Shop', lazada:'Lazada' })[value] || value; }
+-function pick(field,value) { if (query[field]!==value) { query[field]=value; search(); } }
+-function selectPlatform(platform) { reset(platform, !!stats.value); }
++const queues = {pending:'待卖家处理',all:'全部记录',cancelled:'取消订单',warehouse_return:'仓库退回'};
++const queueKey = computed(() => {
++  if (query.phase_group==='pending' && query.source_type==='refund_return') return 'pending';
++  if (query.phase_group || query.type_group) return '';
++  return query.source_type || 'all';
++});
++const activeCount = computed(() => Object.entries(query).filter(([key,value]) => key!=='sort' && value).length + Number(dates.value.some(Boolean)));
++function chooseQueue(key) {
++  query.stock_group='';
++  query.route='';
++  query.source_type = key==='pending' ? 'refund_return' : key==='all' ? '' : key;
++  query.phase_group = key==='pending' ? 'pending' : '';
++  query.type_group = '';
++  query.sort = key==='pending' ? 'platform' : '';
++  search();
++}
++function pick(field,value) {
++  if (query[field]===value) return;
++  if (field==='source_type') {
++    query.phase_group=''; query.type_group=''; query.sort='';
++  } else if (field==='type_group' || field==='phase_group') {
++    if (field==='type_group' && ['cancelled','order'].includes(value)) query.phase_group='';
++    if (field==='phase_group' && value && ['cancelled','order'].includes(query.type_group)) query.type_group='';
++    query.source_type=field==='phase_group' && value==='pending' ? 'refund_return' : '';
++  }
++  query[field]=value;
++  search();
++}
++function selectPlatform(platform) {
++  query.platform=platform;
++  query.store_id='';
++  expanded.value=false;
++  search();
++}
+ async function loadStats() {
+   const id=++statsSeq;
+   statsFailed.value=false;
+@@ -444,8 +512,7 @@
+   refreshList();
+ }
+ function refreshList() {
+-  const unfiltered = tab.value === 'cases' && page.value === 1 && !dates.value?.length &&
+-    Object.entries(query).every(([key,value]) => key === 'platform' || !value);
++  const unfiltered = canDeferCount();
+   stats.value = null;
+   loadStats();
+   if (submitted.size) loadOptions();
+@@ -491,8 +558,17 @@
+   } catch (e) { if (!disposed && id === sequence) { error.value = e.message; rows.value = []; total.value = 0; } }
+   finally { if (!disposed && id === sequence) loading.value = false; }
+ }
+-function search() { page.value = 1; return load(); }
+-function reset(platform, usePlatformCount = !!stats.value) { expanded.value = false; for (const key of Object.keys(query)) query[key] = ''; query.platform = typeof platform==='string' ? platform : ''; dates.value = []; page.value = 1; return load(usePlatformCount); }
++function canDeferCount() {
++  return tab.value==='cases' && page.value===1 && !dates.value.some(Boolean) &&
++    Object.entries(query).every(([key,value]) => key==='platform' || key==='sort' || !value);
++}
++function search() { page.value = 1; return load(!!stats.value && canDeferCount()); }
++function reset() {
++  expanded.value = false;
++  for (const key of Object.keys(query)) query[key] = '';
++  dates.value = [];
++  chooseQueue('all');
++}
+ function changeTab(value) { if (tab.value !== value) { tab.value = value; rows.value = []; feedback.value = ''; page.value = 1;
+   if (value === 'cases' && !stats.value) return refreshList();
+   return load(); } }
+@@ -683,9 +759,10 @@
+   return action(async () => { await api({ method: 'post', url: BASE + `allocations/${item.id}/unlink/`, data: { expected_version: row.version, reason } }); feedback.value = '关联已解除，实收记录和操作历史均保留。'; await refreshReceipts(); });
+ }
+ onMounted(async () => {
+-  await load(true);
++  const firstPage = load();
++  loadStats();
++  await firstPage;
+   if (disposed) return;
+-  if (statsSeq === 0) loadStats();
+   loadOptions();
+   loadSettings();
+ });
+@@ -724,6 +801,7 @@
+ .aftersales{--el-color-primary:#414bd2;--ink:#142944;--mut:#647795;--line:#e6eaf2;color:var(--ink)}
+ .aftersales button{cursor:pointer}.aftersales .page-header{margin-bottom:12px}.aftersales .demoBar{font-size:12px;padding:8px 14px}
+ .selector,.tools,.listpan{padding:0 18px}.selector,.tools{font-size:13px}.channel,.facet,.tools,.headline,.filters2,.listgrid,.reasonline{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
++.filter-note,.workqueue small{color:#64748b}.listgrid [data-h="操作"] .linkbtn{display:block;margin-bottom:5px}
+ .channel{border-bottom:1px solid var(--line);margin-bottom:10px;gap:24px}
+ .channel button,.facet button,.linkbtn{border:0;background:none;font:inherit;color:inherit;padding:0}
+ .channel button{padding:14px 0;font-size:14px;border-bottom:2px solid transparent}
+@@ -747,7 +825,7 @@
+ .selector,.tools,.listpan{background:white}
+ .filters2 .facet{width:100%}
+ .picon.shopee{background:#ea522b}.picon.tiktok,.picon.tiktok_shop{background:#152135}.picon.lazada{background:#7026c8}
+-.page-header>div:first-child{margin-right:auto}
++.page-header{flex-wrap:wrap;gap:8px}.page-header>div:first-child{margin-right:auto}
+ .num{margin-left:6px;font-size:12px;color:#64748b}.hint{overflow-wrap:anywhere}
+ .inline-actions{padding:8px 14px;border-top:1px solid var(--line);font-size:13px}.inline-actions :deep(h3){font-size:14px;margin:4px 0}.empty{padding:24px;text-align:center}
+ @media(max-width:780px){.filters2 input[type=search]{min-width:0;flex-basis:100%}.page-header{flex-wrap:wrap}.channel{flex-wrap:wrap}.listgrid>div:first-child{grid-column:span 2}.headline{overflow-wrap:anywhere}}
+--- a/frontend/src/views/sales-management/AftersalesDecisions.vue
++++ b/frontend/src/views/sales-management/AftersalesDecisions.vue
+@@ -85,7 +85,11 @@
+ onMounted(async () => {
+   await load();
+   const match = props.intent && state.value.options?.find(o=>o.name===props.intent);
+-  if (match && !controller.signal.aborted) choose(match);
++  if (controller.signal.aborted) return;
++  if (match) choose(match);
++  else if (props.intent && state.value.options?.length) {
++    state.value.message = '本单暂不支持所选操作，请核对下方可用操作。' + (state.value.message || '');
++  }
+ });
+ onUnmounted(() => controller.abort());
+ async function load(verify = false) {
