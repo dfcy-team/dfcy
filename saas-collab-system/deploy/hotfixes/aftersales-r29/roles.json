@@ -1,0 +1,64 @@
+{
+  "production-backend-1": {
+    "apps/sales_management/aftersales_api.py": [
+      "598a14ed727df61fd248fde69d176a2b6734001d8a77af554b3f8e19fed1f5f3",
+      "bb150de0c112ccf170afe6ea8ebaf50932f145b3bedbdda30c618f367a76b4b6"
+    ],
+    "apps/sales_management/services.py": [
+      "a42e82232ef1d46eff56bc65ac9939dd711f5bf8785f7536e8d4c2fa5fc76bbd",
+      "fc70ad0870ef84d51ceecc0f74224b4be61f6790a6fbff5544913e7c8124f25a"
+    ],
+    "apps/integrations/readonly_clients.py": [
+      "7db84a52d32938bcc14d67673585f2f135b3865fb796190f9211de4962e43106",
+      "c77d0fbae5dfdd45ae8abac2890f2d75f91514fd5d3122e66db30ecf44227e7c"
+    ],
+    "apps/integrations/adapters.py": [
+      "28b65b8f615b1b88551a78f6ca004655983643168b64f1551d101ddb46cfccb9",
+      "a3090fc0e77b8f25149d7050268bd7800f1ebcb4013e76f84c7b2654744e6598"
+    ],
+    "apps/integrations/sync_services.py": [
+      "d8f3cbffd032f66c98e22c13064d9907a6ad32d894c1a5d359d786428512c43f",
+      "ececfc18aeaf9f8559b7b737ba72d008d73ed5c9c08e4db6b76581b88618d26c"
+    ]
+  },
+  "production-warehouse-sales-954": {
+    "apps/sales_management/aftersales_api.py": [
+      "598a14ed727df61fd248fde69d176a2b6734001d8a77af554b3f8e19fed1f5f3",
+      "bb150de0c112ccf170afe6ea8ebaf50932f145b3bedbdda30c618f367a76b4b6"
+    ],
+    "apps/sales_management/services.py": [
+      "a42e82232ef1d46eff56bc65ac9939dd711f5bf8785f7536e8d4c2fa5fc76bbd",
+      "fc70ad0870ef84d51ceecc0f74224b4be61f6790a6fbff5544913e7c8124f25a"
+    ],
+    "apps/integrations/readonly_clients.py": [
+      "7db84a52d32938bcc14d67673585f2f135b3865fb796190f9211de4962e43106",
+      "c77d0fbae5dfdd45ae8abac2890f2d75f91514fd5d3122e66db30ecf44227e7c"
+    ],
+    "apps/integrations/adapters.py": [
+      "e419b130ee4b7ca6cf579c23afd6f04fd416224e0b4b6f049bf4e3101545006a",
+      "299b88265eb6f22164970e6f371e9a12ca9b46c3f2fd6116ec31ff91d6b6060a"
+    ],
+    "apps/integrations/sync_services.py": [
+      "d8f3cbffd032f66c98e22c13064d9907a6ad32d894c1a5d359d786428512c43f",
+      "ececfc18aeaf9f8559b7b737ba72d008d73ed5c9c08e4db6b76581b88618d26c"
+    ]
+  },
+  "production-celery-1": {
+    "apps/sales_management/services.py": [
+      "a42e82232ef1d46eff56bc65ac9939dd711f5bf8785f7536e8d4c2fa5fc76bbd",
+      "fc70ad0870ef84d51ceecc0f74224b4be61f6790a6fbff5544913e7c8124f25a"
+    ],
+    "apps/integrations/readonly_clients.py": [
+      "1e5097fe3dd7218177586c6c5cba8d836c042b64409657895203c6150fc4efb9",
+      "3fd1e1a7521950879b0e07ef80b3608732a7d1a37974130e1a492c3522320d47"
+    ],
+    "apps/integrations/adapters.py": [
+      "c6c0cdb89bf6921b598a321f473ae12cee6a8314b4c0052abf89cf1e52de4ba9",
+      "8d8032117ccd2b1353b35b67c94bb8e7f2840e4790accfdf6dbcfd602ae731b9"
+    ],
+    "apps/integrations/sync_services.py": [
+      "c9f8eb802c9cefb9a5f1da001c70d8fc1235d84e15b8e15a479514dcb46cf5f6",
+      "a82723fb4969b869616f8865cc38f57974d89ee42746ae537466b1f3c099e114"
+    ]
+  }
+}

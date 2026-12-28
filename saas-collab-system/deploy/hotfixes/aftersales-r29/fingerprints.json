@@ -1,0 +1,30 @@
+{
+  "backend/apps/sales_management/aftersales_api.py": [
+    "1369d01cf16a364f318344756a563f4a3575155166dc1495f55b1ff313ac31d3",
+    "48272fd9d3b39c650c91d988e3555d1d9f9f3faa9e46b2ea41b20529e9efaca7"
+  ],
+  "backend/apps/sales_management/services.py": [
+    "a42e82232ef1d46eff56bc65ac9939dd711f5bf8785f7536e8d4c2fa5fc76bbd",
+    "fc70ad0870ef84d51ceecc0f74224b4be61f6790a6fbff5544913e7c8124f25a"
+  ],
+  "backend/apps/integrations/readonly_clients.py": [
+    "2690f4c0d7bd00325dfa60656e1422fbcf8a3c2438e8609f1bb99721242ea64f",
+    "53f6494249d82f72c59cacbbcba7fdd05162fdb8efd14aa98e5188319e72bbdb"
+  ],
+  "backend/apps/integrations/adapters.py": [
+    "8c7394718704510fb4367e8ecbf4fbc8af10cedd01be914a1023959bcf016105",
+    "123ca02deb1ff9522aaf8a3de6139b1155ee4b187f0d08b5ed4fd7bfbd4229ef"
+  ],
+  "backend/apps/integrations/sync_services.py": [
+    "ff89b55398bbf1a83b19fbf47f4a3a7439b366563f7cc05c13c438d66dfd66b8",
+    "99def60111657de3598264af559c3bb82f1efd622be220720aef7574ec1d44bc"
+  ],
+  "frontend/src/views/sales-management/OrderAftersales.vue": [
+    "7f1e38053cdf1389c0ffc79e45c31fa28540df2fc1107c0afaf7b0ecf1df628e",
+    "542ab42d75367d864b31dcd7ba189f2ce8721302cad0bde037fc0ac5b22af248"
+  ],
+  "frontend/src/views/sales-management/AftersalesRequests.vue": [
+    "2beb59e1cd878647dedf00effa86a075c38ba4b7354a9eb575013ab99d4cfe6f",
+    "0773fa06a49965cf85ddec2158fed5c3dc45a8b8a5c8c5b4d9efe89cfbc456eb"
+  ]
+}
