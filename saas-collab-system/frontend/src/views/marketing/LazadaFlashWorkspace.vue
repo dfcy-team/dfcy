@@ -200,7 +200,9 @@
           {{ row.start?.slice(5,16) }} – {{ row.end?.slice(0,10)===row.start?.slice(0,10) ? row.end?.slice(11,16) : row.end?.slice(5,16) }}
         </template></el-table-column>
         <el-table-column label="店铺 / 活动编号" min-width="193"><template #default="{row}">{{ row.code || current?.code }} · {{ row.id }}</template></el-table-column>
-        <el-table-column prop="sku_count" label="SKU 数量" width="100" />
+        <el-table-column prop="sku_count" label="SKU 数量" width="100">
+          <template #default="{row}">{{ row.sku_count ?? '未返回' }}</template>
+        </el-table-column>
         <el-table-column label="状态" width="120" align="center">
           <template #default="{ row }">
             <el-tag :type="types[row.status] || 'info'">{{ labels[row.status] || row.status }}</el-tag>

@@ -50,7 +50,7 @@
         </el-table>
         <template v-if="task">
           <h4>{{task.snapshot.code}} · 店铺规则 v{{task.snapshot.rule.version}} · 促销价 × {{100-task.snapshot.rule.discount_percent}}% · 每 SKU {{task.snapshot.rule.stock}} 件</h4>
-          <p v-if="task.snapshot.wire">来源 {{task.snapshot.wire.source}} → {{task.snapshot.wire.slot.start}}</p>
+          <p v-if="task.snapshot.wire">来源 {{task.snapshot.wire.source==='catalog' ? '店铺在售商品' : task.snapshot.wire.source}} → {{task.snapshot.wire.slot.start}}</p>
           <el-table :data="diff.rows" empty-text="暂无已回传的差异明细">
             <el-table-column prop="sku_id" label="SKU" /><el-table-column prop="field" label="字段" />
             <el-table-column label="预期"><template #default="{row}">{{String(row.expected)}}</template></el-table-column>

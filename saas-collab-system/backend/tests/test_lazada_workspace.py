@@ -48,6 +48,15 @@ class LazadaWorkspaceTests(TestCase):
                                                         platform="lazada", status="active")
         call.assert_called_once_with("/rest/promotion/storeflashsale/list", {"cur_page": "1", "page_size": "10"})
 
+    def test_missing_history_skus_do_not_hide_activities(self):
+        event = dict(id=123, period_start_time="2024-10-30 18:00:00",
+                     period_end_time="2024-10-31 00:00:00", status="FINISH")
+        self.client.return_value._request.return_value = {
+            "success": True, "data": {"total": 2, "data_list": [event, dict(event, id=124, sku_model_list=[{}])]}}
+        response = self.view.get(self.request)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([row["sku_count"] for row in response.data["data"]["rows"]], [None, 1])
+
     def test_invalid_page(self):
         self.request.query_params["page"] = "0"
         with self.assertRaises(ValidationError):

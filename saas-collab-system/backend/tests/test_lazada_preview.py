@@ -174,3 +174,42 @@ def test_stock_page_size_fallback():
     ]
     assert ("2", "3") in catalog(client, {("2", "3")})
     assert [(c.args[1]["limit"], c.args[1]["offset"]) for c in client._request.call_args_list] == [(20, 0), (10, 0)]
+
+
+def test_catalog_preview_requires_opt_in_and_preserves_exclusions():
+    rule = SimpleNamespace(stock=5, discount_percent=5, version=1)
+    now = datetime(2026, 12, 28, tzinfo=timezone.utc)
+    client = Mock()
+    history = {"success": True, "data": {"id": "123", "status": "FINISH"}}
+    client._request.return_value = history
+    with pytest.raises(ValueError):
+        preview(client, "123", rule, now, require_finished=True)
+    def product(i, qty):
+        return dict(item_id=i, status="Active", skus=[dict(SkuId=i, SellerSku=str(i),
+                    Available=qty, Status="active", special_price="219")])
+    client._request.side_effect = [history, {"data": {"total_products": 2, "products": [product(2, 4)]}},
+                                   {"data": {"total_products": 2, "products": [product(1, 5)]}}]
+    result = preview(client, "123", rule, now, allow_catalog=True)
+    assert result["source"] == "catalog" and result["eligible"] == 1
+    assert result["rows"][0]["price"] == "208.05" and result["rows"][0]["quantity"] == 5
+    assert result["rows"][1]["reason"]
+    assert [c.args[1]["offset"] for c in client._request.call_args_list[-2:]] == [0, 1]
+    assert client._request.call_args.args[1]["filter"] == "live"
+
+
+def test_catalog_never_masks_a_rejected_history_read():
+    client = Mock()
+    client._request.return_value = {"success": False, "data": {}}
+    with pytest.raises(ValueError):
+        preview(client, "123", Mock(), datetime.now(timezone.utc), allow_catalog=True)
+    client._request.assert_called_once()
+    with pytest.raises(ValueError):
+        preview(client, "catalog", Mock(), datetime.now(timezone.utc))
+    client._request.assert_called_once()
+
+
+def test_catalog_only_allows_single_preview():
+    from apps.lazada_flash.batches import Hint
+    data = dict(store_id=49, source="catalog", snapshot="a"*64, start="2026-12-28 18:00:00", run_count=1)
+    assert Hint(data=data).is_valid()
+    assert not Hint(data=dict(data, run_count=2)).is_valid()

@@ -31,7 +31,7 @@ class Selection(Strict):
 class Hint(Strict):
     run_count = s.IntegerField(min_value=1, max_value=28, required=False)
     store_id = s.IntegerField(min_value=1)
-    source = s.RegexField(r"^[0-9]{1,24}$", required=False)
+    source = s.RegexField(r"^(?:[0-9]{1,24}|catalog)$", required=False)
     start = s.RegexField(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$", required=False)
     snapshot = s.RegexField(r"^[a-f0-9]{64}$", required=False)
     skip = s.BooleanField(required=False)
@@ -42,6 +42,8 @@ class Hint(Strict):
             if data["skip"] and len(data) == 2:
                 return data
             raise ValidationError("跳过的店铺不可指定场次。")
+        if data.get("source") == "catalog" and (data.get("run_count") != 1 or "selection" in data):
+            raise ValidationError("在售商品仅支持按店铺规则预览一场。")
         if "run_count" in data and "selection" in data:
             raise ValidationError("自选规格仅适用于指定单场。")
         if len(data) > 1 and not {"source", "start", "snapshot"} <= data.keys():
@@ -92,7 +94,8 @@ def create_batch(user, data, due=None):
         config, notification = plan.rule_config, plan.notification
     elif "parent_batch_id" in data:
         parent = Batch.objects.get(tenant_id=tenant, pk=data["parent_batch_id"])
-        members = list({t.store_id: dict(store_id=t.store_id, rule_override=t.snapshot["override"])
+        members = list({t.store_id: dict(store_id=t.store_id, rule_override=t.snapshot["override"],
+                            **({"source": "catalog"} if t.snapshot.get("hint", {}).get("source") == "catalog" else {}))
                         for t in parent.tasks.filter(store_id__in=data["store_ids"], state__in=REVIEW)}.values())
         if len(members) != len(data["store_ids"]):
             raise NotFound()

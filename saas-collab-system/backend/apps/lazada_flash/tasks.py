@@ -74,7 +74,12 @@ def read_snapshot(task, store, auth):
     if not slot or slot["action"] != "ready" or slot.get("activity_ids"):
         raise Blocked("NO_SLOT")
     start = datetime.fromisoformat(slot["start"]).replace(tzinfo=ZONE)
-    result = preview(client, str(source), rule, now, require_finished=True)
+    if source == "catalog":
+        if task.snapshot.get("live") or hint.get("source") != source:
+            raise Blocked("NO_SOURCE")
+        result = preview(client, source, rule, now, allow_catalog=True)
+    else:
+        result = preview(client, str(source), rule, now, require_finished=True)
     if hint.get("snapshot") and hint["snapshot"] != snapshot(result):
         raise Blocked("STALE_SNAPSHOT")
     rows = [dict(item_id=r["item_id"], sku_id=r["sku_id"], seller_sku=r["seller_sku"],

@@ -1,10 +1,17 @@
 <template>
   <el-dialog v-model="open" title="店铺配置 · 站斧复制预览" width="min(840px,95vw)" :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy">
-    <p>已接管店铺按计划场次逐场核对，前一场通过后再处理下一场。遇暂停场次需核对原编号，不会创建或启用活动。</p>
+    <p>无历史商品明细时使用本店在售商品，仅预览一场。已接管店铺按计划场次逐场核对，前一场通过后再处理下一场。遇暂停场次需核对原编号，不会创建或启用活动。</p>
     <el-table :data="jobs">
       <el-table-column prop="code" label="店铺" width="100" />
-      <el-table-column label="来源 / 当地开始时间" min-width="190"><template #default="{row}">{{ row.source || '—' }}<br>{{ row.start }}</template></el-table-column>
-      <el-table-column label="计划场次" prop="runCount" width="88" />
+      <el-table-column label="来源 / 当地开始时间" min-width="190"><template #default="{row}">{{ row.source==='catalog' ? '店铺在售商品' : row.source || '—' }}<br>{{ row.start }}</template></el-table-column>
+      <el-table-column label="本次预览场数" width="115">
+        <template #default="{row}">
+          <el-select v-if="row.ready && row.maxCount>1" v-model="row.runCount" :disabled="busy" aria-label="本次预览场数">
+            <el-option v-for="n in row.maxCount" :key="n" :value="n" :label="n+' 场'" />
+          </el-select>
+          <span v-else>{{ row.runCount }}</span>
+        </template>
+      </el-table-column>
       <el-table-column label="可用 / 总 SKU" width="130"><template #default="{row}">{{ row.count || '—' }}</template></el-table-column>
       <el-table-column prop="state" label="核对结果" min-width="160" />
       <el-table-column label="操作" width="100"><template #default="{row}">
@@ -42,8 +49,8 @@ async function show(stores) {
         const {rows}=j.managed ? {rows:[]} : await flashRequest(path+'execution/');
         if (rows.some(t=>['pending','running','manual_required'].includes(t.status))) { j.state='有未完成任务，跳过'; continue; }
         const data=await flashRequest(path+'slots/','get',undefined,{overview:'1'});
-        j.runCount=j.managed ? data.rule?.run_count || 1 : 1;
-        j.source=data.source;
+        j.maxCount=j.runCount=j.managed ? data.rule?.run_count || 1 : 1;
+        j.source=data.source || (j.managed ? 'catalog' : null);
         const next=data.slots.find(s=>s.recommended);
         if (next?.action==='review') {
           j.paused=true;
@@ -54,7 +61,11 @@ async function show(stores) {
         }
         j.start=next?.action==='ready'?next.start:undefined;
         if (!j.start || !j.source) { j.state='缺少来源或空档'; continue; }
-        const plan=await flashRequest(path+'sku-preview/','get',undefined,{activity_id:j.source});
+        const plan=await flashRequest(path+'sku-preview/','get',undefined,{activity_id:j.source,...(j.managed ? {allow_catalog:'1'} : {})});
+        if (j.managed && plan.source==='catalog') {
+          j.source='catalog';
+          j.runCount=j.maxCount=1;
+        }
         j.count=plan.eligible+' / '+plan.rows.length;
         if (!plan.eligible || !plan.snapshot || plan.version!==data.version) { j.state='无可用规格或规则变化'; continue; }
         j.snapshot=plan.snapshot;
@@ -76,7 +87,8 @@ function showFailure(job,error) {
   }
 }
 async function queue() {
-  if (busy.value) return;
+  if (busy.value || !jobs.value.some(j=>j.ready) || jobs.value.some(j=>j.ready &&
+    (!Number.isInteger(j.runCount) || j.runCount<1 || j.runCount>j.maxCount))) return;
   busy.value=true;
   try {
     if (jobs.value.every(j=>j.managed)) {

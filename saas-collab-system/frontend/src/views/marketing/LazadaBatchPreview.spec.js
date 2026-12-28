@@ -67,3 +67,39 @@ it('routes LZ10PH and LZ7PH to RPA2 and shows the rejection without retrying',as
   expect(writes[0][2].stores.map(s=>[s.store_id,s.run_count])).toEqual([[51,4],[49,4]]);
   w.unmount();
 });
+
+it('can preview one slot without changing a four-slot rule',async()=>{
+  flashRequest.mockReset();
+  const rule={run_count:4};
+  flashRequest.mockResolvedValueOnce({rule,version:1,source:'123',
+    slots:[{recommended:true,start:'2030-01-01 12:00:00',action:'ready'}]})
+    .mockResolvedValueOnce({rows:[{}],eligible:1,discount:5,stock:5,snapshot:'b'.repeat(64),version:1})
+    .mockResolvedValueOnce({id:27});
+  const w=mount(LazadaBatchPreview,{shallow:true});
+  await w.vm.show([{id:51,code:'LZ10PH',preview_route:'v1',bound:true}]);
+  const vm=w.vm.$.setupState;
+  expect(vm.jobs[0].maxCount).toBe(4);
+  vm.jobs[0].runCount=undefined;
+  await vm.queue();
+  expect(flashRequest).toHaveBeenCalledTimes(2);
+  vm.jobs[0].runCount=1;
+  await vm.queue();
+  expect(flashRequest.mock.calls[2][2].stores[0].run_count).toBe(1);
+  expect(rule.run_count).toBe(4);
+  w.unmount();
+});
+
+it('labels catalog fallback and sends a single managed preview only',async()=>{
+  flashRequest.mockReset();
+  flashRequest.mockResolvedValueOnce({rule:{run_count:4},version:1,source:'123',
+    slots:[{recommended:true,start:'2030-01-01 18:00:00',action:'ready'}]})
+    .mockResolvedValueOnce({source:'catalog',rows:[{}],eligible:1,discount:5,stock:5,snapshot:'c'.repeat(64),version:1})
+    .mockResolvedValueOnce({id:28});
+  const w=mount(LazadaBatchPreview,{shallow:true});
+  await w.vm.show([{id:49,code:'LZ7PH',preview_route:'v1',bound:true}]);
+  const vm=w.vm.$.setupState;
+  expect(vm.jobs[0]).toMatchObject({source:'catalog',runCount:1,maxCount:1});
+  await vm.queue();
+  expect(flashRequest.mock.calls[2][2].stores[0]).toMatchObject({source:'catalog',store_id:49,run_count:1});
+  w.unmount();
+});

@@ -70,7 +70,8 @@ class LazadaWorkspace(FlashView):
                 data = result["data"]
             rows = [{"id": str(item["id"]), "start": item["period_start_time"],
                      "end": item["period_end_time"], "status": item["status"],
-                     "sku_count": len(item["sku_model_list"])} for item in data["data_list"]]
+                     "sku_count": len(item["sku_model_list"]) if item.get("sku_model_list") is not None else None}
+                    for item in data["data_list"]]
             return success_response({"rows": rows, "total": int(data["total"])})
         except (ValidationError, KeyError, ValueError, TypeError, OSError):
             return error_response("LAZADA_READ_FAILED", "读取闪购失败，请检查店铺授权或稍后重试。", status=502)
