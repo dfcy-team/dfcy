@@ -1,6 +1,6 @@
 <template>
   <el-dialog v-model="open" title="店铺配置 · 站斧复制预览" width="min(840px,95vw)" :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy">
-    <p>已接管店铺按计划场次逐场核对，前一场通过后再处理下一场。旧通道仅核对单场。遇暂停场次需核对原编号，不会创建或启用活动。</p>
+    <p>已接管店铺按计划场次逐场核对，前一场通过后再处理下一场。遇暂停场次需核对原编号，不会创建或启用活动。</p>
     <el-table :data="jobs">
       <el-table-column prop="code" label="店铺" width="100" />
       <el-table-column label="来源 / 当地开始时间" min-width="190"><template #default="{row}">{{ row.source || '—' }}<br>{{ row.start }}</template></el-table-column>
@@ -64,6 +64,17 @@ async function show(stores) {
     }
   } finally { busy.value=false; }
 }
+function showFailure(job,error) {
+  const response=error.response;
+  if (response?.status>=400 && response.status<500) {
+    const data=response.data;
+    const reason=[data?.message,data?.detail,data?.[0],error.message].find(v=>typeof v==='string' && v.trim());
+    job.state='下发失败：'+(reason || '请重新核对店铺授权、场次和库存');
+    job.ready=false;
+  } else {
+    job.state='下发结果未确认，请先查看执行记录';
+  }
+}
 async function queue() {
   if (busy.value) return;
   busy.value=true;
@@ -74,7 +85,7 @@ async function queue() {
         const id=await submit({stores});
         open.value=false;
         emit('created',id);
-      } catch(e) { jobs.value.forEach(j=>{j.state=e.message || '未确认，可重试原请求';}); }
+      } catch(e) { jobs.value.forEach(j=>showFailure(j,e)); }
       return;
     }
     for (const j of jobs.value.filter(j=>j.ready)) {
@@ -83,7 +94,7 @@ async function queue() {
       try {
         await flashRequest('lazada/'+j.id+'/execution/','post',{op:'draft',source:j.source,start:j.start,snapshot:j.snapshot});
         j.state='已下发，查看结果';
-      } catch { j.state='未确认，请先查记录'; }
+      } catch(e) { showFailure(j,e); }
     }
   } finally { busy.value=false; }
 }

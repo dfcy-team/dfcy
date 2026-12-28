@@ -129,3 +129,17 @@ it('runs saved LZ9PH configuration once and keeps edit preview separate', async 
   expect(show).toHaveBeenCalledTimes(1);
   w.unmount();
 });
+
+it('counts visible bindings across mixed and fully managed shops',async()=>{
+  const stores=[51,49,50].map(id=>({id,bound:true,preview_route:id===50?'v1':'legacy'}));
+  flashRequest.mockReset().mockResolvedValue({stores,rows:[],total:0});
+  const w=mount(LazadaFlashWorkspace,{shallow:true});
+  await flushPromises();
+  expect(w.vm.boundCount).toBe(3);
+  w.vm.stores=stores.map(s=>({...s,preview_route:'v1'}));
+  expect(w.vm.boundCount).toBe(3);
+  w.vm.stores[0].run_state='deleted';
+  w.vm.stores[1].bound=false;
+  expect(w.vm.boundCount).toBe(1);
+  w.unmount();
+});

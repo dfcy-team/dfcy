@@ -13,7 +13,7 @@
     <div class="crumb"><el-button link type="primary" @click="$emit('back')">← 返回平台活动</el-button>　 /　 Lazada　 /　 店内闪购</div>
     <div class="overview-head">
       <div><h1>Lazada 店内闪购</h1><small>活动按店铺当地时间展示，计划、同步和执行记录为北京时间。</small></div>
-      <div><el-tag v-if="legacy.length" type="success">站斧执行端 · 已绑定 {{ legacy.filter(s=>s.bound).length }} 家</el-tag>
+      <div><el-tag v-if="stores.length" type="success">站斧执行端 · 已绑定 {{ boundCount }} 家</el-tag>
         <LazadaBindings v-if="canConfigure && legacy.length" @updated="refreshBindings" />
         <el-button v-if="stores.some(s=>s.preview_route==='v1') && auth.hasPermission('rpa.devices.view')"
           @click="$router.push('/rpa/devices')">执行端管理</el-button>
@@ -296,6 +296,7 @@ function previewCopy() {
 }
 let previewTurn = 0;
 const across=ref(false);
+const boundCount=computed(()=>stores.value.filter(s=>s.run_state!=='deleted' && s.bound).length);
 const legacy=computed(()=>stores.value.filter(s=>!s.preview_route || s.preview_route==='legacy'));
 const current=computed(()=>stores.value.find(s=>s.id===storeId.value));
 const {pageSize,activityTable,logs,synced,readTime,sourceMode,logOpen,rangeOpen,syncRange,future,syncPicked,load}=

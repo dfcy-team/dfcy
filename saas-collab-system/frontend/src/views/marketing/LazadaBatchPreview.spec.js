@@ -46,3 +46,24 @@ it('posts one managed batch and reuses its id after a lost response',async()=>{
   expect(w.emitted('created')).toEqual([[99]]);
   w.unmount();
 });
+
+it('routes LZ10PH and LZ7PH to RPA2 and shows the rejection without retrying',async()=>{
+  flashRequest.mockReset();
+  for(let i=0;i<2;i++){
+    flashRequest.mockResolvedValueOnce({rule:{run_count:4},version:1,source:'123',
+      slots:[{recommended:true,start:'2030-01-01 12:00:00',action:'ready'}]})
+      .mockResolvedValueOnce({rows:[{}],eligible:1,discount:5,stock:5,snapshot:'b'.repeat(64),version:1});
+  }
+  flashRequest.mockRejectedValueOnce({response:{status:400,data:{message:'规则已变化'}}});
+  const w=mount(LazadaBatchPreview,{shallow:true});
+  await w.vm.show([{id:51,code:'LZ10PH'},{id:49,code:'LZ7PH'}].map(s=>({...s,preview_route:'v1',bound:true})));
+  const vm=w.vm.$.setupState;
+  await vm.queue();
+  expect(vm.jobs.map(j=>j.state)).toEqual(['下发失败：规则已变化','下发失败：规则已变化']);
+  expect(vm.jobs.every(j=>!j.ready)).toBe(true);
+  const writes=flashRequest.mock.calls.filter(c=>c[1]==='post');
+  expect(writes).toHaveLength(1);
+  expect(writes[0][0]).toBe('lazada/batches/');
+  expect(writes[0][2].stores.map(s=>[s.store_id,s.run_count])).toEqual([[51,4],[49,4]]);
+  w.unmount();
+});
