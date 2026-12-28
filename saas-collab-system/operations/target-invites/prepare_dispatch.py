@@ -25,7 +25,8 @@ for t in q:
  if t.status=='completed' and not data.get('invite_source'):
   if not t.finalized_at or not t.dispatch_time or t.dispatch_time>t.finalized_at:
    raise ValueError('missing cutoff')
-  rows=fetch(api(t),t.external_product_id,t.dispatch_time.timestamp(),t.finalized_at.timestamp())
+  start=t.dispatch_time.astimezone(BJ).replace(hour=0,minute=0,second=0,microsecond=0)
+  rows=fetch(api(t),t.external_product_id,start.timestamp(),t.finalized_at.timestamp())
   data=dict(invite_source='TikTok',invite=sum(len(people) for _,people in rows))
  result[t.task_no]=[t.pk,t.store_id,t.external_product_id,t.status,t.dispatch_time,t.finalized_at,data]
 print(json.dumps(result,default=str))

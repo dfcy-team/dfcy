@@ -84,3 +84,25 @@ def test_dispatch_ownership(monkeypatch):
     assert run()[0] == ledger
     tasks[1] = task("b", 10)
     assert run()[0] == ledger
+    tasks[1] = task("b", "09")
+    row["创建时间"] = datetime.fromisoformat("2026-12-01T01:00:00+08:00").timestamp()*1000
+    assert run()[0][0][7:] == (714, 0, 0)
+
+
+def test_beijing_midnight_and_dispatch_ownership():
+    from apps.influencers.target_invites import day_start, distribute
+
+    def stamp(value):
+        return datetime.fromisoformat(value + "+08:00").astimezone(timezone.utc)
+
+    first = SimpleNamespace(pk=727, dispatch_time=stamp("2026-12-23T14:32:47"), status="in_progress")
+    second = SimpleNamespace(pk=728, dispatch_time=stamp("2026-12-23T17:01:00"), status="completed",
+                             finalized_at=stamp("2026-12-23T19:00:00"))
+    start = stamp("2026-12-23T00:00:00")
+    assert day_start(first) == start
+    events = [(start.timestamp()-1, 1), (start.timestamp(), 2),
+              (stamp("2026-12-23T02:41:16").timestamp(), 3),
+              (second.dispatch_time.timestamp(), 4), (second.finalized_at.timestamp(), 5)]
+    out = distribute([second, first], events, stamp("2026-12-24T12:00:00"))
+    assert out == {727: events[1:3], 728: events[3:]}
+    assert not distribute([second], [(second.finalized_at.timestamp()+1, 6)], second.finalized_at)
