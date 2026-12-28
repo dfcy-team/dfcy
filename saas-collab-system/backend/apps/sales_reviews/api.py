@@ -70,7 +70,7 @@ class Reviews(APIView):
         if store_id is None:
             managed = set(stores(request.user, MANAGE).values_list("pk", flat=True))
             return success_response({"outbound": False, "stores": [
-                dict(id=s.pk, name=s.name, platform=s.platform.platform_type, site=s.country_code, manage=s.pk in managed) for s in visible.order_by("name")
+                dict(id=s.pk, code=s.code, name=s.name, platform=s.platform.platform_type, site=s.country_code, manage=s.pk in managed) for s in visible.order_by("name")
             ]})
         store = get_object_or_404(visible, pk=store_id)
         config = ReviewSettings.objects.filter(store=store).first() or ReviewSettings(store=store)
