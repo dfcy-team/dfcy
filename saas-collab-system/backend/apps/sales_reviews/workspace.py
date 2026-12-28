@@ -14,7 +14,9 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from apps.accounts.models import CustomUser
 from apps.integrations.models import FeishuIdentity
 from apps.listings.models import PlatformProductDetail
-from .alerts import (DEFAULT, default_owner, eligible, policy_for, preview_card, preview_routes, phase, risk,
+from apps.masterdata.models import StoreMaster
+from apps.permissions.services import check_user_permission
+from .alerts import (DEFAULT, default_owner, eligible, policy_for, preview_card, preview_routes, phase, redact, risk,
                      routes, transition, translation, warning_at)
 from .api import SettingsInput
 from .models import ProductReview, ReviewCase, ReviewEvent, ReviewPolicy, ReviewReply, ReviewSettings
@@ -94,6 +96,11 @@ def staff(store):
     return result
 
 
+def may_configure_feishu(user):
+    return user.user_type == "internal" and all(check_user_permission(user, code) for code in (
+        "feishu.view", "feishu.notification.manage"))
+
+
 def config_data(store):
     cfg = getattr(store, "reviewsettings", None) or ReviewSettings(store=store)
     policy = getattr(store, "reviewpolicy", None) or ReviewPolicy(store=store)
@@ -132,8 +139,9 @@ def unavailable_owners(qs):
     pairs = qs.filter(issue__owner__isnull=False).exclude(issue__state="resolved").order_by().values_list(
         "store_id", "issue__owner_id").distinct()
     blocked = Q(pk__in=[])
+    shops = StoreMaster.objects.in_bulk({s for s, _ in pairs})
     for store, owner in pairs:
-        if not eligible(qs.filter(store_id=store).first().store, owner):
+        if not eligible(shops[store], owner):
             blocked |= Q(store_id=store, issue__owner_id=owner)
     return blocked
 
@@ -176,10 +184,14 @@ def filter_reviews(qs, p, now):
     if p.get("view") == "issues":
         qs = priority(qs)
         stage = p.get("stage", "open")
-        if stage in ("open", "late", "soon"):
+        if stage in ("open", "late", "late24", "soon", "backlog"):
             qs = qs.exclude(stage="resolved")
         if stage == "late":
             qs = qs.filter(deadline__lte=now)
+        elif stage == "late24":
+            qs = qs.filter(deadline__lte=now-timedelta(hours=24))
+        elif stage == "backlog":
+            qs = qs.filter(issue__next_check__lte=now)
         elif stage == "soon":
             qs = qs.filter(warning__lte=now, deadline__gt=now)
         elif stage == "unassigned":
@@ -306,6 +318,14 @@ def serialize_rows(rows, managed, detail=False):
 
 
 
+def log_data(event):
+    data = event.data.copy()
+    for key in ("note", "reason", "name", "content"):
+        if data.get(key):
+            data[key] = redact(data[key])
+    return data
+
+
 def read(request):
     p, user, now = request.query_params, request.user, timezone.now()
     view = p["view"]
@@ -320,10 +340,10 @@ def read(request):
     events = ReviewEvent.objects.filter(store_id__in=selected).select_related("store", "actor").order_by("-pk")
 
     def logs(items):
-        return [dict(id=e.pk, store=e.store.name, store_id=e.store_id, review=e.review_id,
-                     actor=(e.actor.full_name or e.actor.username) if e.actor else "系统",
+        return [dict(id=e.pk, store=redact(e.store.name), store_id=e.store_id, review=e.review_id,
+                     actor=redact(e.actor.full_name or e.actor.username) if e.actor else "系统",
                      action=e.action, kind=e.kind, status=e.status, created=e.created,
-                     finished=e.finished, cycle=e.cycle, data=e.data if e.store_id in managed else {})
+                     finished=e.finished, cycle=e.cycle, data=log_data(e) if e.store_id in managed else {})
                 for e in items]
 
     if view == "logs":
@@ -352,10 +372,10 @@ def read(request):
             for a in replies.select_related("operator", "review__store").filter(
                     pk__in=[pk for _, kind, pk in keys if kind == "reply"]):
                 shop = a.review.store
-                rows["reply", a.pk] = dict(id=-a.pk, store=shop.name, store_id=shop.pk, review=a.review_id,
-                    actor=a.operator.full_name or a.operator.username, kind="reply", action="自动回复" if a.automatic else "人工回复",
+                rows["reply", a.pk] = dict(id=-a.pk, store=redact(shop.name), store_id=shop.pk, review=a.review_id,
+                    actor=redact(a.operator.full_name or a.operator.username), kind="reply", action="自动回复" if a.automatic else "人工回复",
                     status=a.status, created=a.created, finished=None, cycle=0,
-                    data={"content": a.content} if shop.pk in managed else {})
+                    data={"content": redact(a.content)} if shop.pk in managed else {})
             return [rows[kind, pk] for _, kind, pk in keys if (kind, pk) in rows]
         return page(timeline, p, render)
     if view == "task":
@@ -368,6 +388,7 @@ def read(request):
                 data["alerts"].pop(field, None)
         else:
             data["staff"] = staff(shop)
+            data["manage_feishu"] = may_configure_feishu(user)
         return data
     if view == "stats":
         return stats(qs, p, now)
@@ -375,6 +396,19 @@ def read(request):
         raise ValidationError("未知视图")
     if view == "issues" and p.get("mine") == "1":
         qs = qs.filter(issue__owner=user, store_id__in=managed).exclude(issue__state="resolved")
+    handoff = None
+    if view == "issues":
+        active = priority(qs).exclude(stage="resolved")
+        handoff = active.aggregate(
+            unassigned=Count("pk", filter=Q(stage="unassigned") | unavailable_owners(active)),
+            soon=Count("pk", filter=Q(warning__lte=now, deadline__gt=now)),
+            late=Count("pk", filter=Q(deadline__lte=now)),
+            late24=Count("pk", filter=Q(deadline__lte=now-timedelta(hours=24))),
+            backlog=Count("pk", filter=Q(issue__next_check__lte=now)),
+            waiting_since=Min("issue__next_check", filter=Q(issue__next_check__lte=now)),
+            oldest=Min("deadline", filter=Q(deadline__lte=now)))
+        oldest = handoff["oldest"]
+        handoff["oldest"] = int((now-oldest).total_seconds() // 60) if oldest else None
     qs = filter_reviews(qs, p, now).select_related("store__platform", "attempt", "translation", "issue__owner")
     if view == "issues" and p.get("no_receiver") == "1":
         missing = []
@@ -400,9 +434,10 @@ def read(request):
             result["templates"] = [t for t in cfg.templates if t.get("enabled", True)]
             result["mode"], result["suggestion"] = decision(row, cfg)
             result["staff"] = staff(row.store)
+            result["manage_feishu"] = may_configure_feishu(user)
         return result
     return dict(**page(qs, p, lambda rows: serialize_rows(rows, managed)), now=now,
-                badge=priority(all_reviews).exclude(stage="resolved").count())
+                handoff=handoff, badge=priority(all_reviews).exclude(stage="resolved").count())
 
 
 class PolicyInput(sz.Serializer):
@@ -494,9 +529,12 @@ def write(request, store, action):
         store.reviewpolicy = ReviewPolicy(alerts=alerts)
         row = ProductReview(store=store, platform=store.platform.platform_type, stars=stars, text=text, replied=False)
         row.posted = timezone.now()
-        mode, suggestion = decision(row, ReviewSettings(store=store, enabled_since=row.posted, **settings))
+        trace = {}
+        mode, suggestion = decision(row, ReviewSettings(store=store, enabled_since=row.posted, **settings), trace)
+        if mode == "manual":
+            trace.setdefault("reason", "命中风险预警" if level else "无适用的启用模板或规则")
         owner = default_owner(store, alerts)
-        return dict(level=level, reasons=reasons, mode=mode, suggestion=suggestion, outbound=False,
+        return dict(level=level, reasons=reasons, mode=mode, suggestion=suggestion, trace=trace, outbound=False,
                     hours=alerts["hours"][level-1] if level else None,
                     owner=(owner.full_name or owner.username) if owner else "",
                     routes=routes(store, alerts, owner and owner.pk, "首次预警", level) if level else [])

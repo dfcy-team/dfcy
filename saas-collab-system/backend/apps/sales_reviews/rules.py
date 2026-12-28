@@ -22,13 +22,14 @@ class ReplyRule:
     include: tuple[str, ...] = ()
     exclude: tuple[str, ...] = ()
     priority: int = 100
+    name: str = ""
 
 
 def _normalize(value):
     return " ".join(normalize("NFKC", value).casefold().split())
 
 
-def decide_reply(*, store_id, platform, stars, text, replied, rules, auto_enabled=False):
+def decide_reply(*, store_id, platform, stars, text, replied, rules, auto_enabled=False, trace=None):
     if replied is not False:
         return "skip", ""
     if stars not in (4, 5) or text is None:
@@ -44,6 +45,8 @@ def decide_reply(*, store_id, platform, stars, text, replied, rules, auto_enable
         if rule.store_id == store_id and rule.platform == platform and stars in rule.stars
     ]
     if matches(MANUAL_TERMS) or any(matches(rule.exclude) for rule in candidates):
+        if trace is not None:
+            trace["reason"] = "命中风险词或排除词"
         return "manual", ""
     for rule in sorted(candidates, key=lambda item: item.priority):
         if rule.include and not matches(rule.include):
@@ -51,5 +54,7 @@ def decide_reply(*, store_id, platform, stars, text, replied, rules, auto_enable
         if not rule.template.strip():
             return "manual", ""
         action = "auto" if stars == 5 and auto_enabled and content else "confirm"
+        if trace is not None:
+            trace.update(template=rule.name, priority=rule.priority)
         return action, rule.template
     return "manual", ""

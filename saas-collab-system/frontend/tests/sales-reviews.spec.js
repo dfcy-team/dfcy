@@ -134,3 +134,39 @@ it('continues across the page boundary and shows exact deadline states',async()=
     .toEqual(['超时不足1分钟','已到期','剩余不足1分钟'])
   w.unmount()
 })
+
+
+it('limits sync to the applied range and explains every exclusion',async()=>{
+  const shops=[...stores,{id:8,platform:'tiktok',manage:true,name:'C'},{id:9,platform:'shopee',manage:true,name:'D'}]
+  const w=shallowMount(ReviewSync,{global,props:{stores:shops,selected:[3,7,8]}})
+  expect(w.vm.ids).toEqual([3])
+  expect(w.vm.shops.map(s=>s.id)).toEqual([3])
+  expect(w.vm.excluded.map(s=>s.id)).toEqual([7,8])
+  expect(request).not.toHaveBeenCalled()
+  w.unmount()
+})
+
+it('rejects late detail and statistics responses after switching scope',async()=>{
+  let resolve
+  request.mockImplementationOnce(()=>new Promise(done=>{resolve=done})).mockResolvedValue(ok({id:2,events:[]}))
+  const detail=shallowMount(ReviewDetail,{global,props:{id:1}})
+  await detail.setProps({id:2})
+  await flushPromises()
+  resolve(ok({id:1,events:[]}))
+  await flushPromises()
+  expect(detail.vm.row.id).toBe(2)
+  detail.unmount()
+  request.mockResolvedValueOnce(ok({stores})).mockResolvedValueOnce(ok({rows:[],count:0}))
+  const w=shallowMount(SalesReviews,{global})
+  await flushPromises()
+  request.mockImplementationOnce(()=>new Promise(done=>{resolve=done})).mockResolvedValueOnce(ok({total:7}))
+  w.vm.change('stats')
+  w.vm.draft=[7]
+  w.vm.apply()
+  await flushPromises()
+  resolve(ok({total:3}))
+  await flushPromises()
+  expect(w.vm.result.total).toBe(7)
+  expect(w.vm.selected).toEqual([7])
+  w.unmount()
+})

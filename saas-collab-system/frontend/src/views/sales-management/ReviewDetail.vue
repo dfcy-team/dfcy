@@ -16,8 +16,11 @@ async function load(){
   row.value=null
   preview.value=false
   note.value=''
+  text.value=''
   owner.value=null
-  const r=await get({view:'detail',review:props.id})
+  let r
+  try{r=await get({view:'detail',review:props.id})}
+  catch{if(n===generation)unavailable.value=true;return}
   if(n!==generation)return
   row.value=r
   text.value=r.suggestion || ''
@@ -30,7 +33,7 @@ async function load(){
 }
 watch(()=>props.id,load,{immediate:true})
 const refresh=setInterval(async()=>{
-  if((!row.value?.issue && !unavailable.value) || busy.value || document.hidden)return
+  if(!row.value?.issue || busy.value || document.hidden)return
   const n=++generation
   try{
     const latest=await get({view:'detail',review:props.id})
@@ -47,6 +50,15 @@ const refresh=setInterval(async()=>{
   }
 },15000)
 onBeforeUnmount(()=>{generation++;clearInterval(refresh)})
+async function retry(){
+  const draft={id:props.id,text:text.value,note:note.value}
+  await load()
+  if(props.id===draft.id && (!row.value || row.value.manage)){
+    text.value=draft.text || text.value
+    note.value=draft.note
+    changed.value=!!draft.note
+  }
+}
 async function follow(operation){
   const r=row.value
   if(busy.value || changed.value)return
@@ -64,7 +76,7 @@ async function follow(operation){
 </script>
 <template>
 <el-drawer :model-value="true" size="min(650px,100%)" title="评价详情与跟进" :before-close="done=>mayLeave() && done()" @close="emit('close')">
-  <p v-if="unavailable">详情暂不可用，正在重新核对访问权限。</p>
+  <p v-if="unavailable">详情暂不可用，请核对访问权限。<el-button @click="retry">重试</el-button></p>
   <p v-if="changed">跟进状态已变更，请核对最新内容。<el-button @click="changed=false">已核对</el-button></p>
   <section v-if="row" class="detail">
     <h3 id="review-product">{{row.title || row.product}} · {{row.sku}}</h3>
@@ -90,16 +102,17 @@ async function follow(operation){
       <b>站内 / 飞书卡片预览 · 不投递</b>
       <h3>{{row.card.title}} · 未投递</h3>
       <p>飞书可接收 {{row.card.receivable}} 人 · {{row.card.blocked || '仅预览'}} · 生成于 {{stamp(row.card.generated)}}</p>
+      <p>群通知及原卡片更新未启用，仅生成当前预览。<template v-if="row.manage_feishu">前往<a href="/integrations/feishu" target="_blank" rel="noopener">飞书协同</a>的通知规则核对销售评论。</template><template v-else>请联系飞书管理员核对销售评论规则。</template></p>
       <p v-if="!row.card.feishu">飞书系统入口待配置，仅显示站内预览。</p>
       <p v-if="!row.card.receivable && !row.card.blocked">请检查负责人绑定，或联系管理员核对飞书协同中的销售评论通知规则。</p>
       <p>生成时 {{row.card.countdown}} · 北京时间 · 评价于 {{stamp(row.card.posted)}}</p>
       <p>{{row.card.platform}} · {{row.card.product}} · {{row.card.sku}} · {{row.card.stars}} 星</p>
       <blockquote>{{row.card.text}} {{row.card.chinese}}</blockquote>
       <p>{{row.card.owner_name}} · {{stages[row.card.state]}} · 截止 {{stamp(row.card.due)}}</p>
-      <p v-for="r in row.card.routes" :key="r.channel+r.name">{{r.channel}} · {{r.role}} · {{r.name}} · {{r.reason}}</p>
+      <p v-for="r in row.card.routes" :key="r.channel+(r.id || r.name)">{{r.channel}} · {{r.role}} · {{r.name}} · {{r.reason}}</p>
       <a v-for="(url,label) in row.card.links" :key="url" :href="url">{{label}}</a>
     </article>
-    <article v-if="row.manage && row.platform!=='tiktok'">
+    <article v-if="row.manage && row.platform!=='tiktok' && row.replied===false && !row.attempt && row.issue?.state!=='resolved'">
       <h3>人工回复预览</h3>
       <el-button v-for="t in row.templates" :key="t.name" @click="text=t.content;preview=false">{{t.name}} · {{t.language}}</el-button>
       <el-input v-model="text" type="textarea" :rows="4" maxlength="500" show-word-limit @input="preview=false"/>
@@ -109,7 +122,7 @@ async function follow(operation){
     </article>
     <el-button :disabled="!nextId && !hasNextPage" @click="mayLeave() && emit('next',nextId)">下一条</el-button>
     <h3>操作与通知轨迹</h3>
-    <p v-for="e in row.events" :key="e.id">{{stamp(e.created)}} · {{e.actor}} · {{e.action}} · {{states[e.status]}} {{e.data.note}} {{e.data.channel}} {{e.data.name}} {{e.data.reason}}</p>
+    <p v-for="e in row.events" :key="e.id">{{stamp(e.created)}} · {{e.actor}} · {{e.action}} · {{states[e.status]}} {{e.data.note}} {{e.data.channel}} {{e.data.role}} {{e.data.name}} {{e.data.reason}}</p>
   </section>
 </el-drawer>
 </template>

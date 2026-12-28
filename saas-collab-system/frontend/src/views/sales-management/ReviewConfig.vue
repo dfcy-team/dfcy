@@ -108,14 +108,15 @@ async function applyCopy(){
         <el-form-item label="预警阈值 %"><el-input-number v-model="cfg.alerts.threshold" :min="1" :max="99"/></el-form-item>
         <el-form-item label="超时重复间隔（小时）"><el-input-number v-model="cfg.alerts.repeat" :min="1" :max="48"/></el-form-item>
       </div>
-      <p>飞书连接、身份绑定和通知规则由<a href="/integrations/feishu">飞书协同</a>维护。此处仅预览，不创建消息或重试任务。</p>
+      <p>飞书连接、身份绑定和通知规则由<a v-if="cfg.manage_feishu" href="/integrations/feishu" target="_blank" rel="noopener">飞书协同</a><span v-else>飞书管理员</span>维护。此处仅预览，不创建消息或重试任务。</p>
       <p>群通知待核实机器人授权与成员范围，暂不可用。未取得已发消息标识，原卡片更新不可用，处理状态以本页为准。</p>
     </template>
     <article v-if="tab!=='templates'">
       <div class="line"><el-input-number v-model="stars" :min="1" :max="5"/> 星
         <el-input v-model="sample" placeholder="输入试算评价"/><el-button @click="submit(true)">规则试算</el-button></div>
+      <p v-if="trial?.trace">{{trial.trace.template ? '命中模板 '+trial.trace.template+' · 优先级 '+trial.trace.priority : trial.trace.reason}}</p>
       <p v-if="trial">{{levels[trial.level] || '无风险'}} · {{trial.reasons.join('、')}} · {{trial.owner || '待分配'}} · {{trial.hours ? trial.hours+' 小时' : '无时限'}} · {{({manual:'转人工',auto:'命中自动规则，已禁发',confirm:'需确认',skip:'不可回复'})[trial.mode]}} · {{trial.suggestion}}</p>
-      <p v-for="r in trial?.routes" :key="r.channel+r.name">{{r.name}} · {{r.channel}} · {{r.reason}}</p>
+      <p v-for="r in trial?.routes" :key="r.channel+(r.id || r.name)">{{r.name}} · {{r.role}} · {{r.channel}} · {{r.reason}}</p>
     </article>
     <div class="line"><el-button type="primary" @click="submit(false)">保存配置</el-button><el-button @click="load">重新加载</el-button>
       <template v-if="tab!=='alerts'">

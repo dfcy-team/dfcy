@@ -125,7 +125,7 @@ def test_read_only_cannot_see_notes_or_change_case(setup):
     data = client.get(BASE, {"view": "detail", "review": row.pk}).data["data"]
     assert not data["manage"] and "staff" not in data and "card" not in data
     assert data["events"][0]["data"] == {}
-    for action in ("sync", "preview", "follow", "configure", "reply", "trial"):
+    for action in ("sync", "preview", "follow", "configure", "reply", "trial", "assign", "history"):
         assert client.post(f"{BASE}{store.pk}/{action}/", {}, format="json").status_code == 403
 
 
@@ -249,3 +249,104 @@ def test_reference_totals(setup):
                                      posted=timezone.now(), replied=None if n == 9 else n < 4)
     data = client.get(BASE, {"view": "stats", "sort": "rate"}).data["data"]
     assert [data[k] for k in ("total", "avg", "good", "low", "unanswered", "unknown")] == [10, 3.5, 6, 4, 5, 1]
+
+
+def test_severe_escalation_previews_once_and_preserves_history(setup):
+    from apps.sales_reviews.alerts import DEFAULT, detect, transition
+    from apps.sales_reviews.models import ReviewEvent, ReviewPolicy
+    from apps.integrations.models import FeishuDelivery
+    client, owner, store, row = setup
+    supervisor = user_for(store.tenant, "supervisor")
+    grant(supervisor, READ)
+    grant(supervisor, MANAGE)
+    policy = dict(DEFAULT, enabled=True, auto_assign=True, owner=owner.pk, supervisor=supervisor.pk,
+                  severe=["fire"], channels=["feishu"])
+    ReviewPolicy.objects.create(store=store, editor=owner, alerts=policy)
+    row.stars = 3
+    row.save()
+    issue = detect(row, policy)
+    transition(row, owner, "note", issue.version, note="private")
+    row.text = "fire"
+    row.save()
+    raised = detect(row, policy)
+    assert detect(row, policy).version == raised.version
+    assert raised.due == issue.started + timedelta(hours=2)
+    assert raised.started == issue.started and raised.owner_id == owner.pk
+    alerts = ReviewEvent.objects.filter(kind="alert", action="严重投诉升级")
+    assert sorted(alerts.values_list("data__id", flat=True)) == sorted([owner.pk, supervisor.pk])
+    assert ReviewEvent.objects.filter(action="内部备注", data__note="private").count() == 1
+    assert not FeishuDelivery.objects.exists() and not ReviewReply.objects.exists()
+
+
+def test_handoff_counts_match_filters_and_logs_hide_contacts(setup):
+    from apps.sales_reviews.alerts import DEFAULT, detect, transition
+    client, actor, store, row = setup
+    row.posted -= timedelta(days=2)
+    row.save()
+    issue = detect(row, DEFAULT)
+    transition(row, actor, "note", issue.version, note="test@example.invalid +12345678900")
+    data = client.get(BASE, {"view": "issues", "stage": "late24"}).data["data"]
+    assert data["count"] == data["handoff"]["late24"] == 1
+    assert data["handoff"]["oldest"] >= 46 * 60
+    logs = client.get(BASE, {"view": "logs"}).data["data"]
+    assert "example.invalid" not in str(logs) and "12345678900" not in str(logs)
+
+
+def test_scoped_deep_links_and_feishu_admin(setup):
+    from tests.test_sales_management import DataScope
+    from apps.masterdata.models import StoreMaster
+    client, actor, store, row = setup
+    other = StoreMaster.objects.create(tenant=store.tenant, platform=store.platform, code="other",
+                                       name="Other", country_code="PH", currency="PHP", timezone="Asia/Manila")
+    limited = user_for(store.tenant, "limited")
+    for code in (READ, MANAGE):
+        grant(limited, code, DataScope.ScopeType.CUSTOM, {"store_ids": [str(store.pk)]})
+    restricted = client_for(limited)
+    for shop in (other, create_scope("outside")[2]):
+        secret = ProductReview.objects.create(store=shop, shop="10", platform="shopee", stars=1,
+                                               external_id="888", posted=timezone.now(), text="hidden review")
+        response = restricted.get(BASE, {"view": "detail", "review": secret.pk})
+        assert response.status_code == 404 and "hidden review" not in str(response.data)
+        for view in ("list", "issues", "stats", "logs"):
+            assert restricted.get(BASE, {"view": view, "stores": str(shop.pk)}).status_code == 403
+    assert not restricted.get(BASE, {"view": "detail", "review": row.pk}).data["data"]["manage_feishu"]
+    from tests.test_sales_management import Role, UserRole
+    role = Role.objects.create(tenant=store.tenant, code="integration_admin", name="Integration administrator")
+    UserRole.objects.create(tenant=store.tenant, user=actor, role=role)
+    assert client.get(BASE, {"view": "detail", "review": row.pk}).data["data"]["manage_feishu"]
+    assert client.get(BASE, {"view": "config", "store": store.pk}).data["data"]["manage_feishu"]
+
+
+def test_current_owner_handoff_and_subscriber_roles(setup):
+    from apps.sales_reviews.alerts import DEFAULT, detect, stage_routes, transition, scan_due
+    from apps.sales_reviews.models import ReviewPolicy, ReviewEvent
+    client, actor, store, row = setup
+    new = user_for(store.tenant, "next_owner")
+    lead = user_for(store.tenant, "lead")
+    for user in (new, lead):
+        grant(user, READ)
+        grant(user, MANAGE)
+    policy = dict(DEFAULT, enabled=True, auto_assign=True, owner=actor.pk, supervisor=lead.pk,
+                  channels=["feishu"], recipients=[lead.pk, actor.pk])
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts=policy)
+    issue = detect(row, policy)
+    deadline = issue.due
+    with patch("apps.sales_reviews.alerts.timezone.now", return_value=deadline-timedelta(minutes=24)):
+        scan_due()
+    with patch("apps.sales_reviews.alerts.timezone.now", return_value=deadline-timedelta(minutes=10)):
+        issue = transition(row, actor, "assign", issue.version, new.pk)
+    assert issue.due == deadline
+    assert [r["id"] for r in stage_routes(issue, "转交")] == [new.pk]
+    with patch("apps.sales_reviews.alerts.timezone.now", return_value=deadline):
+        scan_due()
+        scan_due()
+    by_id = {event.data["id"]: event.data["role"] for event in ReviewEvent.objects.filter(action="到期升级")}
+    assert by_id == {new.pk: "当前负责人", lead.pk: "指定接收人 / 主管 · 到期升级"}
+    new.is_active = False
+    new.save(update_fields=["is_active"])
+    detail = client.get(BASE, {"view": "detail", "review": row.pk}).data["data"]
+    assert detail["card"]["owner_name"] == "需重新指派"
+    assert new.pk not in [u["id"] for u in detail["staff"]]
+    issue = transition(row, actor, "assign", issue.version, lead.pk)
+    assert issue.due == deadline and issue.owner_id == lead.pk
+    assert not ReviewReply.objects.exists()
