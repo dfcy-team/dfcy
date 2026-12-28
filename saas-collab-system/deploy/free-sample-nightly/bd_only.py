@@ -5,14 +5,27 @@ import sys
 from combined_candidate import BASE, MODULES, check
 
 ANCHOR = b"        if not apply: return 'create_candidate',None\n"
-INSERT = b"""        from apps.influencers.sample_reconcile import day_window, reconcile_verified
-        candidates = list(sample_query.filter(
+GUARD = b"        if matches or sample_query.filter(tenant=tenant,sample_order_no=row['order']).exists(): return 'record_exists_now',None"
+CROSS_STORE = b"        if sample_query.filter(tenant=tenant,sample_order_no=row['order']).exclude(store=store).exists(): return 'cross_store_order',None"
+SKIP = b"        if oid not in known and ids[oid]==1 and oid.isascii() and oid.isdecimal():"
+SELECT = b"""        if ((oid not in known or (sale.store_id,oid) in pending_orders)
+                and ids[oid]==1 and oid.isascii() and oid.isdecimal()):"""
+LOOP = b"    for sale in recent:\n"
+PENDING = b"""    pending_orders = set(samples.filter(sample_order_no__in=list(ids), source='manual',
+        link_type='DRJL', status='pending', is_deleted=False, outreach_task__isnull=False
+        ).values_list('store_id','sample_order_no'))
+"""
+INSERT = b"""        from apps.influencers.sample_reconcile import reconcile_verified
+        candidates = matches or list(sample_query.filter(
             tenant=tenant, store=store, influencer=creator, external_product_id=row['product'],
             is_deleted=False, sample_order_no='', source='manual', link_type='DRJL',
-            **day_window(sent_at)).order_by('pk')[:2])
+            status='pending').order_by('pk')[:2])
         if candidates:
             bd = candidates[0]
             if (len(candidates) != 1 or not creator.handle or not bd.outreach_task_id
+                    or bd.is_deleted or bd.source != 'manual' or bd.link_type != 'DRJL'
+                    or bd.influencer_id != creator.pk or bd.external_product_id != row['product']
+                    or not bd.sample_sent_at or not row['product']
                     or bd.status != 'pending' or bd.owner_id == owner.pk or bd.shipped_at
                     or not row.get('warehouse_source')):
                 return 'ambiguous_sample',None
@@ -25,8 +38,11 @@ INSERT = b"""        from apps.influencers.sample_reconcile import day_window, r
                     expected = Counter((s.pk, l['quantity']) for l,s in checked)
                     if Counter((i.sku_id,i.quantity) for i in lines_bd) != expected:
                         return 'sample_conflict',None
+            # The live helper locates blank orders by the BD registration day.
+            # The warehouse chronology was checked independently against the real sale above.
             result = reconcile_verified(tenant=tenant, store=store, creator=creator,
-                product=row['product'], order=row['order'], sent_at=sent_at, shipped_at=shipped_at,
+                product=row['product'], order=row['order'], sent_at=sent_at if matches else bd.sample_sent_at,
+                shipped_at=shipped_at,
                 warehouse=warehouse, checked=checked, actor=owner, apply=apply)
             if apply and result == 'refreshed_bd' and not SampleFulfillment.objects.filter(
                     tenant=tenant, pk=bd.pk, is_deleted=False, owner_id=bd.owner_id,
@@ -41,9 +57,11 @@ def prepare(source, module, output):
     original = source.read_bytes()
     check(original, BASE, "runner.py")
     check(module.read_bytes(), MODULES["sample_reconcile.py"], "sample_reconcile.py")
-    if original.count(ANCHOR) != 1:
-        raise ValueError("runner anchor mismatch")
-    candidate = original.replace(ANCHOR, INSERT + ANCHOR)
+    candidate = original
+    for old, new in ((GUARD, CROSS_STORE), (LOOP, PENDING + LOOP), (SKIP, SELECT), (ANCHOR, INSERT + ANCHOR)):
+        if candidate.count(old) != 1:
+            raise ValueError("runner anchor mismatch")
+        candidate = candidate.replace(old, new)
     compile(candidate, "runner.py", "exec")
     with output.open("xb") as f:
         f.write(candidate)
