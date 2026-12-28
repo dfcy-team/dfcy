@@ -37015,7 +37015,7 @@
         "IsAuthenticated"
       ],
       "owner": "lazada_flash",
-      "guard_source_sha256": "9086050aea640176869ad0348b15f3a1560ba6f9c86d2cdfbead8ef07b20cb70"
+      "guard_source_sha256": "1fe39ae5e0fc0fef4eee050d22fdff127d1f262e41a62a83760470203462f52c"
     },
     {
       "route": "api/internal/marketing/flash-sales/lazada/batches/<int:pk>/notify/",
@@ -57231,5 +57231,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "6f61f6730cac4c5a2282127e9ff64c41e36390abe95f4b4be8349902753ebf36"
+  "catalog_hash": "4cd7a8a66e82d5d6e24cc5d2a4805caa0ab7ddfc18907786905e235bc1651c60"
 }
