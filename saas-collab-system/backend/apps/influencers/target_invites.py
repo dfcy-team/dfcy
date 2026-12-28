@@ -3,16 +3,38 @@ import json
 import os
 import time
 from collections import defaultdict
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 BJ = timezone(timedelta(hours=8))
 ROOT = "/affiliate_seller/202508/target_collaborations/"
 
 
+SINCE = datetime(2026, 12, 1, tzinfo=BJ)
+
+
 def binding(task):
-    return [task.tenant_id, task.pk, task.store_id, task.task_no,
-            task.external_product_id, task.dispatch_time.isoformat()]
+    key = [task.tenant_id, task.pk, task.store_id, task.task_no,
+           task.external_product_id, task.dispatch_time.isoformat()]
+    if task.status == "completed":
+        key.extend(["completed", task.finalized_at.isoformat()])
+    return key
+
+
+def cached(task):
+    db = os.environ.get("OUTREACH_SEND_DB")
+    if not db:
+        return None
+    try:
+        snapshot = json.loads(Path(db).with_name(f"target-invites-{task.tenant_id}.json").read_text(encoding="utf-8"))
+        row = snapshot["results"][str(task.pk)]
+        if snapshot["tenant"] == task.tenant_id and row["binding"] == binding(task) and all(
+            type(row[k]) is int and row[k] >= 0 for k in ("invite", "matched", "recipients")
+        ):
+            return row, snapshot["captured"]
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    return None
 
 
 def fetch(request, product, start, end):
@@ -103,7 +125,7 @@ def calculate(task, invitations, now):
     unique = set()
     sent = 0
     for created, recipients in invitations:
-        if created < task.dispatch_time.timestamp():
+        if created < task.dispatch_time.timestamp() or created > now.timestamp():
             continue
         sent += len(recipients)
         unique.update(recipients)
@@ -130,20 +152,33 @@ def calculate(task, invitations, now):
 def collect(tenant, now):
     from apps.influencers.models import OutreachTask
 
-    tasks = OutreachTask.objects.filter(tenant_id=tenant, status="in_progress", is_deleted=False,
+    from django.db.models import Q
+
+    tasks = OutreachTask.objects.filter(Q(status="in_progress") | Q(status="completed", started_at__gte=SINCE),
+                                        tenant_id=tenant, is_deleted=False,
                                         store__platform__platform_type="tiktok")
     groups, results, failed = defaultdict(list), {}, {}
     for task in tasks:
         if not task.dispatch_time or task.dispatch_time > now or not task.external_product_id.isdigit():
             failed[task.task_no] = "invalid_binding"
             continue
+        if task.status == "completed":
+            if not task.finalized_at or not task.dispatch_time <= task.finalized_at <= now:
+                failed[task.task_no] = "invalid_finish"
+                continue
+            previous = cached(task)
+            if previous:
+                results[str(task.pk)] = previous[0]
+                continue
         groups[task.store_id, task.external_product_id].append(task)
     for (_, product), group in groups.items():
         try:
             first = min(t.dispatch_time for t in group)
-            invites = list(fetch(api(group[0]), product, first.timestamp(), now.timestamp()))
+            last = max(t.finalized_at if t.status == "completed" else now for t in group)
+            invites = list(fetch(api(group[0]), product, first.timestamp(), last.timestamp()))
             for task in group:
-                results[str(task.pk)] = calculate(task, invites, now)
+                end = task.finalized_at if task.status == "completed" else now
+                results[str(task.pk)] = calculate(task, invites, end)
         except Exception as exc:
             for task in group:
                 failed[task.task_no] = type(exc).__name__
@@ -152,24 +187,20 @@ def collect(tenant, now):
 
 def combined_counts(task, ledger):
     db = os.environ.get("OUTREACH_SEND_DB")
-    if task.status != "in_progress" or task.is_deleted:
+    closed = task.status == "completed" and task.started_at and task.started_at >= SINCE
+    if (task.status != "in_progress" and not closed) or task.is_deleted:
         return ledger
     result = dict(ledger or {"message": None, "captured": "", "running": 0, "pending": 0})
     result.update(invite=None, total=None, invite_source="TikTok", invite_captured=None)
-    if not db or not task.dispatch_time:
+    if not db or not task.dispatch_time or (closed and not task.finalized_at):
         return result
-    try:
-        path = Path(db).with_name(f"target-invites-{task.tenant_id}.json")
-        snapshot = json.loads(path.read_text(encoding="utf-8"))
-        row = snapshot["results"][str(task.pk)]
-        if row["binding"] != binding(task) or snapshot["tenant"] != task.tenant_id:
-            return result
-        if not all(type(row[k]) is int and row[k] >= 0 for k in ("invite", "matched", "recipients")):
-            return result
+    match = cached(task)
+    if match:
+        row, stamp = match
+        if closed:
+            stamp = task.finalized_at.astimezone(BJ).strftime("%Y-%m-%d %H:%M:%S")
         result.update(invite=row["invite"], matched_samples=row["matched"],
-                      invited_people=row["recipients"], invite_captured=snapshot["captured"])
+                      invited_people=row["recipients"], invite_captured=stamp)
         if ledger and (ledger["message"] is not None or not (ledger["pending"] or ledger["running"])):
             result["total"] = row["invite"] + (ledger["message"] or 0)
-    except (OSError, KeyError, TypeError, ValueError):
-        pass
     return result
