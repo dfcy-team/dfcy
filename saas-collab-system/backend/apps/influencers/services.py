@@ -17,7 +17,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Exists, Model, OuterRef, Q, QuerySet
 from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.audit.services import write_operation_log
 from apps.audit.models import NotificationMessage
@@ -26,6 +26,7 @@ from apps.products.models import ProductSKU, ProductSPU
 from apps.tenants.models import Tenant
 
 from .models import (
+    BDVideoAttribution,
     FulfillmentStatusEvent,
     Influencer,
     InfluencerRestrictEvent,
@@ -41,7 +42,8 @@ from .models import (
     influencer_identity_key,
     influencer_identity_queryset,
 )
-from .attribution import create_sample_attribution_snapshot
+from .attribution import create_sample_attribution_snapshot, influencer_account, sync_sample_sku_snapshot
+from .scopes import require_object
 from .bd_config import sample_video_overdue_days
 from .sample_costs import (
     COST_FIELDS, CURRENT_COST_SOURCE, UNMATCHED_COST_SOURCE,
@@ -105,6 +107,7 @@ SAMPLE_VIDEO_RECONCILE_STATUSES = frozenset(
 # controlled Feishu full export.  It is not a second generic status endpoint:
 # callers must identify this source and provide a stable source event key.
 FEISHU_FULL_SAMPLE_STATUS_SOURCE = FulfillmentStatusEvent.SOURCE_IMPORT
+SAMPLE_ORDER_CSV_SOURCE = "bigseller_sample_order_csv"
 FEISHU_PERSONNEL_POLICY = "feishu_unmatched_to_liyejun_v1"
 FEISHU_PERSONNEL_RESOLUTIONS = frozenset(
     {"exact_match", "unmatched_fallback", "blank_dispatcher_uses_owner"}
@@ -170,6 +173,8 @@ def _generate_sample_fulfillment_no(tenant, link_type):
 
 
 def _assert_task_accepts_target(task, *, allow_completed=False):
+    if task.status == OutreachTask.Status.PAUSED:
+        raise ValidationError({"outreach_task": "任务已暂停，请恢复任务后再新增送样或修改建联目标。"}, code="conflict")
     blocked_statuses = {OutreachTask.Status.CANCELLED}
     if not allow_completed:
         blocked_statuses.add(OutreachTask.Status.COMPLETED)
@@ -298,6 +303,8 @@ def _tenant_influencer(user, influencer_id, *, for_update, _historical_inactive_
         raise ValidationError(
             {"influencer": "Influencer does not exist in the current tenant."}
         ) from exc
+    if influencer.is_deleted:
+        raise ValidationError({'influencer': '该档案已删除，请先恢复档案。'})
     if influencer.status != Influencer.Status.ACTIVE and not _historical_inactive_link_allowed(
         user, influencer, _historical_inactive_scope
     ):
@@ -324,6 +331,8 @@ def _lock_influencer_identity(*, user, influencer, _historical_inactive_scope=No
     locked = next((profile for profile in identity_profiles if profile.pk == selected.pk), None)
     if locked is None:
         raise ValidationError({"influencer": "Influencer identity group is empty."})
+    if locked.is_deleted:
+        raise ValidationError({'influencer': '该档案已删除，请先恢复档案。'})
     if locked.status != Influencer.Status.ACTIVE and not _historical_inactive_link_allowed(
         user, locked, _historical_inactive_scope
     ):
@@ -1080,6 +1089,7 @@ def _sample_item_payload(item):
 def _recalculate_sample_costs(*, user, fulfillment, item_payloads):
     """Replace item cost snapshots and aggregate cost in one transaction."""
     item_payloads = _normalize_item_payloads(item_payloads)
+    item_payloads = _resolve_sample_item_products(user, fulfillment, item_payloads)
     # Resolve and validate every requested warehouse before removing the old
     # snapshots. Country alone cannot select a warehouse when several exist.
     try:
@@ -1111,12 +1121,12 @@ def _recalculate_sample_costs(*, user, fulfillment, item_payloads):
     # Reuse only exact request inputs; preserve database SKU matching semantics.
     sku_cache = {}
     resolved_skus = []
-    for payload in item_payloads:
-        key = (id(payload.get("sku")), str(payload.get("requested_sku") or ""))
-        if key not in sku_cache:
-            sku_cache[key] = _purchase_cost_for_payload(user.tenant, payload)
-        resolved_skus.append(sku_cache[key])
     snapshot_time = timezone.now()
+    for payload in item_payloads:
+        key = (id(payload.get("sku")), str(payload.get("requested_sku") or ""), getattr(payload.get("warehouse"), "pk", None))
+        if key not in sku_cache:
+            sku_cache[key] = _purchase_cost_for_sample_payload(user.tenant, payload, as_of=snapshot_time)
+        resolved_skus.append(sku_cache[key])
     versions = confirmed_sample_costs_for(
         tenant=user.tenant, as_of=snapshot_time,
         pairs=[(resolved[1], payload.get("warehouse"))
@@ -1129,12 +1139,7 @@ def _recalculate_sample_costs(*, user, fulfillment, item_payloads):
 
     sku_quantity = 0
     saved_items = []
-    for raw_payload, resolved_sku in zip(item_payloads, resolved_skus):
-        payload = _inherit_item_product(
-            raw_payload,
-            product_id=fulfillment.external_product_id,
-            product_name=fulfillment.product_name_snapshot,
-        )
+    for payload, resolved_sku in zip(item_payloads, resolved_skus):
         # Computed fields must never be accepted from a client or reused verbatim.
         for field_name in (
             "id",
@@ -1191,16 +1196,6 @@ def _recalculate_sample_costs(*, user, fulfillment, item_payloads):
 
 
 def _current_sample_item_costs(*, tenant, fulfillment, payload, allow_auto_warehouse=False, strict_sku=True, as_of=None, resolved_sku=None, versions=None):
-    try:
-        normalized, sku, status = resolved_sku if resolved_sku is not None else _purchase_cost_for_payload(tenant, payload)
-    except ValidationError:
-        if strict_sku:
-            raise
-        normalized, sku, status = _normalize_sku(payload.get("requested_sku")), None, "ambiguous"
-    if payload.get("sku") is None and status == "matched_normalized":
-        sku, status = None, "ambiguous"
-    if sku is not None:
-        normalized = _normalize_sku(sku.sku_code)
     country = (fulfillment.store.country_code or "").strip().upper()
     site = str(payload.get("site_code") or "").strip().upper()
     warehouse = payload.get("warehouse")
@@ -1218,6 +1213,18 @@ def _current_sample_item_costs(*, tenant, fulfillment, payload, allow_auto_wareh
         )
     ):
         warehouse = None
+    try:
+        normalized, sku, status = resolved_sku if resolved_sku is not None else _purchase_cost_for_sample_payload(
+            tenant, {**payload, "warehouse": warehouse}, as_of=as_of,
+        )
+    except ValidationError:
+        if strict_sku:
+            raise
+        normalized, sku, status = _normalize_sku(payload.get("requested_sku")), None, "ambiguous"
+    if payload.get("sku") is None and status == "matched_normalized":
+        sku, status = None, "ambiguous"
+    if sku is not None:
+        normalized = _normalize_sku(sku.sku_code)
     return sample_item_cost_fields(
         tenant=tenant, sku=sku, warehouse=warehouse, quantity=payload.get("quantity", 1),
         normalized=normalized, status=status, as_of=as_of, versions=versions,
@@ -1263,6 +1270,53 @@ def _inherit_item_product(payload, *, product_id, product_name):
     if not str(item.get("product_name") or "").strip() and product_name:
         item["product_name"] = product_name
     return item
+
+
+def _resolve_sample_item_products(user, fulfillment, payloads):
+    primary = str(fulfillment.external_product_id or "").strip()
+    primary_name = fulfillment.product_name_snapshot
+    separator = r"[,，、;；\r\n]+"
+    primary_is_list = bool(re.search(separator, primary))
+    catalog = {}
+    items = []
+    for row in payloads:
+        product_id = str(row.get("external_product_id") or "").strip()
+        if not product_id or product_id == primary:
+            if primary_is_list:
+                if row.get("requested_sku") or row.get("sku"):
+                    raise ValidationError({"items": "请为每条 SKU 选择一个实际商品 ID。"})
+                items.append({**row, "external_product_id": ""})
+            else:
+                items.append(_inherit_item_product(row, product_id=primary, product_name=primary_name))
+            continue
+        if re.search(separator, product_id):
+            raise ValidationError({"items": "每条送样明细只能填写一个商品 ID。"})
+        if product_id not in catalog:
+            matches = resolve_outreach_products(
+                tenant=user.tenant, store_id=fulfillment.store_id, product_id=product_id,
+            )["candidates"]
+            if not matches:
+                raise ValidationError({"items": "明细商品不在送样店铺的商品目录中，请核对商品 ID。"})
+            catalog[product_id] = matches[0]
+        product = catalog[product_id]
+        sku = row.get("requested_sku")
+        selected = row.get("sku")
+        sku_codes = {str(sku or "").casefold()}
+        if selected is not None:
+            sku_codes.update({selected.sku_code.casefold(), selected.legacy_sku_code.casefold()})
+        if (sku or selected) and product["skus"] and sku_codes.isdisjoint(
+            {code.casefold() for code in product["skus"]}
+        ):
+            raise ValidationError({"items": "该 SKU 不属于所选商品，请按样品订单核对。"})
+        items.append({**row, "external_product_id": product_id, "product_name": product["product_name"]})
+    products_by_sku = {}
+    for item in items:
+        sku_key = (item.get("requested_sku") or "").casefold()
+        if sku_key:
+            previous = products_by_sku.setdefault(sku_key, item["external_product_id"])
+            if previous != item["external_product_id"]:
+                raise ValidationError({"items": "同一送样暂不支持将同一个 SKU 编码保存到不同商品。"})
+    return items
 
 
 def _normalize_sku(value):
@@ -1315,6 +1369,37 @@ def _purchase_cost_for_payload(tenant, payload):
         )
         return _normalize_sku(selected_sku.sku_code), selected_sku, matched_status
     return _purchase_cost_for_item(tenant, requested_sku)
+
+
+def _purchase_cost_for_sample_payload(tenant, payload, *, as_of=None):
+    """Resolve exact same-SPU ambiguity by current confirmed warehouse cost only."""
+    result = _purchase_cost_for_payload(tenant, payload)
+    if payload.get("sku") is not None or result[2] != "ambiguous":
+        return result
+    warehouse = payload.get("warehouse")
+    if warehouse is None or warehouse.tenant_id != tenant.pk or warehouse.status != StatusChoices.ACTIVE:
+        return result
+    requested = str(payload.get("requested_sku") or "").strip()
+    candidates = list(ProductSKU.objects.filter(tenant=tenant, is_active=True).filter(
+        Q(sku_code__iexact=requested) | Q(legacy_sku_code__iexact=requested),
+    ).order_by("pk"))
+    if len(candidates) < 2 or len({sku.spu_id for sku in candidates}) != 1:
+        return result
+    as_of = as_of or timezone.now()
+    versions = confirmed_sample_costs_for(tenant=tenant, pairs=[(sku, warehouse) for sku in candidates], as_of=as_of)
+    eligible = []
+    for sku in candidates:
+        version, _source = versions.get((sku.pk, warehouse.pk), (None, ""))
+        if (version is not None and version.currency == "CNY" and version.created_at <= as_of
+                and version.confirmed_cost.is_finite() and version.confirmed_cost >= 0):
+            eligible.append((sku, version))
+    if not eligible:
+        return result
+    # Version numbers are local to each SKU, so compare immutable confirmation
+    # records by creation time rather than comparing unrelated version counters.
+    sku, _version = max(eligible, key=lambda pair: (pair[1].created_at, pair[1].effective_from, pair[1].pk))
+    status = "matched_new_sku" if sku.sku_code.casefold() == requested.casefold() else "matched_legacy_sku"
+    return _normalize_sku(sku.sku_code), sku, status
 
 
 def _product_snapshot_fields(*, tenant, store, external_product_id, fallback_name, sku_prefix=""):
@@ -1472,7 +1557,7 @@ def create_outreach_task(*, user, validated_data):
 
 @transaction.atomic
 def update_outreach_task(*, user, task, validated_data, expected_version):
-    """Safely edit mutable task facts without touching workflow state timestamps."""
+    """Edit task facts atomically; delegate requested status to the workflow."""
     _lock_tenant(user)
     task = _locked_task(user, _pk(task))
     if task.is_deleted:
@@ -1484,6 +1569,11 @@ def update_outreach_task(*, user, task, validated_data, expected_version):
         )
 
     data = dict(validated_data)
+    requested_status = data.pop("status", None)
+    if not data and requested_status is not None:
+        if requested_status == task.status:
+            return task
+        return transition_outreach_task(user=user, task=task, status=requested_status, expected_version=expected_version)
     if any(
         field in data
         for field in ("source_owner_name_snapshot", "source_dispatcher_name_snapshot")
@@ -1527,6 +1617,8 @@ def update_outreach_task(*, user, task, validated_data, expected_version):
         changes["task_no"] = task_no
     if "task_name" in data:
         changes["task_name"] = str(data["task_name"] or "").strip()
+    if "dispatch_requirements" in data:
+        changes["dispatch_requirements"] = data["dispatch_requirements"].strip()
     if "priority" in data:
         changes["priority"] = data["priority"]
     if "sku_prefix" in data:
@@ -1573,6 +1665,7 @@ def update_outreach_task(*, user, task, validated_data, expected_version):
     before = {
         "task_no": task.task_no,
         "task_name": task.task_name,
+        "dispatch_requirements": task.dispatch_requirements,
         "priority": task.priority,
         "store": task.store_id,
         "external_product_id": task.external_product_id,
@@ -1584,6 +1677,7 @@ def update_outreach_task(*, user, task, validated_data, expected_version):
     after = {
         "task_no": changes.get("task_no", task.task_no),
         "task_name": changes.get("task_name", task.task_name),
+        "dispatch_requirements": changes.get("dispatch_requirements", task.dispatch_requirements),
         "priority": changes.get("priority", task.priority),
         "store": _pk(changes.get("store", task.store_id)),
         "external_product_id": changes.get("external_product_id", task.external_product_id),
@@ -1627,6 +1721,8 @@ def update_outreach_task(*, user, task, validated_data, expected_version):
         before=before,
         after=after,
     )
+    if requested_status is not None and requested_status != task.status:
+        task = transition_outreach_task(user=user, task=task, status=requested_status, expected_version=task.version)
     if "target_count" in changes:
         task = recompute_outreach_task_completion(user=user, task=task)
     return task
@@ -2010,10 +2106,35 @@ def soft_delete_outreach_target(*, user, task, target, expected_version):
 
 
 @transaction.atomic
-def soft_delete_outreach_task(*, user, task, expected_version):
+def soft_delete_outreach_task(*, user, task, expected_version, cascade_samples=True):
     if expected_version is None:
         raise ValidationError({"version": "Expected task version is required."})
+    _lock_tenant(user)
     task = _locked_task(user, _pk(task))
+    if task.is_deleted or task.version != expected_version:
+        raise ValidationError({"version": "Outreach task was changed by another request."}, code="conflict")
+    samples = []
+    if cascade_samples:
+        from .scopes import filter_queryset, require_object, require_scope
+
+        require_scope(user, "influencers.outreach.manage")
+        require_object(user, task, "influencers.outreach.manage")
+
+        children = SampleFulfillment.objects.filter(tenant=user.tenant, outreach_task=task, is_deleted=False)
+        samples = list(children.select_for_update().order_by("pk"))
+        if samples:
+            message = "无权删除该任务的全部关联送样，任务及送样均未删除。"
+            try:
+                require_scope(user, "influencers.fulfillment.manage")
+                visible_ids = set(filter_queryset(user, children, "influencers.fulfillment.manage").values_list("pk", flat=True))
+            except PermissionDenied as exc:
+                raise PermissionDenied(message) from exc
+            if visible_ids != {sample.pk for sample in samples}:
+                raise PermissionDenied(message)
+        # Reuse audited deletion without recomputing a task being removed.
+        for sample in samples:
+            soft_delete_sample_fulfillment(user=user, fulfillment=sample,
+                                          expected_version=sample.version, recompute_related=False)
     now = timezone.now()
     updated = QuerySet.update(
         OutreachTask.objects.filter(
@@ -2033,7 +2154,11 @@ def soft_delete_outreach_task(*, user, task, expected_version):
             code="conflict",
         )
     task.refresh_from_db()
-    _audit(user, "outreach_delete", "outreach_task", task, after={"is_deleted": True})
+    task._cascade_deleted_sample_count = len(samples)
+    _audit(user, "outreach_delete", "outreach_task", task, after={
+        "is_deleted": True, "deleted_sample_count": len(samples),
+        "deleted_sample_ids": [sample.pk for sample in samples],
+    })
     return task
 
 
@@ -2140,9 +2265,13 @@ def transition_outreach_task(*, user, task, status, expected_version):
     if status not in OutreachTask.Status.values:
         raise ValidationError({"status": "Unsupported task status."})
     allowed = {
-        OutreachTask.Status.PENDING: {OutreachTask.Status.IN_PROGRESS, OutreachTask.Status.CANCELLED},
-        OutreachTask.Status.IN_PROGRESS: {OutreachTask.Status.COMPLETED, OutreachTask.Status.CANCELLED},
-        OutreachTask.Status.COMPLETED: set(),
+        OutreachTask.Status.PENDING: {OutreachTask.Status.IN_PROGRESS, OutreachTask.Status.PAUSED, OutreachTask.Status.CANCELLED},
+        OutreachTask.Status.IN_PROGRESS: {OutreachTask.Status.COMPLETED, OutreachTask.Status.CANCELLED, OutreachTask.Status.PAUSED},
+        OutreachTask.Status.PAUSED: {
+            OutreachTask.Status.PENDING if task.paused_from_pending else OutreachTask.Status.IN_PROGRESS,
+            OutreachTask.Status.CANCELLED,
+        },
+        OutreachTask.Status.COMPLETED: {OutreachTask.Status.IN_PROGRESS},
         OutreachTask.Status.CANCELLED: set(),
     }
     if status not in allowed[task.status]:
@@ -2150,7 +2279,9 @@ def transition_outreach_task(*, user, task, status, expected_version):
     before = {"status": task.status, "version": task.version}
     now = timezone.now()
     changes = {"status": status, "version": task.version + 1, "updated_at": now}
+    changes["paused_from_pending"] = status == OutreachTask.Status.PAUSED and task.status == OutreachTask.Status.PENDING
     if status == OutreachTask.Status.IN_PROGRESS:
+        changes["finalized_at"] = None
         changes["started_at"] = task.started_at or now
         changes["outreach_at"] = task.outreach_at or now
     if status in {OutreachTask.Status.COMPLETED, OutreachTask.Status.CANCELLED}:
@@ -2332,7 +2463,8 @@ def _recompute_related_task(*, user, fulfillment):
 
 @transaction.atomic
 def create_sample_fulfillment(
-    *, user, request_key, validated_data, item_payloads, _historical_inactive_scope=None
+    *, user, request_key, validated_data, item_payloads, _historical_inactive_scope=None,
+    _order_csv_dates=None,
 ):
     operation_started_at = perf_counter()
     tenant_lock_started_at = operation_started_at
@@ -2355,8 +2487,26 @@ def create_sample_fulfillment(
             {"source_personnel": "Source personnel snapshots are writable only by the Feishu import adapter."},
             code="forbidden",
         )
+    is_order_csv = _order_csv_dates is not None
+    if is_order_csv != (data.get("source") == SAMPLE_ORDER_CSV_SOURCE):
+        raise ValidationError({"source": "This source is reserved for the sample order CSV adapter."})
+    if is_order_csv:
+        sent, shipped = _order_csv_dates
+        if (
+            not isinstance(sent, datetime) or timezone.is_naive(sent)
+            or (shipped is not None and (
+                not isinstance(shipped, datetime) or timezone.is_naive(shipped) or shipped < sent
+            ))
+            or data.get("outreach_task") is not None
+            or _pk(data.get("owner")) != user.pk
+            or not str(data.get("sample_order_no") or "").strip()
+        ):
+            raise ValidationError({"source": "Invalid standalone sample order CSV facts."})
     item_payloads = _normalize_item_payloads(item_payloads)
-    request_hash = _payload_hash({"fulfillment": data, "items": item_payloads})
+    request_payload = {"fulfillment": data, "items": item_payloads}
+    if is_order_csv:
+        request_payload["order_csv_dates"] = _order_csv_dates
+    request_hash = _payload_hash(request_payload)
     existing = SampleFulfillment.objects.select_for_update().filter(
         tenant=user.tenant, request_key=request_key
     ).first()
@@ -2448,10 +2598,12 @@ def create_sample_fulfillment(
         return reused, False
 
     fulfillment_data = dict(data)
-    has_sample_order = bool(str(data.get("sample_order_no") or "").strip())
     initial_status = SampleFulfillment.Status.PENDING
-    sample_sent_at = timezone.now()
-    initial_shipped_at = timezone.now() if has_sample_order else None
+    if is_order_csv:
+        sample_sent_at, initial_shipped_at = _order_csv_dates
+    else:
+        sample_sent_at = timezone.now()
+        initial_shipped_at = timezone.now() if str(data.get("sample_order_no") or "").strip() else None
     fulfillment_data.update(
         {
             "outreach_task": task,
@@ -2518,13 +2670,9 @@ def create_sample_fulfillment(
         item_payloads=item_payloads,
     )
     cost_recalculation_ms = round((perf_counter() - cost_recalculation_started_at) * 1000, 1)
-    create_sample_attribution_snapshot(
-        tenant=user.tenant,
-        fulfillment=fulfillment,
-        owner=owner,
-        influencer=influencer,
-        store=store,
-    )
+    attribution_args = dict(tenant=user.tenant, fulfillment=fulfillment, owner=owner, influencer=influencer, store=store)
+    if not is_order_csv:
+        create_sample_attribution_snapshot(**attribution_args)
     FulfillmentStatusEvent.objects.create(
         tenant=user.tenant,
         fulfillment=fulfillment,
@@ -2533,7 +2681,7 @@ def create_sample_fulfillment(
         actor=user,
         reason="created",
     )
-    if has_sample_order:
+    if initial_shipped_at is not None:
         before_version = fulfillment.version
         _cas_state_update(
             fulfillment,
@@ -2552,8 +2700,10 @@ def create_sample_fulfillment(
             from_status=SampleFulfillment.Status.PENDING,
             to_status=SampleFulfillment.Status.SHIPPED,
             actor=user,
-            reason="sample_order_no_added",
+            reason="sample_order_csv_shipped" if is_order_csv else "sample_order_no_added",
         )
+    if is_order_csv:
+        create_sample_attribution_snapshot(**attribution_args, source=SAMPLE_ORDER_CSV_SOURCE)
     _audit(
         user,
         "sample_create",
@@ -5099,6 +5249,63 @@ def transition_sample_fulfillment(
 
 
 @transaction.atomic
+@transaction.atomic
+def reassign_sample_influencer(*, user, fulfillment, influencer_id, expected_version):
+    """Correct the creator without re-running shipment, costs or status changes."""
+    _lock_tenant(user)
+    influencer = _assert_influencer_not_blacklisted(
+        user=user,
+        influencer=_tenant_influencer(user, influencer_id, for_update=False),
+        message="不能更换为黑名单达人。",
+    )
+    permission = "influencers.fulfillment.manage"
+    require_object(user, influencer, permission)
+    fulfillment = _locked_sample_fulfillment(user=user, fulfillment=fulfillment)
+    require_object(user, fulfillment, permission)
+    if fulfillment.is_deleted or fulfillment.version != expected_version:
+        raise ValidationError({"version": "送样记录已变化，请刷新后重试。"}, code="conflict")
+    if fulfillment.influencer_id == influencer.pk:
+        return fulfillment
+    if fulfillment.outreach_task_id or fulfillment.outreach_target_id:
+        raise ValidationError({"influencer": "已关联建联任务的送样不能单独更换达人。"})
+    if fulfillment.status not in {
+        SampleFulfillment.Status.PENDING,
+        SampleFulfillment.Status.SHIPPED,
+        SampleFulfillment.Status.DELIVERED,
+        SampleFulfillment.Status.OVERDUE,
+    }:
+        raise ValidationError({"influencer": "当前送样状态不允许更换达人。"})
+    if influencer.platform.casefold() != "tiktok" or influencer.name.startswith("待识别达人"):
+        raise ValidationError({"influencer": "请选择有效的 TikTok 达人档案。"})
+
+    snapshot = BdSampleAttributionSnapshot.objects.select_for_update().filter(
+        tenant=user.tenant, fulfillment=fulfillment,
+    ).first()
+    evidence_scope = {"tenant": user.tenant, "sample_fulfillment": fulfillment}
+    if (
+        VideoResult.objects.filter(**evidence_scope).exists()
+        or BDVideoAttribution.objects.filter(**evidence_scope).exists()
+        or (snapshot and snapshot.order_attribution_snapshots.exists())
+    ):
+        raise ValidationError({"influencer": "送样已关联视频或订单归因，不能直接更换达人。"})
+
+    previous_id = fulfillment.influencer_id
+    QuerySet.update(
+        SampleFulfillment.objects.filter(pk=fulfillment.pk, tenant=user.tenant),
+        influencer=influencer, version=fulfillment.version + 1, updated_at=timezone.now(),
+    )
+    if snapshot:
+        snapshot.influencer = influencer
+        snapshot.creator_username = influencer_account(influencer)
+        snapshot.save(update_fields=["influencer", "creator_username"])
+    _audit(
+        user, "sample_influencer_reassigned", "sample_fulfillment", fulfillment,
+        before={"influencer_id": previous_id},
+        after={"influencer_id": influencer.pk, "version": fulfillment.version + 1},
+    )
+    return fulfillment
+
+
 def update_sample_fulfillment(
     *,
     user,
@@ -5148,11 +5355,24 @@ def update_sample_fulfillment(
         items_mode = "append"
         item_payloads = append_item_payloads
     has_item_change = item_payloads is not None
-    metadata_only = bool(data) and set(data) <= {"fulfillment_no", "type_no", "sample_sent_at"} and not has_item_change
+    identity_only = bool(data) and set(data) <= {"fulfillment_no", "type_no", "external_product_id", "sample_sent_at"} and not has_item_change
     if not data and not has_item_change:
         raise ValidationError({"detail": "At least one editable fulfillment field is required."})
 
     changes = {}
+    if "external_product_id" in data:
+        product_id = str(data["external_product_id"] or "").strip()
+        if fulfillment.outreach_task_id or fulfillment.outreach_target_id or (fulfillment.external_product_id or "").strip():
+            raise ValidationError({"external_product_id": "仅未关联任务且商品 ID 为空的送样可以补录。"})
+        if not product_id or re.search(r"[,，、;；\r\n]+", product_id):
+            raise ValidationError({"external_product_id": "请填写一个有效的商品 ID。"})
+        matches = resolve_outreach_products(
+            tenant=user.tenant, store_id=fulfillment.store_id, product_id=product_id,
+        )["candidates"]
+        if not matches:
+            raise ValidationError({"external_product_id": "该商品不在原店铺目录中，请核对商品 ID。"})
+        changes["external_product_id"] = product_id
+        changes["product_name_snapshot"] = matches[0]["product_name"] or fulfillment.product_name_snapshot
     reserve_current(fulfillment)
     for field_name in ("fulfillment_no", "type_no"):
         if field_name in data:
@@ -5188,6 +5408,7 @@ def update_sample_fulfillment(
     before = {
         "fulfillment_no": fulfillment.fulfillment_no,
         "type_no": fulfillment.type_no,
+        "external_product_id": fulfillment.external_product_id,
         "sample_order_no": fulfillment.sample_order_no,
         "sample_sent_at": fulfillment.sample_sent_at.isoformat() if fulfillment.sample_sent_at else None,
         "notes": fulfillment.notes,
@@ -5199,8 +5420,9 @@ def update_sample_fulfillment(
     }
     now = timezone.now()
     auto_ship = (
-        not metadata_only
+        not identity_only
         and fulfillment.status == SampleFulfillment.Status.PENDING
+        and fulfillment.source != SAMPLE_ORDER_CSV_SOURCE
         and bool(str(changes.get("sample_order_no", fulfillment.sample_order_no) or "").strip())
     )
     before_status = fulfillment.status
@@ -5258,9 +5480,10 @@ def update_sample_fulfillment(
             fulfillment=fulfillment,
             item_payloads=payloads,
         )
+        sync_sample_sku_snapshot(tenant=user.tenant, fulfillment=fulfillment)
     else:
         fulfillment.refresh_from_db()
-        if not metadata_only:
+        if not identity_only:
             _refresh_existing_sample_costs(user=user, fulfillment=fulfillment)
 
     _audit(
@@ -5272,6 +5495,7 @@ def update_sample_fulfillment(
         after={
             "fulfillment_no": fulfillment.fulfillment_no,
             "type_no": fulfillment.type_no,
+            "external_product_id": fulfillment.external_product_id,
             "sample_order_no": fulfillment.sample_order_no,
             "sample_sent_at": fulfillment.sample_sent_at.isoformat() if fulfillment.sample_sent_at else None,
             "notes": fulfillment.notes,
@@ -5282,7 +5506,7 @@ def update_sample_fulfillment(
             "calculated_cost": str(fulfillment.calculated_cost) if fulfillment.calculated_cost is not None else None,
         },
     )
-    if not metadata_only:
+    if not identity_only:
         _recompute_related_task(user=user, fulfillment=fulfillment)
     return fulfillment
 
@@ -5553,6 +5777,8 @@ def soft_delete_import_source(
             user=user,
             task=task,
             expected_version=task.version,
+            # Import reconciliation must not cascade beyond its source manifest.
+            cascade_samples=False,
         )
         deleted_tasks += 1
 

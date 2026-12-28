@@ -55,29 +55,33 @@ def refresh(path, source, summaries, captured):
 
 def send_counts(task):
     path = os.environ.get("OUTREACH_SEND_DB")
-    if not path or task.is_deleted or not task.started_at or task.status not in (
+    if not path or task.is_deleted or task.status not in (
             "in_progress", "completed", "paused", "cancelled"):
         return None
     if bool(task.finalized_at) != (task.status in ("completed", "cancelled")):
         return None
-    binding = (task.tenant_id, task.pk, task.store_id, task.task_no, task.external_product_id,
-               task.started_at.astimezone(BJ).date().isoformat(),
+    def binding(date):
+        return (task.tenant_id, task.pk, task.store_id, task.task_no, task.external_product_id,
+               date.astimezone(BJ).date().isoformat(),
                task.finalized_at.astimezone(BJ).date().isoformat() if task.finalized_at else "")
     try:
         db = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=0.15)
         try:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version == 2:
+            if version in (2, 3):
+                start = task.dispatch_time if version == 3 else task.started_at
+                if not start:
+                    return None
                 # A reporting window can start later than the task itself.
                 row = db.execute("""SELECT invite,message,pending,running,captured,start,finish
                     FROM totals JOIN windows USING(tenant,task)
                     WHERE tenant=? AND task=? AND store=? AND number=? AND product=?
-                    AND task_start=? AND task_finish=? AND state=?""", (*binding, task.status)).fetchone()
-            elif version == 0 and task.status in ("in_progress", "completed"):
+                    AND task_start=? AND task_finish=? AND state=?""", (*binding(start), task.status)).fetchone()
+            elif version == 0 and task.started_at and task.status in ("in_progress", "completed"):
                 row = db.execute("""SELECT invite,message,pending,running,captured,NULL,NULL
                     FROM totals JOIN sync USING(tenant)
                     WHERE tenant=? AND task=? AND store=? AND number=? AND product=? AND start=? AND finish=?""",
-                                 binding).fetchone()
+                                 binding(task.started_at)).fetchone()
             else:
                 return None
         finally:

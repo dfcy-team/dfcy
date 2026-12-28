@@ -13,7 +13,7 @@ from apps.influencers.models import Influencer, InfluencerProfile, TikTokCreator
 from apps.influencers.tiktok_creator_lookup import available_tiktok_lookup_stores, lookup_tiktok_creator
 from apps.integrations import automatic_refresh
 from apps.integrations.models import (
-    InternalAPIClient, MarketplaceStoreAuthorization, TikTokTokenLeaseAudit,
+    ConnectionCapability, InternalAPIClient, MarketplaceStoreAuthorization, TikTokTokenLeaseAudit,
     authorization_service_write,
 )
 from apps.integrations.production_settings import validate_runtime_config
@@ -38,6 +38,10 @@ def _tiktok_context(marketplace_callback):
     config.sync_read_enabled = True
     config.save(update_fields=["network_enabled", "sync_read_enabled"])
     record = MarketplaceStoreAuthorization.objects.get(store=store)
+    ConnectionCapability.objects.update_or_create(
+        authorization=record, capability_code="CREATOR",
+        defaults={"read_enabled": True, "write_enabled": False, "status": "active"},
+    )
     record.expires_at = timezone.now() + timedelta(hours=2)
     with authorization_service_write():
         record.save(update_fields=["expires_at", "updated_at"])
@@ -203,8 +207,13 @@ def test_available_creator_lookup_stores_accept_config_binding(marketplace_callb
     ]
 
 
-def test_creator_lookup_requires_store_read_permission_even_when_pilot_bound(marketplace_callback, monkeypatch):
+@pytest.mark.parametrize("capability_enabled", [True, False])
+def test_creator_lookup_requires_store_read_permission_even_when_pilot_bound(
+    marketplace_callback, monkeypatch, capability_enabled,
+):
     _, store, _, record, binding = _tiktok_context(marketplace_callback)
+    if not capability_enabled:
+        ConnectionCapability.objects.filter(authorization=record, capability_code="CREATOR").update(read_enabled=False)
     creator = Influencer.objects.create(
         tenant=record.tenant, code="permission-denied", name="Creator", platform="TikTok", handle="creator.one",
     )
@@ -213,11 +222,13 @@ def test_creator_lookup_requires_store_read_permission_even_when_pilot_bound(mar
         "creator_query_bindings": [binding],
     })
     monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.check_user_permission", lambda *args: True)
-    monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.integration_values_allowed", lambda *args, **kwargs: False)
+    monkeypatch.setattr("apps.influencers.tiktok_creator_lookup.integration_values_allowed",
+                        lambda *args, **kwargs: not capability_enabled)
     fetch = Mock()
     monkeypatch.setattr(TikTokReadonlyClient, "fetch_marketplace_creator", fetch)
 
-    with pytest.raises(PermissionDenied, match="真实只读查询权限"):
+    reason = "真实只读查询权限" if capability_enabled else "CREATOR read capability is disabled"
+    with pytest.raises(PermissionDenied, match=reason):
         lookup_tiktok_creator(actor=record.updated_by, influencer_id=creator.pk, store_id=store.pk)
     fetch.assert_not_called()
 
