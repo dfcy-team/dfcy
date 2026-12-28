@@ -4,12 +4,13 @@ import textwrap
 import unittest
 from unittest.mock import MagicMock, patch
 
-from bd_only import INSERT
+from bd_only import INSERT, PROTECT
 
 
 class Nightly(unittest.TestCase):
-    def run_case(self, count=1, apply=True, verified="refreshed_bd", exact=False, product="p", **changes):
-        row = Obj(pk=4, owner_id=5, status="pending", shipped_at=None, outreach_task_id=3,
+    def run_case(self, count=1, apply=True, verified="refreshed_bd", exact=False, product="p",
+                 status="pending", **changes):
+        row = Obj(pk=4, owner_id=5, status=status, shipped_at=None, outreach_task_id=3,
                   items=MagicMock(), is_deleted=False, source="manual", link_type="DRJL",
                   influencer_id=10, external_product_id=product, sample_sent_at=-86400)
         row.items.all.return_value = [Obj(**dict(dict(quantity=1, warehouse_id=7,
@@ -19,6 +20,7 @@ class Nightly(unittest.TestCase):
         module = MagicMock()
         module.reconcile_verified.return_value = verified
         env = dict(Counter=Counter, sample_query=query, SampleFulfillment=MagicMock(),
+                   bd_facts=MagicMock(return_value="facts"), verify_bd=MagicMock(),
                    matches=[row]*count if exact else [],
                    tenant=1, store=2, creator=Obj(handle="creator", pk=10), owner=Obj(pk=6),
                    warehouse=Obj(pk=7), checked=[({"quantity": 1}, Obj(pk=8))],
@@ -33,7 +35,12 @@ class Nightly(unittest.TestCase):
         else:
             self.assertEqual(set(query.filter.call_args.kwargs), {
                 "tenant", "store", "influencer", "external_product_id", "is_deleted",
-                "sample_order_no", "source", "link_type", "status"})
+                "sample_order_no", "source", "link_type", "status__in"})
+            self.assertIn(status, query.filter.call_args.kwargs["status__in"])
+        if apply and result == "refreshed_bd":
+            env["verify_bd"].assert_called_once_with(row, "facts", "order", "shipped", 2)
+        else:
+            env["verify_bd"].assert_not_called()
         return result, module.reconcile_verified
 
     def test_cross_day_and_order_precedence(self):
@@ -44,6 +51,12 @@ class Nightly(unittest.TestCase):
 
     def test_no_match_preserves_creation(self):
         self.assertEqual(self.run_case(0)[0], "original")
+
+    def test_later_status_never_falls_through_to_new_import(self):
+        for status in ("shipped", "delivered", "published", "completed", "overdue", "live_creator"):
+            result, call = self.run_case(status=status)
+            self.assertEqual(result, "ambiguous_sample")
+            call.assert_not_called()
 
     def test_ambiguous_or_conflicting_never_creates(self):
         for options in (dict(count=2), dict(quantity=2), dict(warehouse_id=9), dict(sku_id=99)):
@@ -57,3 +70,43 @@ class Nightly(unittest.TestCase):
         self.assertEqual(result, "would_refresh_bd")
         self.assertFalse(call.call_args.kwargs["apply"])
         self.assertEqual(self.run_case(verified=None)[0], "sample_conflict")
+
+
+class Readback(unittest.TestCase):
+    def setUp(self):
+        self.sample = Obj(pk=1, owner_id=5, tenant_id=2, influencer_id=3, store_id=4,
+                          outreach_task_id=6, outreach_target_id=7, sample_sent_at=11,
+                          video_deadline_at=55, finalized_at=44, source="manual", link_type="DRJL",
+                          type_no="T", external_product_id="p", status="completed", shipped_at=22,
+                          sample_order_no="order", is_deleted=False, refresh_from_db=MagicMock())
+        self.models = MagicMock()
+        modules = patch.dict("sys.modules", {"apps.influencers.models": self.models})
+        modules.start()
+        self.addCleanup(modules.stop)
+        self.snap = self.models.BdSampleAttributionSnapshot.objects.select_for_update().get
+        self.snap.return_value.pk = 8
+        self.videos = self.models.VideoResult.objects.select_for_update().filter().order_by().values_list
+        self.videos.return_value = [(9, 6)]
+        self.count = self.models.SampleFulfillment.objects.filter().count
+        self.count.return_value = 1
+        env = {"SampleFulfillment": self.models.SampleFulfillment}
+        exec(PROTECT.decode(), env)
+        self.verify = env["verify_bd"]
+        self.args = (self.sample, env["bd_facts"](self.sample), "order", "completed", 22)
+
+    def test_cost_can_change_without_changing_attribution(self):
+        self.sample.calculated_cost = 42
+        self.verify(*self.args)
+        self.snap.assert_called_with(tenant_id=2, fulfillment_id=1, owner_id=5, influencer_id=3, store_id=4)
+
+    def test_reject_regression_or_reassignment(self):
+        for key, value in dict(status="shipped", owner_id=90, video_deadline_at=77, finalized_at=None,
+                               sample_sent_at=88, outreach_task_id=None, sample_order_no="other").items():
+            with self.subTest(field=key), patch.object(self.sample, key, value), self.assertRaises(ValueError):
+                self.verify(*self.args)
+
+    def test_reject_lost_video_replaced_snapshot_or_duplicate_order(self):
+        for obj, attr, change in ((self.videos, "return_value", []), (self.snap.return_value, "pk", 40),
+                                  (self.count, "return_value", 2)):
+            with patch.object(obj, attr, change), self.assertRaises(ValueError):
+                self.verify(*self.args)
