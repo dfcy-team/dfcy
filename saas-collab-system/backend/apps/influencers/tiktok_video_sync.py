@@ -6,9 +6,10 @@ import json
 import secrets
 from zoneinfo import ZoneInfo
 
-from django.db import transaction
+from django.db import DatabaseError, connection, transaction
 from django.utils import timezone
 
+from apps.integrations.creator_video_capability import require_collection_capability
 from apps.integrations.models import MarketplaceStoreAuthorization
 from apps.integrations.production_settings import get_runtime_platform_config
 from apps.integrations.ads_sync import lock_runtime_approval
@@ -19,6 +20,17 @@ from apps.tenants.models import Tenant
 from .management.commands.export_tiktok_shop_dataset import resolve_export_scope
 from .models import TikTokShopVideo, TikTokVideoProduct, TikTokVideoDailyMetric, TikTokVideoSyncBatch, TikTokVideoSyncEvidence
 from .tiktok_shop_dataset import TikTokDatasetClient, DatasetError, canonical_bytes, _published_time
+
+import gzip
+
+import re
+
+from django.conf import settings
+
+from django.core.files.base import ContentFile
+
+from django.core.files.storage import storages
+
 
 PATH = '/analytics/202605/shop_videos/performance'
 VERSION = '202605-videos-v1'
@@ -143,6 +155,7 @@ def project(value, currency, *, quarantine_rates=False):
 def resolve(actor, store_id):
     auths, _ = resolve_export_scope(actor, [store_id], 0)
     auth = auths[0]
+    require_collection_capability(auth, "VIDEO")
     require(auth.store.status=='active','video_store_disabled')
     from .tiktok_dataset_import import _scope_matches_store
     require(check_user_permission(actor,'influencers.manage') and _scope_matches_store(actor,auth.store),
@@ -164,9 +177,132 @@ def fingerprint(auth):
         'currency':auth.store.currency,'runtime':get_runtime_platform_config('tiktok')})
 
 
-def receipt(batch, page, payload):
-    TikTokVideoSyncEvidence.objects.create(tenant_id=batch.tenant_id, batch=batch,
-        attempt=batch.attempt_count,page=page,payload=payload,payload_hash=digest(payload))
+def _persist_receipt(fields, defaults, payload):
+    """Preserve production deadlock retries without replaying a provider request."""
+    import time
+    lookup = {key: value for key, value in fields.items() if key != 'payload_hash'}
+    defaults = dict(defaults, payload_hash=fields['payload_hash'])
+    attempts = 1 if connection.in_atomic_block else 4
+    for attempt in range(attempts):
+        try:
+            with transaction.atomic():
+                saved, _ = TikTokVideoSyncEvidence.objects.get_or_create(**lookup, defaults=defaults)
+                require(saved.payload_hash == fields['payload_hash'], 'video_receipt_conflict')
+            require(saved.read_payload() == payload, 'video_receipt_conflict')
+            return saved
+        except DatabaseError as exc:
+            if not exc.args or exc.args[0] not in (1205, 1213) or attempt + 1 == attempts:
+                raise
+            time.sleep(2 ** attempt)
+
+
+def _persist_checkpoint_receipt(fields, defaults, payload, batch, cursor, lease_token):
+    """Verify receipt bytes outside locks, then commit evidence and cursor together."""
+    import time
+
+    class RepresentationChanged(Exception):
+        pass
+
+    lookup = {key: value for key, value in fields.items() if key != 'payload_hash'}
+    may_create = defaults is not None
+    defaults = dict(defaults or {}, payload_hash=fields['payload_hash'])
+    attempts = 1 if connection.in_atomic_block else 4
+    for attempt in range(attempts):
+        # All object reads happen before opening the checkpoint transaction.
+        current = TikTokVideoSyncEvidence.objects.filter(**lookup).first()
+        if current is not None:
+            require(current.read_payload() == payload, 'video_receipt_conflict')
+            verified = (current.pk, current.payload_hash, current.payload,
+                        current.payload_storage_alias, current.payload_object_key)
+        else:
+            require(may_create, 'video_receipt_missing_during_checkpoint')
+            verified = None
+            expected_defaults = (None, defaults.get('payload_hash'), defaults.get('payload'),
+                                 defaults.get('payload_storage_alias'), defaults.get('payload_object_key'))
+        try:
+            with transaction.atomic():
+                locked = TikTokVideoSyncBatch.objects.select_for_update().get(
+                    pk=batch.pk, tenant_id=batch.tenant_id)
+                now = timezone.now()
+                require(locked.status == 'running' and lease_token and
+                        locked.lease_token == lease_token and locked.lease_expires_at is not None and
+                        locked.lease_expires_at > now, 'video_lease_lost')
+                saved, created = TikTokVideoSyncEvidence.objects.select_for_update().get_or_create(
+                    **lookup, defaults=defaults)
+                snapshot = (saved.pk, saved.payload_hash, saved.payload,
+                            saved.payload_storage_alias, saved.payload_object_key)
+                if verified is not None and snapshot != verified:
+                    raise RepresentationChanged()
+                if verified is None and not created:
+                    raise RepresentationChanged()
+                if verified is None and snapshot[1:] != expected_defaults[1:]:
+                    raise DatasetError('video_receipt_conflict')
+                if snapshot[1] != fields['payload_hash']:
+                    raise DatasetError('video_receipt_conflict')
+                locked.request_cursor = json.dumps(cursor, sort_keys=True, separators=(',', ':'))
+                locked.save(update_fields=['request_cursor', 'updated_at'])
+            return saved
+        except RepresentationChanged:
+            if attempt + 1 == attempts:
+                raise DatasetError('video_receipt_representation_changed')
+            # Re-read and verify the newly observed representation on the next pass.
+            continue
+        except DatabaseError as exc:
+            if not exc.args or exc.args[0] not in (1205, 1213) or attempt + 1 == attempts:
+                raise
+            time.sleep(2 ** attempt)
+
+
+def receipt(batch, page, payload, *, checkpoint=None, lease_token=None):
+    alias = getattr(settings, 'TIKTOK_VIDEO_EVIDENCE_STORAGE_ALIAS', '').strip()
+    fields = {'tenant_id':batch.tenant_id, 'batch':batch, 'attempt':batch.attempt_count,
+        'page':page, 'payload_hash':digest(payload)}
+    if not alias:
+        defaults = {'payload':payload}
+        if checkpoint is not None:
+            return _persist_checkpoint_receipt(fields, defaults, payload, batch, checkpoint, lease_token)
+        return _persist_receipt(fields, defaults, payload)
+    namespace = getattr(settings, 'RAW_PAYLOAD_STORAGE_NAMESPACE', '').strip()
+    if len(alias) > 80 or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', namespace):
+        raise DatasetError('video_evidence_storage_configuration_invalid')
+    existing = TikTokVideoSyncEvidence.objects.filter(tenant_id=batch.tenant_id, batch=batch,
+        attempt=batch.attempt_count, page=page).first()
+    if existing:
+        if existing.payload_hash != fields['payload_hash']:
+            raise DatasetError('video_evidence_receipt_conflict')
+        if checkpoint is None:
+            require(existing.read_payload() == payload, 'video_receipt_conflict')
+            return existing
+        return _persist_checkpoint_receipt(fields, None, payload, batch, checkpoint, lease_token)
+    raw = canonical_bytes(payload)
+    if len(raw) > 32 * 1024 * 1024:
+        raise DatasetError('video_evidence_payload_too_large')
+    compressed = gzip.compress(raw, mtime=0)
+    if len(compressed) > 32 * 1024 * 1024:
+        raise DatasetError('video_evidence_compressed_payload_too_large')
+    stable_id = hashlib.sha256(
+        f'{batch.tenant_id}:{batch.pk}:{batch.attempt_count}:{page}:{fields["payload_hash"]}'.encode()
+    ).hexdigest()[:32]
+    key = f'raw/{namespace}/tenant-{batch.tenant_id}/{stable_id}.json.gz'
+    try:
+        storage = storages[alias]
+        try:
+            saved = storage.save(key, ContentFile(compressed))
+        except Exception:
+            # Immutable PUT can report a conflict or time out after success.
+            # The following GET verifies the exact bytes before recording the key.
+            saved = key
+        if saved != key:
+            raise ValueError('storage renamed evidence key')
+        with storage.open(saved, 'rb') as source:
+            if source.read(32 * 1024 * 1024 + 1) != compressed:
+                raise ValueError('evidence read-back mismatch')
+    except Exception as exc:
+        raise DatasetError('video_evidence_storage_failed') from exc
+    defaults = {'payload':{}, 'payload_storage_alias':alias, 'payload_object_key':saved}
+    if checkpoint is not None:
+        return _persist_checkpoint_receipt(fields, defaults, payload, batch, checkpoint, lease_token)
+    return _persist_receipt(fields, defaults, payload)
 
 
 def lock_sources(auth):
@@ -182,19 +318,46 @@ def metric_snapshot(metric):
             for k in METRICS}
 
 
-def run_day(actor, store_id, day, *, apply=False, refresh=False, client_factory=TikTokDatasetClient):
+def video_page_limit(page_size):
+    require(type(page_size) is int and 1 <= page_size <= 50, 'video_page_size_invalid')
+    return (5000 + page_size - 1) // page_size
+
+
+def run_day(actor, store_id, day, *, apply=False, refresh=False, client_factory=TikTokDatasetClient,
+            commit_receipt=None, page_size=50, page_delay_seconds=0, history_day=None):
+    page_limit = video_page_limit(page_size)
+    require(type(page_delay_seconds) is int and 0 <= page_delay_seconds <= 10,
+            'video_page_delay_invalid')
     auth = resolve(actor, store_id)
     frozen = fingerprint(auth)
     today = timezone.now().astimezone(ZoneInfo(auth.store.timezone)).date()
-    require(today-timedelta(days=30) <= day < today, 'video_day_outside_last_30_complete_days')
+    historical = history_day is not None
+    if historical:
+        require(history_day == day and day < today and not refresh, 'video_history_scope_invalid')
+    else:
+        require(today-timedelta(days=30) <= day < today, 'video_day_outside_last_30_complete_days')
     token, batch = secrets.token_hex(24), None
     if apply:
         with transaction.atomic():
-            Tenant.objects.select_for_update().get(pk=actor.tenant_id)
+            if historical:
+                completed = TikTokVideoSyncBatch.objects.select_for_update().filter(
+                    tenant_id=actor.tenant_id, store_id=store_id, window_start=day,
+                    window_end=day+timedelta(days=1), status='completed',
+                ).order_by('pk').first()
+                if completed is not None:
+                    if commit_receipt is not None:
+                        commit_receipt({'created': 0, 'updated': 0, 'skipped': 0,
+                                        'batch_id': completed.pk, 'already_completed': True})
+                    return {'store_id': store_id, 'date': str(day), 'status': 'already_completed',
+                            'batch_id': completed.pk}
+            # The unique store/window key serializes inserts; lock the existing batch for lease checks.
             batch, _ = TikTokVideoSyncBatch.objects.select_for_update().get_or_create(
                 tenant_id=actor.tenant_id,store_id=store_id,window_start=day,window_end=day+timedelta(days=1),
                 api_version=VERSION,defaults={'idempotency_key':f'{VERSION}:{day}', 'max_attempts':365})
             if batch.status == 'completed' and not refresh:
+                if commit_receipt is not None:
+                    commit_receipt({'created': 0, 'updated': 0, 'skipped': 0,
+                                    'batch_id': batch.pk, 'already_completed': True})
                 return {'store_id':store_id,'date':str(day),'status':'already_completed','batch_id':batch.pk}
             require(not batch.lease_expires_at or batch.lease_expires_at <= timezone.now(), 'video_batch_busy')
             require(batch.attempt_count < batch.max_attempts, 'video_attempts_exhausted')
@@ -225,10 +388,14 @@ def run_day(actor, store_id, day, *, apply=False, refresh=False, client_factory=
         guard(); client.verify_shop()
         pages, rows, seen, tokens, cursor, total = [], [], set(), set(), '', None
         latest=None
-        for page in range(1,101):
+        # Preserve the original 5,000-row bound when using smaller pages.
+        for page in range(1, page_limit + 1):
+            if page > 1 and page_delay_seconds:
+                import time
+                time.sleep(page_delay_seconds)
             guard()
             params={'shop_cipher':auth.shop_cipher,'start_date_ge':str(day),
-                'end_date_lt':str(day+timedelta(days=1)),'currency':'LOCAL','page_size':50}
+                'end_date_lt':str(day+timedelta(days=1)),'currency':'LOCAL','page_size':page_size}
             if cursor: params['page_token']=cursor
             data=client._request(PATH,query=params)['data']
             advertised = data.get('latest_available_date')
@@ -239,6 +406,7 @@ def run_day(actor, store_id, day, *, apply=False, refresh=False, client_factory=
             count=number(data.get('total_count'),integer=True)
             require(count is not None and (total is None or total==count),'video_total_changed')
             total=count
+            require(total <= 5000, 'video_row_limit_exceeded')
             for v in values:
                 row=project(v,auth.store.currency,quarantine_rates=True)
                 require(row['id'] not in seen,'video_duplicate_page_row')
@@ -265,66 +433,83 @@ def run_day(actor, store_id, day, *, apply=False, refresh=False, client_factory=
                 'fulfillment_updated':0,
                 'quarantined_rate_rows':sum(bool(r['quarantined_rates']) for r in rows)}
         if not apply: return result
-        guard()
-        with transaction.atomic():
-            Tenant.objects.select_for_update().get(pk=actor.tenant_id)
-            # Lock the actual authorization as well as the batch; revocation cannot race the commit.
-            lock_sources(auth)
-            locked=TikTokVideoSyncBatch.objects.select_for_update().get(pk=batch.pk)
-            require(locked.lease_token==token and locked.lease_expires_at>timezone.now(),'video_lease_lost')
-            guard()
-            existing_ids=set(TikTokVideoDailyMetric.objects.filter(tenant_id=actor.tenant_id,
-                store_id=store_id,metric_date=day).values_list('video__external_video_id',flat=True))
-            require(existing_ids.issubset(seen),'video_previously_observed_rows_missing')
-            expected, changes = {}, []
-            now=timezone.now()
-            for row in rows:
-                video,created=TikTokShopVideo.objects.get_or_create(tenant_id=actor.tenant_id,store_id=store_id,
-                    external_video_id=row['id'],defaults={'video_type':'unknown','source_api':PATH,
-                        'first_seen_at':now,'last_seen_at':now})
-                identity=row['identity']
-                require(not video.creator_open_id or not identity['creator_open_id'] or
-                    video.creator_open_id==identity['creator_open_id'],'video_creator_identity_conflict')
-                for k,v in identity.items():
-                    if v not in (None,''): setattr(video,k,v)
-                video.last_seen_at=now;video.save()
-                for pid,name in row['products'].items():
-                    product,_=TikTokVideoProduct.objects.get_or_create(tenant_id=actor.tenant_id,
-                        video=video,external_product_id=pid,defaults={'source':'api','confidence':Decimal('1'),
-                        'parse_status':'parsed','name':name,'first_seen_at':now,'last_seen_at':now})
-                    if product.source=='api':
-                        product.name=name;product.last_seen_at=now;product.save()
-                metric=TikTokVideoDailyMetric.objects.filter(tenant_id=actor.tenant_id,video=video,metric_date=day).first()
-                require(not metric or metric.currency==auth.store.currency,'video_existing_currency_conflict')
-                before=metric_snapshot(metric) if metric else None
-                if metric is None:
-                    metric=TikTokVideoDailyMetric(tenant_id=actor.tenant_id,store_id=store_id,video=video,
-                        batch=batch,metric_date=day,currency=auth.store.currency)
-                for k,v in row['metrics'].items():
-                    if v is not None: setattr(metric,k,v)
-                effective=metric_snapshot(metric)
-                metric.row_hash=digest(effective)
-                quality='degraded' if row['quarantined_rates'] or any(v is None for v in effective.values()) else 'passed'
-                diagnosis='Unknown metrics retained as NULL; publication/creator attribution not inferred.'
-                if row['quarantined_rates']:
-                    diagnosis += ' Quarantined API rates: ' + ','.join(row['quarantined_rates']) + '; previous known values retained.'
-                metadata_changed=metric.quality_status!=quality or metric.diagnosis!=diagnosis
-                metric.quality_status=quality;metric.diagnosis=diagnosis
-                if before!=effective or metadata_changed:
-                    metric.batch=batch;metric.save()
-                    changes.append({'video_id':row['id'],'before':before,'after':effective})
-                expected[video.pk]=effective
-            actual={m.video_id:metric_snapshot(m)
-                for m in TikTokVideoDailyMetric.objects.filter(tenant_id=actor.tenant_id,store_id=store_id,
-                    metric_date=day,video_id__in=expected)}
-            require(actual==expected,'video_database_readback_mismatch')
-            receipt(batch,0,{'schema':'tk-video-commit-v1','api_totals':totals,'known_counts':known,
-                'rows':len(rows),'changed_rows':changes,'binding_fingerprint':frozen,'actor_id':actor.pk,
-                'database_verified':True,'fulfillment_updated':0,
-                'quarantined_rate_rows':result['quarantined_rate_rows']})
-            locked.status='completed';locked.completed_at=now;locked.video_count=len(rows)
-            locked.page_count=len(pages);locked.latest_available_date=latest;locked.lease_token=''
-            locked.lease_expires_at=None;locked.request_cursor='';locked.save()
+        for attempt in range(3):
+            try:
+                guard()
+                with transaction.atomic():
+                    Tenant.objects.select_for_update().get(pk=actor.tenant_id)
+                    # Lock the actual authorization as well as the batch; revocation cannot race the commit.
+                    lock_sources(auth)
+                    locked=TikTokVideoSyncBatch.objects.select_for_update().get(pk=batch.pk)
+                    require(locked.lease_token==token and locked.lease_expires_at>timezone.now(),'video_lease_lost')
+                    guard()
+                    existing_ids=set(TikTokVideoDailyMetric.objects.filter(tenant_id=actor.tenant_id,
+                        store_id=store_id,metric_date=day).values_list('video__external_video_id',flat=True))
+                    require(existing_ids.issubset(seen),'video_previously_observed_rows_missing')
+                    expected, changes = {}, []
+                    metric_created = 0
+                    now=timezone.now()
+                    for row in rows:
+                        video,created=TikTokShopVideo.objects.get_or_create(tenant_id=actor.tenant_id,store_id=store_id,
+                            external_video_id=row['id'],defaults={'video_type':'unknown','source_api':PATH,
+                                'first_seen_at':now,'last_seen_at':now})
+                        identity=row['identity']
+                        require(not video.creator_open_id or not identity['creator_open_id'] or
+                            video.creator_open_id==identity['creator_open_id'],'video_creator_identity_conflict')
+                        for k,v in identity.items():
+                            if v not in (None,''): setattr(video,k,v)
+                        video.last_seen_at=now;video.save()
+                        for pid,name in row['products'].items():
+                            product,_=TikTokVideoProduct.objects.get_or_create(tenant_id=actor.tenant_id,
+                                video=video,external_product_id=pid,defaults={'source':'api','confidence':Decimal('1'),
+                                'parse_status':'parsed','name':name,'first_seen_at':now,'last_seen_at':now})
+                            if product.source=='api':
+                                product.name=name;product.last_seen_at=now;product.save()
+                        metric=TikTokVideoDailyMetric.objects.filter(tenant_id=actor.tenant_id,video=video,metric_date=day).first()
+                        require(not metric or metric.currency==auth.store.currency,'video_existing_currency_conflict')
+                        before=metric_snapshot(metric) if metric else None
+                        if metric is None:
+                            metric_created += 1
+                            metric=TikTokVideoDailyMetric(tenant_id=actor.tenant_id,store_id=store_id,video=video,
+                                batch=batch,metric_date=day,currency=auth.store.currency)
+                        for k,v in row['metrics'].items():
+                            if v is not None: setattr(metric,k,v)
+                        effective=metric_snapshot(metric)
+                        metric.row_hash=digest(effective)
+                        quality='degraded' if row['quarantined_rates'] or any(v is None for v in effective.values()) else 'passed'
+                        diagnosis='Unknown metrics retained as NULL; publication/creator attribution not inferred.'
+                        if row['quarantined_rates']:
+                            diagnosis += ' Quarantined API rates: ' + ','.join(row['quarantined_rates']) + '; previous known values retained.'
+                        metadata_changed=metric.quality_status!=quality or metric.diagnosis!=diagnosis
+                        metric.quality_status=quality;metric.diagnosis=diagnosis
+                        if before!=effective or metadata_changed:
+                            metric.batch=batch;metric.save()
+                            changes.append({'video_id':row['id'],'before':before,'after':effective})
+                        expected[video.pk]=effective
+                    actual={m.video_id:metric_snapshot(m)
+                        for m in TikTokVideoDailyMetric.objects.filter(tenant_id=actor.tenant_id,store_id=store_id,
+                            metric_date=day,video_id__in=expected)}
+                    require(actual==expected,'video_database_readback_mismatch')
+                    receipt(batch,0,{'schema':'tk-video-commit-v1','api_totals':totals,'known_counts':known,
+                        'rows':len(rows),'changed_rows':changes,'binding_fingerprint':frozen,'actor_id':actor.pk,
+                        'database_verified':True,'fulfillment_updated':0,
+                        'quarantined_rate_rows':result['quarantined_rate_rows']})
+                    locked.status='completed';locked.completed_at=now;locked.video_count=len(rows)
+                    locked.page_count=len(pages);locked.latest_available_date=latest;locked.lease_token=''
+                    locked.lease_expires_at=None;locked.request_cursor='';locked.save()
+                    from .sample_video_completion import enqueue_video_completion
+                    enqueue_video_completion(tenant_id=actor.tenant_id, store_id=store_id, video_ids=expected.keys())
+                    if commit_receipt is not None:
+                        commit_receipt({'created': metric_created, 'updated': len(changes)-metric_created,
+                                        'skipped': len(rows)-len(changes), 'batch_id': batch.pk,
+                                        'database_verified': True})
+                break
+            except DatabaseError as exc:
+                if not exc.args or exc.args[0] not in (1205, 1213) or attempt == 2:
+                    raise
+                # The transaction rolled back; replay only the verified in-memory day.
+                import time
+                time.sleep(1 + attempt)
         return dict(result,status='completed',batch_id=batch.pk,changed=len(changes),database_verified=True)
     except Exception as exc:
         if batch:

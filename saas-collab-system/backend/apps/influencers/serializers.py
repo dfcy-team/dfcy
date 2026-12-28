@@ -99,10 +99,10 @@ class InfluencerSerializer(serializers.ModelSerializer):
             "id", "tenant_id", "code", "name", "display_name", "platform", "handle", "category",
             "follower_count", "cooperation_status", "status", "is_blacklisted", "video_metrics",
             "profile", "contacts", "blacklist_history", "registered_platforms",
-            "created_at", "updated_at",
+            "created_at", "updated_at", "is_deleted", "deleted_at",
         )
         read_only_fields = (
-            "id", "tenant_id", "status", "created_at", "updated_at", "is_blacklisted",
+            "id", "tenant_id", "status", "created_at", "updated_at", "is_blacklisted", "is_deleted", "deleted_at",
         )
 
     def get_display_name(self, obj):
@@ -219,6 +219,18 @@ class InfluencerPublicSerializer(InfluencerSerializer):
     redaction in a dedicated serializer avoids accidentally reintroducing the
     field when the write allow-list changes.
     """
+
+    def to_representation(self, instance):
+        from .verified_market import apply_verified_counts, market_label
+
+        data = super().to_representation(instance)
+        region = getattr(instance, "_verified_market", None)
+        if data.get("profile") is not None:
+            data["profile"]["market_source"] = "tiktok_verified" if region else "archive"
+            if region:
+                data["profile"]["market"] = market_label(region)
+                apply_verified_counts(instance, data)
+        return data
 
     def get_fields(self):
         fields = super().get_fields()
@@ -524,7 +536,7 @@ class OutreachTaskSerializer(serializers.ModelSerializer):
             "task_completed": obj.status == OutreachTask.Status.COMPLETED,
             "status_consistent": (
                 not target_reached
-                or obj.status in {OutreachTask.Status.COMPLETED, OutreachTask.Status.CANCELLED}
+                or obj.status in {OutreachTask.Status.COMPLETED, OutreachTask.Status.CANCELLED, OutreachTask.Status.PAUSED}
             ),
         }
 
@@ -536,7 +548,8 @@ class OutreachTaskSerializer(serializers.ModelSerializer):
             "product_match_source", "product_matched_at", "priority", "target_count", "linked_count", "dispatcher_id",
             "owner", "owner_name", "owners", "owner_names", "dispatcher_name", "source_owner_name_snapshot", "source_dispatcher_name_snapshot",
             "dispatch_time", "outreach_at", "status", "started_at", "finalized_at",
-            "is_deleted", "deleted_at", "source", "external_id", "version", "notes",
+            "paused_from_pending",
+            "is_deleted", "deleted_at", "source", "external_id", "version", "notes", "dispatch_requirements",
             "sample_status_summary", "sample_fulfillment_status_summary", "sample_fulfillment_count",
             "sample_fulfillment_influencer_count",
             "sample_fulfillment_completed_count", "sample_fulfillment_video_match_count", "video_match_count",
@@ -544,7 +557,7 @@ class OutreachTaskSerializer(serializers.ModelSerializer):
         )
         read_only_fields = (
             "id", "tenant_id", "task_no", "dispatcher_id", "linked_count", "status", "dispatch_time", "outreach_at",
-            "started_at", "finalized_at", "product_matched_at", "is_deleted", "deleted_at", "version",
+            "started_at", "finalized_at", "product_matched_at", "is_deleted", "deleted_at", "version", "paused_from_pending",
             "source_owner_name_snapshot", "source_dispatcher_name_snapshot", "created_at", "updated_at",
         )
 
@@ -573,11 +586,13 @@ class OutreachTaskUpdateSerializer(serializers.ModelSerializer):
     """Allow-list for task detail edits; workflow state is service-owned."""
 
     task_no = serializers.CharField(max_length=80, required=False)
+    status = serializers.ChoiceField(choices=OutreachTask.Status.choices, required=False)
 
     class Meta:
         model = OutreachTask
         fields = (
             "task_no",
+            "status",
             "task_name",
             "priority",
             "store",
@@ -586,6 +601,7 @@ class OutreachTaskUpdateSerializer(serializers.ModelSerializer):
             "target_count",
             "owner",
             "owners",
+            "dispatch_requirements",
         )
         extra_kwargs = {
             "task_name": {"required": False, "allow_blank": True},
@@ -669,6 +685,15 @@ class SampleItemSerializer(serializers.ModelSerializer):
         return value.strip() or None if value is not None else None
 
 
+class SampleCompletionListSerializer(serializers.ListSerializer):
+    def to_representation(self, data):
+        from django.db.models.manager import BaseManager
+        from .sample_completion_evidence import attach_completion_evidence
+        rows = list(data.all() if isinstance(data, BaseManager) else data)
+        attach_completion_evidence(rows)
+        return super().to_representation(rows)
+
+
 class SampleFulfillmentSerializer(serializers.ModelSerializer):
     tenant_id = serializers.IntegerField(read_only=True)
     outreach_task = serializers.PrimaryKeyRelatedField(
@@ -694,6 +719,7 @@ class SampleFulfillmentSerializer(serializers.ModelSerializer):
     outreach_task_no = serializers.CharField(source="outreach_task.task_no", read_only=True)
     outreach_task_name = serializers.CharField(source="outreach_task.task_name", read_only=True)
     outreach_task_priority = serializers.CharField(source="outreach_task.priority", read_only=True)
+    outreach_at = serializers.DateTimeField(source="_sample_outreach_at", read_only=True)
     store_name = serializers.CharField(source="store.name", read_only=True)
     influencer_name = serializers.SerializerMethodField()
     influencer_display_name = serializers.SerializerMethodField()
@@ -704,6 +730,16 @@ class SampleFulfillmentSerializer(serializers.ModelSerializer):
     deleted_by_name = serializers.SerializerMethodField()
     video_match_count = serializers.SerializerMethodField()
     video_matches = serializers.SerializerMethodField()
+    completion_evidence = serializers.SerializerMethodField()
+
+    def get_completion_evidence(self, obj):
+        if obj.status != 'completed':
+            return None
+        if getattr(obj, '_completion_evidence_version', None) != obj.version:
+            from .sample_completion_evidence import attach_completion_evidence
+            attach_completion_evidence([obj])
+        return obj._completion_evidence
+
 
     @staticmethod
     def _display_name(value):
@@ -794,16 +830,17 @@ class SampleFulfillmentSerializer(serializers.ModelSerializer):
         return attrs
 
     class Meta:
+        list_serializer_class = SampleCompletionListSerializer
         model = SampleFulfillment
         fields = (
-            "id", "tenant_id", "fulfillment_no", "type_no", "outreach_task", "outreach_task_no", "outreach_task_name", "outreach_task_priority",
+            "id", "tenant_id", "fulfillment_no", "type_no", "outreach_task", "outreach_task_no", "outreach_task_name", "outreach_task_priority", "outreach_at",
             "outreach_target", "influencer", "influencer_name", "influencer_display_name", "influencer_code",
             "influencer_handle", "influencer_platform", "store", "store_name", "owner", "owner_name",
             "source_owner_name_snapshot",
             "product_name_snapshot", "external_product_id", "sample_order_no",
             "link_type", "quick_tags", "sample_sent_at", "shipped_at", "video_deadline_at", "status", "source", "external_id", "version",
             "notes", "finalized_at", "sku_quantity", "calculated_cost",
-            "is_deleted", "deleted_at", "deleted_by", "deleted_by_name", "video_match_count", "video_matches",
+            "is_deleted", "deleted_at", "deleted_by", "deleted_by_name", "video_match_count", "video_matches", "completion_evidence",
             "items", "created_at", "updated_at",
         )
         read_only_fields = (
@@ -852,6 +889,7 @@ class SampleFulfillmentUpdateSerializer(serializers.ModelSerializer):
         error_messages={"invalid": "请填写带时区的送样时间，精确到秒。"},
     )
     type_no = serializers.CharField(max_length=80, required=False)
+    external_product_id = serializers.CharField(max_length=120, required=False)
     append_items = SampleItemSerializer(many=True, required=False, write_only=True)
     items_mode = serializers.ChoiceField(
         choices=("replace", "append"), required=False, write_only=True
@@ -871,9 +909,10 @@ class SampleFulfillmentUpdateSerializer(serializers.ModelSerializer):
         model = SampleFulfillment
         fields = (
             "sample_order_no",
+            "sample_sent_at",
             "fulfillment_no",
             "type_no",
-            "sample_sent_at",
+            "external_product_id",
             "notes",
             "link_type",
             "quick_tags",

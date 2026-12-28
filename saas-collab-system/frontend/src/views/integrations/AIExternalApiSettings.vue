@@ -72,7 +72,7 @@ async function copySecret(){if(!oneTimeCredential.value?.client_secret)return;tr
 onMounted(load);
 async function requestSpuCertificate() {
   const answer = await ElMessageBox.prompt(
-    '只读商品主档，不含成本。证书有效期最多 180 天，须由其他管理员审核并启用。',
+    '只读商品主档，不含成本。默认授权 180 天；指定的 Mac46 证书授权至 2036 年 12 月 26 日。须由其他管理员审核并启用。',
     '申请 SPU 快照证书', {
       inputPlaceholder: '客户端证书 SHA256 指纹（64 位十六进制）',
       inputPattern: /^[a-fA-F0-9]{64}$/, inputErrorMessage: '请核对指纹，勿粘贴私钥',

@@ -52,14 +52,14 @@ def require_influencer_form_access(user):
     require_scope(user, "influencers.manage")
 
 
-def require_influencer_nickname_access(user):
+def require_influencer_nickname_access(user, *, cache=None):
     if not (
         user and user.is_authenticated and user.is_active and user.tenant_id
         and user.user_type == CustomUser.UserType.INTERNAL
-        and check_user_permission(user, "influencers.view")
+        and check_user_permission(user, "influencers.view", cache=cache)
     ):
         raise PermissionDenied("Nickname identifiers require internal influencers.view access.")
-    require_scope(user, "influencers.view")
+    require_scope(user, "influencers.view", cache=cache)
 
 
 def map_identity_alias(data, alias, field, *, normalize=None, max_length):
@@ -326,6 +326,8 @@ def save_influencer_aggregate(*, user, payload, influencer_id=None, expected_upd
     influencer = None if creating else get_object_or_404(
         filter_queryset(user, Influencer.objects.select_for_update(), "influencers.manage"), tenant_id=user.tenant_id, pk=influencer_id,
     )
+    if influencer is not None and influencer.is_deleted:
+        raise ValidationError({'is_deleted': '该档案已删除，请先恢复档案。'})
     validate_market(user, payload, "influencers.manage", instance=influencer)
     if not creating:
         if isinstance(expected_updated_at, str):

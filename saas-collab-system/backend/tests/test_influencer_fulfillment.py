@@ -748,6 +748,7 @@ def test_sample_creation_is_idempotent_and_cost_miss_does_not_block():
     user, client = user_with_permissions(tenant, "sample-manager", "influencers.fulfillment.manage")
     store, influencer, task = base_records(tenant, user, "idem")
     warehouse = sample_warehouse(tenant, "idem")
+    platform_product(store, product_id="P-1", sku="UNKNOWN-SKU")
     payload = {
         "fulfillment_no": "SAMPLE-1",
         "outreach_task": task.pk,
@@ -776,7 +777,7 @@ def test_sample_creation_is_idempotent_and_cost_miss_does_not_block():
         HTTP_IDEMPOTENCY_KEY="sample-key-1",
     )
 
-    assert first.status_code == 201
+    assert first.status_code == 201, first.data
     assert second.status_code == 200
     assert first.data["data"]["id"] == second.data["data"]["id"]
     for field in (

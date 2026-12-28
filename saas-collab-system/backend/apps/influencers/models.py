@@ -4,6 +4,7 @@ import re
 import unicodedata
 
 from django.conf import settings
+
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models, transaction
@@ -113,13 +114,22 @@ class Influencer(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     objects = ProtectedInfluencerQuerySet.as_manager()
+    is_deleted = models.BooleanField(default=False)
+    deleted_at = models.DateTimeField(null=True, blank=True)
+    deletion_previous_status = models.CharField(max_length=20, blank=True)
 
     class Meta:
         ordering = ["tenant_id", "code"]
-        constraints = [models.UniqueConstraint(fields=["tenant", "code"], name="uniq_influencer_code_per_tenant")]
+        constraints = [
+            models.UniqueConstraint(fields=["tenant", "code"], name="uniq_influencer_code_per_tenant"),
+            models.CheckConstraint(condition=Q(is_deleted=False) | Q(status='inactive'), name='chk_inf_deleted_inactive'),
+            models.CheckConstraint(condition=Q(is_deleted=True, deleted_at__isnull=False) | Q(is_deleted=False, deleted_at__isnull=True), name='chk_inf_deleted_timestamp'),
+        ]
         indexes = [models.Index(fields=["tenant", "canonical_handle_digest"], name="idx_inf_primary_handle")]
 
     def save(self, *args, **kwargs):
+        if self.is_deleted and self.status != self.Status.INACTIVE:
+            raise ValidationError({"status": "请先恢复已删除档案，再修改启用状态。"})
         update_fields = kwargs.get("update_fields")
         update_fields = set(update_fields) if update_fields is not None else None
         writes_identity = update_fields is None or bool({"handle", "platform"} & update_fields)
@@ -426,6 +436,7 @@ def active_influencer_restriction_subquery(tenant):
 
 class OutreachTask(StateMachineTenantModel):
     protected_state_fields = (
+        "paused_from_pending",
         "status",
         "version",
         "started_at",
@@ -438,6 +449,7 @@ class OutreachTask(StateMachineTenantModel):
         "source_dispatcher_name_snapshot",
     )
     initial_state_values = {
+        "paused_from_pending": False,
         "status": "pending",
         "version": 1,
         "started_at": None,
@@ -450,6 +462,7 @@ class OutreachTask(StateMachineTenantModel):
     class Status(models.TextChoices):
         PENDING = "pending", "Pending"
         IN_PROGRESS = "in_progress", "In progress"
+        PAUSED = "paused", "Paused"
         COMPLETED = "completed", "Completed"
         CANCELLED = "cancelled", "Cancelled"
 
@@ -480,6 +493,7 @@ class OutreachTask(StateMachineTenantModel):
     source_owner_name_snapshot = models.CharField(max_length=255, blank=True, default="")
     source_dispatcher_name_snapshot = models.CharField(max_length=255, blank=True, default="")
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
+    paused_from_pending = models.BooleanField(default=False, db_default=False, editable=False)
     dispatch_time = models.DateTimeField(default=timezone.now)
     outreach_at = models.DateTimeField(null=True, blank=True)
     started_at = models.DateTimeField(null=True, blank=True)
@@ -492,6 +506,8 @@ class OutreachTask(StateMachineTenantModel):
     deleted_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+    dispatch_requirements = models.CharField(max_length=1000, blank=True, default="", db_default="")
+
     tenant_relation_fields = ("influencer", "store", "spu", "dispatcher", "owner")
 
     class Meta:
@@ -557,6 +573,48 @@ class OutreachTask(StateMachineTenantModel):
             )
             for influencer_id, platform, handle in rows
         })
+
+
+class OutreachCycleSnapshot(TenantValidatedModel):
+    task = models.ForeignKey(OutreachTask, on_delete=models.PROTECT, related_name="cycle_snapshots")
+    store = models.ForeignKey(StoreMaster, on_delete=models.PROTECT)
+    product_id = models.CharField(max_length=160)
+    cycle_started_at = models.DateTimeField()
+    window_completed_at = models.DateTimeField(null=True, blank=True)
+    business_date = models.DateField()
+    captured_at = models.DateTimeField()
+    kind = models.CharField(max_length=12, choices=(
+        ("baseline", "Baseline"), ("periodic", "Periodic"), ("final", "Final"),
+        ("window_final", "Window final"), ("review", "Window review"), ("pending_day", "Daily pending"),
+    ))
+    applications = models.JSONField(default=list, blank=True)
+    tenant_relation_fields = ("task", "store")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["task", "cycle_started_at", "store", "product_id", "business_date", "kind"],
+                                    name="uniq_outreach_cycle_snapshot"),
+        ]
+
+
+class OutreachCycleSentEvidence(TenantValidatedModel):
+    task = models.ForeignKey(OutreachTask, on_delete=models.PROTECT, related_name="cycle_sent_evidence")
+    store = models.ForeignKey(StoreMaster, on_delete=models.PROTECT)
+    product_id = models.CharField(max_length=160)
+    cycle_started_at = models.DateTimeField()
+    coverage_ends_at = models.DateTimeField()
+    imported_at = models.DateTimeField(auto_now_add=True)
+    imported_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    evidence_digest = models.CharField(max_length=64)
+    source_channels = models.JSONField(default=list)
+    creator_digests = models.JSONField(default=list, blank=True)
+    tenant_relation_fields = ("task", "store", "imported_by")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["task", "cycle_started_at", "store", "product_id", "coverage_ends_at"],
+                                    name="uniq_outreach_sent_evidence"),
+        ]
 
 
 class OutreachTarget(StateMachineTenantModel):
@@ -1389,6 +1447,20 @@ class InfluencerProfile(TenantValidatedModel):
             return super().save(*args, **kwargs)
 
 
+class InfluencerUsernameAlias(TenantValidatedModel):
+    """Historical TikTok usernames for archive search, not identity resolution."""
+
+    influencer = models.ForeignKey(Influencer, on_delete=models.PROTECT, related_name="username_aliases")
+    username = models.CharField(max_length=255)
+    created_at = models.DateTimeField(auto_now_add=True)
+    tenant_relation_fields = ("influencer",)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(
+            fields=["tenant", "influencer", "username"], name="uniq_inf_username_alias",
+        )]
+
+
 class TikTokCreatorProfileSnapshot(TenantValidatedModel):
     """Small official seller-API lookup projection, never a replacement for identity."""
 
@@ -1545,6 +1617,7 @@ class InfluencerPlatformAccount(TenantValidatedModel):
         FACEBOOK = "facebook", "Facebook"
         INSTAGRAM = "instagram", "Instagram"
         YOUTUBE = "youtube", "YouTube"
+        SHOPEE = "shopee", "Shopee"
 
     influencer = models.ForeignKey(Influencer, on_delete=models.PROTECT, related_name="platform_accounts")
     platform = models.CharField(max_length=20, choices=Platform.choices)
@@ -2408,9 +2481,47 @@ class TikTokVideoSyncEvidence(TenantValidatedModel):
     attempt = models.PositiveIntegerField()
     page = models.PositiveIntegerField()
     payload_hash = models.CharField(max_length=64)
-    payload = models.JSONField()
+    payload = models.JSONField(blank=True)
+    payload_storage_alias = models.CharField(max_length=80, null=True, blank=True)
+    payload_object_key = models.CharField(max_length=500, null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     tenant_relation_fields = ("batch",)
+
+    def read_payload(self):
+        """Return inline legacy data or integrity-checked external evidence."""
+        alias, key = self.payload_storage_alias, self.payload_object_key
+        if alias is None and key is None:
+            return self.payload
+        import gzip
+        import hashlib
+        import io
+        import json
+        import re
+        from django.conf import settings
+        from django.core.files.storage import storages
+        from django.core.exceptions import ValidationError
+
+        namespace = getattr(settings, "RAW_PAYLOAD_STORAGE_NAMESPACE", "").strip()
+        prefix = f"raw/{namespace}/tenant-{self.tenant_id}/" if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", namespace) else ""
+        if (not alias or not key or self.payload != {} or not prefix or
+                not re.fullmatch(re.escape(prefix) + r"[0-9a-f]{32}\.json\.gz", key)):
+            raise ValidationError("Video evidence storage metadata is inconsistent.")
+        try:
+            with storages[alias].open(key, "rb") as source:
+                compressed = source.read(32 * 1024 * 1024 + 1)
+            if len(compressed) > 32 * 1024 * 1024:
+                raise ValueError("compressed payload exceeds limit")
+            with gzip.GzipFile(fileobj=io.BytesIO(compressed), mode="rb") as source:
+                raw = source.read(32 * 1024 * 1024 + 1)
+            if len(raw) > 32 * 1024 * 1024:
+                raise ValueError("payload exceeds limit")
+            payload = json.loads(raw.decode("utf-8"))
+            from .tiktok_shop_dataset import canonical_bytes
+            if not isinstance(payload, dict) or hashlib.sha256(canonical_bytes(payload)).hexdigest() != self.payload_hash:
+                raise ValueError("payload digest mismatch")
+            return payload
+        except Exception as exc:
+            raise ValidationError("External video evidence is unavailable or failed integrity validation.") from exc
 
     def save(self, *args, **kwargs):
         if self.pk and type(self).objects.filter(pk=self.pk).exists():
@@ -2422,3 +2533,107 @@ class TikTokVideoSyncEvidence(TenantValidatedModel):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["batch", "attempt", "page"], name="uniq_tk_video_receipt")]
+
+
+class InfluencerRequirement(models.Model):
+    class Priority(models.TextChoices):
+        URGENT = "urgent", "紧急"
+        HIGH = "high", "高"
+        NORMAL = "normal", "普通"
+
+    class Rating(models.TextChoices):
+        HIGH = "high", "高"
+        MEDIUM = "medium", "中"
+        LOW = "low", "低"
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "待接收"
+        ACCEPTED = "accepted", "已接收"
+        IN_PROGRESS = "in_progress", "处理中"
+        COMPLETED = "completed", "已完成"
+
+    tenant = models.ForeignKey("tenants.Tenant", on_delete=models.CASCADE)
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    accepted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="+",
+    )
+    dispatcher = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+    )
+    assignee = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+    )
+    priority = models.CharField(max_length=6, choices=Priority.choices, default=Priority.NORMAL, db_default="normal")
+    title = models.CharField(max_length=120)
+    description = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING, db_default="pending")
+    accepted_at = models.DateTimeField(null=True, blank=True)
+    rating = models.CharField(max_length=6, choices=Rating.choices, blank=True, default="", db_default="")
+    problem_solved = models.TextField(blank=True, default="", db_default="")
+    estimated_minutes_saved = models.PositiveIntegerField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-id"]
+        indexes = [models.Index(fields=["tenant", "author", "-id"], name="inf_req_tenant_author_idx")]
+
+
+class InfluencerRequirementImage(models.Model):
+    requirement = models.ForeignKey(InfluencerRequirement, on_delete=models.CASCADE, related_name="images")
+    content = models.BinaryField()
+    position = models.PositiveSmallIntegerField(default=0, db_default=0)
+
+    class Meta:
+        ordering = ["position", "id"]
+
+
+class InfluencerRequirementDocument(models.Model):
+    requirement = models.ForeignKey(InfluencerRequirement, on_delete=models.CASCADE, related_name="documents")
+    filename = models.CharField(max_length=180)
+    size_bytes = models.PositiveIntegerField()
+    content = models.BinaryField()
+
+    class Meta:
+        ordering = ["id"]
+
+
+class TikTokProductPerformanceSnapshot(TenantValidatedModel):
+    """Whitelisted aggregate metrics for one exact shop-local date window."""
+    store = models.ForeignKey(StoreMaster, on_delete=models.PROTECT, related_name="tiktok_product_performance")
+    product_id = models.CharField(max_length=160)
+    window_start = models.DateField()
+    window_end = models.DateField()
+    metrics = models.JSONField(default=dict)
+    source_updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    tenant_relation_fields = ("store",)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("tenant", "store", "product_id", "window_start", "window_end"), name="uniq_tk_prod_perf_window")]
+        indexes = [models.Index(fields=("tenant", "store", "product_id", "window_start"), name="idx_tk_prod_perf_lookup")]
+
+    def clean(self):
+        super().clean()
+        if self.window_end <= self.window_start:
+            raise ValidationError({"window_end": "End date must be exclusive and later than start date."})
+
+
+class SystemRequirementSource(models.Model):
+    requirement = models.OneToOneField(
+        InfluencerRequirement, primary_key=True, on_delete=models.CASCADE, related_name="system_source"
+    )
+    source_module = models.CharField(max_length=120)
+    source_path = models.CharField(max_length=300)
+    category = models.CharField(max_length=20)
+
+
+class RequirementWorkflow(models.Model):
+    requirement = models.OneToOneField(InfluencerRequirement, primary_key=True, on_delete=models.CASCADE, related_name='workflow_state')
+    stage = models.CharField(max_length=20,default='assessment')
+    revision = models.PositiveIntegerField(default=0)
+    assessment = models.TextField(blank=True)
+    planned_start = models.DateField(null=True,blank=True)
+    due_date = models.DateField(null=True,blank=True)
+    version = models.CharField(max_length=80,blank=True)
+    history = models.JSONField(default=list)
