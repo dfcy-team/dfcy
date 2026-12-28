@@ -330,6 +330,10 @@ def test_live_single_lz9ph(joint, settings, monkeypatch, unknown):
     agent = joint.agents[0]
     action = RPAAction.objects.create(module=joint.action.module, code=api.LIVE, enabled=True)
     RPAAgentGrant.objects.create(agent=agent, action=action, granted_by_id=1, enabled=True)
+    from apps.rpa.models import RPATask
+    old = joint.create().tasks.get()
+    adapter.Task.objects.filter(pk=old.pk).update(state="manual_required", reason="PAGE_CHANGED", receipt_id="old")
+    RPATask.objects.filter(pk=old.rpa_task).update(status="manual_required", delivery_state="delivered")
     agent.client_version = "2.1.0"
     agent.capabilities = [api.LIVE]
     agent.save()
