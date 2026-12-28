@@ -18,6 +18,12 @@ from .video_notice_identity import target
 
 
 def authorized(client):
+    if client and client.spu_certificate_sha256 and (
+        not client.approved_by_id or client.approved_by_id == client.created_by_id
+        or not client.approved_at or not client.expires_at or client.allowed_cidrs
+        or not client.client_id.startswith("video20_")
+    ):
+        return False
     return (client and client.name == VIDEO_SOURCE and client.resources == VIDEO_GRANT
             and client.caller_type == "internal_system" and not client.allow_sso_login
             and not client.tiktok_token_store_id and client.tenant.status == "active"
@@ -28,7 +34,7 @@ def authorized(client):
 class VideoServicePermission(BasePermission):
     def has_permission(self, request, view):
         client = _authenticate(request)
-        if not client:
+        if not client or client.spu_certificate_sha256:
             raise NoticeError("UNAUTHORIZED", "服务认证失败，请检查凭据和出口地址。", 401)
         if not authorized(client):
             raise NoticeError("FORBIDDEN", "需要视频生产台专用身份。", 403)

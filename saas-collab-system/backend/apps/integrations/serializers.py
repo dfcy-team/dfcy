@@ -150,6 +150,13 @@ VIDEO_GRANT = {VIDEO_SOURCE: ["preview", "send", "receipt"]}
 
 
 class InternalAPIClientSerializer(serializers.ModelSerializer):
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if data.get("spu_certificate_sha256") and data.get("resources") == VIDEO_GRANT:
+            data["video_certificate_sha256"] = data["spu_certificate_sha256"]
+            data["spu_certificate_sha256"] = None
+        return data
+
     credential_configured = serializers.SerializerMethodField()
     spu_certificate_sha256 = serializers.CharField(read_only=True, allow_null=True)
 

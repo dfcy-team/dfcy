@@ -4,7 +4,7 @@ from datetime import timedelta
 import secrets
 
 from django.contrib.auth.hashers import make_password
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.decorators import api_view, permission_classes
@@ -19,29 +19,35 @@ from apps.permissions.api_permissions import (
 )
 
 from .models import InternalAPIClient, InternalAPIClientAudit
-from .serializers import INTERNAL_API_RESOURCE_FIELDS, InternalAPIClientSerializer
+from .serializers import INTERNAL_API_RESOURCE_FIELDS, VIDEO_GRANT, VIDEO_SOURCE, InternalAPIClientSerializer
 
 
-def _request_spu_certificate(request):
-    pin = request.data["spu_certificate_sha256"]
+def _request_certificate(request):
+    video = "video_certificate_sha256" in request.data
+    pin = request.data["video_certificate_sha256" if video else "spu_certificate_sha256"]
     if (len(request.data) != 1 or not isinstance(pin, str) or not re.fullmatch("[a-f0-9]{64}", pin)):
         raise ValidationError("Expected only the lowercase SHA256 fingerprint of the DER client certificate.")
-    with transaction.atomic():
-        client, created = InternalAPIClient.objects.get_or_create(
-            spu_certificate_sha256=pin,
-            defaults=dict(
+    # Share the unique pin column so a certificate cannot be enrolled for both purposes.
+    try:
+        with transaction.atomic():
+            client = InternalAPIClient.objects.create(
+                spu_certificate_sha256=pin,
                 tenant=request.user.tenant, created_by=request.user, updated_by=request.user,
-                name=f"SPU 只读快照 · mTLS · {pin}", client_id=f"spu_{secrets.token_urlsafe(18)}",
+                name=VIDEO_SOURCE if video else f"SPU 只读快照 · mTLS · {pin}",
+                client_id=("video20_" if video else "spu_") + secrets.token_urlsafe(18),
                 caller_type=InternalAPIClient.CallerType.INTERNAL_SYSTEM,
                 secret_hash=make_password(None), secret_prefix="", secret_fingerprint="",
-                resources={"products": sorted(INTERNAL_API_RESOURCE_FIELDS["products"])},
+                resources=VIDEO_GRANT if video else {"products": sorted(INTERNAL_API_RESOURCE_FIELDS["products"])},
                 allowed_cidrs=[], expires_at=timezone.now() + timedelta(days=180),
                 status=InternalAPIClient.Status.DISABLED, approval_status=InternalAPIClient.ApprovalStatus.PENDING,
-            ),
-        )
-        if not created:
-            raise ValidationError("Certificate already registered.")
-        _audit(request=request, client=client, action="created", detail={"products_only": True, "sha256": pin})
+            )
+            scope = "video_only" if video else "products_only"
+            _audit(request=request, client=client, action="created", detail={scope: True, "sha256": pin})
+    except IntegrityError:
+        if (InternalAPIClient.objects.filter(spu_certificate_sha256=pin).exists()
+                or (video and InternalAPIClient.objects.filter(tenant=request.user.tenant, name=VIDEO_SOURCE).exists())):
+            raise ValidationError("Certificate or video identity already registered.")
+        raise
     return success_response(InternalAPIClientSerializer(client).data, status=201)
 
 
@@ -75,8 +81,8 @@ def client_collection(request):
         items = InternalAPIClient.objects.filter(tenant=request.user.tenant)
         return success_response({"items": InternalAPIClientSerializer(items, many=True).data})
 
-    if isinstance(request.data, dict) and "spu_certificate_sha256" in request.data:
-        return _request_spu_certificate(request)
+    if isinstance(request.data, dict) and {"spu_certificate_sha256", "video_certificate_sha256"} & request.data.keys():
+        return _request_certificate(request)
     serializer = InternalAPIClientSerializer(data=request.data, context={"request": request})
     serializer.is_valid(raise_exception=True)
     secret, secret_hash, prefix, fingerprint = _new_credential()
