@@ -110,3 +110,22 @@ it('routes store results by the refreshed store and keeps legacy history accessi
   expect(flashRequest.mock.calls.every(c=>!c[1] || c[1]==='get')).toBe(true);
   w.unmount();
 });
+
+it('runs saved LZ9PH configuration once and keeps edit preview separate', async () => {
+  const store={id:50,code:'LZ9PH',preview_route:'v1',bound:true,live_ready:true,run_state:'enabled'};
+  flashRequest.mockReset().mockResolvedValue({stores:[store]});
+  const w=mount(LazadaFlashWorkspace,{shallow:true});
+  await flushPromises();
+  const show=vi.fn();
+  w.vm.batch={show};
+  w.vm.previewStore();
+  expect(show).toHaveBeenCalledWith([store]);
+  flashRequest.mockClear().mockResolvedValue({id:123});
+  await Promise.all([w.vm.runBatch([store]),w.vm.runBatch([store])]);
+  expect(flashRequest).toHaveBeenCalledTimes(1);
+  expect(flashRequest).toHaveBeenCalledWith('lazada/batches/','post',
+    {mode:'live',store_ids:[50],request_id:expect.any(String)});
+  expect(w.vm.batchId).toBe(123);
+  expect(show).toHaveBeenCalledTimes(1);
+  w.unmount();
+});

@@ -15,6 +15,7 @@ from .common import FlashView, audit, visible_stores
 from .lazada_preview import snapshot
 from .lazada_views import rule_for
 from .plans import Conflict, Plan, Strict, Unavailable, route, scoped, stores_for, writable
+from .live import lock_rules
 from .rpa_adapter import Batch, Task, OPEN, REVIEW, context_for, service, summary
 from .tasks import prepare, refresh
 
@@ -49,6 +50,7 @@ class Hint(Strict):
 
 
 class Trigger(Strict):
+    mode = s.ChoiceField(choices=["live"], required=False)
     request_id = s.UUIDField()
     stores = Hint(many=True, allow_empty=False, max_length=100, required=False)
     plan_id = s.IntegerField(min_value=1, required=False)
@@ -57,7 +59,10 @@ class Trigger(Strict):
     store_ids = s.ListField(child=s.IntegerField(min_value=1), min_length=1, max_length=100, required=False)
 
     def validate(self, data):
-        if set(data) - {"request_id"} not in ({"stores"}, {"plan_id", "version"}, {"parent_batch_id", "store_ids"}):
+        if "mode" in data:
+            if set(data) != {"request_id", "mode", "store_ids"}:
+                raise ValidationError("正式运行只允许指定店铺。")
+        elif set(data) - {"request_id"} not in ({"stores"}, {"plan_id", "version"}, {"parent_batch_id", "store_ids"}):
             raise ValidationError("请选择计划、临时预览或关联复核。")
         data["request_id"] = str(data["request_id"])
         return data
@@ -76,7 +81,10 @@ def create_batch(user, data, due=None):
         return existing
     plan = parent = None
     config, notification = {}, {}
-    if "plan_id" in data:
+    live = data.get("mode") == "live"
+    if live:
+        members = [dict(store_id=i) for i in data["store_ids"]]
+    elif "plan_id" in data:
         plan = Plan.objects.select_for_update().get(tenant_id=tenant, pk=data["plan_id"])
         if plan.version != data["version"]:
             raise Conflict()
@@ -106,10 +114,11 @@ def create_batch(user, data, due=None):
     if any(route(tenant, i) != "v1" for i in ids):
         raise Conflict("存在未接管的店铺。")
     service()
+    rules = lock_rules(tenant, ids) if live else {}
     batch, new = Batch.objects.get_or_create(tenant_id=tenant, request_id=data["request_id"], defaults=dict(
         actor_id=user.pk, plan=plan, plan_version=plan.version if plan else None, parent_batch=parent,
         payload_hash=digest, trigger="scheduled" if due else "review" if parent else "manual",
-        due_at=due or timezone.now(), snapshot=dict(name=plan.name if plan else "临时预览")))
+        due_at=due or timezone.now(), snapshot=dict(name="正式运行" if live else plan.name if plan else "临时预览", live=live)))
     if not new:
         if batch.actor_id != user.pk or batch.payload_hash != digest:
             raise Conflict()
@@ -121,7 +130,13 @@ def create_batch(user, data, due=None):
         unavailable = not auth or not auth.platform_store_id or store.timezone != "Asia/Manila"
         if unavailable and not due:
             raise Conflict("请核对菲律宾店铺授权及当地时区。")
-        rule = rule_for(store)
+        if live:
+            from apps.rpa.models import RPAStoreBinding
+            if not RPAStoreBinding.objects.filter(agent__tenant_id=tenant, store_id=str(store.pk),
+                    platform="lazada", status="verified", verified_at__isnull=False, takeover=True,
+                    seller_ref=str(auth.platform_store_id)).exists():
+                raise Conflict("请先核对站斧绑定与卖家身份。")
+        rule = rules[store.pk] if live else rule_for(store)
         disabled = getattr(rule, "run_state", "enabled") in ("disabled", "deleted")
         unavailable = unavailable or disabled
         override = config | m.get("rule_override", {})
@@ -129,12 +144,12 @@ def create_batch(user, data, due=None):
                          version=rule.version) | override
         task = Task.objects.create(batch=batch, tenant_id=tenant, store_id=store.pk,
             state="skipped" if unavailable else "preparing", reason="STORE_DISABLED" if disabled else "SCOPE_CHANGED" if unavailable else "",
-            snapshot=dict(code=store.code, timezone=store.timezone,
+            snapshot=dict(live=live, code=store.code, timezone=store.timezone,
                           seller="" if unavailable else str(auth.platform_store_id), rule=effective,
                           override=override, notify=recipients(store, notify),
                           hint={k: v for k, v in m.items() if k not in ("store_id", "rule_override")}))
         if not unavailable:
-            count = m.get("run_count", getattr(rule, "run_count", 1) if plan else 1)
+            count = m.get("run_count", getattr(rule, "run_count", 1) if plan or live else 1)
             if count > getattr(rule, "run_count", 1):
                 raise Conflict("场次数已变更，请重新预览。")
             for ordinal in range(2, count+1):
@@ -143,7 +158,7 @@ def create_batch(user, data, due=None):
             transaction.on_commit(lambda pk=task.pk: prepare.delay(pk), robust=True)
     if due or not batch.tasks.exclude(state="skipped").exists():
         refresh(batch.pk)
-    audit(user, "lazada_preview_batch", batch, {"stores": ids})
+    audit(user, "lazada_live_batch" if live else "lazada_preview_batch", batch, {"stores": ids})
     return batch
 
 
@@ -167,7 +182,7 @@ def task_links(user, tasks):
 
 
 def describe(batch, tasks, detail, user=None):
-    row = dict(id=batch.pk, name=batch.snapshot["name"], plan_id=batch.plan_id, version=batch.plan_version,
+    row = dict(id=batch.pk, live=batch.snapshot.get("live", False), name=batch.snapshot["name"], plan_id=batch.plan_id, version=batch.plan_version,
                parent_batch_id=batch.parent_batch_id, trigger=batch.trigger, due_at=batch.due_at, **summary(tasks))
     row["slots"] = len(tasks)
     row["stores"] = len({t.store_id for t in tasks})
@@ -193,7 +208,7 @@ def describe(batch, tasks, detail, user=None):
                 reason=t.reason or current.get("wait_reason"), counts=t.counts, review=t.state in REVIEW,
                 step=current.get("step_code") or t.step_code, checked=current.get("checked"),
                 cancel_requested=t.cancel_requested, snapshot={k: v for k, v in t.snapshot.items()
-                    if k in ("code", "timezone", "rule", "wire", "excluded")}))
+                    if k in ("activity_id", "code", "timezone", "rule", "wire", "excluded")}))
     return row
 
 
@@ -255,6 +270,7 @@ class Cancel(FlashView):
         ids = set(batch.tasks.values_list("store_id", flat=True))
         if ids - set(visible_stores(request.user, "execute").values_list("pk", flat=True)):
             raise NotFound()
+        submission_started = False
         for task in batch.tasks.filter(state__in=OPEN).order_by("pk"):
             if not task.rpa_task:
                 task = Task.objects.select_for_update().get(pk=task.pk)
@@ -264,8 +280,9 @@ class Cancel(FlashView):
             if task.rpa_task:
                 try:
                     reply = service().cancel(context=context_for(batch), task_id=task.rpa_task,
-                                             request_id=f"stop-{task.pk}", reason="用户取消预览")
+                                             request_id=f"stop-{task.pk}", reason="用户停止运行" if batch.snapshot.get("live") else "用户取消预览")
                     status = reply["status"]
+                    submission_started |= reply.get("reason") == "SUBMISSION_STARTED"
                 except Exception:
                     raise Unavailable() from None
             task = Task.objects.select_for_update().get(pk=task.pk)
@@ -282,8 +299,8 @@ class Cancel(FlashView):
                 task.state = "cancelled"
             task.save()
         refresh(pk)
-        audit(request.user, "lazada_preview_cancel", batch)
-        return success_response({"id": pk})
+        audit(request.user, "lazada_live_cancel" if batch.snapshot.get("live") else "lazada_preview_cancel", batch)
+        return success_response({"id": pk, "submission_started": submission_started})
 
 
 class RetryNotice(FlashView):

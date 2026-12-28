@@ -71,6 +71,7 @@ def joint(env, settings, monkeypatch):
             assert task.rpa_task, task.reason
             assert api.submit(context=adapter.context_for(batch),request=adapter.request_for(task))["replayed"]
         return batch
+    env.shops = shops
     env.create, env.auth, env.user = create, auth, user
     return env
 
@@ -297,3 +298,102 @@ def test_busy_during_inventory_does_not_publish_snapshot(joint, monkeypatch):
     task.refresh_from_db()
     assert task.reason == "NO_CAPACITY" and not task.prepared_at and not task.rpa_task
     assert "wire" not in task.snapshot
+
+
+def test_live_trigger_rejects_overrides_and_closed_gate(joint, settings):
+    data = dict(request_id=str(uuid4()), mode="live", store_ids=[101])
+    for extra in (dict(stores=[dict(store_id=101)]), dict(parent_batch_id=1), dict(run_count=4)):
+        assert not batches.Trigger(data=data | extra).is_valid()
+    fields = batches.Trigger(data=data)
+    assert fields.is_valid(), fields.errors
+    settings.LAZADA_FLASH_LIVE_ENABLED = False
+    with pytest.raises(plans.Conflict):
+        batches.create_batch(joint.user, fields.validated_data)
+    assert not adapter.Batch.objects.exists()
+
+
+@pytest.mark.skipif(not hasattr(api, "create_live_task"), reason="requires RPA live contract")
+@pytest.mark.parametrize("unknown", [False, True])
+def test_live_single_lz9ph(joint, settings, monkeypatch, unknown):
+    from apps.lazada_flash.models import LazadaRule
+    from apps.masterdata.models import StoreMaster, PlatformMaster
+    from apps.rpa.models import RPAAction, RPAAgentGrant
+    settings.FLASH_SALES_LIVE_ENABLED = settings.LAZADA_FLASH_LIVE_ENABLED = True
+    settings.RPA_LAZADA_FLASH_LIVE_ENABLED = True
+    tenant = joint.user.tenant_id
+    platform = PlatformMaster.objects.create(tenant_id=tenant, platform_type="lazada", code="lz")
+    monkeypatch.setitem(V, "sizes", [266, *V["sizes"][1:]])
+    joint.shops[101].code = "LZ9PH"
+    store = StoreMaster.objects.create(pk=101, tenant_id=tenant, platform=platform, code="LZ9PH")
+    LazadaRule.objects.create(tenant_id=tenant, store=store, hours=[0,6,12,18], run_count=1,
+                              stock=5, discount_percent=5)
+    agent = joint.agents[0]
+    action = RPAAction.objects.create(module=joint.action.module, code=api.LIVE, enabled=True)
+    RPAAgentGrant.objects.create(agent=agent, action=action, granted_by_id=1, enabled=True)
+    agent.client_version = "2.1.0"
+    agent.capabilities = [api.LIVE]
+    agent.save()
+    data = dict(request_id=str(uuid4()), mode="live", store_ids=[101])
+    batch = batches.create_batch(joint.user, data)
+    assert batches.create_batch(joint.user, data) == batch
+    with pytest.raises(plans.Conflict):
+        batches.create_batch(joint.user, dict(data, request_id=str(uuid4())))
+    task = batch.tasks.get()
+    tasks.prepare(task.pk)
+    task.refresh_from_db()
+    assert task.rpa_task, task.reason
+    assert not adapter.authorize(context=joint.ctx, phase="submit", business_id=task.pk)["allowed"]
+    for seller, gate in (("wrong", True), ("100", False)):
+        settings.RPA_LAZADA_FLASH_LIVE_ENABLED = gate
+        assert not adapter.authorize(context=dict(joint.ctx, seller_ref=seller), phase="claim",
+                                     action=api.LIVE, business_id=task.pk)["allowed"]
+    settings.RPA_LAZADA_FLASH_LIVE_ENABLED = True
+    monkeypatch.syspath_prepend(str(Path(api.__file__).parents[3]/"rpa-agent"/"agents"))
+    import preview_v2
+    calls = []
+
+    def post(path, **body):
+        if path == "heartbeat/":
+            return {}
+        if path == "tasks/claim/":
+            return {"task": claim(agent, body["request_id"])}
+        kw = dict(agent=agent, attempt_id=path.split("/")[1], **body)
+        if path.endswith("events/"):
+            return dispatch.heartbeat(**kw)
+        if path.endswith("query/"):
+            return dispatch.live_query(**kw)
+        assert path.endswith("finish/")
+        return dispatch.finish(**kw)
+
+    def simulated_seller(job, step, query):
+        assert job["request"]["action"] == api.LIVE
+        wire = job["request"]["snapshot"]
+        assert len(wire["rows"]) == 266
+        assert all(r["price"] == "190.00" and r["sku_quantity"] == 5 for r in wire["rows"])
+        for code in api.LIVE_STEPS[1:7]:
+            step(code)
+        assert query("lookup") == {"hits":[]}
+        step("BEFORE_SUBMIT")
+        calls.append(job["task_id"])
+        # A slow post-submit lookup must not revalidate the original empty slot.
+        adapter.Task.objects.filter(pk=task.pk).update(prepared_at=timezone.now()-timedelta(minutes=6))
+        if unknown:
+            raise TimeoutError
+        start = timezone.datetime.fromisoformat(wire["slot"]["start"]).replace(tzinfo=None)
+        monkeypatch.setattr(tasks, "scheduled_activities",
+                            lambda client: [(start, start+timedelta(hours=6), "NOT_START", "902")])
+        assert query("lookup")["hits"][0]["id"] == "902"
+        detail = dict(id="902", status="NOT_START", period_start_time=str(start),
+                      period_end_time=str(start+timedelta(hours=6)), sku_model_list=wire["rows"])
+        monkeypatch.setattr(tasks.LazadaReadonlyClient, "_request", lambda *args: dict(success=True, data=detail))
+        return query("detail", "902")["id"]
+
+    preview_v2.run(post, threading.Event(), lambda: None, Mock(), None, execute_live=simulated_seller)
+    task.refresh_from_db()
+    assert calls == [task.rpa_task] and task.receipt_id
+    if unknown:
+        assert task.state == "manual_required" and task.reason == "RESULT_UNKNOWN"
+        with pytest.raises(plans.Conflict):
+            batches.create_batch(joint.user, dict(data, request_id=str(uuid4())))
+    else:
+        assert task.state == "passed" and task.snapshot["activity_id"] == "902"

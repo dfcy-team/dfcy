@@ -21,6 +21,7 @@
           <el-button v-if="canEdit" type="primary" :disabled="!valid || (!dirty && rule.version > 0 && rule.run_state!=='deleted')" @click="save">保存规则</el-button>
           <el-date-picker v-model="day" type="date" value-format="YYYY-MM-DD" placeholder="留空查最近空档" @change="slots = []" />
           <el-button :disabled="dirty" @click="preview">{{ day ? '预览指定日期' : '查找下一场' }}</el-button>
+          <el-button v-if="canPreview" :disabled="dirty || !valid" @click="emit('preview')">站斧预览（不提交）</el-button>
           <span v-if="dirty">请先保存修改再预览</span>
           <span v-else-if="!rule.version">当前使用默认规则</span>
         </div>
@@ -55,8 +56,8 @@ import { computed, ref, onMounted } from 'vue';
 import { useAuthStore } from '../../stores/auth';
 import { flashRequest } from '../../api/lazadaFlash';
 
-const emit = defineEmits(['saved']);
-const props = defineProps({ expanded:Boolean, storeId: { type: Number, required: true } });
+const emit = defineEmits(['saved','preview']);
+const props = defineProps({ expanded:Boolean, canPreview:Boolean, storeId: { type: Number, required: true } });
 const panels=ref(props.expanded ? ['rules'] : []);
 onMounted(()=>{ if (props.expanded) reload(); });
 const auth = useAuthStore();

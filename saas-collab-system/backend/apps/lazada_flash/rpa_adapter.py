@@ -1,4 +1,4 @@
-"""Business half of the Lazada preview v1 contract."""
+"""Business half of the Lazada RPA contract."""
 from datetime import datetime, timedelta
 from importlib import import_module
 from uuid import uuid4
@@ -30,30 +30,39 @@ def context_for(batch):
 
 
 def request_for(task):
-    return dict(schema_version=1, module="lazada_flash", action="lazada_flash_preview",
+    action = "lazada_flash_live" if task.snapshot.get("live") else "lazada_flash_preview"
+    return dict(schema_version=1, module="lazada_flash", action=action,
                 business_type="lazada_flash_store_task", business_id=str(task.pk),
                 batch_id=str(task.batch_id), display_no=f"FL-{task.batch_id}", store_id=str(task.store_id),
                 snapshot_version=task.snapshot_version, snapshot=task.snapshot["wire"],
-                dedupe_key=f"lazada_flash_preview:{task.pk}:{task.snapshot_version}",
+                dedupe_key=f"{action}:{task.pk}:{task.snapshot_version}",
                 not_before=task.prepared_at.isoformat(), deadline=task.deadline.isoformat())
 
 
-def authorize(*, context, business_id, phase):
+def authorize(*, context, business_id, phase, action="lazada_flash_preview"):
     from .tasks import Blocked, read_snapshot, resolve
     denied = dict(allowed=False, reason="FORBIDDEN")
     task = Task.objects.filter(pk=business_id, tenant_id=context["tenant_id"],
                                batch__actor_id=context["actor_id"]).first()
-    if (not task or phase not in ("submit", "claim", "resume") or (task.cancel_requested and phase != "resume")
+    live = bool(task and task.snapshot.get("live"))
+    if not task or action != ("lazada_flash_live" if live else "lazada_flash_preview"):
+        return denied
+    phases = ("submit", "claim", "resume", "before_submit") if live else ("submit", "claim", "resume")
+    if (phase not in phases or (task.cancel_requested and phase != "resume")
             or task.state not in ("waiting", "running") or not task.deadline or task.deadline <= timezone.now()
             or route(task.tenant_id, task.store_id) != "v1"
             or any(get_module_status(k) != "enabled" for k in ("marketing", "rpa"))):
+        return denied
+    if live and phase != "submit" and context.get("seller_ref") != task.snapshot["seller"]:
         return denied
     try:
         store, auth = resolve(task)
     except Exception:
         return denied
-    # Only a confirmed in-flight cancellation may reach the RPA stop checkpoint.
-    if not task.cancel_requested and timezone.now() - task.prepared_at >= timedelta(minutes=5):
+    # After submission the slot is expected to be occupied. Recheck live inventory
+    # at the write boundary, never during receipt delivery or lease renewal.
+    stale = timezone.now() - task.prepared_at >= timedelta(minutes=5)
+    if phase == "before_submit" or (stale and not task.cancel_requested and not (live and phase == "resume")):
         try:
             wire, excluded, _ = read_snapshot(task, store, auth)
         except Blocked:
@@ -61,7 +70,10 @@ def authorize(*, context, business_id, phase):
         except Exception:
             raise service().IntegrationError("ADAPTER_UNAVAILABLE", retryable=True) from None
         require(wire == task.snapshot["wire"] and excluded == task.snapshot["excluded"], "STALE_SNAPSHOT")
-    return dict(allowed=True, reason="", snapshot_version=task.snapshot_version)
+    reply = dict(allowed=True, reason="", snapshot_version=task.snapshot_version)
+    if live:
+        reply.update(store_id=str(task.store_id), snapshot=task.snapshot["wire"])
+    return reply
 
 
 def summary(tasks):
@@ -129,6 +141,16 @@ def apply_result(*, context, result):
     require(type(result["attempt_no"]) is int and result["attempt_no"] > task.attempt_no)
     require(status in ("success", "failed", "manual_required", "cancelled"))
     require(status != "success" or checked == total)
+    if task.snapshot.get("live"):
+        require(result.get("action") == "lazada_flash_live")
+        key = result.get("activity_id")
+        require(isinstance(key, str) and (not key or key.isascii() and key.isdecimal()))
+        if status == "success":
+            require(key and result.get("verified") is True and total and not result["differences"])
+        if key:
+            task.snapshot["activity_id"] = key
+    else:
+        require(result.get("action", "lazada_flash_preview") == "lazada_flash_preview")
     seen = set()
     differences = []
     for item in result["differences"]:
@@ -161,3 +183,25 @@ def apply_result(*, context, result):
     task.save()
     refresh(task.batch_id)
     return dict(receipt_id=task.receipt_id, business_state=task.state, replayed=False)
+
+
+def live_query(*, context, business_id, op, activity_id=""):
+    from .plans import ZONE
+    from .tasks import LazadaReadonlyClient, resolve, scheduled_activities
+    task = Task.objects.filter(pk=business_id, tenant_id=context["tenant_id"],
+                               batch__actor_id=context["actor_id"]).first()
+    require(task and task.snapshot.get("live") and task.state in ("waiting", "running")
+            and context.get("seller_ref") == task.snapshot["seller"] and task.rpa_task and op in ("lookup", "detail"), "FORBIDDEN")
+    _, auth = resolve(task)
+    client = LazadaReadonlyClient(auth.integration_config, authorization=auth)
+    start = datetime.fromisoformat(task.snapshot["wire"]["slot"]["start"]).astimezone(ZONE).replace(tzinfo=None)
+    end = start + timedelta(hours=6)
+    if op == "lookup":
+        return {"hits": [dict(id=k, status=s) for a, b, s, k in scheduled_activities(client)
+                         if a < end and b > start]}
+    require(isinstance(activity_id, str) and activity_id.isdecimal())
+    result = client._request("/rest/promotion/storeflashsale/get", {"id": activity_id})
+    item = result["data"]
+    require(str(result["success"]).lower() == "true" and str(item["id"]) == activity_id
+            and item["period_start_time"] == str(start) and item["period_end_time"] == str(end))
+    return {k: item[k] for k in ("id", "status", "period_start_time", "period_end_time", "sku_model_list")}

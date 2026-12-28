@@ -92,7 +92,11 @@ class RuleFields(serializers.Serializer):
 
 def add_configurations(rows, tenant_id):
     from .plans import route
+    from apps.rpa.models import RPAStoreBinding
+    from .live import enabled
     ids = [row["id"] for row in rows]
+    verified = set(RPAStoreBinding.objects.filter(agent__tenant_id=tenant_id, platform="lazada",
+        store_id__in=list(map(str, ids)), takeover=True, status="verified", verified_at__isnull=False).values_list("store_id", flat=True))
     rules = {r.store_id: r for r in LazadaRule.objects.filter(tenant_id=tenant_id, store_id__in=ids)}
     tools = dict(RPATool.objects.filter(
         tenant_id=tenant_id, status="active", code__in=[f"lazada-flash-{i}" for i in ids]
@@ -111,6 +115,10 @@ def add_configurations(rows, tenant_id):
         shop = config.get("shop")
         row["bound"] = (type(config.get("agent_id")) is int and config["agent_id"] in agents
                         and isinstance(shop, str) and bool(shop.strip()))
+        if row["preview_route"] == "v1":
+            row["bound"] = str(row["id"]) in verified
+        row["live_ready"] = bool(enabled() and row["preview_route"] == "v1" and row["bound"]
+                                 and row["id"] in rules and row["run_state"] == "enabled")
         row["rule"] = RuleFields(rules.get(row["id"]) or LazadaRule(hours=[0, 6, 12, 18])).data
 
 

@@ -58,9 +58,9 @@
       </div>
       <div class="controls">
         已选 {{ chosen.length }} 家店铺
-        <el-button v-if="canExecute" type="primary" :disabled="!chosen.length || syncing" @click="runBatch">运行已选 {{ chosen.length }}</el-button>
+        <el-button v-if="canExecute" type="primary" :disabled="!canRun(chosen)" @click="runBatch(chosen)">运行已选 {{ chosen.length }}</el-button>
         <el-button link type="primary" @click="openRecords(chosen.length===1 ? chosen[0].id : null)">查看运行结果</el-button>
-        <small>优先核对原暂停场次，跳过停用店铺。运行仅下发预览，不提交。</small>
+        <small>运行将按已保存配置正式创建闪购。遇暂停场次将停止并提示核对。只读预览请进入编辑。</small>
       </div>
       <LazadaStoreSettings ref="settings" :stores="stores" :modes="modes" @choose="configure" />
       <LazadaBatchPreview ref="batch" @paused="showActivity" @created="openBatch" @history="openRecords" />
@@ -77,8 +77,7 @@
         <el-table-column label="店铺 / 站斧" min-width="105" fixed>
           <template #default="{row}">
             <b>{{ row.code }}</b><small v-if="row.run_state==='disabled'"> · 已停用</small><br>
-            <el-tag v-if="row.preview_route==='v1'">批次预览</el-tag>
-            <el-tag v-else-if="row.preview_route==='drain'" type="warning">切换中</el-tag>
+            <el-tag v-if="row.preview_route==='drain'" type="warning">切换中</el-tag>
             <el-tag v-else :type="row.bound ? 'success' : 'info'">{{ row.bound ? '已绑定' : '未绑定' }}</el-tag>
           </template>
         </el-table-column>
@@ -104,9 +103,9 @@
         <el-table-column label="操作" fixed="right" width="124">
           <template #default="{row}">
             <div class="ops">
-            <el-button v-if="canConfigure" link type="primary" @click="edit(row.id)">编辑</el-button>
-            <el-button v-if="canExecute" link type="primary" @click="batch.show([row])"
-              :disabled="row.run_state==='disabled' || row.preview_route==='drain' || (row.preview_route!=='v1' && !row.bound) || syncing">运行</el-button>
+            <el-button v-if="canConfigure || canExecute" link type="primary" @click="edit(row.id)">{{canConfigure ? '编辑' : '预览'}}</el-button>
+            <el-button v-if="canExecute" link type="primary" @click="runBatch([row])"
+              :title="row.live_ready ? '按配置正式创建' : '请核对正式开关、店铺配置和执行端绑定'" :disabled="!canRun([row])">运行</el-button>
             <el-button v-if="canConfigure" link :disabled="busy || (row.run_state==='disabled' && !canExecute)"
               @click="configChange(row,row.run_state==='disabled'?'enable':'disable')">{{row.run_state==='disabled'?'启用':'停用'}}</el-button>
             <el-button v-if="canConfigure" link type="danger" :disabled="busy || row.run_state!=='disabled'" @click="configChange(row,'delete')">删除配置</el-button>
@@ -118,7 +117,9 @@
     </div>
     <el-alert v-if="notice" :title="notice" type="warning" :closable="false" />
     <el-dialog v-model="rulesOpen" :title="current?.code+' · 店铺规则与场次'" width="min(930px,95vw)" destroy-on-close>
-      <LazadaFlashRules expanded v-if="storeId" :key="storeId" :store-id="storeId" @saved="refreshBindings();syncStore(storeId)" />
+      <LazadaFlashRules expanded v-if="storeId"
+        :can-preview="canExecute && !!current?.bound && current.run_state==='enabled' && current.preview_route!=='drain'"
+        @preview="previewStore" :key="storeId" :store-id="storeId" @saved="refreshBindings();syncStore(storeId)" />
     </el-dialog>
     <LazadaSkuPreview v-if="storeId" :key="'preview-' + storeId" ref="skuPreview" :code="current?.code" :store-id="storeId" :managed="current?.preview_route==='v1'" :bound="current?.preview_route==='v1' || !!current?.bound" @created="openBatch" @queued="showHistory" @transition="row=>changeActivities([row],row.status==='SUSPEND')" />
     <div v-if="tab === tabs[2] && recordsMode==='activity' && storeId" class="overview">
@@ -239,6 +240,7 @@ import LazadaFlashRules from './LazadaFlashRules.vue';
 import { computed, nextTick, onMounted, ref } from 'vue';
 import LazadaBindings from './LazadaBindings.vue';
 import LazadaStoreSettings from './LazadaStoreSettings.vue';
+import {batchRequest} from './lazadaBatchRequest';
 import LazadaBatchPreview from './LazadaBatchPreview.vue';
 import LazadaAutomation from './LazadaAutomation.vue';
 import LazadaExecution from './LazadaExecution.vue';
@@ -251,7 +253,24 @@ function configure(row,title) {
   if (title==='新增店铺配置') edit(row.id);
   else automation.value.show(row,title);
 }
-function runBatch() { batch.value.show([...chosen.value]); }
+const submitLive=batchRequest(), running=ref(false);
+function canRun(rows) {
+  return !syncing.value && !running.value && rows.length && rows.every(row=>row.live_ready);
+}
+async function runBatch(rows) {
+  if (!canRun(rows)) return;
+  running.value=true;
+  notice.value='';
+  try {
+    openBatch(await submitLive({mode:'live',store_ids:rows.map(row=>row.id)}));
+  } catch(e) {
+    notice.value=e.response?.data?.message || '执行结果未确认，请先查看执行记录。';
+  } finally { running.value=false; }
+}
+function previewStore() {
+  rulesOpen.value=false;
+  batch.value.show([current.value]);
+}
 const automation = ref(null);
 const modes = {owner:'店铺负责人', custom:'自定义接收人', fallback:'兜底人员'};
 const canConfigure = computed(() => auth.hasPermission('marketing.flash_sales.configure'));

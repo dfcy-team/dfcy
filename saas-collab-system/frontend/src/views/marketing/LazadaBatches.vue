@@ -18,13 +18,13 @@
       <el-table-column prop="skipped" label="跳过" />
       <el-table-column prop="pending" label="待处理" />
       <el-table-column prop="difference_skus" label="差异 SKU" />
-      <el-table-column label="结果"><template #default="{row}">{{labels[row.status]}}</template></el-table-column>
+      <el-table-column label="结果"><template #default="{row}">{{resultLabel(row.status,row.live)}}</template></el-table-column>
       <el-table-column label="操作"><template #default="{row}"><el-button link type="primary" @click="show(row.id)">查看详情</el-button></template></el-table-column>
     </el-table>
     <el-pagination v-if="rows.length>50" :total="rows.length" :page-size="50" v-model:current-page="listPage" />
     <el-dialog :model-value="!!detail && !minimized" width="min(1100px,94vw)" title="执行详情" append-to-body @close="minimize">
       <template v-if="detail">
-        <h3>FL-{{detail.id}} · {{detail.name}}　{{labels[detail.status]}}</h3>
+        <h3>FL-{{detail.id}} · {{detail.name}}　{{resultLabel(detail.status,detail.live)}}</h3>
         <el-button v-if="detail.parent_batch_id" link type="primary" @click="show(detail.parent_batch_id)">查看原批次 FL-{{detail.parent_batch_id}}</el-button>
         <p>已核验 {{detail.checked}} / {{detail.total}}　 一致 {{detail.consistent}}　 差异 {{detail.difference_skus}} 个 SKU（{{detail.difference_rows}} 条）　 待处理场次 {{detail.pending}}</p>
         <el-alert v-if="detail.progress_unavailable" title="暂时无法获取实时进度，以下为已保存结果" />
@@ -34,12 +34,13 @@
         <span>飞书通知 · {{({none:'未发送',pending:'待发送',failed:'失败',sent:'已发送'})[detail.notify_status] || '—'}}</span>
         <el-button v-if="execute && detail.can_notify" :disabled="busy" @click="retryNotice">重试通知</el-button>
         <el-button v-if="execute" type="primary" :disabled="!chosen.length || busy" @click="review">重新预览所选店铺</el-button>
-        <el-popconfirm v-if="execute && detail.can_cancel" title="确认取消本批预览？" @confirm="cancel"><template #reference><el-button :disabled="busy">安全停止</el-button></template></el-popconfirm>
+        <el-popconfirm v-if="execute && detail.can_cancel" title="确认停止本批后续任务？已创建的活动不会撤销。" @confirm="cancel"><template #reference><el-button :disabled="busy">安全停止</el-button></template></el-popconfirm>
         <el-table :data="detail.tasks" row-key="id" @selection-change="v=>chosen=v">
           <el-table-column v-if="execute" type="selection" reserve-selection :selectable="t=>t.review" />
           <el-table-column prop="snapshot.code" label="店铺" />
           <el-table-column label="场次（店铺当地时间）" min-width="180"><template #default="{row}">第 {{row.ordinal}} 场 · {{row.snapshot.wire?.slot?.start?.slice(0,16).replace('T',' ') || '—'}}</template></el-table-column>
-          <el-table-column label="结果"><template #default="{row}">{{row.cancel_requested && ['waiting','running'].includes(row.state)?'停止中':labels[row.state]}}</template></el-table-column>
+          <el-table-column v-if="detail.live" label="活动编号" prop="snapshot.activity_id" min-width="165" />
+          <el-table-column label="结果"><template #default="{row}">{{row.cancel_requested && ['waiting','running'].includes(row.state)?'停止中':resultLabel(row.state,detail.live)}}</template></el-table-column>
           <el-table-column label="进度"><template #default="{row}">{{row.checked ?? row.counts.checked ?? '—'}} / {{row.counts.total ?? '—'}}</template></el-table-column>
           <el-table-column label="原因 / 步骤" min-width="160"><template #default="{row}">{{reasons[row.reason] || row.reason || row.step || '—'}}</template></el-table-column>
           <el-table-column label="操作" width="195"><template #default="{row}">
@@ -58,7 +59,7 @@
           <el-pagination v-if="diff.total>50" :total="diff.total" :page-size="50" :current-page="page" @current-change="p=>inspect(task,p)" />
           <el-table :data="[...(task.snapshot.wire?.rows || []),...(task.snapshot.excluded || [])]" max-height="320">
             <el-table-column prop="sku_id" label="SKU" /><el-table-column prop="promotion" label="促销价" />
-            <el-table-column prop="price" label="预览价" /><el-table-column prop="available" label="可用库存" />
+            <el-table-column prop="price" :label="detail.live ? '闪购价' : '预览价'" /><el-table-column prop="available" label="可用库存" />
             <el-table-column prop="sku_quantity" label="参与件数" /><el-table-column prop="reason" label="排除原因" />
           </el-table>
         </template>
@@ -85,12 +86,15 @@ function retryNotice(){return action(async()=>{
 });}
 const labels={deferred:'等待前一场',preparing:'准备中',waiting:'等待核验',running:'核验中',manual_required:'待人工',passed:'核验通过',
   differences:'存在差异',exception:'部分异常',skipped:'已跳过',expired:'已过期',failed:'失败',cancelled:'已取消'};
+function resultLabel(state,live) {
+  return (live && {waiting:'等待执行',running:'执行中',passed:'已创建并核验'}[state]) || labels[state];
+}
 const triggers={manual:'手动',scheduled:'定时',review:'复核'};
 const reasons={PREVIOUS_STOPPED:"前一场未通过，未继续执行",NO_BINDING:'没有可用的店铺绑定',NO_CAPACITY:'等待空闲执行端',WAIT_TARGET:'等待指定执行端',
-  ACCOUNT_LOCKED:'店铺正在核验',MODULE_PAUSED:'预览服务已暂停',FORBIDDEN:'请核对店铺授权和执行权限',
+  RESULT_UNKNOWN:'提交结果未知，请核对平台，勿重复运行',LIVE_CONFIG_CHANGED:'正式开关或店铺配置已变更',ACCOUNT_LOCKED:'店铺正在核验',MODULE_PAUSED:'执行服务已暂停',FORBIDDEN:'请核对店铺授权和执行权限',
   LEASE_LOST:'执行端连接中断，请人工核对',ROUTE_CLOSED:'店铺尚未接管',AMBIGUOUS_SKU:'规格无法唯一识别',
   PREVIEW_UNAVAILABLE:'首次核对未通过，已跳过',DEADLINE_EXCEEDED:'已超过场次截止时间',NO_SOURCE:'无来源活动',NO_SKU:'无可用规格',STORE_DISABLED:'店铺运行已停用',PAUSED_ACTIVITY:'原场次已暂停，请在活动管理核对原编号',NO_SLOT:'无空闲场次',STALE_SNAPSHOT:'快照失效，请重新预览',
-  SCOPE_CHANGED:'店铺授权或权限发生变化',ADAPTER_UNAVAILABLE:'预览服务暂不可用',READ_TIMEOUT:'读取超时',READ_FAILED:'读取失败',
+  SCOPE_CHANGED:'店铺授权或权限发生变化',ADAPTER_UNAVAILABLE:'执行服务暂不可用',READ_TIMEOUT:'读取超时',READ_FAILED:'读取失败',
   LOGIN_REQUIRED:'需要登录',RESULT_UNKNOWN:'结果待核实',PAGE_CHANGED:'后台页面变化'};
 const filters=ref(props.initialStore ? {store_id:props.initialStore} : {}),range=ref(null),plans=ref([]),rows=ref([]),detail=ref(null),chosen=ref([]),task=ref(null);
 const page=ref(1),diff=ref({}),error=ref(''),busy=ref(false);
@@ -132,8 +136,10 @@ function review(){ return action(async()=>{
 }); }
 function cancel(){ return action(async()=>{
   const id=detail.value.id;
-  await flashRequest('lazada/batches/'+id+'/cancel/','post',{});
+  const result=await flashRequest('lazada/batches/'+id+'/cancel/','post',{});
   await show(id);
+  if (result?.submission_started && detail.value?.id===id)
+    error.value='已有场次进入提交阶段，无法撤回，请等待平台核验结果。';
 }); }
 function inspect(row,p){ return action(async()=>{
   const result=await flashRequest('lazada/store-tasks/'+row.id+'/differences/','get',undefined,{page:p});

@@ -1,5 +1,5 @@
 <template>
-  <el-dialog v-model="open" title="运行已选 · 站斧复制预览" width="min(840px,95vw)" :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy">
+  <el-dialog v-model="open" title="店铺配置 · 站斧复制预览" width="min(840px,95vw)" :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy">
     <p>已接管店铺按计划场次逐场核对，前一场通过后再处理下一场。旧通道仅核对单场。遇暂停场次需核对原编号，不会创建或启用活动。</p>
     <el-table :data="jobs">
       <el-table-column prop="code" label="店铺" width="100" />

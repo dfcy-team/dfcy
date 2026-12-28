@@ -14,6 +14,7 @@ from .bindings import authorized
 from .lazada_execution import edit_rows
 from .lazada_preview import preview, snapshot
 from .lazada_views import nearest_slots, overview, preview_slots, scheduled_activities
+from .live import enabled
 from .plans import Plan, ZONE, next_due, scoped, route, writable
 from .rpa_adapter import Batch, Task, context_for, request_for, service, refresh
 
@@ -34,6 +35,10 @@ def resolve(task):
     from .models import LazadaRule
     if LazadaRule.objects.filter(tenant_id=task.tenant_id, store_id=task.store_id).exclude(run_state="enabled").exists():
         raise Blocked("STORE_DISABLED")
+    if task.snapshot.get("live") and (not enabled() or not LazadaRule.objects.filter(
+            tenant_id=task.tenant_id, store_id=task.store_id, run_state="enabled",
+            version=task.snapshot["rule"]["version"]).exists()):
+        raise Blocked("LIVE_CONFIG_CHANGED")
     auth = authorized(store)
     if (not auth or not auth.platform_store_id or str(auth.platform_store_id) != task.snapshot["seller"]
             or store.timezone != task.snapshot["timezone"]):
@@ -92,10 +97,12 @@ def station_ready(task):
 
     api = service()
     action = RPAAction.objects.select_related("module").filter(
-        module__tenant_id=task.tenant_id, module__code=api.MODULE, code=api.ACTION).first()
+        module__tenant_id=task.tenant_id, module__code=api.MODULE, code="lazada_flash_live" if task.snapshot.get("live") else api.ACTION).first()
     if not action or not api.opened(action):
         raise Blocked("MODULE_PAUSED")
-    probe = SimpleNamespace(tenant_id=task.tenant_id, store_id=str(task.store_id), action=action)
+    probe = SimpleNamespace(tenant_id=task.tenant_id, store_id=str(task.store_id), action=action,
+                            task_type=action.code, payload={"action": action.code},
+                            execution_mode="production" if task.snapshot.get("live") else "dry_run")
     if RPATask.objects.filter(tenant_id=task.tenant_id, action=action, store_id=probe.store_id,
                               status__in=("pending", "retrying")).exists():
         return False
@@ -173,12 +180,13 @@ def prepare(task_id):
         else:
             try:
                 with transaction.atomic():
-                    reply = service().submit(context=context_for(task.batch), request=request_for(task))
+                    submit = service().create_live_task if task.snapshot.get("live") else service().submit
+                    reply = submit(context=context_for(task.batch), request=request_for(task))
                     task.rpa_task = str(reply["task_id"])
                     task.reason = ""
             except Exception as exc:
                 task.reason = getattr(exc, "code", "ADAPTER_UNAVAILABLE")
-                if task.reason in ("FORBIDDEN", "INVALID_PAYLOAD", "STALE_SNAPSHOT"):
+                if task.reason in ("FORBIDDEN", "INVALID_PAYLOAD", "STALE_SNAPSHOT", "SCOPE_CHANGED"):
                     task.state = "expired" if task.reason == "STALE_SNAPSHOT" else "failed"
         task.save()
         refresh(task.batch_id)
@@ -267,7 +275,7 @@ def send_summary(batch_id):
                 raise ValueError
             for user in users:
                 FeishuMessageService().send(conn, user.open_id, "text",
-                    {"text": f"Lazada 闪购预览 FL-{batch.pk} 已完成，请登录查看授权范围内的结果。"},
+                    {"text": f"Lazada 闪购{'正式运行' if batch.snapshot.get('live') else '预览'} FL-{batch.pk} 已完成，请登录查看授权范围内的结果。"},
                     f"lz-preview:{batch.pk}:summary:{user.user_id}")
             batch.notify_status = "sent"
         except Exception:
