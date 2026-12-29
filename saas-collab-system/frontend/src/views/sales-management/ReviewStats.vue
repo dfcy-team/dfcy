@@ -88,11 +88,12 @@ const drillDay=d=>emit('drill',{start:d.date,end:d.date,metric:mode.value==='tot
       </template>
     </el-table-column>
     <el-table-column label="商品 / SKU" min-width="240"><template #default="{row:r}">
+      <el-image v-if="r.picture" :src="r.picture" fit="contain" style="width:44px;height:44px"/>
       <el-button link type="primary" @click="emit('product',productFilter(r))">
         {{r.title}} {{r.code || [r.variants?.[0]?.shop,r.product_key,r.sku_key].filter(Boolean).join(' / ') || '未关联'}}
       </el-button></template></el-table-column>
     <el-table-column prop="total" label="评价数"/>
-    <el-table-column label="累计评分" min-width="130"><template #default="{row}">{{row.all_avg?.toFixed(2) ?? '—'}}<small>已同步评价加权</small></template></el-table-column>
+    <el-table-column label="累计评分" min-width="130"><template #default="{row}">{{(row.official ?? row.all_avg)?.toFixed(2) ?? '—'}}<small>{{row.official?'平台官方累计':'已同步评价加权'}}</small></template></el-table-column>
     <el-table-column label="近7天 / 30天" min-width="130"><template #default="{row}">{{row.week_avg?.toFixed(2) ?? '—'}} / {{row.month_avg?.toFixed(2) ?? '—'}}</template></el-table-column>
     <el-table-column label="较前7天"><template #default="{row}">{{row.change?.toFixed(2) ?? '—'}}</template></el-table-column>
     <el-table-column label="异常"><template #default="{row}">{{row.labels?.join(' · ') || '—'}}</template></el-table-column>

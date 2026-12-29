@@ -1252,3 +1252,55 @@ def test_enable_auto_requires_matching_trial(setup):
     assert save() == 400
     data["templates"][0]["content"] = "Hello"
     assert save() == 200 and not ReviewReply.objects.exists()
+
+
+def test_normalized_platform_snapshot_fallback_and_explicit_removal(setup):
+    from unittest.mock import patch
+    from django.utils import timezone as clock
+    from apps.sales_reviews.models import ReviewSettings, ReviewEvent, ProductReview, ReviewReply
+    from apps.sales_reviews.service import synchronize, decision
+    from tests.test_reviews_v3 import BASE
+    client, actor, store, row = setup
+    row.product, row.stars, row.sku = "p", 5, "s"
+    row.save()
+    for i in range(9):
+        ProductReview.objects.create(store=store, platform=row.platform, shop=row.shop, product="p", sku="s",
+            external_id=f"extra-{i}", posted=row.posted, stars=4 if i<3 else 5)
+    cfg = ReviewSettings.objects.create(store=store, editor=actor, last_sync=clock.now()-timedelta(minutes=6))
+    def summary():
+        return client.get(BASE, {"view":"product","store_id":store.pk,"product":"p"}).data["data"]
+    with patch("apps.sales_reviews.service.client_for") as factory, patch("apps.sales_reviews.service.shopee_rows") as read:
+        api = factory.return_value
+        api.authorization.platform = row.platform
+        api.authorization.platform_store_id = row.shop
+        def sync(**values):
+            read.return_value = [(row.external_id,dict(product="p",sku="s",stars=5,posted=row.posted,
+                text=row.text,replied=False,response="",**values))]
+            synchronize(cfg)
+        sync(official_rating=4.8)
+        data = summary()
+        assert data["lifetime"]["avg"] == 4.7 and data["rating"]["value"] == 4.8
+        assert data["week"]["avg"] == 4.7
+        assert data["trend"][-1]["stars"] == {4:3, 5:7}
+        single = client.get(BASE, {"view":"product","store_id":store.pk,"product":"p","sku":"s"}).data["data"]
+        assert single["rating"]["value"] == 4.7
+        listing = client.get(BASE, {"view":"stats","group":"platform"}).data["data"]
+        assert listing["products"]["rows"][0]["official"] == 4.8
+        sync(official_rating=None)
+        data = summary()
+        assert data["rating"]["value"] == 4.7 and data["rating"]["source"] == "已同步评价加权"
+        assert any(e["value"] == 4.8 for e in data["rating_history"])
+        read.return_value = []
+        synchronize(cfg)
+        row.refresh_from_db()
+        assert row.removed_at is None
+        sync(confirmed_removed=True)
+        sync(confirmed_removed=True)
+        sync()
+        row.refresh_from_db()
+        assert row.removed_at and row.text == "Bad"
+        assert ReviewEvent.objects.filter(kind="removed", review=row).count() == 1
+        assert decision(row,cfg)[0] == "skip"
+        detail = client.get(BASE, {"view":"detail","review":row.pk}).data["data"]
+        assert detail["reply_state"] == "平台已删除" and detail["removed_at"]
+        assert not ReviewReply.objects.exists()

@@ -171,7 +171,7 @@ async function follow(operation,afterId){
       <p v-for="r in row.card.routes" :key="r.channel+(r.id || r.name)">{{r.channel}} · {{r.role}} · {{r.name}} · {{r.reason}}</p>
       <a v-for="(url,label) in row.card.links" :key="url" :href="url">{{label}}</a>
     </article>
-    <article v-if="row.manage && row.platform!=='tiktok' && row.replied===false && !row.attempt && row.issue?.state!=='resolved'">
+    <article v-if="row.manage && row.platform!=='tiktok' && !row.removed_at && row.replied===false && !row.attempt && row.issue?.state!=='resolved'">
       <h3>人工回复预览</h3>
       <el-button v-for="t in row.templates" :key="t.name" @click="text=t.content;preview=false">{{t.name}} · {{t.language}}</el-button>
       <el-input v-model="text" type="textarea" :rows="4" maxlength="500" show-word-limit @input="preview=false"/>

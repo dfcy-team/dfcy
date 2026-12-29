@@ -82,9 +82,13 @@ onBeforeUnmount(()=>revision++)
         <p v-if="cross && !data.cross_alerts?.length">未命中或有效店铺不足两家</p>
       </section>
       <p v-if="data.master">关联仅用于评论统计，不改动刊登档案。未知平台规格不自动归集。</p>
-      <p>评分来源为已同步的有效评价，按原评加权 · {{stamp(data.as_of)}} · 暂无官方评分快照</p>
+      <p>累计评分来源 · {{data.rating?.source || '已同步评价加权'}} · {{stamp(data.rating?.at || data.as_of)}} · 期间评分按有效原评加权</p>
+      <details v-if="data.rating_history?.length"><summary>平台评分快照</summary>
+        <p v-for="point in data.rating_history" :key="point.at">{{stamp(point.at)}} · {{point.source}} · {{point.value ?? '官方值不可用'}}</p>
+      </details>
+      <small v-else>暂无可用的单店官方累计评分，当前为系统统计。</small>
       <div class="scores"><article v-for="[key,name] in [['lifetime','累计'],['week','近 7 天'],['month','近 30 天']]" :key="key">
-        {{name}} <strong>{{score(data[key].avg)}}</strong> {{data[key].valid}} 条
+        {{name}} <strong>{{score(key==='lifetime' ? data.rating?.value ?? data[key].avg : data[key].avg)}}</strong> 已同步 {{data[key].valid}} 条
         <span v-if="key!=='lifetime'"> · 前期 {{score(data[key].previous)}}</span>
       </article></div>
       <p v-for="item in data.abnormal" :key="item.store_id+item.product">{{item.product}} · {{item.labels.join('、')}}</p>
@@ -104,6 +108,15 @@ onBeforeUnmount(()=>revision++)
       </el-table>
     </template>
     <template v-else-if="tab==='评价分析'">
+      <details>
+        <summary>每日星级分布 · 点击数量查看原评</summary>
+        <el-table :data="data.trend" max-height="350">
+          <el-table-column prop="date" label="日期"/><el-table-column prop="total" label="评价量"/>
+          <el-table-column v-for="star in 5" :key="star" :label="star+' 星'"><template #default="{row}">
+            <el-button link :disabled="!row.stars?.[star]" @click="change('买家评价',{start:row.date,end:row.date,stars:star})">{{row.stars?.[star] || 0}}</el-button>
+          </template></el-table-column>
+        </el-table>
+      </details>
       <p>投诉关键词 <el-tag v-for="(count,word) in data.keywords" :key="word">{{word}} · {{count}}</el-tag></p>
       <el-table :data="data.comparison">
         <el-table-column prop="platform" label="平台"/><el-table-column prop="store__code" label="店铺"/>

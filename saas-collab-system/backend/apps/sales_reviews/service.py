@@ -6,7 +6,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.masterdata.models import StoreMaster
 from apps.permissions.services import check_user_permission
-from .models import ProductReview, ReviewReply, ReviewSettings
+from .models import ProductReview, ReviewEvent, ReviewReply, ReviewSettings
 from .alerts import policy_for, risk, detect, translation
 from . import rules
 from .platforms import client_for, post_reply, lazada_rows, shopee_rows, ReviewUnavailable
@@ -33,7 +33,7 @@ def may_manage(user, store_id):
 
 
 def decision(review, config, trace=None):
-    if review.replied is not False or hasattr(review, "attempt"):
+    if review.removed_at or review.replied is not False or hasattr(review, "attempt"):
         return "skip", ""
     policy = policy_for(config.store)
     level, reasons = risk(review.stars, review.text + "\n" + translation(review)[0], policy)
@@ -73,7 +73,7 @@ def send(review_id, store, user, content=None):
     client = client_for(store)
     with transaction.atomic():
         review = ProductReview.objects.select_for_update().get(pk=review_id, store=store)
-        if review.replied is not False or hasattr(review, "attempt"):
+        if review.removed_at or review.replied is not False or hasattr(review, "attempt"):
             if automatic:
                 return
             raise ValidationError("已回复、不可回复或存在发送记录，请核对平台。")
@@ -102,6 +102,7 @@ def synchronize(config, window=None, metrics=None):
     metrics = metrics if metrics is not None else {}
     store = config.store
     changed_products = set()
+    scored = set()
     started = timezone.now()
     client = client_for(store)
     auth = client.authorization
@@ -119,14 +120,38 @@ def synchronize(config, window=None, metrics=None):
         scanned += 1
         if window and not window[0] <= values["posted"] < window[1]:
             continue
+        # Only explicit adapter signals qualify. A missing page or field proves neither event.
+        values = values.copy()
+        removed = values.pop("confirmed_removed", False) is True
+        rating = values.pop("official_rating", ...)
         with transaction.atomic():
+            product = values.get("product")
+            if product and product not in scored and rating is not ...:
+                if rating is not None and (type(rating) not in (int, float) or not 1 <= rating <= 5):
+                    raise ReviewUnavailable("平台累计评分格式异常")
+                ReviewEvent.objects.create(store=store, kind="rating", action="累计评分快照",
+                    status="saved", data=dict(product=product, value=rating, platform=auth.platform))
+                scored.add(product)
+            if removed:
+                prior = ProductReview.objects.select_for_update().filter(store=store, platform=auth.platform,
+                    shop=auth.platform_store_id, external_id=external_id, removed_at=None).first()
+                if prior:
+                    prior.removed_at = timezone.now()
+                    prior.save(update_fields=["removed_at"])
+                    ReviewEvent.objects.create(store=store, review=prior, kind="removed", action="平台确认删除",
+                                               status="saved")
+                    updated += 1
+                count += 1
+                continue
             review, created = ProductReview.objects.select_for_update().get_or_create(
                 store=store, platform=auth.platform, shop=auth.platform_store_id, external_id=external_id, defaults={
                     **values, "first_seen_at": timezone.now(), "imported_history": bool(window) or not config.last_sync})
+            if review.removed_at:
+                count += 1
+                continue
             changed = created or review.stars != values["stars"] or review.text != values.get("text", "")
             if not created:
                 if changed or any(name in values and values[name] != getattr(review, name) for name in ("images", "videos")):
-                    from .models import ReviewEvent
                     ReviewEvent.objects.create(store=store, review=review, kind="revision", action="原评变更",
                         status="saved", data=dict(text=review.text, stars=review.stars,
                                                   chinese=translation(review)[0], images=review.images, videos=review.videos))

@@ -31,6 +31,7 @@ class ProductReview(models.Model):
     corrected_topics = models.TextField(null=True, editable=False)
     order_ref = models.CharField(max_length=191, null=True, editable=False)
     first_seen_at = models.DateTimeField(null=True, editable=False)
+    removed_at = models.DateTimeField(null=True, editable=False)
     imported_history = models.BooleanField(null=True, editable=False)
     replied = models.BooleanField(null=True)
     response = models.TextField(blank=True)

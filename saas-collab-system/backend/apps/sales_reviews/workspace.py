@@ -257,7 +257,7 @@ def filter_reviews(qs, p, now):
         from django.db.models.functions import SHA256
         qs = qs.filter(Q(order_ref=word) | Q(sku__icontains=word) | Q(text__icontains=word) | Q(product__icontains=word) |
                        Q(translation__chinese__icontains=word, translation__source_digest=SHA256("text")) | names)
-    openable = Q(replied=False, attempt__isnull=True)
+    openable = Q(replied=False, attempt__isnull=True, removed_at=None)
     answered = Q(replied=True) | Q(attempt__status="sent")
     conditions = {"auto": Q(attempt__status="sent", attempt__automatic=True),
                   "manual": Q(attempt__status="sent", attempt__automatic=False),
@@ -424,6 +424,16 @@ def stats(qs, params, now):
         group["change"] = group["week_avg"]-group["prior_avg"] if group["week_avg"] and group["prior_avg"] else None
         group["labels"] = sorted({label for variant in group["variants"]
             for label in abnormal.get((variant["store_id"], variant["product"]), {}).get("labels", [])})
+    if dimension == "platform" and shown:
+        by_product = {(g["shop_key"], g["product_key"]): g for g in shown}
+        snapshots = ReviewEvent.objects.filter(kind="rating", store_id__in={s for s, _ in by_product},
+            data__product__in={k for _, k in by_product}).order_by("-pk")
+        for event in snapshots.iterator():
+            group = by_product.pop((event.store_id, event.data["product"]), None)
+            if group and event.data["value"] is not None:
+                group.update(official=event.data["value"], rating_at=event.created)
+            if not by_product:
+                break
     catalog_rows = PlatformProductDetail.objects.filter(
         store_id__in={g["shop_key"] for g in shown}, tenant_id=F("store__tenant_id"),
         platform_product_id__in={g["product_key"] for g in shown}).order_by("pk")
@@ -474,10 +484,10 @@ def serialize_rows(rows, managed, detail=False):
         attempt = getattr(r, "attempt", None)
         chinese, note = translation(r)
         can = r.store_id in managed
-        state = ("已回复" if r.replied or (attempt and attempt.status == "sent") else
+        state = ("平台已删除" if r.removed_at else "已回复" if r.replied or (attempt and attempt.status == "sent") else
                  "平台拒绝" if attempt and attempt.status == "rejected" else "待核实" if attempt else
                  "平台不可回复或状态未知" if r.replied is None else "待回复")
-        result = dict(id=r.pk, first_seen_at=r.first_seen_at, imported_history=r.imported_history, store=r.store_id, name=r.store.name, site=r.store.country_code,
+        result = dict(id=r.pk, removed_at=r.removed_at, first_seen_at=r.first_seen_at, imported_history=r.imported_history, store=r.store_id, name=r.store.name, site=r.store.country_code,
             platform=r.platform, title=title, picture=picture, product=r.product, sku=r.sku, posted=r.posted,
             stars=r.stars, text=r.text, chinese=chinese, translation=note, manage=can,
             videos=[safe for src in (r.videos or []) if (safe := image(src))],
@@ -574,7 +584,22 @@ def product_summary(qs, params, now, user):
             text__icontains=term, store_id__in=assignments[term])) for i, term in enumerate(chunk)})
         words.update({term: counts[f"word_{i}"] for i, term in enumerate(chunk)})
     result["keywords"] = {k: v for k, v in sorted(words.items(), key=lambda pair: -pair[1]) if v}
+    buckets = period.filter(posted__gte=datetime.combine(result["trend"][0]["date"], time.min, BJ)).annotate(day=Cast(F("posted")+timedelta(hours=8), DateField())).values(
+        "day", "stars").annotate(n=Count("pk"))
+    by_day = {}
+    for bucket in buckets:
+        by_day.setdefault(bucket["day"], {})[bucket["stars"]] = bucket["n"]
+    for point in result["trend"]:
+        point["stars"] = by_day.get(point["date"], {})
     pairs = set(scope.values_list("store_id", "product").distinct())
+    result["rating_history"] = []
+    result["rating"] = dict(value=result["lifetime"]["avg"], source="已同步评价加权", at=now)
+    if options["group"] == "platform" and "sku" not in params and len(pairs) == 1:
+        shop, product = next(iter(pairs))
+        snapshots = ReviewEvent.objects.filter(store_id=shop, kind="rating", data__product=product).order_by("-pk")[:50]
+        result["rating_history"] = [dict(value=e.data["value"], source=e.data["platform"], at=e.created) for e in snapshots]
+        if result["rating_history"] and result["rating_history"][0]["value"] is not None:
+            result["rating"] = result["rating_history"][0]
     history = ReviewEvent.objects.filter(store_id__in={s for s, _ in pairs}, kind="product_alert").order_by("-pk")
     result["history"] = []
     for event in history.iterator():
@@ -897,7 +922,7 @@ def write(request, store, action):
         for row in rows:
             trace = {}
             mode, content = decision(row, cfg, trace)
-            reason = ("已回复或状态未知" if row.replied is not False else "已有发送记录" if hasattr(row, "attempt")
+            reason = ("平台已删除" if row.removed_at else "已回复或状态未知" if row.replied is not False else "已有发送记录" if hasattr(row, "attempt")
                       else trace.get("reason") or "需人工处理" if mode in ("skip", "manual") else "")
             if not reason and (not auth or auth.platform_store_id != row.shop or auth.platform != row.platform
                                or (auth.expires_at and auth.expires_at <= timezone.now())):
