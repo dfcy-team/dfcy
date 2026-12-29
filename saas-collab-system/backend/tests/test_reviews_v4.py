@@ -1894,3 +1894,26 @@ def test_recheck_coalesces_and_does_not_reclassify_existing_imports(setup):
             "apps.sales_reviews.tasks.timezone.now",return_value=clock.now()+timedelta(hours=1)):
         dispatch_review_sync()
     assert not ReviewEvent.objects.filter(kind="sync").latest("pk").data["recheck"]
+
+
+def test_batch_reuse_translation_only_matching_current_store_and_digest(setup):
+    from hashlib import sha256
+    from apps.sales_reviews.models import ProductReview, ReviewTranslation, ReviewReply
+    from tests.test_reviews_v3 import BASE
+    client, actor, store, row = setup
+    digest = sha256(row.text.encode()).hexdigest()
+    ReviewTranslation.objects.create(review=row,source_digest=digest,chinese="不满意")
+    def create(key,text):
+        return ProductReview.objects.create(store=store,platform=row.platform,shop=row.shop,
+            stars=1,posted=row.posted,external_id=key,text=text)
+    same = create("same",row.text)
+    missing = create("miss","Other")
+    def retry():
+        return client.post(f"{BASE}{store.pk}/translate/", {"ids":[row.pk,same.pk,missing.pk]},format="json").data["data"]
+    assert retry() == {"cached":1,"copied":1,"unavailable":1}
+    assert retry() == {"cached":2,"copied":0,"unavailable":1}
+    assert same.translation.chinese == "不满意"
+    row.text = "Changed"
+    row.save()
+    assert retry() == {"cached":1,"copied":0,"unavailable":2}
+    assert ReviewTranslation.objects.count() == 2 and not ReviewReply.objects.exists()

@@ -874,9 +874,43 @@ class PolicyInput(sz.Serializer):
     severe = sz.ListField(child=sz.CharField(max_length=80), max_length=100)
 
 
+@transaction.atomic
+def reuse_translations(store, selected):
+    from hashlib import sha256
+    from .models import ReviewTranslation
+    if len(selected) > 30:
+        raise ValidationError("单次补译最多 30 条")
+    rows = list(ProductReview.objects.select_for_update().filter(
+        store=store, removed_at=None, pk__in=selected).order_by("pk"))
+    if len(rows) != len(set(selected)):
+        raise PermissionDenied()
+    digests = {r.pk: sha256(r.text.encode()).hexdigest() for r in rows if r.text.strip()}
+    valid = ReviewTranslation.objects.filter(review__store=store, review__removed_at=None,
+        source_digest__in=digests.values(), failed=False).exclude(chinese="").order_by("-pk")
+    existing = set()
+    sources = {}
+    for item in valid.values("review_id", "source_digest", "chinese", "review__text").iterator():
+        key = item["source_digest"]
+        if sha256(item["review__text"].encode()).hexdigest() != key:
+            continue
+        existing.add(item["review_id"])
+        sources.setdefault(key, item["chinese"])
+    cached = copied = 0
+    for pk, key in digests.items():
+        if pk in existing:
+            cached += 1
+        elif key in sources:
+            ReviewTranslation.objects.update_or_create(review_id=pk,
+                defaults=dict(source_digest=key, chinese=sources[key], failed=False))
+            copied += 1
+    return dict(cached=cached, copied=copied, unavailable=len(digests)-cached-copied)
+
+
 def write(request, store, action):
     d, user = request.data, request.user
     version = sz.IntegerField(min_value=0)
+    if action == "translate":
+        return reuse_translations(store, ids(d.get("ids")))
     if action == "mapping":
         return map_variant(store, user, d)
     if action == "copy":

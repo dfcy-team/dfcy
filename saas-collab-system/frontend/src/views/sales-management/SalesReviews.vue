@@ -227,6 +227,24 @@ async function exportCurrent(){
     if(!response.success)ElMessage.error(response.message || '导出失败')
   }finally{busy.value=false}
 }
+async function translateSelected(){
+  const n=generation, rows=checked.value.filter(r=>r.manage && r.platform!=='tiktok' && r.text?.trim())
+  const skipped=checked.value.length-rows.length
+  busy.value=true
+  try{
+    let cached=0,copied=0,unavailable=0
+    for(const id of new Set(rows.map(r=>r.store))){
+      if(n!==generation)return
+      const result=await post(id,'translate',{ids:rows.filter(r=>r.store===id).map(r=>r.id)})
+      cached+=result.cached
+      copied+=result.copied
+      unavailable+=result.unavailable
+    }
+    if(n!==generation)return
+    ElMessage.info('已有译文 '+cached+' 条，复用同店译文 '+copied+' 条，跳过 '+skipped+' 条，暂无获准翻译服务 '+unavailable+' 条')
+    if(copied)await load(false)
+  }finally{busy.value=false}
+}
 async function preview(recheck=false){
   const n=generation, rows=[...checked.value]
   busy.value=true
@@ -385,6 +403,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
 
       <el-button :disabled="pending" v-if="tab==='issues' && checked.length" @click="assignDialog">批量指派</el-button>
       <el-button v-if="tab==='list'" :disabled="pending" @click="result?.rows.filter(r=>r.manage && !r.removed_at && !r.issue && r.replied===false && !r.attempt && r.platform!=='tiktok').forEach(r=>table.toggleRowSelection(r,true))">选择可操作项</el-button>
+      <el-button v-if="tab==='list' && checked.length" :disabled="pending" :loading="busy" @click="translateSelected">批量补译（仅复用同店缓存）</el-button>
       <el-button :disabled="pending" v-if="checked.length" :loading="busy" @click="preview">批量预览（{{checked.length}}）</el-button>
     </div>
     <template v-if="['stats','products'].includes(tab)">
