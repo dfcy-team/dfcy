@@ -1,8 +1,11 @@
 """Prepare an offline runner copy; do not install or change the timer."""
+import hashlib
 from pathlib import Path
 import sys
 
 from combined_candidate import BASE, MODULES, check
+
+BD_831 = "4c3bac055a793c6bc8d2cebc05958f67c201b9ac3b8b9891ed652e8e6ed4a44a"
 
 ANCHOR = b"        if not apply: return 'create_candidate',None\n"
 CREATE = b"@transaction.atomic\ndef create_verified(row, apply):"
@@ -69,13 +72,23 @@ INSERT = b"""        from apps.influencers.sample_reconcile import reconcile_ver
                 if (sum(i.quantity for i in lines_bd) != row['quantity']
                         or any(i.warehouse_id not in (None, warehouse.pk) for i in lines_bd)):
                     return 'sample_conflict',None
-                if any(i.sku_id or i.requested_sku for i in lines_bd):
+                if any(i.sku_id for i in lines_bd):
                     expected = Counter((s.pk, l['quantity']) for l,s in checked)
                     if Counter((i.sku_id,i.quantity) for i in lines_bd) != expected:
+                        return 'sample_conflict',None
+                elif any(i.requested_sku for i in lines_bd):
+                    # A typed SKU is not a warehouse FK. Only resolve it on an exact
+                    # order and an independently verified, identical outbound list.
+                    expected = Counter((l['sku'].strip().casefold(), l['quantity']) for l,s in checked)
+                    typed = Counter(((i.requested_sku or '').strip().casefold(), i.quantity) for i in lines_bd)
+                    if not matches or expected != typed:
                         return 'sample_conflict',None
             # The live helper locates blank orders by the BD registration day.
             # The warehouse chronology was checked independently against the real sale above.
             facts = bd_facts(bd) if apply else None
+            if apply and bd.video_deadline_at is None:
+                from apps.influencers.sample_reconcile import _bd_deadline
+                facts = facts[:4] + (_bd_deadline(bd),) + facts[5:]
             result = reconcile_verified(tenant=tenant, store=store, creator=creator,
                 product=row['product'], order=row['order'], sent_at=sent_at if matches else bd.sample_sent_at,
                 shipped_at=shipped_at,
@@ -88,14 +101,20 @@ INSERT = b"""        from apps.influencers.sample_reconcile import reconcile_ver
 
 def prepare(source, module, output):
     original = source.read_bytes()
-    check(original, BASE, "runner.py")
     check(module.read_bytes(), MODULES["sample_reconcile.py"], "sample_reconcile.py")
-    candidate = original
-    for old, new in ((CREATE, PROTECT + CREATE), (FILL, BEFORE_FILL + FILL), (SYNC, SYNC + AFTER_FILL),
-                     (GUARD, CROSS_STORE), (LOOP, PENDING + LOOP), (SKIP, SELECT), (ANCHOR, INSERT + ANCHOR)):
-        if candidate.count(old) != 1:
-            raise ValueError("runner anchor mismatch")
-        candidate = candidate.replace(old, new)
+    if hashlib.sha256(original).hexdigest() == BD_831:
+        # Upgrade only the previously installed #831 block, not the rest of the runner.
+        begin = original.index(INSERT.splitlines(keepends=True)[0])
+        end = original.index(ANCHOR, begin)
+        candidate = original[:begin] + INSERT + original[end:]
+    else:
+        check(original, BASE, "runner.py")
+        candidate = original
+        for old, new in ((CREATE, PROTECT + CREATE), (FILL, BEFORE_FILL + FILL), (SYNC, SYNC + AFTER_FILL),
+                         (GUARD, CROSS_STORE), (LOOP, PENDING + LOOP), (SKIP, SELECT), (ANCHOR, INSERT + ANCHOR)):
+            if candidate.count(old) != 1:
+                raise ValueError("runner anchor mismatch")
+            candidate = candidate.replace(old, new)
     compile(candidate, "runner.py", "exec")
     with output.open("xb") as f:
         f.write(candidate)

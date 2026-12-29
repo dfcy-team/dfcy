@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "catalog_hash": "5ccf465d53457a026dd19a74667b1540e68dc2fb8eae14e4b92000bf40efe1d8",
+  "catalog_hash": "97b62b2112618c376ad33e73d763e20932af16db071533904c38eb924714fb92",
   "references": [
     {
       "file": "src/components/HistorySyncBatches.vue",
@@ -1160,7 +1160,15 @@
     },
     {
       "file": "src/views/influencers/InfluencerResourceLibrary.vue",
+      "permission_code": "influencers.fulfillment.view"
+    },
+    {
+      "file": "src/views/influencers/InfluencerResourceLibrary.vue",
       "permission_code": "influencers.manage"
+    },
+    {
+      "file": "src/views/influencers/InfluencerResourceLibrary.vue",
+      "permission_code": "influencers.outreach.view"
     },
     {
       "file": "src/views/influencers/OutreachTaskList.vue",
@@ -1819,5 +1827,5 @@
       "permission_code": "workflow.exceptions.view"
     }
   ],
-  "surface_hash": "f77f7b57f07ae198a72e9426e32812aa00401ff1d83a55eba9142aa8531b3c28"
+  "surface_hash": "bc792a749170ec3f767b73254a668f45dff3a61ec0f3be8330c3da10d35e273a"
 }

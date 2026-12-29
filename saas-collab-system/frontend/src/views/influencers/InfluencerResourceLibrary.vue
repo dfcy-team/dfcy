@@ -208,6 +208,8 @@
         <p v-else class="muted">尚无通过身份核对的 API 视频关联记录。</p>
         <h3>历史经营指标</h3>
         <el-descriptions :column="2" border><el-descriptions-item label="月 GMV">{{ formatMoney(historyNumber('monthly_gmv')) }}</el-descriptions-item><el-descriptions-item label="客单价">{{ formatMoney(historyNumber('average_order_value')) }}</el-descriptions-item><el-descriptions-item label="月销量">{{ formatCount(historyNumber('monthly_sales')) }}</el-descriptions-item><el-descriptions-item label="历史 ROI">{{ formatDecimal(historyNumber('historical_roi')) }}</el-descriptions-item><el-descriptions-item label="视频总 GMV">{{ formatMoney(historyNumber('video_total_gmv')) }}</el-descriptions-item><el-descriptions-item label="视频总订单">{{ formatCount(historyNumber('video_total_orders')) }}</el-descriptions-item><el-descriptions-item label="视频总播放">{{ formatCount(historyNumber('video_total_views')) }}</el-descriptions-item><el-descriptions-item label="视频数">{{ formatCount(historyNumber('video_count')) }}</el-descriptions-item><el-descriptions-item label="最新视频日期">{{ formatDate(detail.profile?.historical_performance?.video_latest_date) }}</el-descriptions-item><el-descriptions-item label="出单视频数">{{ formatCount(historyNumber('order_video_count')) }}</el-descriptions-item></el-descriptions>
+        <CreatorMarketSales v-if="detailVisible && !detail.is_deleted && auth.hasPermission('influencers.outreach.view') && auth.hasPermission('influencers.fulfillment.view')"
+                            :key="detail.id" :creator-id="detail.id" :editable="canManage" />
         <h3>联系渠道</h3><p v-if="detailSections.contacts.loading" class="muted">正在加载联系渠道...</p><el-alert v-else-if="detailSections.contacts.error" type="warning" :title="detailSections.contacts.error" :closable="false" /><div v-else-if="detail.contacts?.length" class="contact-list"><div v-for="contact in detail.contacts" :key="contact.id || contact.key"><b>{{ INFLUENCER_CONTACT_CHANNEL_LABELS[contact.channel] || contact.channel }}</b><span>{{ displayValue(contact.masked_value || contact.value) }}</span><small>{{ contact.label || (contact.is_primary ? '主渠道' : '') }}</small></div></div><p v-else class="muted">暂无联系渠道</p>
         <h3>黑名单历史</h3><p v-if="detailSections.history.loading" class="muted">正在加载黑名单历史...</p><el-alert v-else-if="detailSections.history.error" type="warning" :title="detailSections.history.error" :closable="false" /><el-timeline v-else-if="detail.blacklist_history?.length"><el-timeline-item v-for="event in detail.blacklist_history" :key="event.id || `${event.action}-${event.occurred_at}`" :timestamp="formatTime(event.occurred_at || event.created_at)">{{ event.action === 'blacklist' ? '加入黑名单' : '解除黑名单' }}：{{ event.reason || '未填写原因' }}</el-timeline-item></el-timeline><p v-else class="muted">暂无黑名单历史</p>
       </template>
@@ -235,6 +237,7 @@ export function accountTime(stamp) {
 </script>
 
 <script setup>
+import CreatorMarketSales from './CreatorMarketSales.vue';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { hasPlatformIdentity, archiveStateLabel } from './recordEvidence';
 import { safeCreatorAvatar, creatorAvatarUrl, creatorAvatarInitial, creatorAvatarFrameStyle, creatorAvatarImageStyle,
