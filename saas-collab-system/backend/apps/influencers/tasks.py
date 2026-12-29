@@ -102,6 +102,8 @@ def refresh_affiliate_order_attributions_task(
     tenant_id, changed_since=None, order_ids=None, start_date=None, end_date=None,
 ):
     """Refresh both deterministic attribution modes for one tenant only."""
+    from .attribution import STRICT_PRODUCT_MATCH_POLICY
+
     result = {"tenant_id": tenant_id, "modes": {}}
     if not Tenant.objects.filter(pk=tenant_id).exists():
         return {**result, "status": "tenant_not_found"}
@@ -160,6 +162,7 @@ def refresh_affiliate_order_attributions_task(
             "cycle_completed": cycle_completed,
         }
     result["status"] = "completed"
+    result["strict_product_match"] = STRICT_PRODUCT_MATCH_POLICY
     return result
 
 

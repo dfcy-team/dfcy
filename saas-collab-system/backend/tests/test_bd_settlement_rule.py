@@ -117,9 +117,10 @@ def test_strict_multiple_product_ids_are_exact_and_idempotent(sample_context):
         blank = SimpleNamespace(creator_username_normalized="creator-account", shop_abbr="store-affiliate",
                                 product_id="", data_time=instant())
         assert _eligible_candidate(candidates, blank, product_required=True) is None
+    for _ in range(2):
+        result = refresh_affiliate_order_attributions_task(tenant.pk, order_ids=[o.pk for o in orders])
+        assert result["strict_product_match"] == "single_then_exact_bundle_v1"
     for mode, expected in (("fallback", orders), ("strict", orders[:3])):
-        for _ in range(2):
-            refresh_order_attributions(tenant=tenant, attribution=mode, order_ids=[o.pk for o in orders])
         rows = BdOrderAttributionSnapshot.objects.filter(tenant=tenant, rule=mode)
         assert sorted(rows.values_list("order_snapshot_id", flat=True)) == sorted(o.pk for o in expected)
 

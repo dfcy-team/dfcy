@@ -546,6 +546,9 @@ def _candidate_sort_key(snapshot):
     return (-sampled_at.timestamp(), -fulfillment_id)
 
 
+STRICT_PRODUCT_MATCH_POLICY = "single_then_exact_bundle_v1"
+
+
 def _sample_group_keys(sample, *, product_required):
     key = (
         normalize_creator_handle(sample.creator_username),
