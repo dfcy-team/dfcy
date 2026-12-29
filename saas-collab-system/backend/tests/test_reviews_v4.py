@@ -129,6 +129,9 @@ def test_date_source_and_quick_filters(setup):
     def count(**params):
         return client.get(BASE, dict(view="list", **params)).data["data"]["count"]
 
+    stats = client.get(BASE, {"view": "stats", "start": "2026-12-25", "end": "2026-12-25"}).data["data"]
+    assert stats["total"] == 0
+    assert stats["open"] == stats["badge"] == 1
     assert count(start="2026-12-25") == 0
     assert count(start="2026-12-25", date_field="first_seen") == 1
     assert count(end="2026-12-24", date_field="first_seen") == 0

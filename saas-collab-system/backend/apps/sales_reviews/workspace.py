@@ -425,7 +425,10 @@ def read(request):
     if view == "stats" or p.get("metric") in ("good", "low", "neutral"):
         qs = classified(qs, selected)
     if view == "stats":
-        return stats(qs, p, now)
+        summary = stats(qs, p, now)
+        summary["badge"] = (summary["open"] if selected == scopes else
+                            priority(all_reviews).exclude(stage="resolved").count())
+        return summary
     if view not in ("list", "issues", "detail"):
         raise ValidationError("未知视图")
     if view == "issues" and p.get("mine") == "1":

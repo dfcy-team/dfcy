@@ -20,7 +20,7 @@ const drillDay=d=>emit('drill',{start:d.date,end:d.date,metric:{rate:'low',avg:'
     <button v-for="[label,value,query] in cards" :key="label" @click="emit('drill',query)">{{label}}<strong>{{value}}</strong></button>
   </section>
   <section v-if="!productsOnly" class="charts">
-    <div><b>每日趋势</b>
+    <div><b class="trend-title">每日趋势</b>
       <el-radio-group v-model="mode" size="small"><el-radio-button value="total">评价数</el-radio-button><el-radio-button value="rate">差评率</el-radio-button><el-radio-button value="avg">平均分</el-radio-button></el-radio-group>
       <div class="trend">
         <div v-for="d in data.trend" :key="d.date">
@@ -35,7 +35,7 @@ const drillDay=d=>emit('drill',{start:d.date,end:d.date,metric:{rate:'low',avg:'
         <progress :value="data.distribution[n] || 0" :max="data.total || 1"/> {{data.distribution[n] || 0}}</button>
     </div>
   </section>
-  <el-table :data="data.products.rows">
+  <el-table :data="data.products.rows" empty-text="当前范围暂无商品评价">
     <el-table-column label="商品 / SKU" min-width="240"><template #default="{row:r}">
       <el-button link type="primary" @click="emit('drill',r.mapped ? {mapped:r.mapped} : {store_id:r.shop_key,product:r.product_key,sku:r.sku_key})">
         {{r.title}} {{r.mapped ? '内部 SKU #'+r.mapped : [r.shop_key,r.product_key,r.sku_key].join(' / ')}}
@@ -50,6 +50,7 @@ const drillDay=d=>emit('drill',{start:d.date,end:d.date,metric:{rate:'low',avg:'
   </el-table>
 </template>
 <style scoped>
+.trend-title{margin-right:12px;vertical-align:middle}
 .metrics,.charts{display:grid;gap:12px;margin:16px 0;grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
 .charts{grid-template-columns:minmax(0,2fr) minmax(230px,1fr)}
 button{background:none;color:inherit;border:0;cursor:pointer}

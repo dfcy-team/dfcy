@@ -13,7 +13,7 @@ const brands={shopee:'Shopee',lazada:'Lazada',tiktok:'TikTok Shop'}
 
 const replies={open:'待回复',sent:'已回复',failed:'回复异常',blocked:'不可回复',unanswered:'未回复',unknown:'状态未知'}
 const tab=ref('stats'), shops=ref([]), selected=ref([]), draft=ref([]), range=ref([date(29),date()])
-const query=ref({}), page=ref(1), result=ref(), badge=ref(0), checked=ref([]), table=ref()
+const query=ref({}), page=ref(1), result=ref(), badge=ref(null), checked=ref([]), table=ref()
 const loading=ref(false), error=ref(''), detail=ref(), sync=ref(false), batch=ref(), previous=ref(), alerts=ref(false)
 const assigning=ref(), assignee=ref()
 async function assignDialog(){
@@ -227,7 +227,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
     <el-button v-if="tab==='list'" type="primary" :disabled="pending || !shops.some(s=>selected.includes(s.id) && s.manage && s.platform!=='tiktok')" @click="sync=true">同步评论</el-button>
   </header>
   <el-tabs :model-value="sections[tab]?'templates':tab" @tab-click="pane=>change(pane.paneName)">
-    <el-tab-pane v-for="(name,key) in tabs" :key="key" :name="key" :label="name+(key==='issues'?' · '+badge:'')"/>
+    <el-tab-pane v-for="(name,key) in tabs" :key="key" :name="key" :label="name+(key==='issues' && badge!=null?' · '+badge:'')"/>
   </el-tabs>
   <div v-if="sections[tab]" class="bar">
     <el-button v-for="(label,key) in sections" :key="key" :type="tab===key?'primary':''" @click="change(key)">{{label}}</el-button>
