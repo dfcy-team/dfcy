@@ -2708,6 +2708,25 @@ def test_fulfillment_account_resolve_rejects_display_name_as_tiktok_handle():
     assert not Influencer.objects.filter(tenant=user.tenant, name="She deserve ✨").exists()
 
 
+def test_sample_ambiguous_nickname_requires_selection_instead_of_another_draft():
+    tenant, user, _, existing = _records("resolve-ambiguous")
+    _grant_all_scope(user.user_roles.get().role, "influencers.fulfillment.manage")
+    existing.name = "Shared Creator"
+    existing.status = Influencer.Status.INACTIVE
+    existing.save(update_fields=["name", "status"])
+    client = APIClient()
+    client.force_authenticate(user)
+    assert client.post("/api/internal/influencers/resolve/", {"nickname": existing.name}, format="json").status_code == 400
+    existing.status = Influencer.Status.ACTIVE
+    existing.save(update_fields=["status"])
+    Influencer.objects.create(tenant=tenant, code="draft-shared", platform="TikTok", name=existing.name)
+    for key in ("dialog-1", "dialog-2"):
+        response = client.post("/api/internal/influencers/resolve/",
+                               {"nickname": "shared creator", "request_key": key}, format="json")
+        assert response.status_code == 400
+    assert Influencer.objects.filter(tenant=tenant, name__iexact=existing.name).count() == 2
+
+
 def test_fulfillment_can_create_nickname_only_profile_without_platform_id():
     tenant, user, _, existing = _records("resolve-nickname")
     role = user.user_roles.get().role

@@ -35,6 +35,21 @@ class FeishuDeliveryTests(APITestCase):
         result = enqueue_rule(self.rule, key=key)
         return FeishuDelivery.objects.get(operation_id=result["operation_ids"][0])
 
+    def test_sales_reviews_never_queue_retry_or_deliver(self):
+        from rest_framework.exceptions import ValidationError
+        from apps.integrations.feishu_delivery import execute_delivery, retry_blocked_reason
+        from unittest.mock import Mock
+        delivery = self.enqueue()
+        self.rule.config["scene"] = "sales_review_alert"
+        self.rule.save()
+        with self.assertRaises(ValidationError):
+            self.enqueue("preview")
+        self.assertEqual(FeishuDelivery.objects.count(), 1)
+        self.assertIn("预览", retry_blocked_reason(delivery))
+        service = Mock()
+        self.assertEqual(execute_delivery(delivery.pk, service=service), "skipped")
+        self.assertEqual(service.mock_calls, [])
+
     def test_menu_permissions_distinguish_api_access_and_event_subscription(self):
         capabilities = {item["menu"]: item for item in MENU_CAPABILITIES}
         self.assertIn("contact:contact.base:readonly", capabilities["身份映射"]["required_scopes"])

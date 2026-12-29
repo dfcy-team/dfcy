@@ -4460,6 +4460,22 @@
       "owner": "sales_management"
     },
     {
+      "code": "menu.sales_management.sales_management_reviews.view",
+      "name": "评论管理",
+      "module": "sales_management",
+      "action": "sales_management_reviews.view",
+      "permission_type": "menu",
+      "description": "显示评论管理入口",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "/sales-management/reviews",
+      "menu_code": "menu.sales_management.sales_management_reviews.view",
+      "resource_code": "sales_management_reviews",
+      "scope_adapter": "existing_business_adapter",
+      "allowed_dimensions": [],
+      "owner": "sales_management"
+    },
+    {
       "code": "menu.sales_management.sales_management_skus.view",
       "name": "SKU销售",
       "module": "sales_management",
@@ -6519,6 +6535,42 @@
       "lifecycle": "active",
       "menu_path": "",
       "menu_code": "sales_management.returns.view",
+      "resource_code": "sales_management.sales",
+      "scope_adapter": "resource_policy_v1",
+      "allowed_dimensions": [
+        "store_ids"
+      ],
+      "owner": "sales_management"
+    },
+    {
+      "code": "sales_management.reviews.manage",
+      "name": "管理商品评论",
+      "module": "sales_management",
+      "action": "reviews.manage",
+      "permission_type": "action",
+      "description": "同步评论、发送回复及配置自动回复规则。",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "",
+      "menu_code": "sales_management.reviews.manage",
+      "resource_code": "sales_management.sales",
+      "scope_adapter": "resource_policy_v1",
+      "allowed_dimensions": [
+        "store_ids"
+      ],
+      "owner": "sales_management"
+    },
+    {
+      "code": "sales_management.reviews.view",
+      "name": "查看商品评论",
+      "module": "sales_management",
+      "action": "reviews.view",
+      "permission_type": "action",
+      "description": "查看授权店铺的商品评论和回复记录。",
+      "risk": "normal",
+      "lifecycle": "active",
+      "menu_path": "",
+      "menu_code": "sales_management.reviews.view",
       "resource_code": "sales_management.sales",
       "scope_adapter": "resource_policy_v1",
       "allowed_dimensions": [
@@ -22527,6 +22579,29 @@
       "risk": "normal"
     },
     {
+      "route": "api/finance/warehouse-fees/<int:pk>/refund/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "finance"
+    },
+    {
+      "route": "api/finance/warehouse-fees/<int:pk>/refund/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "finance.warehouse_fees.create",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "finance",
+      "risk": "normal"
+    },
+    {
       "route": "api/finance/warehouse-fees/<int:pk>/register/",
       "method": "OPTIONS",
       "action": "exempt",
@@ -27176,6 +27251,147 @@
       "owner": "sales_management"
     },
     {
+      "route": "api/internal/commerce/reviews/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "sales_management.reviews.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_reviews",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/commerce/reviews/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "sales_management.reviews.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_reviews",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/commerce/reviews/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_reviews"
+    },
+    {
+      "route": "api/internal/commerce/reviews/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "sales_management.reviews.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_reviews",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/commerce/reviews/<int:store_id>/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "sales_management.reviews.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_reviews",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/commerce/reviews/<int:store_id>/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "sales_management.reviews.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_reviews",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/commerce/reviews/<int:store_id>/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_reviews"
+    },
+    {
+      "route": "api/internal/commerce/reviews/<int:store_id>/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "sales_management.reviews.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_reviews",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/commerce/reviews/<int:store_id>/<str:action>/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "sales_management.reviews.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_reviews",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/commerce/reviews/<int:store_id>/<str:action>/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "sales_management.reviews.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_reviews",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/commerce/reviews/<int:store_id>/<str:action>/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_reviews"
+    },
+    {
+      "route": "api/internal/commerce/reviews/<int:store_id>/<str:action>/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "sales_management.reviews.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_reviews",
+      "risk": "normal"
+    },
+    {
       "route": "api/internal/commerce/sales-nine-snapshots/",
       "method": "GET",
       "action": "read",
@@ -29717,6 +29933,41 @@
       "risk": "normal"
     },
     {
+      "route": "api/internal/influencers/<int:pk>/archive-deletion/",
+      "method": "DELETE",
+      "action": "delete",
+      "permission_code": "influencers.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "influencers",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/influencers/<int:pk>/archive-deletion/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "influencers"
+    },
+    {
+      "route": "api/internal/influencers/<int:pk>/archive-deletion/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "influencers.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "influencers",
+      "risk": "normal"
+    },
+    {
       "route": "api/internal/influencers/<int:pk>/blacklist-history/",
       "method": "GET",
       "action": "read",
@@ -30042,6 +30293,29 @@
         "DeclaredApplicationPermission"
       ],
       "owner": "influencers"
+    },
+    {
+      "route": "api/internal/influencers/contact-search/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "influencers"
+    },
+    {
+      "route": "api/internal/influencers/contact-search/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "influencers.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "influencers",
+      "risk": "normal"
     },
     {
       "route": "api/internal/influencers/outreach-product-match/",
@@ -30500,6 +30774,183 @@
       "owner": "influencers"
     },
     {
+      "route": "api/internal/influencers/requirements/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers",
+      "guard_source_sha256": "92bb531577038eeef0e4dcd2a4fad0696a8e3f24fb57639afd6581e5ee458368"
+    },
+    {
+      "route": "api/internal/influencers/requirements/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers",
+      "guard_source_sha256": "92bb531577038eeef0e4dcd2a4fad0696a8e3f24fb57639afd6581e5ee458368"
+    },
+    {
+      "route": "api/internal/influencers/requirements/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers"
+    },
+    {
+      "route": "api/internal/influencers/requirements/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers",
+      "guard_source_sha256": "5f48676758257e310a9c810b45e2e5083610010b446c5f14cf980c7fde302bd2"
+    },
+    {
+      "route": "api/internal/influencers/requirements/<int:pk>/content/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers"
+    },
+    {
+      "route": "api/internal/influencers/requirements/<int:pk>/content/",
+      "method": "PATCH",
+      "action": "update",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers",
+      "guard_source_sha256": "4de50f2d3e70c2cfc9c60f953f8ac04ec0aaf8c1df49412d6910110f49845dfc"
+    },
+    {
+      "route": "api/internal/influencers/requirements/<int:pk>/documents/<int:document_id>/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers",
+      "guard_source_sha256": "35f30cf012523e808a8a0e0d6906a2df7a3aebb63936049966f3e0212a70df53"
+    },
+    {
+      "route": "api/internal/influencers/requirements/<int:pk>/documents/<int:document_id>/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers",
+      "guard_source_sha256": "35f30cf012523e808a8a0e0d6906a2df7a3aebb63936049966f3e0212a70df53"
+    },
+    {
+      "route": "api/internal/influencers/requirements/<int:pk>/documents/<int:document_id>/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers"
+    },
+    {
+      "route": "api/internal/influencers/requirements/<int:pk>/images/<int:image_id>/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers",
+      "guard_source_sha256": "14f0c1bdfda80e65ce78db954f13987c3ef09af923f15ee9716189f3b357406b"
+    },
+    {
+      "route": "api/internal/influencers/requirements/<int:pk>/images/<int:image_id>/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers",
+      "guard_source_sha256": "14f0c1bdfda80e65ce78db954f13987c3ef09af923f15ee9716189f3b357406b"
+    },
+    {
+      "route": "api/internal/influencers/requirements/<int:pk>/images/<int:image_id>/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers"
+    },
+    {
+      "route": "api/internal/influencers/requirements/<int:pk>/progress/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementProgressPermission"
+      ],
+      "owner": "influencers"
+    },
+    {
+      "route": "api/internal/influencers/requirements/<int:pk>/progress/",
+      "method": "PATCH",
+      "action": "update",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementProgressPermission"
+      ],
+      "owner": "influencers",
+      "guard_source_sha256": "0670c3f49e02c2cab1d834a0f79cd3e5b46366d7e2c47d7345f89769781b75b6"
+    },
+    {
       "route": "api/internal/influencers/resolve/",
       "method": "GET",
       "action": "read",
@@ -30734,6 +31185,52 @@
       "risk": "normal"
     },
     {
+      "route": "api/internal/influencers/sample-import/confirm/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "influencers"
+    },
+    {
+      "route": "api/internal/influencers/sample-import/confirm/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "influencers.fulfillment.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "influencers",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/influencers/sample-import/preview/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "influencers"
+    },
+    {
+      "route": "api/internal/influencers/sample-import/preview/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "influencers.fulfillment.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "influencers",
+      "risk": "normal"
+    },
+    {
       "route": "api/internal/influencers/sample-warehouse-options/",
       "method": "GET",
       "action": "read",
@@ -30767,6 +31264,183 @@
         "DeclaredApplicationPermission"
       ],
       "owner": "influencers"
+    },
+    {
+      "route": "api/internal/influencers/system-requirements/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers",
+      "guard_source_sha256": "92bb531577038eeef0e4dcd2a4fad0696a8e3f24fb57639afd6581e5ee458368"
+    },
+    {
+      "route": "api/internal/influencers/system-requirements/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers",
+      "guard_source_sha256": "92bb531577038eeef0e4dcd2a4fad0696a8e3f24fb57639afd6581e5ee458368"
+    },
+    {
+      "route": "api/internal/influencers/system-requirements/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers"
+    },
+    {
+      "route": "api/internal/influencers/system-requirements/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers",
+      "guard_source_sha256": "5f48676758257e310a9c810b45e2e5083610010b446c5f14cf980c7fde302bd2"
+    },
+    {
+      "route": "api/internal/influencers/system-requirements/<int:pk>/content/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers"
+    },
+    {
+      "route": "api/internal/influencers/system-requirements/<int:pk>/content/",
+      "method": "PATCH",
+      "action": "update",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers",
+      "guard_source_sha256": "4de50f2d3e70c2cfc9c60f953f8ac04ec0aaf8c1df49412d6910110f49845dfc"
+    },
+    {
+      "route": "api/internal/influencers/system-requirements/<int:pk>/documents/<int:document_id>/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers",
+      "guard_source_sha256": "35f30cf012523e808a8a0e0d6906a2df7a3aebb63936049966f3e0212a70df53"
+    },
+    {
+      "route": "api/internal/influencers/system-requirements/<int:pk>/documents/<int:document_id>/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers",
+      "guard_source_sha256": "35f30cf012523e808a8a0e0d6906a2df7a3aebb63936049966f3e0212a70df53"
+    },
+    {
+      "route": "api/internal/influencers/system-requirements/<int:pk>/documents/<int:document_id>/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers"
+    },
+    {
+      "route": "api/internal/influencers/system-requirements/<int:pk>/images/<int:image_id>/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers",
+      "guard_source_sha256": "14f0c1bdfda80e65ce78db954f13987c3ef09af923f15ee9716189f3b357406b"
+    },
+    {
+      "route": "api/internal/influencers/system-requirements/<int:pk>/images/<int:image_id>/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers",
+      "guard_source_sha256": "14f0c1bdfda80e65ce78db954f13987c3ef09af923f15ee9716189f3b357406b"
+    },
+    {
+      "route": "api/internal/influencers/system-requirements/<int:pk>/images/<int:image_id>/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementFeedbackPermission"
+      ],
+      "owner": "influencers"
+    },
+    {
+      "route": "api/internal/influencers/system-requirements/<int:pk>/progress/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementProgressPermission"
+      ],
+      "owner": "influencers"
+    },
+    {
+      "route": "api/internal/influencers/system-requirements/<int:pk>/progress/",
+      "method": "PATCH",
+      "action": "update",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated",
+        "RequirementProgressPermission"
+      ],
+      "owner": "influencers",
+      "guard_source_sha256": "0670c3f49e02c2cab1d834a0f79cd3e5b46366d7e2c47d7345f89769781b75b6"
     },
     {
       "route": "api/internal/influencers/tiktok-datasets/",
@@ -32422,6 +33096,89 @@
       "permission_logic": "existing_specialized_guard",
       "guard_source_sha256": "20a6e15e22eeb88509c7ac6c25941ee1afa32bbec975285c3d9a3addd208f277",
       "risk": "normal"
+    },
+    {
+      "route": "api/internal/integrations/feishu/video-bindings/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsFeishuIdentityUser"
+      ],
+      "owner": "integrations"
+    },
+    {
+      "route": "api/internal/integrations/feishu/video-bindings/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "feishu.identity.manage",
+      "policy": "specialized_catalog_permission",
+      "permission_classes": [
+        "IsFeishuIdentityUser"
+      ],
+      "owner": "integrations",
+      "permission_logic": "existing_specialized_guard",
+      "guard_source_sha256": "20a6e15e22eeb88509c7ac6c25941ee1afa32bbec975285c3d9a3addd208f277",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/integrations/feishu/video-notifications/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "VideoServicePermission"
+      ],
+      "owner": "integrations"
+    },
+    {
+      "route": "api/internal/integrations/feishu/video-notifications/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "VideoServicePermission"
+      ],
+      "owner": "integrations",
+      "guard_source_sha256": "d117da410885a8ee4a61eb28aa723ef9831ef4cc55810ff58b82cfacaf9d0867"
+    },
+    {
+      "route": "api/internal/integrations/feishu/video-notifications/<uuid:event_id>/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "VideoServicePermission"
+      ],
+      "owner": "integrations",
+      "guard_source_sha256": "cffdd92a306050906dd162faa1c4a33fda9d808af885ea1af2b9aba9ac05d5d4"
+    },
+    {
+      "route": "api/internal/integrations/feishu/video-notifications/<uuid:event_id>/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "VideoServicePermission"
+      ],
+      "owner": "integrations",
+      "guard_source_sha256": "cffdd92a306050906dd162faa1c4a33fda9d808af885ea1af2b9aba9ac05d5d4"
+    },
+    {
+      "route": "api/internal/integrations/feishu/video-notifications/<uuid:event_id>/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "VideoServicePermission"
+      ],
+      "owner": "integrations"
     },
     {
       "route": "api/internal/integrations/history-batches/",
@@ -45030,6 +45787,147 @@
       "owner": "sales_management"
     },
     {
+      "route": "api/internal/sales-management/reviews/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "sales_management.reviews.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_reviews",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/sales-management/reviews/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "sales_management.reviews.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_reviews",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/sales-management/reviews/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_reviews"
+    },
+    {
+      "route": "api/internal/sales-management/reviews/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "sales_management.reviews.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_reviews",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/sales-management/reviews/<int:store_id>/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "sales_management.reviews.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_reviews",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/sales-management/reviews/<int:store_id>/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "sales_management.reviews.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_reviews",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/sales-management/reviews/<int:store_id>/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_reviews"
+    },
+    {
+      "route": "api/internal/sales-management/reviews/<int:store_id>/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "sales_management.reviews.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_reviews",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/sales-management/reviews/<int:store_id>/<str:action>/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": "sales_management.reviews.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_reviews",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/sales-management/reviews/<int:store_id>/<str:action>/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": "sales_management.reviews.view",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_reviews",
+      "risk": "normal"
+    },
+    {
+      "route": "api/internal/sales-management/reviews/<int:store_id>/<str:action>/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_reviews"
+    },
+    {
+      "route": "api/internal/sales-management/reviews/<int:store_id>/<str:action>/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "sales_management.reviews.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "sales_reviews",
+      "risk": "normal"
+    },
+    {
       "route": "api/internal/sales-management/sales-nine-snapshots/",
       "method": "GET",
       "action": "read",
@@ -55685,5 +56583,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "0cc514a45c5a34640046cbb285e945d57c35a9fe0c84af4bff5a6e178313c798"
+  "catalog_hash": "195900a3181eafcbc2aad2a8e26a0d5995f37f75eb02b323d069248f380eb676"
 }

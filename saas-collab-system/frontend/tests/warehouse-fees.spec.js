@@ -27,6 +27,21 @@ beforeEach(() => {
 });
 
 describe('warehouse fee registration', () => {
+  it.each(['draft', 'registered'])('sends only changed editable CNY fields for a %s bill', async status => {
+    const wrapper = shallowMount(WarehouseFees); await flushPromises();
+    wrapper.vm.selected = { ...row, status, source: { registration_mode: 'file_settlement_v2' } };
+    wrapper.vm.beginEdit();
+    expect(wrapper.vm.fixedCny).toBe(true);
+    if (status === 'registered') {
+      wrapper.vm.form.amount = '3.00';
+      wrapper.vm.correctionReason = '核对仓库原件';
+    } else wrapper.vm.form.note = '补充备注';
+    await wrapper.vm.save();
+    const edit = request.mock.calls.find(([c]) => c.method === 'post')[0];
+    expect(edit.url).toBe(base + (status === 'draft' ? '1/edit/' : '1/correct/'));
+    expect(edit.data.changes).toEqual(status === 'draft' ? { note:'补充备注' } : { amount:'3.00' });
+    wrapper.unmount();
+  });
   it('uses an independent menu grant and route', () => {
     const user = { user_type: 'internal', permissions: ['finance.warehouse_fees.view'] };
     expect(canAccessPath(user, '/finance/warehouse-fees')).toBe(true);

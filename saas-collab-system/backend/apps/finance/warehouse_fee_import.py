@@ -92,9 +92,31 @@ def read_upload(user, kind, uploaded):
     return raw, inputs
 
 
-def import_fees(user, kind, uploaded, *, confirm=False, expected_hash='', valid_only=False):
+def import_fees(user, kind, uploaded, *, confirm=False, expected_hash='', valid_only=False,
+                pasted=None, selected=None):
     require(user, 'import')
+    if pasted is not None:
+        from openpyxl import Workbook
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        if uploaded or not isinstance(pasted, str) or len(pasted) > 1000000:
+            raise ValidationError('请仅提供一种来源，粘贴内容最多100万字符。')
+        lines = pasted.splitlines()
+        if not 2 <= len(lines) <= 1001:
+            raise ValidationError('请包含标准表头及1至1000行数据。')
+        book = Workbook(write_only=True)
+        sheet = book.create_sheet('登记')
+        width = len(fields_for(kind))
+        for line in lines:
+            cells = line.split('\t')
+            if len(cells) > width or any(len(v) > 32767 for v in cells):
+                raise ValidationError('粘贴列数或单元格长度超限。')
+            sheet.append(cells)
+        stream = io.BytesIO()
+        book.save(stream)
+        uploaded = SimpleUploadedFile('Excel粘贴.xlsx', stream.getvalue())
     raw, inputs = read_upload(user, kind, uploaded)
+    if pasted is not None:
+        raw = b'paste-v1\0' + pasted.encode()
     file_hash = hashlib.sha256(raw).hexdigest()
     if confirm and expected_hash != file_hash:
         raise ValidationError('文件与预览不一致，请重新预览。')
@@ -115,12 +137,21 @@ def import_fees(user, kind, uploaded, *, confirm=False, expected_hash='', valid_
         except APIException as exc:
             results.append({**record, 'status': 'error', 'error': str(exc.detail)})
     if confirm:
-        if any(r['status'] == 'error' for r in results) and not valid_only:
+        if selected is not None:
+            if (not isinstance(selected, list) or not selected or any(type(n) is not int for n in selected)
+                    or len(selected) != len(set(selected))
+                    or not set(selected) <= {r['row'] for r in results if r['status'] == 'valid'}):
+                raise ValidationError('只能选择当前预览中有效且不重复的行。')
+            valid = [(i, d) for i, d in valid if results[i]['row'] in selected]
+            for record in results:
+                if record['status'] == 'valid' and record['row'] not in selected:
+                    record['status'] = 'skipped'
+        elif any(r['status'] == 'error' for r in results) and not valid_only:
             raise ValidationError('存在错误记录；请修正或明确选择仅导入有效记录。')
         with transaction.atomic():
             for index, data in valid:
                 row, created = create_fee(user, data, action='import', source={
-                    'type': 'xlsx', 'file_name': Path(uploaded.name).name, 'sha256': file_hash, 'row': results[index]['row']})
+                    'type': 'paste' if pasted is not None else 'xlsx', 'file_name': Path(uploaded.name).name, 'sha256': file_hash, 'row': results[index]['row']})
                 results[index].update(id=row.pk, status='created' if created else 'existing')
             batch, _ = WarehouseFeeImportBatch.objects.update_or_create(tenant=user.tenant, imported_by=user,
                 kind=kind, file_hash=file_hash, defaults={'file_name': Path(uploaded.name).name[:191], 'results': results})

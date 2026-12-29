@@ -31,6 +31,19 @@ async function setup(disabled = false, initializeNew = true, job = {}) {
   if (initializeNew && wrapper.vm.loaded) await wrapper.vm.selectMode('new');
 }
 describe('warehouse original file format configuration', () => {
+  it('can configure and remove a per-row bill warehouse column in actual fees', async () => {
+    await setup(false, true, { overrides: { actual_v15:true, order_warehouse:true } });
+    Object.assign(wrapper.vm.spec, { kind:'order', header:7, columns:{ number:'A', amount:'B' } });
+    await flushPromises();
+    const box = wrapper.findAll('.el-checkbox').find(el => el.text().includes('按原账单仓库列'));
+    await box.find('input').setValue(true);
+    expect(wrapper.vm.spec.warehouse_header).toBe(7);
+    expect(() => wrapper.vm.configuration(false)).toThrow('请填写仓库列');
+    Object.assign(wrapper.vm.spec, { warehouse_column:'C', warehouse_values:['WH1', 'WH2'] });
+    expect(wrapper.vm.configuration(false).sheets[0].warehouse_column).toBe('C');
+    await box.find('input').setValue(false);
+    expect(wrapper.vm.configuration(false).sheets[0]).not.toHaveProperty('warehouse_column');
+  });
   it('loads sheets after its parent finishes polling instead of leaving an empty editor', async () => {
     await setup(true);
     expect(request).not.toHaveBeenCalled();

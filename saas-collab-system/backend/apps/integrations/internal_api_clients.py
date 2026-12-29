@@ -1,14 +1,16 @@
 import hashlib
+import re
 import secrets
 
 from django.contrib.auth.hashers import make_password
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.exceptions import ValidationError
 
 from apps.common.responses import success_response
+from .spu_grant_term import certificate_expiry
 from apps.permissions.api_permissions import (
     IsInternalAPIClientAuditViewer,
     IsInternalAPIClientApprover,
@@ -17,7 +19,38 @@ from apps.permissions.api_permissions import (
 )
 
 from .models import InternalAPIClient, InternalAPIClientAudit
-from .serializers import InternalAPIClientSerializer
+from .serializers import INTERNAL_API_RESOURCE_FIELDS, VIDEO_GRANT, VIDEO_SOURCE, InternalAPIClientSerializer
+
+
+def _request_certificate(request):
+    video = "video_certificate_sha256" in request.data
+    pin = request.data["video_certificate_sha256" if video else "spu_certificate_sha256"]
+    if (len(request.data) != 1 or not isinstance(pin, str) or not re.fullmatch("[a-f0-9]{64}", pin)):
+        raise ValidationError("Expected only the lowercase SHA256 fingerprint of the DER client certificate.")
+    # Share the unique pin column so a certificate cannot be enrolled for both purposes.
+    try:
+        with transaction.atomic():
+            client = InternalAPIClient.objects.create(
+                spu_certificate_sha256=pin,
+                tenant=request.user.tenant, created_by=request.user, updated_by=request.user,
+                name=VIDEO_SOURCE if video else f"SPU 只读快照 · mTLS · {pin}",
+                client_id=("video20_" if video else "spu_") + secrets.token_urlsafe(18),
+                caller_type=InternalAPIClient.CallerType.INTERNAL_SYSTEM,
+                secret_hash=make_password(None), secret_prefix="", secret_fingerprint="",
+                resources=VIDEO_GRANT if video else {"products": sorted(INTERNAL_API_RESOURCE_FIELDS["products"])},
+                allowed_cidrs=[], expires_at=certificate_expiry(
+                    tenant_id=request.user.tenant_id, pin=pin, video=video, now=timezone.now(),
+                ),
+                status=InternalAPIClient.Status.DISABLED, approval_status=InternalAPIClient.ApprovalStatus.PENDING,
+            )
+            scope = "video_only" if video else "products_only"
+            _audit(request=request, client=client, action="created", detail={scope: True, "sha256": pin})
+    except IntegrityError:
+        if (InternalAPIClient.objects.filter(spu_certificate_sha256=pin).exists()
+                or (video and InternalAPIClient.objects.filter(tenant=request.user.tenant, name=VIDEO_SOURCE).exists())):
+            raise ValidationError("Certificate or video identity already registered.")
+        raise
+    return success_response(InternalAPIClientSerializer(client).data, status=201)
 
 
 def _new_credential():
@@ -50,6 +83,8 @@ def client_collection(request):
         items = InternalAPIClient.objects.filter(tenant=request.user.tenant)
         return success_response({"items": InternalAPIClientSerializer(items, many=True).data})
 
+    if isinstance(request.data, dict) and {"spu_certificate_sha256", "video_certificate_sha256"} & request.data.keys():
+        return _request_certificate(request)
     serializer = InternalAPIClientSerializer(data=request.data, context={"request": request})
     serializer.is_valid(raise_exception=True)
     secret, secret_hash, prefix, fingerprint = _new_credential()
@@ -82,6 +117,8 @@ def client_detail(request, pk):
         return success_response(InternalAPIClientSerializer(client).data)
     if "client_id" in request.data or any(key.startswith("secret") for key in request.data):
         raise ValidationError("Client identifiers and secret metadata cannot be updated.")
+    if client.spu_certificate_sha256:
+        raise ValidationError("Disable the certificate and register a new identity instead.")
     serializer = InternalAPIClientSerializer(client, data=request.data, partial=True, context={"request": request})
     serializer.is_valid(raise_exception=True)
     changed = sorted(serializer.validated_data)
@@ -162,6 +199,8 @@ def client_rotate(request, pk):
     operation_hash = hashlib.sha256(operation_id.strip().encode()).hexdigest()
     with transaction.atomic():
         client = _client_for_request(request, pk, lock=True)
+        if client.spu_certificate_sha256:
+            raise ValidationError("Certificate clients do not support secret rotation.")
         if secrets.compare_digest(client.last_rotation_operation_hash, operation_hash):
             data = InternalAPIClientSerializer(client).data
             data.update({"rotated": False, "idempotent_replay": True, "client_secret": None})

@@ -957,6 +957,25 @@
       }
     },
     {
+      "code": "menu.sales_management.sales_management_reviews.view",
+      "name": "评论管理",
+      "module": "sales_management",
+      "action": "sales_management_reviews.view",
+      "description": "显示评论管理入口",
+      "permission_type": "menu",
+      "metadata": {
+        "path": "/sales-management/reviews",
+        "route": "/sales-management/reviews",
+        "resource": "sales_management_reviews",
+        "parent": "销售管理",
+        "action_codes": [
+          "sales_management.reviews.view"
+        ],
+        "source": "frontend/src/router/menu.js",
+        "status": "active"
+      }
+    },
+    {
       "code": "menu.sales_management.sales_management_operating_orders.view",
       "name": "运营订货单",
       "module": "sales_management",
@@ -2912,6 +2931,18 @@
       ],
       "menuPermissions": [
         "menu.sales_management.sales_management_orders.view"
+      ]
+    },
+    {
+      "path": "/sales-management/reviews",
+      "permissions": [
+        "sales_management.reviews.view"
+      ],
+      "userTypes": [
+        "internal"
+      ],
+      "menuPermissions": [
+        "menu.sales_management.sales_management_reviews.view"
       ]
     },
     {

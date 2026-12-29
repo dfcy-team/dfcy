@@ -47,6 +47,44 @@ class InternalAPIClientTests(APITestCase):
         self.assertEqual(response.status_code, 201, response.content)
         return response
 
+    def test_spu_certificate_requires_independent_approval_and_activation(self):
+        import json
+        from apps.integrations.management.commands.serve_spu_snapshot import authorized, snapshot
+        url = "/api/internal/integrations/internal-api-clients/"
+        pin = "ab" * 32
+        payload = {"spu_certificate_sha256": pin}
+        self.assertEqual(self.client.post(url, {**payload, "resources": ["suppliers"]}, format="json").status_code, 400)
+        response = self.client.post(url, payload, format="json")
+        self.assertEqual(response.status_code, 201, response.content)
+        data = response.json()["data"]
+        self.assertNotIn("client_secret", data)
+        self.assertEqual(data["allowed_cidrs"], [])
+        self.assertEqual(list(data["resources"]), ["products"])
+        self.assertEqual(self.client.post(url, payload, format="json").status_code, 400)
+        target = f'{url}{data["id"]}/'
+        self.assertIsNone(authorized(pin, self.tenant.id))
+        self.assertEqual(self.client.patch(target, self.payload, format="json").status_code, 400)
+        self.assertEqual(self.client.post(target + "review/", {"decision": "approve"}, format="json").status_code, 400)
+        reviewer = get_user_model().objects.create_user(
+            username="spu-reviewer", password=None, tenant=self.tenant, user_type="internal",
+            is_active=True, is_superuser=True,
+        )
+        self.client.force_authenticate(reviewer)
+        self.assertEqual(self.client.post(target + "review/", {"decision": "approve"}, format="json").status_code, 200)
+        self.assertIsNone(authorized(pin, self.tenant.id))
+        self.assertEqual(self.client.post(target + "status/", {"status": "active"}, format="json").status_code, 200)
+        self.assertIsNotNone(authorized(pin, self.tenant.id))
+        self.assertIsNone(authorized(pin, self.other_tenant.id))
+        self.assertIsNone(authorized("00" * 32, self.tenant.id))
+        ProductSPU.objects.create(tenant=self.tenant, spu_code="OWN", product_name="Own product")
+        ProductSPU.objects.create(tenant=self.other_tenant, spu_code="OTHER", product_name="Other product")
+        rows = json.loads(snapshot(pin, self.tenant.id))["items"]
+        self.assertEqual([row["spu_code"] for row in rows], ["OWN"])
+        self.assertNotIn("cost", rows[0])
+        self.assertEqual(self.client.post(target + "status/", {"status": "disabled"}, format="json").status_code, 200)
+        self.assertIsNone(snapshot(pin, self.tenant.id))
+        self.assertIsNone(authorized(pin, self.tenant.id))
+
     def test_create_returns_secret_once_and_only_hash_is_persisted(self):
         response = self.create_client()
         data = response.json()["data"]

@@ -20,11 +20,16 @@ from .warehouse_bill_parser import BillError, CNY_ORIGINAL, parse_bill, text
 from .warehouse_review_manifest import REQUIRED_REVIEWS
 from .warehouse_bill_contract import POLICY as FILE_POLICY
 from .warehouse_fee_models import WarehouseBillRow, WarehouseBillUpload
-from .warehouse_fee_services import CURRENCIES, FeeInput, create_fee, scope_configs
+from .warehouse_fee_services import CURRENCIES, FeeInput, create_fee, hash_value, scope_configs
 from .warehouse_bill_matching import LocalOrderLookup, apply_match, billing_code
 
 logger = logging.getLogger(__name__)
 MAX_UPLOAD = 128 * 1024**2
+
+
+def require_bill_action(user, action):
+    if scope_configs(user, action) is not None:
+        raise PermissionDenied('原始账单含未分类明细，该操作需要全部数据范围。')
 
 
 def require_original(user):
@@ -35,6 +40,12 @@ def require_original(user):
 
 
 class ParseOptions(serializers.Serializer):
+    previous_upload = serializers.CharField(required=False,max_length=36)
+
+    def validate_previous_upload(self, value):
+        return str(serializers.UUIDField().run_validation(value))
+
+    actual_v15 = serializers.BooleanField(required=False)
     order_warehouse = serializers.BooleanField(required=False)
     saved_rules_only = serializers.BooleanField(required=False)
     registration_mode = serializers.ChoiceField(choices=[CNY_ORIGINAL, FILE_POLICY], required=False)
@@ -108,6 +119,8 @@ def review_holds(user, file_hash):
 
 
 def check_review_version(user, job):
+    if job.summary.get('actual_v15'):
+        return
     expected = review_digest(user, job.file_hash)
     if expected:
         try:
@@ -123,8 +136,8 @@ def enqueue(job, operation):
     try:
         process_warehouse_bill.apply_async(args=[str(job.pk), job.version, operation], queue='warehouse-fees', retry=False)
     except Exception:
-        WarehouseBillUpload.objects.filter(pk=job.pk, version=job.version).update(
-            status='failed', error='后台解析队列不可用，请启动warehouse-fees工作队列后重试。', updated_at=timezone.now())
+        fail_job(job.pk, job.version, 'queued' if operation == 'parse' else 'import_queued',
+                 '后台解析队列不可用，请启动warehouse-fees工作队列后重试。')
 
 
 def upload_bill(user, uploaded, supplied=None, *, defer_parse=False):
@@ -171,6 +184,9 @@ def upload_bill(user, uploaded, supplied=None, *, defer_parse=False):
                 else:
                     updated_options.pop('registration_mode', None)
                 changed = job.file_name != file_name or job.overrides != updated_options
+                if job.overrides.get('registration_mode') == FILE_POLICY and job.rows.exists():
+                    # Re-uploading or renaming a historical file cannot bypass candidate review.
+                    return job
                 if (not defer_parse and job.status in {'ready', 'failed'} and (changed or job.status == 'failed')
                         and not job.rows.filter(status__in=['created', 'existing']).exists()):
                     job.file_name, job.overrides = file_name, updated_options
@@ -186,6 +202,23 @@ def upload_bill(user, uploaded, supplied=None, *, defer_parse=False):
             temporary.unlink(missing_ok=True)
 
 
+@transaction.atomic
+def fail_job(pk, version, status, message, *, stale_before=None):
+    jobs = WarehouseBillUpload.objects.select_for_update().filter(pk=pk, version=version, status=status)
+    if stale_before:
+        jobs = jobs.filter(updated_at__lt=stale_before)
+    job = jobs.first()
+    if not job:
+        return
+    job.status, job.error = 'failed', message
+    if job.summary.get('actual_v15') and job.summary.get('building_revision'):
+        revision = job.revisions.get(pk=job.summary['building_revision'], version=version, state='building')
+        revision.state = 'failed'
+        revision.save(update_fields=['state'])
+        job.summary, job.status = revision.baseline, 'ready'
+    job.save(update_fields=['status', 'error', 'summary', 'updated_at'])
+
+
 def owned_job(user, pk):
     require_original(user)
     job = WarehouseBillUpload.objects.filter(pk=pk, tenant=user.tenant, uploaded_by=user).first()
@@ -195,8 +228,8 @@ def owned_job(user, pk):
     # by the version and status check when a user explicitly retries.
     limit = 3 if job.status in {'queued', 'import_queued'} else 35
     if job.status in {'queued', 'parsing', 'import_queued', 'importing'} and job.updated_at < timezone.now() - timedelta(minutes=limit):
-        WarehouseBillUpload.objects.filter(pk=pk, status=job.status, version=job.version).update(
-            status='failed', error='后台任务未完成，请确认warehouse-fees工作队列后重试；已导入草稿不会重复新增。', updated_at=timezone.now())
+        fail_job(pk, job.version, job.status, '后台任务未完成，请确认warehouse-fees工作队列后重试；已导入草稿不会重复新增。',
+                 stale_before=timezone.now() - timedelta(minutes=limit))
         job.refresh_from_db()
     return job
 
@@ -219,6 +252,18 @@ def request_operation(user, pk, data):
         from .warehouse_bill_edits import edit_rows
         return edit_rows(user, pk, data)
     job = owned_job(user, pk)
+    if data.get('operation') == 'bind_refund':
+        from .warehouse_refunds import bind_refund
+        return bind_refund(user, job, data)
+    if data.get('operation') == 'review_difference':
+        from .warehouse_file_registration import review_difference
+        return review_difference(user, job, data)
+    if data.get('operation') == 'assign':
+        from .warehouse_actual import assign_rows
+        return assign_rows(user, job, data)
+    if data.get('operation') in {'adopt_revision', 'reject_revision'}:
+        from .warehouse_bill_revisions import decide
+        return decide(user, job, data)
     if data.get('operation') == 'allocate_difference' and job.overrides.get('registration_mode') == FILE_POLICY:
         if set(data) - {'operation','version','allocations','reason','coverage_confirmed','difference_confirmed'}:
             raise ValidationError('包含不支持的分配字段。')
@@ -253,8 +298,9 @@ def request_operation(user, pk, data):
             job.save(update_fields=['version', 'updated_at'])
             return job
         if operation == 'parse':
-            if job.rows.filter(status__in=['created', 'existing']).exists():
+            if not job.summary.get('actual_v15') and job.rows.filter(status__in=['created', 'existing']).exists():
                 raise ValidationError('此账单已有导入结果，不能更改归属后再次导入。')
+            previous = job.overrides
             corrections = job.overrides.get('_row_edits')
             saved_rules_only = job.overrides.get('saved_rules_only', False)
             order_warehouse = job.overrides.get('order_warehouse', False)
@@ -263,16 +309,36 @@ def request_operation(user, pk, data):
             job.overrides.pop('registration_mode', None)
             if mode:
                 job.overrides['registration_mode'] = mode
+            if mode == FILE_POLICY and previous.get('actual_v15'):
+                job.overrides['actual_v15'] = True
+            if previous.get('previous_upload') and not job.rows.exists():
+                job.overrides['previous_upload'] = previous['previous_upload']
             if order_warehouse:
                 job.overrides['order_warehouse'] = True
             if saved_rules_only:
                 job.overrides['saved_rules_only'] = True
-            if corrections:
+            if mode == FILE_POLICY and job.rows.exists() and job.summary.get('registration_mode') == FILE_POLICY:
+                from .warehouse_bill_revisions import ensure_unposted
+                job.overrides, candidate_options = previous, job.overrides
+                ensure_unposted(job)
+                if job.summary.get('building_revision'):
+                    failed = job.revisions.get(pk=job.summary['building_revision'])
+                    failed.state = 'failed'
+                    failed.save(update_fields=['state'])
+                    job.summary = failed.baseline
+                revision = job.revisions.create(version=job.version + 1, baseline=job.summary, options=candidate_options)
+                job.summary = dict(job.summary, building_revision=revision.pk)
+            elif corrections:
                 job.overrides['_row_edits'] = corrections
-            job.summary = {k: v for k, v in job.summary.items() if k in {
-                'settlement_active', 'settlement', 'settlement_result', 'settlement_warehouse_id'}}
-            job.processed = 0
+            if not job.summary.get('building_revision'):
+                job.summary = {k: v for k, v in job.summary.items() if k in {
+                    'settlement_active', 'settlement', 'settlement_result', 'settlement_warehouse_id'}}
+                job.processed = 0
         else:
+            if job.summary.get('actual_v15'):
+                raise ValidationError('请选择明确的原始账单行保存草稿。')
+            if job.summary.get('building_revision'):
+                raise ValidationError('重解析未完成，请重新试解析后再导入。')
             if not job.rows.exists() or not job.summary:
                 raise ValidationError('请先完成解析预览。')
             if job.summary.get('correction_warning'):
@@ -293,7 +359,8 @@ def request_operation(user, pk, data):
 def normalize_rows(user, facts, overrides, file_name, file_hash, settlement=None):
     cny_original = overrides.get('registration_mode') in {CNY_ORIGINAL, FILE_POLICY}
     file_policy = overrides.get('registration_mode') == FILE_POLICY
-    holds = review_holds(user, file_hash) if file_policy else {}
+    actual = file_policy and overrides.get('actual_v15', False)
+    holds = review_holds(user, file_hash) if file_policy and not actual else {}
     countries = set(CountrySiteMaster.objects.filter(tenant=user.tenant).values_list('country_code', flat=True))
     stores = list(StoreMaster.objects.filter(tenant=user.tenant).select_related('platform'))
     warehouses = list(WarehouseMaster.objects.filter(tenant=user.tenant))
@@ -306,8 +373,11 @@ def normalize_rows(user, facts, overrides, file_name, file_hash, settlement=None
     for warehouse in warehouses:
         for alias in {warehouse.code, warehouse.name, *(warehouse.legacy_codes or [])} - {''}:
             warehouse_aliases[warehouse.country_code, text(alias)].add(warehouse.pk)
-    lookup = LocalOrderLookup(user, [(f, {**f, 'order_warehouse':bool(overrides.get('order_warehouse')), 'original_order_id': f['external_order_id'], 'lookup_numbers': cny_original}) for f in facts])
-    if file_policy and overrides.get('order_warehouse') and facts and facts[0].get('unlinked_documents'):
+    if actual:
+        from .warehouse_actual import prepare_bill
+        prepare_bill(facts, warehouses, overrides)
+    lookup = LocalOrderLookup(user, [(f, {**f, 'actual_v15':actual, 'order_warehouse':not actual and bool(overrides.get('order_warehouse')), 'original_order_id': f['external_order_id'], 'lookup_numbers': cny_original}) for f in facts])
+    if not actual and file_policy and overrides.get('order_warehouse') and facts and facts[0].get('unlinked_documents'):
         lookup.bind_documents(facts, file_hash)
     unresolved = {'stores': Counter(), 'warehouses': Counter()}
     seen = set()
@@ -352,9 +422,13 @@ def normalize_rows(user, facts, overrides, file_name, file_hash, settlement=None
         country, raw_store, raw_wh = fact['country'], fact['raw_store'], fact['raw_warehouse']
         if country not in countries:
             errors.append('当前租户缺少对应国家站点档案')
-        use_order_warehouse = overrides.get('order_warehouse') and fact['kind'] == 'order'
+        use_order_warehouse = not actual and overrides.get('order_warehouse') and fact['kind'] == 'order'
         evidence = fact.get('billing_evidence') if file_policy and overrides.get('order_warehouse') else None
-        if evidence and fact['kind'] == 'other' and not raw_wh:
+        if actual:
+            warehouse = warehouse_by_id.get(fact['billed_id'])
+            if warehouse and warehouse.country_code != country:
+                warehouse = None
+        elif evidence and fact['kind'] == 'other' and not raw_wh:
             code = billing_code(country, evidence['warehouse'])
             warehouse = warehouse_by_id.get(lookup.billing_warehouses.get((country, code)))
         else:
@@ -376,7 +450,7 @@ def normalize_rows(user, facts, overrides, file_name, file_hash, settlement=None
                 errors = [issue for issue in errors if issue != '额外结算项目需确认分类及是否与明细重复']
         data.update(warehouse_id=warehouse.pk if warehouse else None, store_id=store.pk if store else None,
                     note=f'原账单：{file_name}；工作表：{fact["sheet"]}；行：{fact["row"]}')
-        matching_source = {**fact, 'order_warehouse':bool(overrides.get('order_warehouse')), 'original_order_id': fact['external_order_id'], 'lookup_numbers': cny_original}
+        matching_source = {**fact, 'actual_v15':actual, 'order_warehouse':not actual and bool(overrides.get('order_warehouse')), 'original_order_id': fact['external_order_id'], 'lookup_numbers': cny_original}
         if not evidence:
             matching_source.pop('billing_evidence', None)
         if hold:
@@ -400,7 +474,10 @@ def normalize_rows(user, facts, overrides, file_name, file_hash, settlement=None
         seen.add(identity)
         source = {'type': 'warehouse_original_xlsx', 'file_name': file_name, 'sha256': file_hash,
                   **{k: fact[k] for k in ['sheet', 'row', 'source_rows', 'raw_store', 'raw_stores', 'raw_warehouse', 'raw_warehouses', 'raw_platform', 'raw_amount']}}
-        source.update(order_warehouse=bool(overrides.get('order_warehouse')), original_data=dict(data), parser_issues=list(fact['issues']))
+        source.update(order_warehouse=not actual and bool(overrides.get('order_warehouse')), original_data=dict(data), parser_issues=list(fact['issues']))
+        if actual:
+            source.update(actual_v15=True, **{k: matching_source[k] for k in
+                          ('flags','platform','attribution','default_rule','billing_document','billed_id') if k in matching_source})
         if hold:
             source['parser_issues'].append(hold)
             source['review_hold'] = hold
@@ -419,6 +496,11 @@ def normalize_rows(user, facts, overrides, file_name, file_hash, settlement=None
             source['billing_evidence'] = evidence
         source.update(original_order_id=fact['external_order_id'], tracking_numbers=fact.get('tracking_numbers', []),
                       matching=matching_source['matching'], order_unlinked=bool(matching_source.get('order_unlinked')))
+        if actual and str(data.get('amount') or '').startswith('-') and Decimal(data['amount']) < 0:
+            invalid = {i['message'] for i in source.get('validation', []) if i['code'] == 'invalid_amount'}
+            source['parser_issues'] = [m for m in source['parser_issues'] if m not in invalid]
+            source['refund_pending'] = True
+            errors = [m for m in errors if m not in invalid] + ['仓库退费须关联原费用和退费凭证。']
         yield WarehouseBillRow(number=number, data=data, source=source, error='；'.join(dict.fromkeys(errors)), status='error' if errors else 'valid')
     yield unresolved
 
@@ -443,6 +525,12 @@ def process_job(pk, version, operation):
     try:
         require_original(job.uploaded_by)
         if operation == 'parse':
+            comparison = None
+            if job.summary.get('building_revision'):
+                from .warehouse_bill_revisions import Comparison
+                revision = job.revisions.get(pk=job.summary['building_revision'], version=version, state='building')
+                job.overrides = revision.options
+                comparison = Comparison(revision)
             report_progress()
             with source_path(job).open('rb') as stream:
                 if hashlib.file_digest(stream, 'sha256').hexdigest() != job.file_hash:
@@ -450,7 +538,12 @@ def process_job(pk, version, operation):
             if job.overrides.get('registration_mode') == FILE_POLICY:
                 from .warehouse_bill_formats import parse_new_bill
                 facts, summary = parse_new_bill(job.uploaded_by, source_path(job), job.file_name, job.overrides, progress=report_progress)
-                digest = review_digest(job.uploaded_by, job.file_hash)
+                if job.overrides.get('actual_v15'):
+                    summary['actual_v15'] = True
+                    if not comparison:
+                        from .warehouse_bill_revisions import compare_replacement
+                        comparison = compare_replacement(job, summary)
+                digest = None if job.overrides.get('actual_v15') else review_digest(job.uploaded_by, job.file_hash)
                 if digest:
                     summary['review_digest'] = digest
             else:
@@ -460,19 +553,25 @@ def process_job(pk, version, operation):
                     raise ValueError('Stored source changed during parsing')
             summary.update({k: v for k, v in job.summary.items() if k in {
                 'settlement_active', 'settlement_result', 'settlement_warehouse_id'}})
-            job.summary = dict(summary)
+            if not comparison:
+                job.summary = dict(summary)
             report_progress(stage='matching', total=len(facts))
             with transaction.atomic():
                 current = WarehouseBillUpload.objects.select_for_update().get(pk=pk)
                 if current.version != version or current.status != running:
                     return
-                current.rows.all().delete()
+                if not comparison or comparison.cross_file:
+                    current.rows.all().delete()
 
             def save_rows(rows, processed):
                 with transaction.atomic():
                     current = WarehouseBillUpload.objects.select_for_update().get(pk=pk)
                     if current.version != version or current.status != running:
                         return False
+                    if comparison:
+                        comparison.add(rows)
+                        current.save(update_fields=['updated_at'])
+                        return True
                     WarehouseBillRow.objects.bulk_create(rows)
                     current.processed = processed
                     current.save(update_fields=['processed', 'updated_at'])
@@ -481,6 +580,8 @@ def process_job(pk, version, operation):
             pending_rows = []
             counts, sums = Counter(), defaultdict(int)
             mapped_warehouses = set()
+            from .warehouse_bill_revisions import billed_identity
+            charge_keys = []
             for row in normalize_rows(job.uploaded_by, facts, job.overrides, job.file_name, job.file_hash, summary.get('settlement')):
                 if isinstance(row, dict):
                     summary['unresolved'] = {k: [{'name': name, 'count': count} for name, count in v.most_common(200)] for k, v in row.items()}
@@ -489,6 +590,8 @@ def process_job(pk, version, operation):
                 if job.overrides.get('registration_mode') == FILE_POLICY:
                     rule = summary.get('applied_rule') or {}
                     row.source.update(job_id=str(job.pk), applied_rule={k: rule.get(k) for k in ['id', 'name', 'record_version']})
+                if row.source.get('actual_v15'):
+                    charge_keys.append(hash_value([billed_identity(row), row.data['currency']]))
                 mapped_warehouses.add(row.data.get('warehouse_id'))
                 counts[row.status] += 1
                 counts[row.data['kind']] += 1
@@ -502,6 +605,8 @@ def process_job(pk, version, operation):
             if pending_rows:
                 if not save_rows(pending_rows, len(facts)):
                     return
+            if charge_keys:
+                summary['charge_digest'] = hash_value(sorted(charge_keys))
             summary.update(counts=dict(counts), totals=[{'currency': k, 'amount': str(v)} for k, v in sorted(sums.items())])
             if job.overrides.get('registration_mode') in {CNY_ORIGINAL, FILE_POLICY}:
                 summary['settlement_warehouse_id'] = next(iter(mapped_warehouses)) if len(mapped_warehouses) == 1 else None
@@ -510,6 +615,9 @@ def process_job(pk, version, operation):
             with transaction.atomic():
                 current = WarehouseBillUpload.objects.select_for_update().get(pk=pk)
                 if current.version != version or current.status != running:
+                    return
+                if comparison:
+                    comparison.finish(current, summary)
                     return
                 current.summary = summary
                 if current.overrides.get('_row_edits'):
@@ -572,4 +680,4 @@ def process_job(pk, version, operation):
         from .warehouse_bill_parser import BillError
         message = str(exc)[:500] if isinstance(exc, BillError) else '解析或导入未完成，请核对文件、权限及后台工作队列后重试。'
         logger.warning('Warehouse bill job failed: %s (%s)', pk, type(exc).__name__)
-        WarehouseBillUpload.objects.filter(pk=pk, version=version, status=running).update(status='failed', error=message, updated_at=timezone.now())
+        fail_job(pk, version, running, message)

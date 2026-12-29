@@ -362,7 +362,7 @@ def classify_shipments(reader, facts):
                 f['billing_tracking'] = next(iter(matches))
 
 
-def parse_mapped(path, file_name, config, warehouse, month, *, progress=None, manual_context=False, reader=None):
+def parse_mapped(path, file_name, config, warehouse, month, *, progress=None, manual_context=False, reader=None, actual_v15=False):
     config = clean_config(config)
     if not re.fullmatch(r'20\d{2}-(0[1-9]|1[0-2])', month or ''):
         raise BillError('请确认当前文件来源月份，规则不保存旧月份。')
@@ -468,6 +468,14 @@ def parse_mapped(path, file_name, config, warehouse, month, *, progress=None, ma
                 key = text(cells.get(spec.get('group_by'))) if spec.get('group_by') else ''
                 if spec.get('group_by') and not key:
                     fact['issues'].append('合并依据缺失，需核对原账单')
+                if actual_v15:
+                    if kind == 'order' and spec.get('warehouse_column'):
+                        name_in_row = text(cells.get(spec['warehouse_column']))
+                        fact.update(raw_warehouse=name_in_row, raw_warehouses=[name_in_row] if name_in_row else [])
+                    if key:
+                        fact['billing_document'] = key
+                        value = decimal(raw)
+                        key = (key, fact['raw_warehouse']) if value is not None and value > 0 else None
                 if key and key in grouped:
                     previous = grouped[key]
                     if previous['external_order_id'] != number:
@@ -520,7 +528,7 @@ def parse_mapped(path, file_name, config, warehouse, month, *, progress=None, ma
         if manual_context:
             from .warehouse_billing_evidence import attach_billing_evidence
             attach_billing_evidence(reader, facts)
-        return audit_file(facts, summary)
+        return audit_file(facts, summary, actual_v15=actual_v15)
     finally:
         if owned: reader.close()
 
@@ -642,13 +650,16 @@ def _parse_new_bill(user, path, file_name, options, *, progress=None, reader):
             warehouse = SimpleNamespace(pk=selected.pk if selected else None, code=selected.code if selected else '', country_code=country)
             config = deepcopy(config)
             for spec in config['sheets']:
+                if options.get('actual_v15') and spec['kind'] == 'order':
+                    continue
                 for key in ['warehouse_column', 'warehouse_header', 'warehouse_values']:
                     spec.pop(key, None)
         if not warehouse:
             raise BillError('通用格式需要人工选择国家和月份。')
         if country and country != warehouse.country_code:
             raise BillError('文件国家与所选仓库不一致，请核对归属。')
-        facts, summary = parse_mapped(path, file_name, config, warehouse, month, progress=progress, manual_context=manual_context, reader=reader)
+        facts, summary = parse_mapped(path, file_name, config, warehouse, month, progress=progress, manual_context=manual_context, reader=reader,
+                                      actual_v15=options.get('actual_v15', False))
         summary['applied_rule'] = {'id':chosen.pk if chosen else None,'name':chosen.name if chosen else '本批配置',
             'record_version':chosen.version if chosen else None,'config':deepcopy(config),'warehouse_id':warehouse.pk}
         return facts, summary
@@ -656,7 +667,7 @@ def _parse_new_bill(user, path, file_name, options, *, progress=None, reader):
         raise BillError('暂未识别此账单格式，请增加新格式或选择已保存格式调整。')
     facts, summary = parse_bill(path, file_name, {**options, 'registration_mode':CNY_ORIGINAL}, progress=progress)
     facts = settlement_facts(facts, summary)
-    facts, summary = audit_file(facts, summary)
+    facts, summary = audit_file(facts, summary, actual_v15=options.get('actual_v15', False))
     sources = {f['sheet'] for f in facts}
     settlement_sheets = {l['sheet'] for l in summary['settlement']['lines']}
     supports = {'费用账单', '入库费用', '出库费用', '账单汇总', '收货订单', '出库订单',

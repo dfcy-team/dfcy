@@ -1,9 +1,16 @@
 from django.urls import path
+from .sample_import import SampleImportConfirmView, SampleImportPreviewView
+from .requirement_feedback import (
+    InfluencerRequirementContentView, InfluencerRequirementDocumentView, InfluencerRequirementImageView,
+    InfluencerRequirementProgressView, InfluencerRequirementView,
+)
 from .tiktok_dataset_api import TikTokDatasetQualityView
 
 from .views import (
     InfluencerCollectionView,
+    InfluencerContactSearchView,
     InfluencerDetailView,
+    InfluencerArchiveDeletionView,
     InfluencerRelatedArchivesView,
     TikTokCreatorLookupView,
     InfluencerStatusView,
@@ -33,10 +40,24 @@ from .views import (
 )
 
 urlpatterns = [
+    path("system-requirements/", InfluencerRequirementView.as_view(system=True), name="system-requirements"),
+    path("system-requirements/<int:pk>/content/", InfluencerRequirementContentView.as_view(system=True), name="system-requirement-content"),
+    path("system-requirements/<int:pk>/progress/", InfluencerRequirementProgressView.as_view(system=True), name="system-requirement-progress"),
+    path("system-requirements/<int:pk>/images/<int:image_id>/", InfluencerRequirementImageView.as_view(system=True), name="system-requirement-image"),
+    path("system-requirements/<int:pk>/documents/<int:document_id>/", InfluencerRequirementDocumentView.as_view(system=True),
+         name="system-requirement-document"),
+    path("requirements/", InfluencerRequirementView.as_view(), name="influencer-requirements"),
+    path("requirements/<int:pk>/content/", InfluencerRequirementContentView.as_view(), name="influencer-requirement-content"),
+    path("requirements/<int:pk>/progress/", InfluencerRequirementProgressView.as_view(), name="influencer-requirement-progress"),
+    path("requirements/<int:pk>/images/<int:image_id>/", InfluencerRequirementImageView.as_view(), name="influencer-requirement-image"),
+    path("requirements/<int:pk>/documents/<int:document_id>/", InfluencerRequirementDocumentView.as_view(),
+         name="influencer-requirement-document"),
     path("tiktok-datasets/", TikTokDatasetQualityView.as_view(), name="tiktok-dataset-quality"),
     path("tiktok-datasets/<int:batch_id>/", TikTokDatasetQualityView.as_view(), name="tiktok-dataset-detail"),
     path("", InfluencerCollectionView.as_view(), name="influencer-collection"),
+    path("contact-search/", InfluencerContactSearchView.as_view(), name="influencer-contact-search"),
     path("<int:pk>/", InfluencerDetailView.as_view(), name="influencer-detail"),
+    path("<int:pk>/archive-deletion/", InfluencerArchiveDeletionView.as_view(), name="influencer-archive-deletion"),
     path("<int:pk>/related-archives/", InfluencerRelatedArchivesView.as_view(), name="influencer-related-archives"),
     path("<int:pk>/tiktok-creator/", TikTokCreatorLookupView.as_view(), name="influencer-tiktok-creator"),
     path("<int:pk>/status/", InfluencerStatusView.as_view(), name="influencer-status"),
@@ -57,6 +78,8 @@ urlpatterns = [
     path("outreach-tasks/<int:task_pk>/influencers/<int:target_pk>/", OutreachTargetDetailView.as_view(), name="outreach-influencer-detail"),
     path("outreach-tasks/<int:pk>/status/", OutreachTaskStatusView.as_view(), name="outreach-task-status"),
     path("sample-fulfillments/", SampleFulfillmentCollectionView.as_view(), name="sample-fulfillment-collection"),
+    path("sample-import/preview/", SampleImportPreviewView.as_view(), name="sample-order-import-preview"),
+    path("sample-import/confirm/", SampleImportConfirmView.as_view(), name="sample-order-import-confirm"),
     path("sample-fulfillment-options/", SampleFulfillmentOptionsView.as_view(), name="sample-fulfillment-options"),
     path("sample-fulfillments/<int:pk>/", SampleFulfillmentDetailView.as_view(), name="sample-fulfillment-detail"),
     path("sample-fulfillments/<int:pk>/restore/", SampleFulfillmentRestoreView.as_view(), name="sample-fulfillment-restore"),

@@ -88,14 +88,14 @@ def test_full_file_flow_edit_save_register_and_retry_preserves_original_control(
     result = client.post(endpoint, {'operation':'register','version':job.version,'rows':[1,2],
         'coverage_confirmed':True,'difference_confirmed':True}, format='json')
     assert result.status_code == 200, result.data
-    assert WarehouseFee.objects.filter(status='registered').count() == 3
-    assert WarehouseFee.objects.get(fee_item='处理费差额').amount == Decimal('2.876544')
-    assert sum(WarehouseFee.objects.values_list('amount', flat=True)) == Decimal('12')
+    assert WarehouseFee.objects.filter(status='registered').count() == 2
+    assert not WarehouseFee.objects.filter(fee_item='处理费差额').exists()
+    assert sum(WarehouseFee.objects.values_list('amount', flat=True)) == Decimal('9.123456')
     job.refresh_from_db()
     result = client.post(endpoint, {'operation':'register','version':job.version,'rows':[1,2],
         'coverage_confirmed':True,'difference_confirmed':True}, format='json')
     assert result.status_code == 200, result.data
-    assert WarehouseFee.objects.count() == 3
+    assert WarehouseFee.objects.count() == 2
 
 
 @pytest.mark.django_db
@@ -152,6 +152,7 @@ def test_all_original_issues_are_paginated_and_exported(context):
     pages = [client.get(endpoint, {'issues_page': number}).data['data'] for number in (1, 2, 3)]
     assert [len(page['results']) for page in pages] == [100, 100, 5]
     assert [item for page in pages for item in page['results']] == findings
+    grant(context[1], 'finance.warehouse_fees.export')
     exported = client.get(endpoint + 'errors/')
     assert exported.status_code == 200
     rows = list(csv.reader(io.StringIO(b''.join(exported.streaming_content).decode('utf-8-sig'))))
@@ -162,26 +163,23 @@ def test_all_original_issues_are_paginated_and_exported(context):
 
 @pytest.mark.django_db
 @pytest.mark.parametrize('difference, expected', [('0', 0), ('0.004999', 0), ('-0.004999', 0), ('0.005000', 1), ('2', 1)])
-def test_only_selected_rows_register_and_net_supplement_is_idempotent(context, difference, expected):
+def test_only_selected_rows_register_and_positive_difference_stays_pending(context, difference, expected):
     client, user, _, _ = context
     job = upload(context, difference)
     assert not job.summary['validation']['blocking'], job.summary
     endpoint = URL + str(job.pk) + '/'
     data = {'operation': 'register', 'version': job.version, 'rows': [1], 'coverage_confirmed': True}
-    if expected:
-        assert client.post(endpoint, data, format='json').status_code == 400
-        assert WarehouseFee.objects.count() == 0
-    data['difference_confirmed'] = True
     response = client.post(endpoint, data, format='json')
     assert response.status_code == 200, response.data
-    assert WarehouseFee.objects.count() == 1 + expected
-    assert WarehouseFee.objects.filter(status='registered').count() == 1 + expected
+    assert WarehouseFee.objects.count() == 1
+    assert WarehouseFee.objects.filter(status='registered').count() == 1
     assert client.post(endpoint, data, format='json').status_code == 400  # stale version
     job.refresh_from_db(); data['version'] = job.version
     assert client.post(endpoint, data, format='json').status_code == 200
-    assert WarehouseFee.objects.count() == 1 + expected
+    assert WarehouseFee.objects.count() == 1
     job.refresh_from_db()
     assert Decimal(job.summary['net_difference']) == Decimal(difference)
+    assert job.summary['file_confirmation']['difference_pending'] is bool(expected)
 
 
 @pytest.mark.django_db
@@ -209,13 +207,23 @@ def test_processing_difference_registers_once_without_using_selected_total(conte
             'rows':selected, 'coverage_confirmed':True, 'difference_confirmed':True}, format='json')
         assert result.status_code == 200, result.data
         job.refresh_from_db()
-        assert WarehouseFee.objects.filter(fee_item='处理费差额').count() == 1
-        assert WarehouseFee.objects.get(fee_item='处理费差额').amount == Decimal('1')
+        assert not WarehouseFee.objects.filter(fee_item='处理费差额').exists()
+        assert job.summary['processing_difference'] == '1.000000'
+    review = dict(operation='allocate_difference',version=job.version,coverage_confirmed=True,
+                  difference_confirmed=True,allocations=[dict(warehouse_id=job.summary['settlement_warehouse_id'],amount='1')])
+    assert client.post(endpoint,review,format='json').status_code == 400
+    review['reason'] = '仓库对账单已核准补收'
+    result = client.post(endpoint,review,format='json')
+    assert result.status_code == 200, result.data
+    job.refresh_from_db()
+    review['version'] = job.version
+    assert client.post(endpoint,review,format='json').status_code == 200
+    assert WarehouseFee.objects.get(fee_item='处理费差额').amount == Decimal('1')
     assert sum(WarehouseFee.objects.values_list('amount', flat=True)) == Decimal('10')
 
 
 @pytest.mark.django_db
-def test_other_fee_edit_recalculates_single_supplement(context):
+def test_other_fee_edit_recalculates_pending_difference(context):
     client, user, _, _ = context
     grant(user, 'finance.warehouse_fees.edit')
     job = upload(context, '2')
@@ -228,16 +236,16 @@ def test_other_fee_edit_recalculates_single_supplement(context):
     response = client.post(endpoint, {'operation':'register','version':job.version,
         'rows':[1,2], 'coverage_confirmed':True, 'difference_confirmed':True}, format='json')
     assert response.status_code == 200, response.data
-    assert WarehouseFee.objects.get(fee_item='处理费差额').amount == Decimal('3')
+    assert not WarehouseFee.objects.filter(fee_item='处理费差额').exists()
     assert not WarehouseFee.objects.filter(fee_item='原文件结算补差').exists()
-    assert sum(WarehouseFee.objects.values_list('amount', flat=True)) == Decimal('12')
+    assert sum(WarehouseFee.objects.values_list('amount', flat=True)) == Decimal('9')
 
 
 @pytest.mark.django_db
 def test_confirmation_failure_rolls_back_selected_fees_and_ack(context):
     client, _, _, _ = context
     job = upload(context, '2')
-    with patch('apps.finance.warehouse_file_registration.supplement', side_effect=BillError('故障注入')):
+    with patch('apps.finance.warehouse_fee_services.operate', side_effect=BillError('故障注入')):
         response = client.post(URL + str(job.pk) + '/', {'operation':'register', 'version':job.version,
             'rows':[1, 2], 'coverage_confirmed':True, 'difference_confirmed':True}, format='json')
     assert response.status_code == 400
@@ -349,7 +357,7 @@ def test_changed_source_during_parse_fails_without_rows(context):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_mysql_parallel_confirmation_creates_one_supplement(context):
+def test_mysql_parallel_confirmation_never_supplements(context):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
     from django.db import connection, close_old_connections
@@ -374,8 +382,8 @@ def test_mysql_parallel_confirmation_creates_one_supplement(context):
     with ThreadPoolExecutor(max_workers=2) as executor:
         outcomes = list(executor.map(lambda _:submit(),range(2)))
     assert sorted(outcomes) == ['registered','version_conflict']
-    assert WarehouseFee.objects.count() == 3
-    assert WarehouseFee.objects.filter(source__type='warehouse_file_supplement').count() == 1
+    assert WarehouseFee.objects.count() == 2
+    assert not WarehouseFee.objects.filter(source__type='warehouse_file_supplement').exists()
 
 
 @pytest.mark.django_db
@@ -553,3 +561,23 @@ def test_api_keeps_incomplete_amount_difference_unavailable_and_blocks_registrat
         'coverage_confirmed':True,'difference_confirmed':True},format='json')
     assert response.status_code==400
     assert WarehouseFee.objects.count()==0
+
+
+@pytest.mark.django_db
+def test_suspected_return_overlap_cannot_be_supplemented_even_after_full_registration(context):
+    client, _, _, warehouse = context
+    job = upload(context, '72')
+    job.summary['validation']['items'].append(dict(code='possible_return_overlap', level='warning'))
+    job.save(update_fields=['summary'])
+    url = URL + str(job.pk) + '/'
+    result = client.post(url, dict(operation='register', version=job.version, rows=[1, 2],
+                                   coverage_confirmed=True), format='json')
+    assert result.status_code == 200, result.data
+    job.refresh_from_db()
+    result = client.post(url, dict(operation='allocate_difference', version=job.version,
+                                   allocations=[dict(warehouse_id=warehouse.pk, amount='72')],
+                                   reason='申请补差', coverage_confirmed=True, difference_confirmed=True), format='json')
+    assert result.status_code == 400
+    assert job.summary['file_confirmation']['difference_pending']
+    assert WarehouseFee.objects.count() == 2
+    assert not WarehouseFee.objects.filter(fee_item='处理费差额').exists()

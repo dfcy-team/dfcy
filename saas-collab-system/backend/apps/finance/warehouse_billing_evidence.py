@@ -15,6 +15,7 @@ def attach_billing_evidence(reader, facts):
         return
     documents = Counter()
     unlinked = {}
+    billing_scope = set()
     for sheet in reader.sheets:
         if sheet not in {'极风订单', '库内操作费', '出库费用', '一件代发出库费用'} and not sheet.strip().endswith('仓库清单'):
             continue
@@ -35,6 +36,7 @@ def attach_billing_evidence(reader, facts):
                 value = text(row.get(doc))
                 if n > header and value and text(row.get(kind)) == '一件代发订单':
                     documents[value] += 1
+                    billing_scope.add(text(row.get(warehouse)))
                     if text(row.get(warehouse)) == '恒置':
                         unlinked[value] = (sheet, n)
             continue
@@ -56,6 +58,7 @@ def attach_billing_evidence(reader, facts):
                                                               sheet=sheet, row=n))
                 if ev['warehouse'] != text(row[warehouse]):
                     ev['conflict'] = True
+                    ev['warehouse_conflict'] = True
                 if sheet == '出库费用' and 'tracking' in cols:
                     ev['tracking'] = text(row.get(cols['tracking']))
                 if document and sheet.strip().endswith('仓库清单'):
@@ -76,6 +79,8 @@ def attach_billing_evidence(reader, facts):
                         fact['tracking_numbers'] = [ev['tracking']]
                     fact['raw_platform'] = ev.get('platform', '')
                     fact['raw_store'] = ev.get('store', '')
+    if billing_scope:
+        facts[0]['billing_scope'] = sorted(billing_scope)
     if unlinked:
         facts[0]['unlinked_documents'] = {k: v for k, v in unlinked.items() if documents[k] == 1}
     for group in orders.values():

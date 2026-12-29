@@ -76,9 +76,9 @@ def test_october_my_original_file_registration(settings, tmp_path):
         assert response.status_code == 200, response.data
         job.refresh_from_db()
         supplements = WarehouseFee.objects.filter(fee_item='处理费差额')
-        assert supplements.count() == 1
-        assert supplements.get().amount == Decimal('72')
-    assert WarehouseFee.objects.filter(status='registered').count() == 8
-    assert sum(WarehouseFee.objects.values_list('amount', flat=True)) == Decimal('3319.136984')
+        assert not supplements.exists()
+        assert Decimal(job.summary['processing_difference']) == Decimal('72')
+    assert WarehouseFee.objects.filter(status='registered').count() == 7
+    assert sum(WarehouseFee.objects.values_list('amount', flat=True)) == Decimal('3247.136984')
     assert job.rows.filter(status='error', fee__isnull=True).count() == 3036
     assert not WarehouseFee.objects.filter(fee_item='原文件结算补差').exists()

@@ -101,6 +101,12 @@ describe('内部系统只读调用方配置', () => {
       // New private registrations are not enrolled in the external readonly API.
       const privateRegistrations = ['/sales/pre-shipment-adjustments', '/sales/special-order-registrations', '/finance/gcash-refunds', '/finance/warehouse-fees'];
       for (const child of menu.children.filter(item => !privateRegistrations.includes(item.path))) {
+        if (child.path === '/sales-management/reviews') {
+          expect(child.label).toBe('评论管理');
+          expect(child.permissions).toEqual(['sales_management.reviews.view']);
+          expect(internalReadonlyResources.some(resource => resource.label === child.label)).toBe(false);
+          continue;
+        }
         if (child.path === '/workflow/payment-flows') {
           // Flow administration does not expose a machine-client read resource.
           expect(child.label).toBe('流程管理');

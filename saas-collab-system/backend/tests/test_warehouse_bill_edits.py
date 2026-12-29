@@ -13,6 +13,7 @@ pytestmark = pytest.mark.django_db
 
 
 def parsed(context, raw=None):
+    grant(context[1], 'finance.warehouse_fees.edit')
     job = uploaded(context, raw)
     process_job(str(job.pk), job.version, 'parse')
     job.refresh_from_db()

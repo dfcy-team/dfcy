@@ -93,6 +93,59 @@ class Historical(unittest.TestCase):
         self.host.confirm_no_effect.return_value = True
         self.host.append_recheck_once.return_value = True
 
+    def ledger(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        with self.assertRaises(sqlite3.OperationalError):
+            sq.install_rechecks(db)
+        db.execute("CREATE TABLE queue(role,run,status,result)")
+        db.execute("CREATE TABLE claims(ticket)")
+        db.execute("INSERT INTO queue VALUES(?,?,?,?)",
+                   (ROLE, "45", "HOLD_NO_RETRY", json.dumps(self.receipt["result"]).encode()))
+        db.commit()
+        sq.install_rechecks(db)
+        def claim(conn, peer, ticket, evidence, live):
+            self.assertIs(conn, db)
+            self.assertTrue(db.in_transaction)
+            conn.execute("INSERT INTO claims VALUES(?)", (ticket,))
+            return True
+        self.host.claim_recheck_in_transaction.side_effect = claim
+        return db, sq.RecheckStation(db, self.host)
+
+    def test_single_recheck_not_deploy_and_rollback_duplicate_claim(self):
+        db, adapter = self.ledger()
+        original = db.execute("SELECT * FROM queue").fetchall()
+        self.assertIs(adapter.request(1, TICKET)["publish"], False)
+        other = "2" * 32
+        self.host.read_verified_maintenance_ticket.return_value["id"] = other
+        with self.assertRaises(sqlite3.IntegrityError):
+            adapter.request(1, other)
+        self.assertEqual(db.execute("SELECT * FROM queue").fetchall(), original)
+        self.assertEqual(db.execute("SELECT * FROM claims").fetchall(), [(TICKET,)])
+        self.assertEqual(db.execute("SELECT pr,head,base,state FROM preflight_requests").fetchall(),
+                         [(12, self.evidence["current_head"], NEW["commit"], "NEEDS_NEW_PREFLIGHT")])
+
+    def test_recheck_rejects_changed_ledger_or_busy_station(self):
+        for sql in ("UPDATE queue SET status='PUBLISHED'", "UPDATE queue SET status='UNKNOWN'",
+                    "UPDATE queue SET result='{}'", "INSERT INTO queue VALUES('A','80','RUNNING',NULL)"):
+            with self.subTest(sql=sql):
+                db, adapter = self.ledger()
+                db.execute(sql)
+                db.commit()
+                with self.assertRaises(ValueError):
+                    adapter.request(1, TICKET)
+                self.assertEqual(db.execute("SELECT * FROM preflight_requests").fetchall(), [])
+        self.host.claim_recheck_in_transaction.assert_not_called()
+
+    def test_recheck_rejects_unconfirmed_claim(self):
+        db, adapter = self.ledger()
+        self.host.claim_recheck_in_transaction.side_effect = None
+        for result in (False, None, "PUBLISHED", "UNKNOWN"):
+            self.host.claim_recheck_in_transaction.return_value = result
+            with self.assertRaises(ValueError):
+                adapter.request(1, TICKET)
+        self.assertEqual(db.execute("SELECT * FROM preflight_requests").fetchall(), [])
+
     def test_stale_source_never_reissued(self):
         self.assertNotEqual(self.evidence["current_base"], self.evidence["pr_base"])
         result = sm.reconcile(1, TICKET, self.host)

@@ -1,0 +1,26 @@
+--- a/influencers/sample_import.py
++++ b/influencers/sample_import.py
+@@ -28,6 +28,7 @@
+
+ from .models import (
+     ImportBatch, Influencer, InfluencerProfile, SampleFulfillment, SampleItem, StoreProductListing,
++    is_valid_tiktok_username, normalize_tiktok_username,
+     active_influencer_restriction_subquery, influencer_has_active_restriction, influencer_identity_queryset,
+ )
+ from .sample_import_csv import MAX_FILE_BYTES, MAX_ROWS, SOURCE_TIME_ZONE, parse_order_csv
+@@ -248,10 +249,14 @@
+         raise OrderIssue("influencer_id_as_nickname", "该数字是系统达人档案 ID，请明确选择已有档案。",
+                          status="needs_influencer",
+                          candidate_ids=list(allowed.filter(pk=int(nickname)).values_list("pk", flat=True)))
+-    exact = Influencer.objects.filter(tenant_id=user.tenant_id, platform__iexact="TikTok").filter(
++    account = normalize_tiktok_username(nickname)
++    identity = (
+         Q(name__iexact=nickname)
+         | Q(profile__tenant_id=user.tenant_id, profile__display_name__iexact=nickname)
+     )
++    if is_valid_tiktok_username(account):
++        identity |= Q(handle__iexact=account)
++    exact = Influencer.objects.filter(tenant_id=user.tenant_id, platform__iexact="TikTok").filter(identity)
+     matches = list(exact.order_by("pk").values_list("pk", flat=True)[:2])
+     if matches:
+         candidates = allowed.filter(pk__in=exact.values("pk")).order_by("pk")

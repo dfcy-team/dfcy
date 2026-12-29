@@ -9,6 +9,62 @@ import module_tests as ci
 
 
 class SelectionTests(unittest.TestCase):
+    def test_backend_checks_run_once_across_required_workflows(self):
+        workflows = Path(__file__).resolve().parents[2] / ".github/workflows"
+        phase2, phase3 = [
+            (workflows / f"phase{n}-ci.yml").read_text(encoding="utf8")
+            for n in (2, 3)
+        ]
+        self.assertIn("name: Django and pytest\n", phase2)
+        self.assertIn("name: Phase 3 Django, data quality, and pytest\n", phase3)
+        self.assertIn("if: needs.repository-guard.outputs.backend == ''\n"
+                      "        run: python -m pytest -q\n", phase2)
+        self.assertIn("if: needs.repository-guard.outputs.backend != ''", phase2)
+        self.assertIn('python -m pytest -q -- "${files[@]}"', phase2)
+        self.assertIn("pytest -q ../deploy/production-control/tests/", phase3)
+        for command in ("python -m pytest -q\n", "python manage.py check\n",
+                        "python manage.py makemigrations --check --dry-run",
+                        "python manage.py migrate --noinput", "python manage.py sync_permissions\n",
+                        "python manage.py check_phase3_data_quality"):
+            self.assertEqual((phase2 + phase3).count(command), 1, command)
+        self.assertNotIn("tests/test_phase3_", phase3)
+
+    def test_page_union_requires_individual_coverage(self):
+        paths = [ci.ROOT + "frontend/src/views/" + name + "/List.vue"
+                 for name in ("influencers", "suppliers")]
+        files = dict(self.files)
+        self.assertIsNone(ci.select(paths, files, files.__getitem__))
+        files["backend/tests/test_suppliers.py"] = ""
+        files["frontend/tests/suppliers.spec.js"] = ""
+        files["frontend/tests/cross.spec.js"] = "influencers suppliers"
+        name, result = ci.select(paths, files, files.__getitem__)
+        self.assertEqual(name, "influencers+suppliers")
+        self.assertEqual(result["frontend"].count("tests/cross.spec.js"), 1)
+        self.assertIn("tests/test_suppliers.py", result["backend"])
+        self.assertIn("tests/test_bd_cost.py", result["backend"])
+        for extra in ("frontend/src/views/shared/List.vue", "frontend/src/router/index.js",
+                      "backend/apps/influencers/models.py", "frontend/src/views/suppliers/permissions.vue"):
+            self.assertIsNone(ci.select(paths + [ci.ROOT + extra], files, files.__getitem__))
+
+    def test_timer_requires_exact_template_and_collector(self):
+        paths = list(ci.TIMER_INPUTS)
+        with patch.object(Path, "is_symlink", return_value=False), patch.object(Path, "read_bytes", return_value=b"edited"):
+            self.assertFalse(ci.verified_scope(paths))
+        self.assertEqual(ci.verified_scope(paths[:-1]), paths[:-1])
+        self.assertIsNone(ci.select(paths[:-1], self.files, self.files.__getitem__))
+        tests = {**self.files, "backend/tests/test_target_invites.py": ""}
+        result = ci.select([ci.COLLECTOR, ci.ROOT + "backend/tests/test_target_invites.py"], tests, tests.__getitem__)
+        self.assertIn("tests/test_target_invites.py", result[1]["backend"])
+
+    def test_workflows_keep_main_pr_and_manual_only(self):
+        workflows = Path(__file__).resolve().parents[2] / ".github/workflows"
+        for name in ("phase2-ci.yml", "phase3-ci.yml"):
+            events = (workflows / name).read_text(encoding="utf8").split("permissions:", 1)[0]
+            self.assertIn("  pull_request:", events)
+            self.assertIn("  workflow_dispatch:", events)
+            self.assertIn("  push:\n    branches:\n      - main", events)
+            self.assertNotIn("feature/", events)
+
     files = {
         "backend/apps/influencers/tests/test_identity.py": "",
         "backend/tests/test_bd_cost.py": "",

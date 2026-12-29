@@ -104,6 +104,8 @@ class LocalOrderLookup:
         for data, source in rows:
             if data['kind'] != 'order':
                 continue
+            if source.get('actual_v15') and (source.get('assignment') or {}).get('formal'):
+                ids.add(source['assignment']['formal'])
             for value in [data.get('external_order_id'), source.get('original_order_id')]:
                 if value:
                     ids.add(value)
@@ -115,12 +117,24 @@ class LocalOrderLookup:
                 bookings.add(source.get('original_order_id') or data['external_order_id'])
                 tracking.update(t.strip() for t in source.get('tracking_numbers', []) if full_tracking(t))
         self.load_orders(ids)
+        actual = any(src.get('actual_v15') for _, src in rows)
         if self.lookup_numbers:
             tracking.difference_update(self.orders)
-            bookings.difference_update(self.orders)
+            if not actual:
+                bookings.difference_update(self.orders)
         if tracking or bookings:
             self.load_references(tracking, bookings)
 
+        if actual:
+            from .warehouse_actual import load_actual
+            load_actual(self)
+            if len({d.get('warehouse_id') or s.get('billed_id') for d, s in rows}) > 1:
+                for data, source in rows:
+                    warehouse = data.get('warehouse_id') or source.get('billed_id')
+                    if warehouse and source.get('actual_v15') and data['kind'] == 'order':
+                        order = self.resolve(data, source).get('order_id')
+                        if order:
+                            self.charged[order].add(warehouse)
         if self.use_order_warehouse:
             from apps.sales_management.warehouse_order_models import OrderWarehouseLookup
             if any(src.get('billing_evidence') or src.get('unlinked_documents') for _, src in rows):
@@ -305,6 +319,12 @@ class LocalOrderLookup:
         is_reservation = reservation(external)
         base = {'original_order_id': original, 'tracking_numbers': source.get('tracking_numbers', []), 'candidates': []}
         has_booking = is_reservation and bool(self.booking_refs[external])
+        if has_booking and source.get('actual_v15'):
+            tracks = {pk for t in source.get('tracking_numbers', []) if full_tracking(t)
+                      for pk in self.tracking[t.strip()]}
+            direct = self.orders[external] if source.get('lookup_numbers') else {}
+            if (tracks | set(direct)) - set(self.bookings[external]):
+                return {**base, 'status': 'ambiguous'}
         if source.get('lookup_numbers') and self.orders[external]:
             candidates = self.orders[external]
             is_reservation = False
@@ -339,13 +359,13 @@ class LocalOrderLookup:
             return {**base, 'status': 'country_conflict'}
         if is_reservation:
             return {**base, 'status': 'tracking_unmatched'}
-        if (manual_source(source) and data.get('store_id')
+        if (not source.get('actual_v15') and manual_source(source) and data.get('store_id')
                 and 'store_id' in source.get('correction', {}).get('changes', {})
                 and source.get('correction', {}).get('reason', '').strip()):
             return {**base, 'status': 'manual_confirmed'}
         if external.upper().startswith('PO-'):
             return {**base, 'status': 'temu_unintegrated'}
-        if external.upper().startswith('OD') or manual_source(source):
+        if external.upper().startswith('OD') or (not source.get('actual_v15') and manual_source(source)):
             return {**base, 'status': 'manual_pending'}
         if external.endswith('BF') and re.fullmatch(r'(?:\d{6}[A-Z0-9]{8}|\d{18})BF', external):
             options = [o for o in self.orders[external[:-2]].values() if o.store.country_code == data['country']]
@@ -399,6 +419,9 @@ def reviewed_warehouse_matches(lookup, result, evidence, review):
 
 
 def apply_match(lookup, data, source):
+    if source.get('actual_v15'):
+        from .warehouse_actual import apply_actual
+        return apply_actual(lookup, data, source)
     result = lookup.resolve(data, source)
     if source.get('order_warehouse') and data['kind'] == 'order':
         data['warehouse_id'] = None

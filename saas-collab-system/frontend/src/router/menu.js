@@ -101,6 +101,7 @@ export const menuItems = [
     permissions: [
       'sales_management.view',
       'sales_management.orders.view',
+      'sales_management.reviews.view',
       'sales_management.operating_orders.view',
       'sales_management.returns.view',
       'sales_management.stores.view',
@@ -115,6 +116,7 @@ export const menuItems = [
       { menuPermissions: ["menu.sales_management.sales_management_overview.view"], path: '/sales-management/overview', label: '销售工作台', permissions: ['sales_management.view'] },
       { menuPermissions: ['menu.sales_management.sales_management_realtime_board.view'], path: '/sales-management/realtime-board', label: '实时数据大屏', permissions: ['sales_management.view'] },
       { menuPermissions: ["menu.sales_management.sales_management_orders.view"], path: '/sales-management/orders', label: '销售订单', permissions: ['sales_management.orders.view'] },
+      { menuPermissions: ["menu.sales_management.sales_management_reviews.view"], path: '/sales-management/reviews', label: '评论管理', permissions: ['sales_management.reviews.view'] },
       { menuPermissions: ['menu.sales_management.sales_management_operating_orders.view'], path: '/sales-management/operating-orders', label: '运营订货单', permissions: ['sales_management.operating_orders.view'] },
       { menuPermissions: ['menu.sales_management.sales_pre_shipment_adjustments.view'], path: '/sales/pre-shipment-adjustments', label: '换货登记', permissions: ['sales_management.exchange.view'] },
       { menuPermissions: ['menu.sales_management.sales_special_order_registrations.view'], path: '/sales/special-order-registrations', label: '订单推广登记', permissions: ['sales_management.promotion.view'] },
@@ -382,6 +384,7 @@ export const routeCapabilities = [
   { path: '/sales-management/overview', permissions: ['sales_management.view'], userTypes: ['internal'] },
   { path: '/sales-management/realtime-board', permissions: ['sales_management.view'], userTypes: ['internal'] },
   { path: '/sales-management/orders', permissions: ['sales_management.orders.view'], userTypes: ['internal'] },
+  { path: '/sales-management/reviews', permissions: ['sales_management.reviews.view'], userTypes: ['internal'] },
   { path: '/sales-management/operating-orders', permissions: ['sales_management.operating_orders.view'], userTypes: ['internal'] },
   { path: '/sales/pre-shipment-adjustments', permissions: ['sales_management.exchange.view'], userTypes: ['internal'] },
   { path: '/sales/special-order-registrations', permissions: ['sales_management.promotion.view'], userTypes: ['internal'] },

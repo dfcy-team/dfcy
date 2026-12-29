@@ -35,6 +35,39 @@ async function mount() {
 }
 
 describe('original warehouse bill uploads', () => {
+  it('excludes completed rows and denies edits and exports to import-only operators', async () => {
+    auth.hasPermission.mockImplementation(code => code === 'finance.warehouse_fees.import');
+    await mount();
+    wrapper.vm.job = { ...structuredClone(ready), summary: { actual_v15: true } };
+    expect(wrapper.vm.editable).toBe(false);
+    expect(wrapper.vm.canExport).toBe(false);
+    expect(wrapper.vm.canProcessRow({ status: 'existing' })).toBe(false);
+    expect(wrapper.vm.canProcessRow({ status: 'valid' })).toBe(true);
+  });
+  it('offers warehouse completion only on unprocessed rows of a partial bill', async () => {
+    await mount();
+    wrapper.vm.job = { ...structuredClone(ready), summary:{ actual_v15: true }, counts: { existing: 1 } };
+    const missing = { ...previewRow, status:'error', data:{ ...previewRow.data, warehouse_id:null } };
+    expect(wrapper.vm.canFillWarehouse(missing)).toBe(true);
+    expect(wrapper.vm.canFillWarehouse({ ...missing, fee_id:1 })).toBe(false);
+    wrapper.vm.startEdit(missing);
+    expect(wrapper.vm.editRow.number).toBe(1);
+  });
+  it('reviews an actual difference as evidence without posting it', async () => {
+    await mount();
+    wrapper.vm.job = { ...structuredClone(ready), overrides: { registration_mode: 'file_settlement_v2' },
+      summary: { actual_v15:true, warehouse_ids:[1], processing_difference:'72.000000', difference_state:'confirmation_required' } };
+    await flushPromises();
+    const panel = wrapper.get('[aria-label="正差额独立复核"]');
+    expect(panel.text()).toContain('保存复核');
+    expect(panel.text()).not.toContain('确认分配并登记差额');
+    Object.assign(wrapper.vm.reviewForm, { decision:'add', reason:'核实', kind:'other', reference:'V1',
+      amount:'72', fee_item:'运费', warehouse_id:1, external_order_id:'old' });
+    await wrapper.vm.reviewDifference();
+    expect(request.mock.calls.filter(([c]) => c.method === 'post').map(([c]) => c.data)).toEqual([
+      {operation:'review_difference', version:2, decision:'add', reason:'核实', kind:'other', reference:'V1',
+        amount:'72', fee_item:'运费', warehouse_id:1, external_order_id:''}]);
+  });
   it('separates the processing difference from the invoice reconciliation', async () => {
     await mount();
     wrapper.vm.job = { ...structuredClone(ready), overrides: { registration_mode: 'file_settlement_v2' },
@@ -107,14 +140,14 @@ describe('original warehouse bill uploads', () => {
     auth.hasPermission.mockReturnValue(false); request.mockClear();
     await wrapper.vm.confirmSettlement(); expect(request).not.toHaveBeenCalled();
   });
-  it('blocks new file registration until coverage and positive difference are acknowledged', async () => {
+  it('registers covered details without authorizing any positive difference', async () => {
     await mount(); wrapper.vm.job = { ...structuredClone(ready), overrides:{ registration_mode:'file_settlement_v2' },
       summary:{ country:'PH', validation:{blocking:false}, difference_state:'confirmation_required' } };
     wrapper.vm.selectedRows = [{ ...previewRow, status:'valid' }]; request.mockClear();
     await wrapper.vm.confirmFile(); expect(request).not.toHaveBeenCalled();
-    wrapper.vm.coverageConfirmed = true; await wrapper.vm.confirmFile(); expect(request).not.toHaveBeenCalled();
-    wrapper.vm.differenceConfirmed = true; await wrapper.vm.confirmFile();
-    expect(request).toHaveBeenCalledWith(expect.objectContaining({data:{operation:'register',version:2,rows:[1],coverage_confirmed:true,difference_confirmed:true}}));
+    wrapper.vm.coverageConfirmed = true; await wrapper.vm.confirmFile();
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('正差额另行复核'), '确认原文件费用');
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({data:{operation:'register',version:2,rows:[1],coverage_confirmed:true}}));
   });
   it('never registers blocked batches and never invokes legacy settlement for a new file', async () => {
     await mount(); wrapper.vm.job = { ...structuredClone(ready), overrides:{registration_mode:'file_settlement_v2'},
@@ -144,7 +177,7 @@ describe('original warehouse bill uploads', () => {
     await wrapper.vm.upload(event);
     expect(request).toHaveBeenCalledWith(expect.objectContaining({ method: 'post', url: BASE, timeout: 300000, data: expect.any(FormData) }));
     const write = request.mock.calls.filter(([c]) => c.method);
-    expect(write).toHaveLength(1); expect(JSON.parse(write[0][0].data.get('options'))).toEqual({ registration_mode: 'file_settlement_v2', saved_rules_only:true, order_warehouse:true });
+    expect(write).toHaveLength(1); expect(JSON.parse(write[0][0].data.get('options'))).toEqual({ registration_mode: 'file_settlement_v2', saved_rules_only:true, order_warehouse:true, actual_v15:true });
     expect(write[0][0].data.get('defer_parse')).toBe('true');
     expect(wrapper.get('[aria-label="账单取数逻辑配置"]').exists()).toBe(true);
     expect(wrapper.find('[aria-label="选择解析方式"]').exists()).toBe(false);
@@ -417,4 +450,34 @@ it('shows an unavailable difference as pending review instead of zero for incomp
   expect(formula.findAll('strong').at(-1).text()).toBe('待核对');
   wrapper.vm.job.summary.validation.items=[];
   await flushPromises();expect(formula.findAll('strong').at(-1).text()).toBe('0.00');
+});
+
+
+it('does not allow candidate rows to become drafts or registered fees', async () => {
+  await mount();
+  wrapper.vm.job = { ...structuredClone(ready), status: 'review', overrides: { registration_mode: 'file_settlement_v2' },
+    summary: { candidate: { id: 9 } }, revisions: [{ id: 9, state: 'review' }] };
+  wrapper.vm.selectedRows = [previewRow];
+  wrapper.vm.coverageConfirmed = true;
+  request.mockClear();
+  await wrapper.vm.confirmFile();
+  await wrapper.vm.saveSelectedDrafts();
+  expect(request).not.toHaveBeenCalled();
+  expect(wrapper.text()).toContain('候选版待复核');
+});
+
+
+it('prepares multiple original bills independently without registering them',async()=>{
+  await mount();
+  request.mockImplementation(async c => {
+    if (!c.method) return {success:true,data:{results:[]}};
+    const file = c.data.get('file');
+    if (file.name === 'bad.xlsx') throw new Error('无法读取');
+    return {success:true,data:{id:file.name,file_name:file.name,summary:{awaiting_parse:true}}};
+  });
+  await wrapper.vm.upload({target:{files:['first.xlsx','bad.xlsx','second.xlsx'].map(name=>new File(['test'],name)),value:'chosen'}});
+  expect(request.mock.calls.filter(([r])=>r.method==='post')).toHaveLength(3);
+  expect(wrapper.text()).toContain('first.xlsx');
+  expect(wrapper.text()).toContain('second.xlsx');
+  expect(wrapper.text()).toContain('无法读取');
 });

@@ -77,6 +77,27 @@ def test_operational_records_keep_platform_store_and_warehouse_limits(scoped):
     assert [row['fulfillment_no'] for row in r.data['data']['results']] == ['f0']
 
 
+def test_archive_evidence_only_visible_samples(scoped):
+    from apps.influencers.archive_facts import enrich_archives
+    from apps.influencers.services import transition_sample_fulfillment
+
+    d = scoped
+    creator = d["creators"][0]
+    rows = [{"id": creator.pk}]
+    for index, store in enumerate([d["outside_store"], d["store"], d["store"]]):
+        sample = SampleFulfillment.objects.create(
+            tenant=d["tenant"], fulfillment_no=f"history-{index}", request_key=f"history-{index}",
+            request_hash="test", influencer=creator, store=store, owner=d["user"],
+        )
+        if index == 1:
+            transition_sample_fulfillment(user=d["user"], fulfillment=sample, status="cancelled",
+                                          expected_version=sample.version, reason="test", confirm_terminal=True)
+        enrich_archives(d["user"], rows)
+        assert rows[0]["has_valid_sample"] is (index == 2)
+        assert not rows[0]["has_settled_order"]
+        assert rows[0]["account_fetched_at"] is None
+
+
 def test_sample_orders_exact_scoped_filter(scoped):
     from apps.influencers.services import soft_delete_sample_fulfillment
     d = scoped
@@ -102,6 +123,26 @@ def test_sample_orders_exact_scoped_filter(scoped):
         assert d['client'].get(url, {'sample_order_nos': invalid}).status_code == 400
 
 
+def test_send_counts_only_after_task_scope_check(scoped, monkeypatch):
+    d = scoped
+    d['platform'].platform_type = 'tiktok'
+    d['platform'].save()
+    seen = []
+
+    def counts(task):
+        seen.append(task.pk)
+        return {'invite': 0, 'message': 8, 'total': 8}
+
+    monkeypatch.setattr('apps.influencers.outreach_sends.send_counts', counts)
+    for key, expected in [('outside_store', 404), ('store', 200)]:
+        task = OutreachTask.objects.create(tenant=d['tenant'], task_no=key, store=d[key],
+                                           owner=d['user'], dispatcher=d['user'], external_product_id='123456')
+        response = d['client'].get(f'{ROOT}outreach-tasks/{task.pk}/')
+        assert response.status_code == expected
+    assert seen == [task.pk]
+    assert response.data['data']['send_counts'] == {'invite': 0, 'message': 8, 'total': 8}
+
+
 def test_profile_write_requires_authorized_market_and_cannot_reassign(scoped):
     d = scoped
     for market in ('', 'TH', 'PH、TH'):
@@ -121,6 +162,43 @@ def test_no_action_or_no_warehouse_does_not_grant_access(scoped):
     assert d['client'].get(ROOT).status_code == 403
     d['scope'].config = {'platform_ids': [d['platform'].pk]}; d['scope'].save()
     assert d['client'].get(ROOT + 'sample-fulfillments/').status_code == 403
+
+
+def test_empty_market_sample_link_is_limited_to_the_selected_store_and_draft(scoped):
+    d = scoped
+    creator = d['creators'][3]
+    creator.handle = 'abgchikshop'
+    creator.save()
+    client = d['client']
+    url = ROOT + 'sample-fulfillments/'
+    args = {'nickname': creator.handle, 'store_id': d['store'].pk, 'request_key': 'sample-key'}
+    result = client.post(ROOT + 'resolve/', args, format='json')
+    assert result.status_code == 200, result.data
+    link = result.data['data']['sample_link']
+    assert result.data['data']['id'] == creator.pk
+    body = {'store': d['store'].pk, 'link_type': 'YYJL', 'external_product_id': '123456',
+            'influencer': creator.pk, 'sample_link': link, 'product_name_snapshot': 'Sample'}
+
+    def submit(key='sample-key', **changes):
+        return client.post(url, {**body, **changes}, format='json', HTTP_IDEMPOTENCY_KEY=key)
+
+    assert submit(sample_link='').status_code == 403
+    assert submit(sample_link=link + 'x').status_code == 400
+    assert submit('other-key').status_code == 403
+    assert submit(store=d['outside_store'].pk).status_code == 403
+    assert submit(influencer=d['creators'][2].pk).status_code == 403
+    assert not SampleFulfillment.objects.filter(influencer=creator).exists()
+    result = submit()
+    assert result.status_code == 201, result.data
+    assert submit().status_code == 200
+    assert SampleFulfillment.objects.filter(influencer=creator).count() == 1
+    assert Influencer.objects.filter(tenant=d['tenant'], handle=creator.handle).count() == 1
+    creator.profile.refresh_from_db()
+    assert creator.profile.market == ''
+    assert client.get(f'{ROOT}{creator.pk}/').status_code == 404
+    creator.profile.market = 'TH'
+    creator.profile.save()
+    assert submit().status_code == 403
 
 
 def test_nickname_draft_requires_permitted_store_and_gets_country(scoped):

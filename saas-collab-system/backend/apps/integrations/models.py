@@ -692,6 +692,8 @@ class ConnectionCapability(models.Model):
         PAYMENT = "PAYMENT", "Payment"
         ADVERTISING = "ADVERTISING", "Advertising"
         AFFILIATE = "AFFILIATE", "Affiliate"
+        CREATOR = "CREATOR", "TikTok creator"
+        VIDEO = "VIDEO", "TikTok video"
         REVIEW = "REVIEW", "Review"
         REPORT = "REPORT", "Report"
         WEBHOOK = "WEBHOOK", "Webhook"
@@ -737,6 +739,11 @@ class ConnectionCapability(models.Model):
             errors["write_enabled"] = "Live write capabilities are disabled in this phase."
         if self.status == self.Status.ACTIVE and self.authorization.status != MarketplaceStoreAuthorization.Status.ACTIVE:
             errors["status"] = "Capability cannot be active unless the authorization is active."
+        if self.capability_code in {"CREATOR", "VIDEO"} and (
+            self.authorization.platform != "tiktok" or
+            marketplace_authorization_api_type(self.authorization.integration_config) != "marketplace"
+        ):
+            errors["capability_code"] = "Creator and video capabilities require a TikTok Shop authorization."
         if errors:
             raise ValidationError(errors)
 
@@ -1371,6 +1378,8 @@ class SyncJob(models.Model):
         PLATFORM_PRODUCT = "platform_product", "Platform product"
         SALES_ORDER = "sales_order", "Sales order"
         AFFILIATE_ORDER = "affiliate_order", "Affiliate order"
+        CREATOR_PROFILE = "creator_profile", "TikTok creator profile"
+        VIDEO_METRICS = "video_metrics", "TikTok video metrics"
         REFUND_RETURN = "refund_return", "Refund or return"
         INVENTORY_SNAPSHOT = "inventory_snapshot", "Inventory snapshot"
         INBOUND = "inbound", "Inbound"
@@ -1568,6 +1577,17 @@ class SyncRun(models.Model):
 
     def __str__(self):
         return f"{self.run_id}:{self.status}"
+
+
+class CollectionUnitReceipt(models.Model):
+    """Committed collector outcome; atomic with the actual business writes."""
+    sync_run = models.ForeignKey(SyncRun, on_delete=models.CASCADE, related_name="collection_receipts")
+    unit_key = models.CharField(max_length=80)
+    result = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["sync_run", "unit_key"], name="uniq_collection_run_unit")]
 
 
 class HistorySyncBatch(models.Model):
@@ -2191,6 +2211,7 @@ class InternalAPIClient(models.Model):
     allow_sso_login = models.BooleanField(default=False)
     sso_redirect_uris = models.JSONField(default=list)
     allowed_cidrs = models.JSONField(default=list)
+    spu_certificate_sha256 = models.CharField(max_length=64, unique=True, null=True, editable=False)
     rate_limit_per_minute = models.PositiveIntegerField(default=60)
     page_size_limit = models.PositiveIntegerField(default=100)
     expires_at = models.DateTimeField(null=True, blank=True)
@@ -2393,6 +2414,38 @@ class FeishuBusinessReminder(models.Model):
         ordering = ["-id"]
         constraints = [models.UniqueConstraint(fields=["tenant", "actor", "request_key"], name="uniq_feishu_reminder_request")]
         indexes = [models.Index(fields=["tenant", "actor", "id"], name="idx_fs_reminder_actor"), models.Index(fields=["tenant", "id"], name="idx_fs_reminder_tenant")]
+
+
+class VideoSubmitterBinding(models.Model):
+    tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE)
+    video_user_id = models.CharField(max_length=32)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    identity_digest = models.CharField(max_length=64)
+    version = models.PositiveIntegerField(default=1)
+    enabled = models.BooleanField(default=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["tenant", "video_user_id"], name="uniq_video20_submitter"),
+        ]
+
+
+class VideoNotification(models.Model):
+    """Only video_dashboard_20 can use this namespace. Preserve receipts across key rotation."""
+    tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE)
+    event_id = models.UUIDField()
+    incident_id = models.UUIDField()
+    phase = models.CharField(max_length=10)
+    request_hash = models.CharField(max_length=64)
+    subject_hash = models.CharField(max_length=64)
+    delivery = models.OneToOneField(FeishuDelivery, on_delete=models.PROTECT, related_name="video_event")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["tenant", "event_id"], name="uniq_video20_event"),
+            models.UniqueConstraint(fields=["tenant", "incident_id", "phase"], name="uniq_video20_phase"),
+        ]
 
 
 from .warehouse_api_models import WarehouseApiAttempt  # noqa: E402,F401

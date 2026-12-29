@@ -43,6 +43,7 @@ const BusinessAlertList = () => import('../views/alerts/BusinessAlertList.vue');
 const SalesOverview = () => import('../views/sales-management/SalesOverview.vue');
 const RealtimeBoard = () => import('../views/sales-management/RealtimeBoard.vue');
 const SalesOrderList = () => import('../views/sales-management/SalesOrderList.vue');
+const SalesReviews = () => import('../views/sales-management/SalesReviews.vue');
 const OrderRegistrations = () => import('../views/sales-management/OrderRegistrations.vue');
 const WarehouseFees = () => import('../views/finance/WarehouseFees.vue');
 const OperatingOrdersV2 = () => import('../views/sales-management/OperatingOrdersV2.vue');
@@ -207,6 +208,7 @@ const routes = [
       { path: 'sales-management/overview', component: SalesOverview },
       { path: 'sales-management/realtime-board', component: RealtimeBoard },
       { path: 'sales-management/orders', component: SalesOrderList },
+      { path: 'sales-management/reviews', component: SalesReviews },
       { path: 'sales-management/operating-orders', component: OperatingOrdersV2 },
       { path: 'sales/pre-shipment-adjustments', component: OrderRegistrations, meta: { registrationKind: 'exchange' } },
       { path: 'sales/special-order-registrations', component: OrderRegistrations, meta: { registrationKind: 'promotion' } },

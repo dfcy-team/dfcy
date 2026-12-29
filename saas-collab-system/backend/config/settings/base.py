@@ -314,6 +314,7 @@ INSTALLED_APPS = [
     "apps.reports",
     "apps.commerce",
     "apps.sales_management",
+    "apps.sales_reviews",
     "apps.alerts",
     "apps.replenishment",
     "apps.configcenter",
@@ -461,6 +462,11 @@ CELERY_TASK_ROUTES = {
     "apps.integrations.tasks.refresh_due_integration_credentials": {"queue": "credential-refresh"},
 }
 CELERY_BEAT_SCHEDULE = {
+    'reconcile-actual-warehouse-orders': {
+        'task': 'apps.finance.tasks.reconcile_actual_orders',
+        'schedule': 900.0,
+        'options': {'queue': 'warehouse-fees', 'expires': 840},
+    },
     'dispatch-finance-summary-calculations': {
         'task': 'apps.finance.summary_jobs.dispatch_calculations',
         'schedule': 30.0,
@@ -470,6 +476,10 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'apps.finance.tasks.dispatch_platform_wallet_sync',
         'schedule': 60.0,
         'options': {'queue': 'platform-wallet', 'expires': 55},
+    },
+    'dispatch-review-sync': {
+        'task': 'apps.sales_reviews.tasks.dispatch_review_sync', 'schedule': 60.0,
+        'options': {'queue': 'sales-reviews', 'expires': 55},
     },
     'dispatch-order-aftersales-sync': {
         'task': 'apps.sales_management.tasks.dispatch_aftersales_sync',

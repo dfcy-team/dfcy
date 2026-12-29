@@ -60,7 +60,7 @@ urlpatterns = [
     path('warehouse-fees/batch-register/', fee_endpoint('batch-register', write='register', methods=['post', 'options'])),
     path('warehouse-fees/<int:pk>/', fee_endpoint(methods=['get', 'head', 'options'])),
     *[path(f'warehouse-fees/<int:pk>/{operation}/', fee_endpoint(operation, write=permission, methods=['post', 'options']))
-      for operation, permission in [('register', 'register'), ('void', 'void'), ('correct', 'edit'), ('edit', 'edit'), ('link', 'edit')]],
+      for operation, permission in [('refund', 'create'), ('register', 'register'), ('void', 'void'), ('correct', 'edit'), ('edit', 'edit'), ('link', 'edit')]],
     path("health/", health, name="finance-health"),
     path("analytics/overview/", finance_analytics_overview, name="finance-analytics-overview"),
     path("analytics/reconciliation/", finance_analytics_reconciliation, name="finance-analytics-reconciliation"),

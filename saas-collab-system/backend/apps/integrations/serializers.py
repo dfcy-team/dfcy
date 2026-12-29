@@ -145,13 +145,25 @@ _LEGACY_DOMAIN_FIELDS = {code: set(INTERNAL_API_RESOURCE_FIELDS.get(code, ())) f
 INTERNAL_API_RESOURCE_FIELDS.update({code: set(fields) for code, (_, fields) in _DOMAIN_CONTRACTS.items()})
 
 
+VIDEO_SOURCE = "video_dashboard_20"
+VIDEO_GRANT = {VIDEO_SOURCE: ["preview", "send", "receipt"]}
+
+
 class InternalAPIClientSerializer(serializers.ModelSerializer):
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if data.get("spu_certificate_sha256") and data.get("resources") == VIDEO_GRANT:
+            data["video_certificate_sha256"] = data["spu_certificate_sha256"]
+            data["spu_certificate_sha256"] = None
+        return data
+
     credential_configured = serializers.SerializerMethodField()
+    spu_certificate_sha256 = serializers.CharField(read_only=True, allow_null=True)
 
     class Meta:
         model = InternalAPIClient
         fields = (
-            "id", "name", "caller_type", "client_id", "secret_prefix", "secret_fingerprint",
+            "id", "name", "caller_type", "client_id", "secret_prefix", "secret_fingerprint", "spu_certificate_sha256",
             "credential_configured", "resources", "tiktok_token_store", "allow_sso_login", "sso_redirect_uris", "allowed_cidrs", "rate_limit_per_minute",
             "page_size_limit", "expires_at", "status", "approval_status", "approved_by", "approved_at", "reviewed_at", "rejection_reason", "config_version", "last_rotated_at",
             "created_at", "updated_at",
@@ -182,6 +194,8 @@ class InternalAPIClientSerializer(serializers.ModelSerializer):
         return super().to_internal_value(data)
 
     def validate_resources(self, value):
+        if value == [VIDEO_SOURCE] or value == VIDEO_GRANT:
+            return VIDEO_GRANT
         if isinstance(value, list):
             if any(not isinstance(resource, str) for resource in value):
                 raise serializers.ValidationError("Select at least one data block.")
@@ -237,6 +251,13 @@ class InternalAPIClientSerializer(serializers.ModelSerializer):
         uris = attrs.get("sso_redirect_uris", getattr(self.instance, "sso_redirect_uris", []))
         resources = attrs.get("resources", getattr(self.instance, "resources", {}))
         token_store = attrs.get("tiktok_token_store", getattr(self.instance, "tiktok_token_store", None))
+        if self.instance and (self.instance.resources == VIDEO_GRANT) != (resources == VIDEO_GRANT):
+            raise serializers.ValidationError("视频通知必须新建独立程序身份，不得转换原凭据。")
+        if resources == VIDEO_GRANT and (
+            enabled or uris or token_store or attrs.get("name", getattr(self.instance, "name", None)) != VIDEO_SOURCE
+            or attrs.get("caller_type", getattr(self.instance, "caller_type", None)) != "internal_system"
+        ):
+            raise serializers.ValidationError("视频通知身份必须专用，名称为 video_dashboard_20，不能混用其他权限。")
         if token_store is not None:
             request = self.context.get("request")
             if (request is None or token_store.tenant_id != request.user.tenant_id

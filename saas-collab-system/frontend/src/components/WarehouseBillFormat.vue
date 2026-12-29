@@ -2,6 +2,10 @@
   <section aria-label="原文件格式配置" class="format-workspace">
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
     <el-alert v-if="feedback" :title="feedback" type="success" :closable="false" />
+    <section v-if="temu" aria-label="菲律宾 Temu 默认归属">
+      <p>菲律宾 Temu · TEMU1PH · 版本 {{ temu.version }} · {{ !temu.active ? '已暂停' : temu.available ? '已启用' : '店铺条件不符，自动暂停' }}</p>
+      <el-button :disabled="busy || disabled || (!temu.active && !temu.available)" @click="changeTemu">{{ temu.active ? '暂停默认归属' : '恢复默认归属' }}</el-button>
+    </section>
     <p v-if="!job.id" role="status">可先选择新增或修改规则，再在页面顶部选择 Excel 文件。</p>
     <p v-else-if="!loaded" role="status">{{ busy || disabled ? '正在读取原文件工作表，请稍候…' : '工作表尚未加载，不能保存规则或解析。' }}</p>
     <el-button v-if="job.id && !loaded && !busy && !disabled" @click="loadFormat">重新读取工作表</el-button>
@@ -14,6 +18,7 @@
             <span class="rule-option-label" tabindex="0">{{ r.name }} · {{ r.warehouse_code }}<small v-if="ruleMismatch(r)">（与当前文件不匹配）</small></span>
           </el-tooltip>
         </el-option></el-select>
+        <el-button v-if="ruleId" :disabled="busy || disabled" @click="archiveRule">停用所选规则</el-button>
         <p>保存修改将更新所选规则；另存为使用新名称，保留原规则。历史账单保留原配置，月份取当前文件。</p>
       </div>
       <p v-if="loaded && !specs.length" role="status">{{ feedback || '请选择匹配的已保存规则，或点击“新增取数逻辑”开始配置。' }}</p>
@@ -55,7 +60,8 @@
             </template>
             <div class="ownership mapping-fields">
               <el-form-item v-if="!spec.header_fields" :label="spec.header_mode === 'fields' ? '当前文件的字段名称在第几行（1—30）' : '固定使用第几行作为字段名称行（1—30）'" required><el-input-number v-model="spec.header" :min="1" :max="30" :precision="0" @change="resetColumns" /></el-form-item>
-              <template v-if="spec.warehouse_column && !manualContext">
+              <el-checkbox v-if="manualContext && spec.kind === 'order'" :model-value="spec.warehouse_column !== undefined" @change="toggleWarehouseColumn">按原账单仓库列逐行归属</el-checkbox>
+              <template v-if="spec.warehouse_column !== undefined && (!manualContext || spec.kind === 'order')">
             <p>原文件仓库核对：发现其他仓库时停止解析，防止混仓账单整单归属错误。</p>
             <div class="ownership">
               <el-form-item label="仓库表头行"><el-input-number v-model="spec.warehouse_header" :min="1" :max="30" :precision="0" /></el-form-item>
@@ -147,7 +153,7 @@
           <el-collapse><el-collapse-item title="查看原表前40行（完整解析不截断）" name="sample"><el-table :data="sample?.sample || []" max-height="300"><el-table-column prop="row" label="原行" width="70" /><el-table-column v-for="c in sampleColumns" :key="c" :label="c" min-width="140"><template #default="{ row }">{{ row.cells[c] }}</template></el-table-column></el-table></el-collapse-item></el-collapse>
         </div>
       </div>
-      <p v-if="manualContext">订单费用按匹配到的 SaaS 订单仓库归属；未匹配或仓库未确认的订单需先核对。其他费用可逐项指定仓库。</p>
+      <p v-if="manualContext">实际收费仓库取自账单。多仓账单请配置订单明细的仓库列，无法确定的行需单独补仓。</p>
       <div v-if="job.id && (!manualContext || previewContextVisible)" class="ownership">
         <el-form-item :label="props.job.overrides?.country && country === props.job.overrides.country ? '国家（上次填写）' : '国家'" required><el-select v-model="country" @change="warehouseId = null"><el-option v-for="c in options.countries" :key="c.code" :value="c.code" :label="c.name" /></el-select></el-form-item>
         <el-form-item :label="manualContext ? '其他费用默认仓库（可留空，逐项核对）' : '仓库'" :required="!manualContext"><el-select v-model="warehouseId" filterable clearable><el-option v-for="w in warehouses" :key="w.id" :value="w.id" :label="`${w.code} · ${w.name}`" /></el-select></el-form-item>
@@ -270,6 +276,10 @@ function sheetState(s) {
 }
 async function api(config) { const result = await requestApi({ timeout: 120000, noMockFallback: true, ...config }); if (!result.success) throw new Error(result.message); return result.data; }
 async function run(fn) { if (busy.value || props.disabled) return; busy.value = true; error.value = ''; feedback.value = ''; try { await fn(); } catch (e) { error.value = e.message; } finally { busy.value = false; } }
+function toggleWarehouseColumn(enabled) {
+  if (enabled) Object.assign(spec.value, { warehouse_column: '', warehouse_header: spec.value.header, warehouse_values: [] });
+  else for (const key of ['warehouse_column', 'warehouse_header', 'warehouse_values']) delete spec.value[key];
+}
 function resetColumns() { spec.value.columns = {}; spec.value.items = {}; items.value = []; orderPreview.value = null; totalPreview.value = null; for (const key of ['start','end','total_source','filters','group_by','skip_zero','settlement_auto','expected','field_aliases']) delete spec.value[key]; }
 function changePurpose() {
   resetColumns();
@@ -371,6 +381,7 @@ function configuration(requireContext = true) {
   if (requireContext && ((!manualContext.value && !warehouseId.value) || !country.value || !month.value)) throw new Error('请确认国家、当前文件来源月份及必要的仓库归属。');
   return { schema_version: 3, sheets: specs.value.map(s => {
     if (s.kind === 'ignore') return { name:s.name, kind:s.kind, reason:s.reason || '', ...Object.fromEntries(['warehouse_column','warehouse_header','warehouse_values','month_name','optional_sheet','sheet_aliases'].filter(k => k in s).map(k => [k,s[k]])) };
+    if (s.kind === 'order' && s.warehouse_column !== undefined && (!/^[A-Z]{1,3}$/.test(s.warehouse_column) || !s.warehouse_values?.length)) throw new Error('请填写仓库列及允许的账单仓库名称。');
     const cells = samples.value.find(x => x.name === s.name)?.sample.find(r => r.row === s.header)?.cells;
     const clean = { ...s, start: s.start || s.header + 1, end: s.end || null, expected: Object.fromEntries(Object.entries(cells || {}).filter(([,v]) => String(v).trim()).map(([k,v]) => [k,String(v)])) };
     for (const condition of s.filters || []) if (condition.optional && !clean.expected[condition.column] && s.expected?.[condition.column]) clean.expected[condition.column] = s.expected[condition.column];
@@ -410,7 +421,7 @@ async function saveRule(asNew = false, newName = '') { await run(async () => {
   if (!asNew && requiresSaveAs.value) throw new Error('工作表结构不同，请另存为新规则。');
   if (asNew && (!newName || newName === original?.name || newName.length > 100)) throw new Error('请输入不同于原规则的新名称（最多100字）。');
   const saved = await api({ method:'post', url:BASE + 'format-rules/', data:{ name:asNew ? newName : ruleName.value, warehouse_id:manualContext.value ? null : warehouseId.value, config, ...(ruleMode.value === 'edit' && !asNew ? { id:original.id, version:ruleVersion.value } : {}) } });
-  rules.value = (await api({ url:BASE + 'format-rules/' })).results; ruleId.value = saved.id; ruleVersion.value = saved.version; ruleMode.value = 'edit'; feedback.value = '规则已保存到服务器，未登记费用。';
+  await loadRules(); ruleId.value = saved.id; ruleVersion.value = saved.version; ruleMode.value = 'edit'; feedback.value = '规则已保存到服务器，未登记费用。';
   if (asNew) ruleName.value = newName;
   requiresSaveAs.value = false;
   loadedRuleSpecs.value = JSON.stringify(specs.value);
@@ -437,9 +448,37 @@ function preview() {
       ...(unchanged ? { format_rule_id:rule.id, format_rule_version:ruleVersion.value } : { format_config:config }) });
   } catch (e) { error.value = e.message; }
 }
+const temu = ref(null);
+async function loadRules() {
+  const response = await api({url:BASE + 'format-rules/'});
+  rules.value = response.results;
+  temu.value = response.temu_rule || null;
+}
+async function changeTemu() {
+  const target = temu.value;
+  let reason;
+  try {
+    ({value:reason} = await ElMessageBox.prompt('已解析的默认归属需重新核对，请填写启停依据。', '菲律宾 Temu 默认归属',
+      {inputValidator:v => Boolean(v?.trim()) && v.trim().length <= 500 || '请填写 500 字以内的依据'}));
+  } catch { return; }
+  await run(async () => {
+    temu.value = await api({method:'post',url:BASE + 'format-rules/',data:{operation:'temu_rule',
+      version:target.version,active:!target.active,reason:reason.trim()}});
+  });
+}
+async function archiveRule() {
+  const target = rules.value.find(r => r.id === ruleId.value);
+  if (!target) return;
+  try { await ElMessageBox.confirm('停用后不用于新账单，历史版本保留。', '停用 ' + target.name); } catch { return; }
+  await run(async () => {
+    await api({method:'post',url:BASE + 'format-rules/',data:{operation:'archive',id:target.id,version:target.version}});
+    await loadRules(); selectRule(null);
+    feedback.value = '规则已停用，历史版本保留。';
+  });
+}
 async function loadFormat() { await run(async () => {
   if (!props.job.id) {
-    rules.value = (await api({url:BASE + 'format-rules/'})).results;
+    await loadRules();
     cleanState.value = state.value;
     return;
   }
@@ -447,7 +486,7 @@ async function loadFormat() { await run(async () => {
   if (!Array.isArray(data.sheets) || !data.sheets.length) throw new Error('未读取到工作表，请重试或检查原文件。');
   samples.value = data.sheets;
   ruleResolutions.value = data.rule_resolutions || {};
-  rules.value = (await api({ url:BASE + 'format-rules/' })).results;
+  await loadRules();
   loaded.value = true;
   const applied = props.job.summary?.applied_rule;
   const savedConfig = props.job.overrides?.format_config || applied?.config;

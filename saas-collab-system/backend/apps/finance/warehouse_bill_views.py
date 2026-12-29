@@ -27,10 +27,18 @@ class WarehouseBillView(APIView):
 
     def get(self, request, pk=None):
         require_original(request.user)
+        if pk is None and request.query_params.get('plans') == '1':
+            from .warehouse_bill_plans import history
+            return success_response(history(request.user))
         if pk is None:
             jobs = WarehouseBillUpload.objects.filter(tenant=request.user.tenant, uploaded_by=request.user).order_by('-created_at')[:50]
             return success_response({'results': [describe(owned_job(request.user, j.pk)) for j in jobs]})
         job = owned_job(request.user, pk)
+        if 'revision' in request.query_params:
+            from .warehouse_bill_revisions import comparison_page
+            field = serializers.IntegerField(min_value=1)
+            return success_response(comparison_page(job, field.run_validation(request.query_params['revision']),
+                                                    field.run_validation(request.query_params.get('page', 1))))
         if self.operation == 'format-preview':
             from .warehouse_bill_formats import resolution_samples
             from .warehouse_bill_rule_resolution import editable_config
@@ -59,6 +67,8 @@ class WarehouseBillView(APIView):
             return success_response({'results': [{'id': event.pk, 'action': event.action, 'actor': event.actor_id,
                 'at': event.created_at, 'detail': event.masked_detail} for event in events]})
         if self.operation == 'errors':
+            from .warehouse_bill_uploads import require_bill_action
+            require_bill_action(request.user, 'export')
             def content():
                 yield '\ufeff'
                 stream = io.StringIO()
@@ -90,7 +100,9 @@ class WarehouseBillView(APIView):
         counts = dict(job.rows.values('status').annotate(total=Count('pk')).values_list('status', 'total'))
         page_rows = list(rows.order_by('number')[(page - 1) * size:page * size])
         orders = order_lookup(request.user, page_rows)
-        return success_response({**describe(job), 'counts': counts, 'count': rows.count(), 'results': [
+        from .warehouse_bill_revisions import version_info
+        versions = job.revisions.filter(state__in=['review', 'adopted', 'rejected']).order_by('-version')
+        return success_response({**describe(job), 'revisions': [version_info(v) for v in versions.defer('baseline', 'summary', 'options')], 'counts': counts, 'count': rows.count(), 'results': [
             {'number': r.number, 'data': r.data, 'source': r.source, 'error': r.error, 'status': r.status,
              'fee_id': r.fee_id, 'match_status': r.source.get('matching', {}).get('status') or match_status(r.data, orders)} for r in page_rows]})
 
@@ -107,6 +119,10 @@ class WarehouseBillView(APIView):
             if set(request.data) != {'spec'}: raise ValidationError('请提供工作表范围。')
             return success_response(inspect_file(source_path(job),request.data['spec']))
         require_original(request.user)
+        if pk is None and request.data.get('operation') in ('plan_preview', 'plan_start', 'plan_resume'):
+            from .warehouse_bill_plans import preview, submit
+            service = preview if request.data['operation'] == 'plan_preview' else submit
+            return success_response(service(request.user, request.data))
         if pk is None:
             try:
                 supplied = json.loads(request.data.get('options', '{}'))
@@ -117,7 +133,7 @@ class WarehouseBillView(APIView):
         else:
             job = request_operation(request.user, pk, request.data)
         job.refresh_from_db()
-        return success_response(describe(job), status=200 if request.data.get('operation') in {'edit', 'restore', 'settle','register', 'save_drafts', 'allocate_difference'} else 202)
+        return success_response(describe(job), status=200 if request.data.get('operation') in {'edit', 'restore', 'settle','register', 'save_drafts', 'allocate_difference', 'review_difference', 'bind_refund', 'assign', 'adopt_revision', 'reject_revision'} else 202)
 
 
 def format_sample(user, source):
@@ -169,13 +185,19 @@ class WarehouseFormatRuleView(APIView):
         from .warehouse_bill_formats import rules_for, describe_rule, successful_rule_files
         rules = list(rules_for(request.user))
         files = successful_rule_files(request.user, rules)
-        return success_response({'results':[describe_rule(r, files[str(r.pk)]) for r in rules]})
+        from .warehouse_actual import temu_policy
+        from .warehouse_fee_services import scope_configs
+        policy = temu_policy(request.user) if scope_configs(request.user, 'import') is None else None
+        return success_response({'results':[describe_rule(r, files[str(r.pk)]) for r in rules], 'temu_rule':policy})
 
     def post(self, request):
         from .warehouse_bill_formats import save_rule, describe_rule, archive_rule
         try:
             if 'file' in request.FILES:
                 return success_response(preview_sample(request))
+            if request.data.get('operation') == 'temu_rule':
+                from .warehouse_actual import update_temu_policy
+                return success_response(update_temu_policy(request.user,request.data))
             if request.data.get('operation') == 'archive':
                 archive_rule(request.user, request.data)
                 return success_response({'archived':True})

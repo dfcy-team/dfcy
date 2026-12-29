@@ -76,7 +76,7 @@ def settlement_facts(facts, summary):
     return result
 
 
-def audit_file(facts, summary):
+def audit_file(facts, summary, *, actual_v15=False):
     findings, duplicates = [], defaultdict(list)
 
     def issue(code, level, message, fact=None, field='', *, advisory=False):
@@ -99,12 +99,14 @@ def audit_file(facts, summary):
             number = fact.get('external_order_id', '').strip()
             if not number or re.fullmatch(r'\d+(?:\.\d+)?[Ee][+-]\d+', number) or any('科学计数法' in m for m in fact['issues']):
                 issue('invalid_number', 'row', '单号缺失或为科学计数法，不能可靠关联订单', fact, 'external_order_id')
-            else:
+            elif not actual_v15 or value is None or value >= 0:
                 duplicates[(fact.get('raw_warehouse', ''), number)].append(fact)
     shipment_counts = Counter()
     for group in duplicates.values():
         if len(group) > 1:
             tracks = [f.pop('billing_tracking', '') for f in group]
+            if actual_v15 and all(f.get('billing_document') for f in group):
+                tracks = [f['billing_document'] for f in group]
             complete = all(tracks)
             counts = Counter(tracks)
             repeated_tracks = {key for key, count in counts.items() if key and count > 1}

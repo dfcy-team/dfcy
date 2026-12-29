@@ -1,0 +1,150 @@
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
+
+from django.db import transaction
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from rest_framework import serializers
+from rest_framework.exceptions import ValidationError
+from rest_framework.views import APIView
+
+from apps.common.responses import success_response
+from apps.permissions.api_permissions import DeclaredApplicationPermission
+from .models import ProductReview, ReviewSettings, ReviewPolicy, ReviewEvent
+from .service import READ, MANAGE, stores, may_manage, send, decision, ReviewUnavailable
+from .tasks import submit_sync
+
+
+class Template(serializers.Serializer):
+    enabled = serializers.BooleanField(default=True)
+    name = serializers.CharField(max_length=60)
+    language = serializers.CharField(max_length=30)
+    content = serializers.CharField(max_length=500)
+
+
+class Rule(serializers.Serializer):
+    template = serializers.CharField(max_length=60)
+    stars = serializers.ListField(child=serializers.IntegerField(min_value=4, max_value=5), allow_empty=False)
+    include = serializers.ListField(child=serializers.CharField(max_length=80), max_length=100)
+    exclude = serializers.ListField(child=serializers.CharField(max_length=80), max_length=100)
+    priority = serializers.IntegerField(min_value=1, max_value=999)
+    enabled = serializers.BooleanField()
+
+
+class SettingsInput(serializers.Serializer):
+    scheduled = serializers.BooleanField()
+    auto_enabled = serializers.BooleanField()
+    templates = Template(many=True, max_length=100)
+    rules = Rule(many=True, max_length=100)
+
+    def validate(self, data):
+        names = {t["name"] for t in data["templates"]}
+        live = {t["name"] for t in data["templates"] if t.get("enabled", True)}
+        if len(names) != len(data["templates"]) or any(r["template"] not in live for r in data["rules"]):
+            raise ValidationError("模板名须唯一，规则须引用有效模板。")
+        if data["auto_enabled"] and not any(r["enabled"] and 5 in r["stars"] for r in data["rules"]):
+            raise ValidationError("请先启用五星回复规则。")
+        return data
+
+
+class Filters(serializers.Serializer):
+    page = serializers.IntegerField(default=1, min_value=1)
+    stars = serializers.IntegerField(min_value=1, max_value=5, required=False)
+    product = serializers.CharField(required=False, max_length=240)
+    sku = serializers.CharField(required=False, max_length=191)
+    start = serializers.DateField(required=False)
+    end = serializers.DateField(required=False)
+    state = serializers.ChoiceField(choices=["open", "sent", "history", "blocked"], required=False)
+
+
+class Reviews(APIView):
+    permission_classes = [DeclaredApplicationPermission]
+    read_permission_code = READ
+    write_permission_code = MANAGE
+
+    def get(self, request, store_id=None):
+        if "view" in request.query_params:
+            from .workspace import read
+            return success_response(read(request))
+        visible = stores(request.user, READ)
+        if store_id is None:
+            managed = set(stores(request.user, MANAGE).values_list("pk", flat=True))
+            return success_response({"outbound": False, "stores": [
+                dict(id=s.pk, code=s.code, name=s.name, platform=s.platform.platform_type, site=s.country_code, manage=s.pk in managed) for s in visible.order_by("name")
+            ]})
+        store = get_object_or_404(visible, pk=store_id)
+        config = ReviewSettings.objects.filter(store=store).first() or ReviewSettings(store=store)
+        filters = Filters(data=request.query_params)
+        filters.is_valid(raise_exception=True)
+        f = filters.validated_data
+        qs = ProductReview.objects.filter(store=store).select_related("attempt__operator")
+        beijing = ZoneInfo("Asia/Shanghai")
+        if "start" in f:
+            qs = qs.filter(posted__gte=datetime.combine(f["start"], time.min, beijing))
+        if "end" in f:
+            qs = qs.filter(posted__lte=datetime.combine(f["end"], time.max, beijing))
+        for key, lookup in (("stars", "stars"), ("product", "product__icontains"), ("sku", "sku__icontains")):
+            if key in f:
+                qs = qs.filter(**{lookup: f[key]})
+        if f.get("state") == "history":
+            qs = qs.filter(attempt__isnull=False).order_by("-attempt__created", "-pk")
+        else:
+            qs = qs.order_by("-posted", "-pk")
+            if f.get("state") == "sent":
+                qs = qs.filter(replied=True)
+            elif f.get("state") == "open":
+                qs = qs.filter(replied=False, attempt__isnull=True)
+            elif f.get("state") == "blocked":
+                qs = qs.exclude(replied=True).exclude(replied=False, attempt__isnull=True)
+        offset = (f["page"]-1)*30
+        rows = []
+        manage = may_manage(request.user, store_id)
+        for review in qs[offset:offset+30]:
+            attempt = getattr(review, "attempt", None)
+            rows.append(dict(
+                id=review.pk, product=review.product, sku=review.sku, posted=review.posted,
+                stars=review.stars, text=review.text, images=review.images, response=review.response,
+                replied=review.replied, suggested=decision(review, config)[1] if manage else "",
+                attempt=dict(status=attempt.status, content=attempt.content, time=attempt.created,
+                             operator=attempt.operator.username, automatic=attempt.automatic) if attempt and manage else None,
+            ))
+        return success_response(dict(rows=rows, count=qs.count(), manage=manage, status=config.status,
+                                     last_sync=config.last_sync, settings=SettingsInput(config).data if manage else None))
+
+    def post(self, request, store_id, action):
+        store = get_object_or_404(stores(request.user, MANAGE), pk=store_id)
+        if store.platform.platform_type == "tiktok":
+            raise ValidationError("TikTok Shop 卖家评论接口尚未核实。")
+        if action == "settings":
+            serializer = SettingsInput(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            with transaction.atomic():
+                config, _ = ReviewSettings.objects.select_for_update().get_or_create(store=store, defaults={"editor": request.user})
+                data = serializer.validated_data
+                if data["auto_enabled"] and not config.auto_enabled:
+                    config.enabled_since = timezone.now()
+                config.editor = request.user
+                for key, value in data.items():
+                    setattr(config, key, value)
+                config.save()
+                policy, _ = ReviewPolicy.objects.select_for_update().get_or_create(store=store, defaults={"editor": request.user})
+                policy.version += 1
+                policy.editor = request.user
+                policy.save()
+                ReviewEvent.objects.create(store=store, actor=request.user, kind="config", action="兼容配置保存",
+                                           status="saved", data={"version": policy.version})
+            return success_response()
+        if action == "sync":
+            config, _ = ReviewSettings.objects.get_or_create(store=store, defaults={"editor": request.user})
+            return success_response(submit_sync(config, request.user, reuse=request.data.get("reuse_recent") is True))
+        if action == "reply":
+            pk = serializers.IntegerField(min_value=1).run_validation(request.data.get("id"))
+            content = serializers.CharField(max_length=500).run_validation(request.data.get("content"))
+            get_object_or_404(ProductReview, pk=pk, store=store)
+            try:
+                status = send(pk, store, request.user, content)
+            except ReviewUnavailable as error:
+                raise ValidationError(str(error)) from None
+            return success_response({"status": status})
+        from .workspace import write
+        return success_response(write(request, store, action))

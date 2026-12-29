@@ -1,0 +1,51 @@
+--- a/runner.py
++++ b/runner.py
+@@ -78,5 +78,6 @@
+         warehouse_lines=[{k:x[k] for k in ('sku','sku_id','quantity')} for x,_ in checked],quantity=row['quantity'],unknown_creator=unknown_creator)
+     if not planned:
+-        if matches or sample_query.filter(tenant=tenant,sample_order_no=row['order']).exists(): return 'record_exists_now',None
++        if sample_query.filter(tenant=tenant,sample_order_no=row['order']).exclude(store=store).exists():
++            return 'cross_store_order',None
+         if row.get('create_profile_if_missing') and AffiliateOrderSnapshot.objects.filter(tenant=tenant,store=store,order_id=row['order']).exclude(creator_username='').exclude(creator_username__iexact=row['handle']).exists():
+             return 'creator_conflict',None
+@@ -90,4 +91,11 @@
+             return 'system_owner_conflict',None
+         if not owner or not creator: return 'missing_identity',None
++        from apps.influencers.sample_reconcile import reconcile_verified
++        result = reconcile_verified(tenant=tenant, store=store, creator=creator, product=row['product'],
++            order=row['order'], sent_at=sent_at, shipped_at=shipped_at, warehouse=warehouse,
++            checked=checked, actor=owner, apply=apply)
++        if result is not None:
++            return result,None
++        if matches: return 'record_exists_now',None
+         if not apply: return 'create_candidate',None
+         if owner is None or creator is None: return 'missing_identity',None
+@@ -544,7 +552,20 @@
+     ids = Counter(s.external_order_id for s in recent)
+     known = set(samples.filter(sample_order_no__in=list(ids)).values_list("sample_order_no",flat=True))
++    manual = set(samples.filter(sample_order_no__in=list(ids), source="manual", link_type="DRJL",
++        is_deleted=False, outreach_task__isnull=False).values_list("store_id","sample_order_no"))
++    deferred_bd = []
++    new_count = 0
+     for sale in recent:
+         oid = sale.external_order_id
+-        if oid not in known and ids[oid]==1 and oid.isascii() and oid.isdecimal():
++        if (oid not in known or (sale.store_id,oid) in manual) and ids[oid]==1 and oid.isascii() and oid.isdecimal():
++            if oid in known:
++                deferred_bd.append(sale)
++                continue
++            new_count += 1
++            yield sale, None
++    spare = max(0, 60 - new_count)
++    if deferred_bd and spare:
++        offset = day.toordinal() % len(deferred_bd)
++        for sale in (deferred_bd[offset:] + deferred_bd[:offset])[:spare]:
+             yield sale, None
+     items = SampleItem.objects.filter(tenant_id=1,fulfillment_id=OuterRef("pk"))
+@@ -565,5 +586,5 @@
+     for sample in blanks:
+         oid = sample.sample_order_no
+-        if counts[oid]!=1:
++        if (sample.store_id,oid) in manual or counts[oid]!=1:
+             continue
+         # Older sales predate the free-sample marker. Require a matching TikTok application.

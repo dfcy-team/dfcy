@@ -29,7 +29,7 @@ def plain(value):
 
 
 def source_key(source, data):
-    return hash_value([source.get('sheet'), source.get('row'), source.get('source_rows'), data['kind'], data['reference']])
+    return hash_value([source.get('sheet'), source.get('row'), source.get('source_rows'), data['kind'], source.get('cell_reference',data['reference'])])
 
 
 def signature(source):
@@ -45,8 +45,12 @@ def provenance_conflicts(user, job, rows):
         fees = fees.filter(source__row__in=list({r.source.get('row') for r in rows}))
     for key, source in fees.values_list('business_key', 'source').iterator(chunk_size=500):
         known[origin(source)].add(key)
-    return {row.number for row in rows if known[origin(row.source)]
-            and known[origin(row.source)] != {hash_value([row.data.get(k) for k in IDENTITY_FIELDS])}}
+    conflicts = {row.number for row in rows if known[origin(row.source)]
+                 and known[origin(row.source)] != {hash_value([row.data.get(k) for k in IDENTITY_FIELDS])}}
+    if job.summary.get('actual_v15') and rows:
+        from .warehouse_bill_revisions import prior_charges
+        conflicts.update(prior_charges(user, job, rows))
+    return conflicts
 
 
 def audit_id(job, row):
@@ -101,7 +105,7 @@ def corrected_issues(row, changed):
     return issues
 
 
-def refresh_preview(user, job, rows):
+def refresh_preview(user, job, rows, *, only_numbers=None):
     """Validate the whole effective preview, using bounded queries, no fee writes."""
     stores = {x.pk: x for x in StoreMaster.objects.filter(tenant=user.tenant).select_related('platform')}
     warehouses = {x.pk: x for x in WarehouseMaster.objects.filter(tenant=user.tenant)}
@@ -110,6 +114,9 @@ def refresh_preview(user, job, rows):
     conflicts, seen = [], set()
     for row in rows:
         key = source_key(row.source, row.data)
+        if only_numbers is not None and row.number not in only_numbers:
+            seen.add(key)
+            continue
         row.data = deepcopy(row.source['original_data'])
         correction = edits.get(key)
         row.source.pop('correction', None)
@@ -124,9 +131,11 @@ def refresh_preview(user, job, rows):
                 row.source['correction'] = correction
     lookup = LocalOrderLookup(user, [(row.data, row.source) for row in rows])
     for row in rows:
-        apply_match(lookup, row.data, row.source)
+        if only_numbers is None or row.number in only_numbers:
+            apply_match(lookup, row.data, row.source)
     orders = order_lookup(user, rows)
-    imported_sources = provenance_conflicts(user, job, rows)
+    imported_sources = provenance_conflicts(user, job, rows if only_numbers is None else
+                                            [r for r in rows if r.number in only_numbers])
     keys = [hash_value([r.data.get(k) for k in IDENTITY_FIELDS]) for r in rows]
     duplicates = Counter(keys)
     existing = {}
@@ -159,6 +168,12 @@ def refresh_preview(user, job, rows):
     difference = order_totals.get(invoice_currency, Decimal(0)) - Decimal(expected) if expected is not None else None
     for row, key in zip(rows, keys):
         data, source = row.data, row.source
+        if only_numbers is not None and row.number not in only_numbers:
+            counts[row.status] += 1
+            counts[data['kind']] += 1
+            if not data.get('warehouse_id'):
+                unresolved['warehouses'][source.get('raw_warehouse') or ''] += 1
+            continue
         changed = source.get('correction', {}).get('changes', {})
         errors = corrected_issues(row, changed)
         match_error = apply_match(lookup, data, source)
@@ -168,7 +183,8 @@ def refresh_preview(user, job, rows):
             errors.append('原始行内容已变化，人工修正未套用，请恢复原始值后重新核对')
         if data['country'] not in countries:
             errors.append('当前租户缺少对应国家站点档案')
-        serializer = FeeInput(data=data)
+        no_store = source.get('actual_v15') and source.get('attribution') == 'manual_country'
+        serializer = FeeInput(data=data, context={'allow_unmatched': no_store})
         if not serializer.is_valid():
             errors.append(str(serializer.errors))
         invoice = job.summary.get('settlement') or {}
@@ -179,7 +195,7 @@ def refresh_preview(user, job, rows):
         if not warehouse or warehouse.country_code != data['country']:
             errors.append('仓库不存在或国家不一致，请选择本账单系统仓库')
             unresolved['warehouses'][source.get('raw_warehouse') or ''] += 1
-        if data['kind'] == 'order':
+        if data['kind'] == 'order' and not no_store:
             if not store or store.country_code != data['country']:
                 errors.append('店铺不存在或国家不一致，请选择本账单系统店铺')
                 unresolved['stores'][source.get('raw_store') or ''] += 1
@@ -247,14 +263,18 @@ def ensure_originals(job, rows):
 
 @transaction.atomic
 def edit_rows(user, pk, payload):
-    from .warehouse_bill_uploads import owned_job
+    from .warehouse_bill_uploads import owned_job, require_bill_action
     owned_job(user, pk)  # Ownership, tenant and full import scope are mandatory for edits too.
+    require_bill_action(user, 'edit')
     if set(payload) - {'operation', 'version', 'rows', 'reason'}:
         raise ValidationError('包含不支持的编辑字段。')
     job = WarehouseBillUpload.objects.select_for_update().get(pk=pk)
     if type(payload.get('version')) is not int or job.version != payload['version'] or job.status != 'ready':
         raise ValidationError('预览已变化或当前状态不可编辑，请刷新后核对。')
-    if job.rows.filter(status__in=['created', 'existing']).exists():
+    partial = job.rows.filter(status__in=['created', 'existing']).exists()
+    if job.summary.get('actual_v15'):
+        partial = partial or job.rows.filter(source__refund_binding__isnull=False).exists()
+    elif partial:
         raise ValidationError('此账单已有导入结果，请在处理费草稿中处理，不修改原账单预览。')
     entries, reason = payload.get('rows'), payload.get('reason', '')
     if not isinstance(entries, list) or not 1 <= len(entries) <= 100:
@@ -272,6 +292,8 @@ def edit_rows(user, pk, payload):
             raise ValidationError('只允许修改店铺、仓库、订单号、费用项目、金额、币种、日期和备注。')
         if job.overrides.get('registration_mode') in {'cny_original_v1','file_settlement_v2'} and changes.get('currency', 'CNY') != 'CNY':
             raise ValidationError('本批原文件按CNY登记，只能调整金额，不能更改币种。')
+        if job.summary.get('actual_v15') and set(changes) & {'store_id','external_order_id'}:
+            raise ValidationError('请从待人工归属入口核对店铺或正式订单。')
         if len(entries) > 1 and set(changes) - {'store_id', 'warehouse_id', 'fee_item'}:
             raise ValidationError('批量修正只支持系统店铺、系统仓库和费用项目。')
         if (restore or len(entries) > 1 or set(changes) & REASON_FIELDS) and not reason.strip():
@@ -296,7 +318,12 @@ def edit_rows(user, pk, payload):
     for row in rows:
         if row.number not in numbers:
             continue
+        if row.source.get('refund_pending'):
+            raise ValidationError('负数须核对原费，不能通过修正改为收费。')
         changes = fields[row.number]
+        if partial and (row.fee_id or row.status != 'error' or row.source.get('refund_binding')
+                        or row.data.get('warehouse_id') or set(changes) != {'warehouse_id'}):
+            raise ValidationError('已部分办理，只能为未办理且缺仓的明细补充收费仓库。')
         for name, model in [('store_id', StoreMaster), ('warehouse_id', WarehouseMaster)]:
             if name in changes and changes[name] is not None and not model.objects.filter(
                     tenant=user.tenant, pk=changes[name], country_code=row.data['country']).exists():
@@ -316,7 +343,7 @@ def edit_rows(user, pk, payload):
                 edits.pop(key, None)
         events.append((row, before))
     job.overrides = {**job.overrides, EDIT_KEY: edits}
-    refresh_preview(user, job, rows)
+    refresh_preview(user, job, rows, only_numbers=numbers if partial else None)
     modified = [row for row in rows if before_rows[row.pk] != (row.data, row.source, row.status, row.error)]
     type(rows[0]).objects.bulk_update(modified, ['data', 'source', 'status', 'error'], batch_size=500)
     for row, before in events:
