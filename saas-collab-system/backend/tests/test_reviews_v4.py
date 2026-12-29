@@ -813,3 +813,23 @@ def test_bulk_copy_rechecks_permissions_and_disables_rules(setup):
     cfg=ReviewSettings.objects.get(store=target)
     assert not cfg.auto_enabled and not cfg.scheduled and not cfg.rules[0]["enabled"]
     assert client.post(url,payload,format="json").data["data"]["rows"][0]["reason"]
+
+
+def test_preview_links_redacted_no_internal_notes(setup):
+    from apps.sales_reviews.alerts import preview_card, transition
+    from apps.sales_reviews.models import ReviewPolicy
+    from unittest.mock import patch
+    _, actor, store, row = setup
+    policy = dict(DEFAULT, enabled=True, owner=actor.pk, auto_assign=True)
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts=policy)
+    row.text = "buyer@example.invalid 12345678901 https://example.invalid/path"
+    row.product = "P1"
+    row.save()
+    issue = detect(row, policy)
+    transition(row, actor, "note", issue.version, note="private-marker")
+    with patch("apps.integrations.feishu_delivery.system_url", side_effect=lambda p:"https://example.invalid"+p):
+        preview = preview_card(row, issue, "product")
+    assert len(preview["links"]) == 2
+    assert len(preview["feishu"]["elements"][-1]["actions"]) == 2
+    assert all(s not in str(preview) for s in ("buyer@", "12345678901", "private-marker", "/path"))
+    assert not preview["delivery"]

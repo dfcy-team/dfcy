@@ -260,3 +260,25 @@ it('drills each overview card and each trend with no invented empty-day score',a
   }
   w.unmount()
 })
+
+
+it('restores retained drafts only for the authorized employee and review',async()=>{
+  const open=async key=>{
+    request.mockResolvedValueOnce(ok({id:1,manage:true,draft_key:key,events:[],templates:[],images:[]}))
+    const w=shallowMount(ReviewDetail,{global,props:{id:1}})
+    await flushPromises()
+    return w
+  }
+  const a=await open('A:1')
+  a.vm.note='memo'
+  a.vm.text='reply'
+  a.unmount()
+  for(const key of ['B:1','A:2']){
+    const b=await open(key)
+    expect([b.vm.note,b.vm.text]).toEqual(['',''])
+    b.unmount()
+  }
+  const restored=await open('A:1')
+  expect([restored.vm.note,restored.vm.text]).toEqual(['memo','reply'])
+  restored.unmount()
+})

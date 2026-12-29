@@ -1,3 +1,6 @@
+<script>
+const drafts=new Map()
+</script>
 <script setup>
 import { ref, watch, onBeforeUnmount, nextTick } from 'vue'
 import { get, post, stamp, stages, actions, allowed, levels, states } from './reviewWorkspace'
@@ -5,13 +8,30 @@ const props=defineProps({ id:Number, nextId:Number, hasNextPage:Boolean })
 const emit=defineEmits(['close','next','changed'])
 const categories=ref([])
 const row=ref(), text=ref(''), note=ref(''), owner=ref(null), busy=ref(false), preview=ref(false)
+const restored=ref(false)
+function keepDraft(){
+  const current=row.value
+  if(!current?.manage || !current.draft_key)return
+  drafts.delete(current.draft_key)
+  if(note.value || text.value!==(current.suggestion || '')){
+    drafts.set(current.draft_key,{text:text.value,note:note.value})
+    if(drafts.size>50)drafts.delete(drafts.keys().next().value)
+  }
+}
+function discardDraft(){
+  drafts.delete(row.value?.draft_key)
+  note.value=''
+  text.value=row.value?.suggestion || ''
+  restored.value=preview.value=false
+}
 function mayLeave(){
   return !busy.value && ((!note.value && text.value===(row.value?.suggestion || '')) ||
-    window.confirm('内部备注或回复草稿尚未保存，确认放弃？'))
+    window.confirm('是否离开并在本页面会话保留当前草稿？'))
 }
 const changed=ref(false), unavailable=ref(false)
 let generation=0
 async function load(){
+  if(row.value?.id!==props.id)keepDraft()
   const n=++generation
   changed.value=unavailable.value=false
   row.value=null
@@ -25,7 +45,10 @@ async function load(){
   if(n!==generation)return
   row.value=r
   categories.value=[...(r.topics || [])]
-  text.value=r.suggestion || ''
+  const saved=r.manage && drafts.get(r.draft_key)
+  restored.value=!!saved
+  text.value=saved?.text ?? (r.suggestion || '')
+  note.value=saved?.note || ''
   await nextTick()
   const focus=new URLSearchParams(location.search)
   if(Number(focus.get('review'))===props.id){
@@ -51,7 +74,7 @@ const refresh=setInterval(async()=>{
     if(n===generation && !busy.value){row.value=null;unavailable.value=true}
   }
 },15000)
-onBeforeUnmount(()=>{generation++;clearInterval(refresh)})
+onBeforeUnmount(()=>{keepDraft();generation++;clearInterval(refresh)})
 async function retry(){
   const draft={id:props.id,text:text.value,note:note.value}
   await load()
@@ -69,6 +92,7 @@ async function follow(operation,afterId){
     await post(r.store,'follow',{id:r.id,version:r.issue.version,operation,topics:operation==='classify'?categories.value:undefined,after_id:afterId,note:note.value,owner:owner.value})
     emit('changed')
     if(props.id===r.id){
+      drafts.delete(r.draft_key)
       const draft=text.value, memo=note.value
       await load()
       if(props.id===r.id){
@@ -86,6 +110,10 @@ async function follow(operation,afterId){
   <section v-if="row" class="detail">
     <h3 id="review-product">{{row.title || row.product}} · {{row.sku}}</h3>
     <p>{{row.name}} · {{row.site}} · {{row.stars}} 星 · {{stamp(row.posted)}}</p>
+    <p v-if="row.manage && (restored || note || text!==(row.suggestion || ''))">
+      {{restored?'已恢复本次会话的草稿':'离开后在本次页面会话保留草稿'}} · 刷新页面后清除
+      <el-button link @click="discardDraft">丢弃草稿</el-button>
+    </p>
     <blockquote id="review-detail">{{row.text || '仅评分'}}</blockquote>
     <p>{{row.chinese || row.translation}}</p>
     <video v-for="src in row.videos" :key="src" :src="src" controls preload="none" style="max-width:100%;max-height:320px"/>

@@ -250,7 +250,11 @@ async function initialize(){
     shops.value=(await get({})).stores
     selected.value=shops.value.map(s=>s.id)
     const p=new URLSearchParams(location.search)
-    if(p.has('review')){
+    if(p.has('review') && p.get('focus')==='product'){
+      const source=await get({view:'detail',review:Number(p.get('review'))})
+      if(!source.product || !selected.value.includes(source.store))throw Error('当前评价无可访问的商品')
+      showProduct({store_id:source.store,product:source.product})
+    }else if(p.has('review')){
       tab.value='issues'
       range.value=[]
       detail.value=Number(p.get('review'))

@@ -385,11 +385,17 @@ def preview_card(review, issue, product):
             f"{owner_name} · {state} · 截止 {issue.due.astimezone(BJ):%Y-%m-%d %H:%M} 北京时间 · {countdown}")
     message = NotificationMessage(tenant_id=store.tenant_id, title=title, message=snippet, message_type=SCENE)
     try:
-        payload = card(title, body, path)
+        payload = card(title, body + f"\n生成于 {now.astimezone(BJ):%Y-%m-%d %H:%M} 北京时间 · 仅预览", path)
+        actions = payload["elements"][-1]["actions"]
+        actions[0]["text"]["content"] = "处理这条评价"
+        if review.product:
+            from apps.integrations.feishu_delivery import system_url
+            actions.append(dict(tag="button", text=dict(tag="plain_text", content="商品详情"),
+                                type="default", url=system_url(path+"&focus=product")))
     except ValidationError:
         payload = None
     return dict(feishu=payload, countdown=countdown, title=message.title, text=message.message, chinese=redact(translation(review)[0]),
                 product=redact(product), sku=redact(review.sku), platform=review.platform, stars=review.stars,
                 posted=review.posted, state=issue.state, due=issue.due, stage=stage, historical=issue.historical,
-                links={"处理这条评价": path}, generated=now, owner_name=owner_name,
+                links={"处理这条评价": path, **({"商品详情": path+"&focus=product"} if review.product else {})}, generated=now, owner_name=owner_name,
                 blocked=blocked, receivable=len(receivers), routes=candidates, delivery=False)

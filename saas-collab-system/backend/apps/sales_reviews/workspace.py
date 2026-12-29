@@ -657,7 +657,10 @@ def read(request):
                                      automatic=a.automatic, status=a.status, created=a.created)
         if row.store_id in managed:
             cfg = getattr(row.store, "reviewsettings", None) or ReviewSettings(store=row.store)
-            result["templates"] = [t for t in cfg.templates if t.get("enabled", True)]
+            result["draft_key"] = salted_hmac("review.draft", f"{user.tenant_id}:{user.pk}:{row.store_id}:{row.pk}",
+                                              algorithm="sha256").hexdigest()
+            result["templates"] = [t for t in cfg.templates if t.get("enabled", True)
+                                   and (not t.get("site") or t["site"].upper() == row.store.country_code.upper())]
             result["mode"], result["suggestion"] = decision(row, cfg)
             result["staff"] = staff(row.store)
             result["manage_feishu"] = may_configure_feishu(user)
