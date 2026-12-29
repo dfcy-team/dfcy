@@ -131,6 +131,8 @@ async function applyCopy(){
           <el-option v-for="n in [5,10,15,60,180,1440]" :key="n" :value="n" :label="n<60?'每 '+n+' 分钟':'每 '+n/60+' 小时'"/>
         </el-select>
         <template v-if="!cfg.sync_minutes">北京时间起始小时 <el-input-number v-model="cfg.hour" :min="0" :max="23"/></template>
+        <label>评价变更复查 <el-input-number v-model="cfg.alerts.recheck_hours" :min="1" :max="168"/> 小时</label>
+        <small>随到期的定时同步复查。Lazada 覆盖最近 7 天，Shopee 按可查分页读取。官方累计评分更新接口待核实。</small>
         <el-switch v-model="cfg.auto_enabled" active-text="好评自动规则（仅试算）"/>
       </div>
       <p>按店铺好评星级、站点与语言匹配。旧规则四星需确认，风险或排除词优先转人工。优先级数字越小越优先。</p>

@@ -818,6 +818,7 @@ class EventRuleInput(sz.Serializer):
 
 
 class PolicyInput(sz.Serializer):
+    recheck_hours = sz.IntegerField(min_value=1, max_value=168, default=24)
     cross_stores = sz.ListField(child=sz.IntegerField(min_value=1), max_length=50, default=list)
     reports_enabled = sz.BooleanField(default=False)
     weekly_day = sz.IntegerField(min_value=1, max_value=7, default=1)

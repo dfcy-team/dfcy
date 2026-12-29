@@ -9,7 +9,7 @@ from .models import ReviewDefaults, ReviewPolicy, ReviewSettings, ReviewEvent
 from .service import MANAGE, stores
 
 FIELDS = {
-    "base": ("stars", "good", "interval", "sync_minutes", "hour"),
+    "base": ("stars", "good", "interval", "sync_minutes", "hour", "recheck_hours"),
     "reply": ("templates", "rules"),
     "topics": ("topic_rules", "negative", "severe"),
     "alerts": ("product_limits", "event_rules"),

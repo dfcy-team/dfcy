@@ -130,7 +130,9 @@ def synchronize(config, window=None, metrics=None, *, event=None):
     elif window:
         rows = lazada_rows(client, store, None, window=window, metrics=metrics)
     else:
-        rows = lazada_rows(client, store, config.last_sync, metrics=metrics)
+        # The seven-day recheck includes the current increment, so read each product only once.
+        recheck = event and event.data.get("recheck")
+        rows = lazada_rows(client, store, None if recheck else config.last_sync, metrics=metrics)
     policy = policy_for(store)
     count = added = scanned = updated = 0
     for external_id, values in timed_rows(rows, metrics):

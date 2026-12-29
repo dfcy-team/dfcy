@@ -493,3 +493,20 @@ it('restores only a manageable failed shop and its Beijing history dates from lo
   dialog.unmount()
   w.unmount()
 })
+
+it('keeps low-score sort, page, stores and range after a day and SKU drill',async()=>{
+  request.mockResolvedValueOnce(ok({stores})).mockResolvedValue(ok({rows:[],count:0,badge:0}))
+  const w=shallowMount(SalesReviews,{global})
+  await flushPromises()
+  w.vm.tab='products'
+  w.vm.query={group:'spu',sort:'avg'}
+  w.vm.page=3
+  const range=[...w.vm.range]
+  w.vm.drill({store_id:3,sku:'same',product:'p',start:range[1],end:range[1],stars:1})
+  await flushPromises()
+  expect(request.mock.calls.at(-1)[0].params).toMatchObject({view:'list',store_id:3,sku:'same',stars:1,start:range[1],end:range[1],page:1})
+  const scroll=vi.spyOn(window,'scrollTo').mockImplementation(()=>{})
+  try{await w.vm.back()}finally{scroll.mockRestore()}
+  expect(request.mock.calls.at(-1)[0].params).toMatchObject({view:'stats',group:'spu',sort:'avg',page:3,stores:'3,7',start:range[0],end:range[1]})
+  w.unmount()
+})

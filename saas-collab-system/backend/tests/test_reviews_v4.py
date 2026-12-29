@@ -1860,3 +1860,37 @@ def test_scanner_twenty_shop_budget_isolates_failure_and_drains(setup):
     assert not ReviewPolicy.objects.filter(product_checked_at=None).exists()
     event.refresh_from_db()
     assert event.finished
+
+
+def test_recheck_coalesces_and_does_not_reclassify_existing_imports(setup):
+    from unittest.mock import patch
+    from apps.sales_reviews.models import ReviewSettings, ReviewPolicy, ReviewEvent
+    from apps.sales_reviews.tasks import dispatch_review_sync, sync_reviews
+    from django.utils import timezone as clock
+    _, actor, store, row = setup
+    store.platform.platform_type = "lazada"
+    store.platform.save()
+    row.platform, row.imported_history = "lazada", True
+    row.save()
+    cfg = ReviewSettings.objects.create(store=store, editor=actor, scheduled=True, last_sync=clock.now()-timedelta(hours=1))
+    ReviewPolicy.objects.create(store=store, editor=actor, sync_minutes=10, alerts={"recheck_hours":12})
+    with patch("apps.sales_reviews.tasks.sync_reviews.apply_async") as dispatch:
+        dispatch_review_sync()
+        dispatch_review_sync()
+        dispatch.assert_called_once()
+    job = ReviewEvent.objects.get(kind="sync")
+    assert job.data["recheck"]
+    with patch("apps.sales_reviews.service.client_for") as client, patch("apps.sales_reviews.service.lazada_rows") as read:
+        api = client.return_value.authorization
+        api.platform, api.platform_store_id = "lazada", row.shop
+        read.return_value = [(row.external_id,dict(stars=2,posted=row.posted,text="edited",replied=False,response=""))]
+        sync_reviews(cfg.pk,None,job.pk)
+        assert read.call_args.args[2] is None
+    job.refresh_from_db()
+    row.refresh_from_db()
+    assert job.status == "success" and row.imported_history and row.text == "edited"
+    assert not hasattr(row, "issue")
+    with patch("apps.sales_reviews.tasks.sync_reviews.apply_async"), patch(
+            "apps.sales_reviews.tasks.timezone.now",return_value=clock.now()+timedelta(hours=1)):
+        dispatch_review_sync()
+    assert not ReviewEvent.objects.filter(kind="sync").latest("pk").data["recheck"]
