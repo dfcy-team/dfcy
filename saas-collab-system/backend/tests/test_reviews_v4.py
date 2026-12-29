@@ -1014,6 +1014,12 @@ def test_cross_spu_monitor_recovery_and_revoke(setup):
     second.save()
     scan()
     assert events.count() == 2
+    second.alerts["product_limits"] = {"burst":1,"score":1}
+    second.save()
+    scan()
+    assert events.filter(finished=None).count() == 2
+    detail = client.get(BASE, params).data["data"]
+    assert len({x["anchor"] for x in detail["cross_alerts"] if x["name"] == "集中差评"}) == 2
     actor.is_active = False
     actor.save()
     scan()
@@ -1917,3 +1923,29 @@ def test_batch_reuse_translation_only_matching_current_store_and_digest(setup):
     row.save()
     assert retry() == {"cached":1,"copied":0,"unavailable":2}
     assert ReviewTranslation.objects.count() == 2 and not ReviewReply.objects.exists()
+
+
+def test_lazada_rate_limit_interrupts_waiting_worker_before_next_http():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from unittest.mock import Mock, patch
+    from apps.sales_reviews.platforms import _LazadaReviewReads
+    client = Mock()
+    gate = _LazadaReviewReads(client)
+    waiting, release = Event(), Event()
+    pauses = []
+    def sleep(delay):
+        pauses.append(delay)
+        waiting.set()
+        assert release.wait(3)
+    with patch("time.monotonic", return_value=100), patch("time.sleep", side_effect=sleep), ThreadPoolExecutor(2) as pool:
+        gate.request("GET", "https://example.invalid")
+        future = pool.submit(gate.request, "GET", "https://example.invalid")
+        assert waiting.wait(2)
+        throttle = pool.submit(gate.defer,2)
+        try:
+            throttle.result(timeout=1)
+        finally:
+            release.set()
+        future.result(timeout=2)
+    assert pauses == [0.25, 2]

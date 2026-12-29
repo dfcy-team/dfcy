@@ -78,7 +78,7 @@ onBeforeUnmount(()=>revision++)
       <section v-if="base.spu && scope.stores.includes(',')">
         <el-switch v-model="cross" active-text="按当前授权店铺跨店试算 SPU 预警" @change="data=null;load()"/>
         <p v-if="cross">按各店差评定义试算，优先使用范围匹配的监控店阈值，否则使用所选店铺中 ID 最小店铺的阈值。历史仅显示已授权范围的监控预览。</p>
-        <el-tag v-for="hit in data.cross_alerts" :key="hit.name+hit.topic">{{hit.name}} {{hit.topic}} {{hit.count || ''}}</el-tag>
+        <el-tag v-for="hit in data.cross_alerts" :key="hit.anchor+hit.name+hit.topic">{{hit.anchor}} · {{hit.name}} {{hit.topic}} {{hit.count || ''}}</el-tag>
         <p v-if="cross && !data.cross_alerts?.length">未命中或有效店铺不足两家</p>
       </section>
       <p v-if="data.master">关联仅用于评论统计，不改动刊登档案。未知平台规格不自动归集。</p>

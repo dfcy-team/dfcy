@@ -59,7 +59,8 @@ def submit_sync(config, actor, *, window=None, reuse=False, slot=None, retry=Non
 
 @shared_task
 def scan_product_alerts():
-    from django.db.models import F, Q
+    from django.db.models import F, Q, OuterRef, Subquery
+    from django.db.models.functions import Coalesce
     from .models import ReviewPolicy
     from .product_alerts import refresh
     now = timezone.now()
@@ -69,7 +70,9 @@ def scan_product_alerts():
         Q(product_checked_at__lt=max(midnight, now - timedelta(minutes=5))))
     failures = ReviewEvent.objects.filter(kind="scan_error", finished=None)
     due = due.exclude(store_id__in=failures.filter(created__gt=now-timedelta(minutes=1)).values("store_id"))
-    for policy in due.select_related("store").order_by(F("product_checked_at").asc(nulls_first=True), "pk")[:20]:
+    last_error = failures.filter(store_id=OuterRef("store_id")).values("created")[:1]
+    due = due.annotate(attempted=Coalesce(Subquery(last_error), F("product_checked_at")))
+    for policy in due.select_related("store").order_by(F("attempted").asc(nulls_first=True), "pk")[:20]:
         key = f"scan_error:{policy.store_id}"
         try:
             refresh(policy.store, (), now, scheduled=True)

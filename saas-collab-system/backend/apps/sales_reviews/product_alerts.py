@@ -23,27 +23,48 @@ def topics(text, policy, corrected=None):
     return {key for key, terms in policy.get("topic_rules", TOPICS).items() if any(_normalize(term) in value for term in terms)}
 
 
-def evaluate(samples, now, policy):
-    limits = {**LIMITS, **policy.get("product_limits", {})}
-    start = now.astimezone(BJ).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=6)
-    total = points = recent = recent_points = previous = previous_points = low = burst = 0
-    counts = Counter()
-    for posted, stars, text, *correction in samples:
-        source = correction.pop() if len(correction) == 2 else policy
+class SampleCounts:
+    """Keep counts per product, never retain entire reviews during an alert sweep."""
+
+    def __init__(self):
+        self.total = self.points = self.recent = self.recent_points = 0
+        self.previous = self.previous_points = self.low = self.burst = 0
+        self.topics = Counter()
+
+    def add(self, now, start, source, posted, stars, text, correction=None):
         if posted > now or not 1 <= stars <= 5:
-            continue
-        total += 1
-        points += stars
+            return
+        self.total += 1
+        self.points += stars
         if posted >= start:
-            recent += 1
-            recent_points += stars
-            counts.update(topics(text, source, *correction))
+            self.recent += 1
+            self.recent_points += stars
+            self.topics.update(topics(text, source, correction))
             if stars in source["stars"]:
-                low += 1
-                burst += posted > now - timedelta(hours=24)
+                self.low += 1
+                self.burst += posted > now - timedelta(hours=24)
         elif posted >= start - timedelta(days=7):
-            previous += 1
-            previous_points += stars
+            self.previous += 1
+            self.previous_points += stars
+
+
+def week_start(now):
+    return now.astimezone(BJ).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=6)
+
+
+def evaluate(samples, now, policy):
+    start = week_start(now)
+    counts = SampleCounts()
+    for sample in samples:
+        counts.add(now, start, policy, *sample)
+    return anomalies(counts, policy)
+
+
+def anomalies(samples, policy):
+    limits = {**LIMITS, **policy.get("product_limits", {})}
+    total, points, low, burst = samples.total, samples.points, samples.low, samples.burst
+    recent, recent_points = samples.recent, samples.recent_points
+    previous, previous_points = samples.previous, samples.previous_points
     hits = {}
     if burst >= limits["burst"]:
         hits["集中差评", ""] = dict(count=burst)
@@ -57,11 +78,16 @@ def evaluate(samples, now, policy):
         delta = Fraction(previous_points, previous) - Fraction(recent_points, recent)
         if delta >= Fraction(str(limits["drop"])):
             hits["评分下降", ""] = dict(drop=float(delta), samples=recent, previous=previous)
-    for name, count in counts.items():
+    for name, count in samples.topics.items():
         if count >= limits["topic"]:
             hits["同类投诉", name] = dict(count=count)
     return {key: value for key, value in hits.items()
             if policy.get("event_rules", {}).get(key[0], {}).get("enabled", True)}
+
+
+def signature(cfg):
+    return ({**LIMITS, **cfg.get("product_limits", {})}, cfg.get("event_rules", {}),
+            cfg.get("product_owners", {}), cfg["owner"], cfg["supervisor"], sorted(cfg["recipients"]))
 
 
 def cross_store_preview(scope, now):
@@ -70,13 +96,29 @@ def cross_store_preview(scope, now):
     shops = set(scope.order_by().values_list("store_id", flat=True).distinct())
     if len(shops) < 2:
         return []
-    policies = {p.store_id: {**DEFAULT, **p.alerts} for p in ReviewPolicy.objects.filter(store_id__in=shops)}
+    from .service import MANAGE, stores
+    configs = ReviewPolicy.objects.filter(store_id__in=shops).select_related("editor", "store").order_by("store_id")
+    policies = {p.store_id: {**DEFAULT, **p.alerts} for p in configs}
+    matched = [p for p in configs if set(policies[p.store_id]["cross_stores"]) == shops - {p.store_id}]
+    rules = []
+    if matched:
+        if not all(policies.get(key, DEFAULT)["enabled"] for key in shops):
+            return []
+        for anchor in matched:
+            cfg = policies[anchor.store_id]
+            if any(signature(cfg) == signature(other) for _, other in rules):
+                continue
+            if stores(anchor.editor, MANAGE).filter(pk__in=shops).distinct().count() == len(shops):
+                rules.append((anchor.store.code, cfg))
+    else:
+        rules.append(("试算", policies.get(min(shops), DEFAULT)))
     rows = scope.values_list("store_id", "posted", "stars", "text", "corrected_topics").iterator()
-    rules = next((policies[key] for key in sorted(policies)
-                  if set(policies[key].get("cross_stores", [])) == shops - {key}), policies.get(min(shops), DEFAULT))
-    samples = ((*sample, policies.get(store, DEFAULT)) for store, *sample in rows)
-    return [dict(name=name, topic=topic, **evidence)
-            for (name, topic), evidence in evaluate(samples, now, rules).items()]
+    counts = SampleCounts()
+    start = week_start(now)
+    for shop, *sample in rows:
+        counts.add(now, start, policies.get(shop, DEFAULT), *sample)
+    return [dict(name=name, topic=topic, anchor=anchor, **evidence)
+            for anchor, cfg in rules for (name, topic), evidence in anomalies(counts, cfg).items()]
 
 
 @transaction.atomic
@@ -100,18 +142,19 @@ def refresh(store, changed, now, *, scheduled=False, from_sync=False):
     def batches():
         keys = sorted(products)
         for start in range(0, len(keys), 100):
-            samples = defaultdict(list)
+            samples = defaultdict(SampleCounts)
+            week = week_start(now)
             rows = ProductReview.objects.filter(
                 store=store, product__in=keys[start:start + 100], removed_at=None
             ).exclude(imported_history=True).values_list(
                 "product", "posted", "stars", "text", "corrected_topics")
             for product, *sample in rows.iterator():
-                samples[product].append(sample)
+                samples[product].add(now, week, settings, *sample)
             yield from samples.items()
 
     routing = {}
     for product, reviews in batches():
-        for (name, topic), evidence in evaluate(reviews, now, settings).items():
+        for (name, topic), evidence in anomalies(reviews, settings).items():
             if existing.pop((product, name, topic), None) or product not in changed:
                 continue
             rule = settings.get("event_rules", {}).get(name, {})
@@ -147,10 +190,6 @@ def refresh_cross(policy, settings, now):
         active.update(finished=now)
         return
     # Equivalent reciprocal rules share the lowest authorized anchor, independent of scan order.
-    def signature(cfg):
-        return ({**LIMITS, **cfg.get("product_limits", {})}, cfg.get("event_rules", {}),
-                cfg.get("product_owners", {}), cfg["owner"], cfg["supervisor"], sorted(cfg["recipients"]))
-
     for candidate in configs:
         if candidate.store_id >= policy.store_id:
             continue
@@ -164,13 +203,14 @@ def refresh_cross(policy, settings, now):
     mapping = mapped_products(scope)
     skus = dict(ProductSKU.objects.filter(pk__in=mapping.values(), tenant_id=policy.store.tenant_id)
                 .values_list("pk", "spu_id"))
-    groups = defaultdict(list)
+    groups = defaultdict(SampleCounts)
+    week = week_start(now)
     members = defaultdict(set)
     rows = scope.values_list("store_id", "product", "sku", "posted", "stars", "text", "corrected_topics")
     for shop, product, sku, *sample in rows.iterator():
         spu = skus.get(mapping.get((shop, product, sku)))
         if spu:
-            groups[spu].append((*sample, policies[shop]))
+            groups[spu].add(now, week, policies[shop], *sample)
             members[spu].add(shop)
     existing = {(e.data["spu"], e.action, e.data["topic"]): e for e in active}
     allowed = {}
@@ -184,7 +224,7 @@ def refresh_cross(policy, settings, now):
     for spu, samples in groups.items():
         if len(members[spu]) < 2:
             continue
-        for (name, topic), evidence in evaluate(samples, now, settings).items():
+        for (name, topic), evidence in anomalies(samples, settings).items():
             owner = authorized(settings.get("product_owners", {}).get(f"spu:{spu}") or settings["owner"])
             if (owner, name) not in routing:
                 rule = settings.get("event_rules", {}).get(name, {})

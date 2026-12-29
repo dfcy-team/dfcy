@@ -108,6 +108,7 @@ class _LazadaReviewReads:
         self._values = {}
         self._lock = Lock()
         self._gate = Lock()
+        self._admission = Lock()
         self._next_start = 0
         self._spacing = 0.25
 
@@ -131,11 +132,19 @@ class _LazadaReviewReads:
             self._next_start = max(self._next_start, time.monotonic() + delay)
 
     def request(self, *args, **kwargs):
-        with self._gate:
-            pause = self._next_start - time.monotonic()
-            if pause > 0:
-                time.sleep(pause)
-            self._next_start = time.monotonic() + self._spacing
+        # Serialize starts without blocking an in-flight request from extending the cooldown.
+        with self._admission:
+            while True:
+                with self._gate:
+                    deadline = self._next_start
+                pause = deadline - time.monotonic()
+                if pause > 0:
+                    time.sleep(pause)
+                with self._gate:
+                    if self._next_start > deadline:
+                        continue
+                    self._next_start = time.monotonic() + self._spacing
+                    break
         return self._http.request(*args, **kwargs)
 
 
