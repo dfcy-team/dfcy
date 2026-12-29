@@ -2,6 +2,19 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { get, post, levels, stamp } from './reviewWorkspace'
+const areas={base:'基础设置',reply:'回复管理',topics:'问题分类',alerts:'预警设置',clock:'处理时限',notice:'飞书通知'}
+const sections=ref([]), destinations=ref([]), planned=ref(null)
+watch([sections,destinations],()=>{planned.value=null},{deep:true})
+async function copySections(confirm){
+  const id=props.store.id
+  const payload={version:cfg.value.version,sections:[...sections.value],targets:[...destinations.value],confirm}
+  if(confirm)payload.versions=Object.fromEntries(planned.value.filter(r=>!r.reason).map(r=>[r.id,r.version]))
+  busy.value=true
+  try{
+    const res=await post(id,'copy',payload)
+    if(id===props.store.id)planned.value=res.rows
+  }finally{busy.value=false}
+}
 const newTopic=ref(''), productKey=ref(''), productOwner=ref(null)
 const props = defineProps({ store:Object, stores:Array, tab:String })
 const cfg = ref(), busy = ref(false), sample = ref(''), stars = ref(5), trial = ref(), target = ref(), copy = ref()
@@ -12,6 +25,9 @@ const valid = computed(()=>cfg.value.templates.filter(t=>t.enabled !== false))
 let generation = 0
 async function load(){
   const n=++generation
+  sections.value=[]
+  destinations.value=[]
+  planned.value=null
   cfg.value=copy.value=trial.value=target.value=null
   const data=await get({view:'config',store:props.store.id})
   if(n!==generation)return
@@ -25,6 +41,19 @@ function addRule(){cfg.value.rules.push({template:'',alternatives:[],language:''
 function setIntervalMinutes(minutes){
   cfg.value.sync_minutes=minutes<60?minutes:null
   if(minutes>=60)cfg.value.interval=minutes/60
+}
+async function inherit(mode){
+  const name=mode==='defaults'?'更新全部继承店铺的默认配置':'恢复所选区域的全局默认值'
+  const id=props.store.id
+  const payload=JSON.parse(JSON.stringify({...cfg.value, mode, sections:sections.value}))
+  try{await ElMessageBox.confirm(name+' · '+sections.value.map(k=>areas[k]).join('、')+'。回复规则继承后停用。','确认配置范围')}catch{return}
+  if(id!==props.store.id || busy.value)return
+  busy.value=true
+  try{
+    const result=await post(id,'configure',payload)
+    ElMessage.success('已更新 '+result.updated+' 家店铺')
+    if(id===props.store.id)await load()
+  }finally{busy.value=false}
 }
 async function submit(test){
   if(busy.value || !editable.value)return
@@ -66,6 +95,22 @@ async function applyCopy(){
 <section v-if="cfg" class="rc">
   <header>{{store.name}} · {{editable?'可管理':'只读'}} · 版本 {{cfg.version}} · {{stamp(cfg.updated)}}</header>
   <el-form :disabled="!editable || busy" label-position="top">
+    <fieldset v-if="editable && cfg.overrides">
+      <legend>生效来源 · 选择需要更新的区域</legend>
+      <el-checkbox-group v-model="sections">
+        <el-checkbox v-for="(label,key) in areas" :key="key" :value="key">{{label}} · {{cfg.overrides.includes(key)?'单店覆盖':cfg.default_sections.includes(key)?'继承全局':'系统默认'}}</el-checkbox>
+      </el-checkbox-group>
+      <el-button v-if="cfg.can_set_defaults" :disabled="!sections.length" @click="inherit('defaults')">将选中区域设为全局默认</el-button>
+      <el-button :disabled="!sections.length || sections.some(key=>!cfg.default_sections.includes(key))" @click="inherit('restore')">恢复继承</el-button>
+      <div class="line">
+        <el-select multiple filterable collapse-tags v-model="destinations" placeholder="批量复制目标店铺">
+          <el-option v-for="s in stores.filter(s=>s.id!==store.id)" :key="s.id" :label="s.code+' · '+s.name+(s.manage?'':' · 只读')" :value="s.id"/>
+        </el-select>
+        <el-button :disabled="!sections.length || !destinations.length" @click="copySections(false)">预览已保存配置的差异</el-button>
+        <el-button v-if="planned?.some(r=>!r.reason && !r.saved)" @click="copySections(true)">确认复制有效店铺</el-button>
+      </div>
+      <p v-for="r in planned" :key="r.id">{{stores.find(s=>s.id===r.id)?.code}} · {{r.reason || (r.saved?'已保存':'待确认')}} · {{r.changed.map(k=>areas[k]).join('、')}}</p>
+    </fieldset>
     <template v-if="tab==='templates'">
       <article v-for="(t,i) in cfg.templates" :key="i">
         <div class="line">

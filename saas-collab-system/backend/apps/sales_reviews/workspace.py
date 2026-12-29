@@ -23,6 +23,8 @@ from .alerts import (DEFAULT, limit_hours, default_owner, eligible, policy_for, 
 from .api import SettingsInput
 from .worktime import elapsed
 from .exports import export_xlsx
+from .configuration import FIELDS, apply_sections, can_set_defaults, snapshot
+from .models import ReviewDefaults
 from .product_alerts import EVENTS, TOPICS, topics, cross_store_preview
 from .models import ProductReview, ReviewCase, ReviewEvent, ReviewPolicy, ReviewReply, ReviewSettings
 from .service import READ, MANAGE, stores, decision
@@ -581,6 +583,12 @@ def read(request):
         shop = get_object_or_404(visible.filter(pk__in=selected), pk=number(p.get("store")))
         data = config_data(shop)
         data["events"] = EVENTS
+        defaults = ReviewDefaults.objects.filter(tenant=user.tenant).first()
+        data["defaults_version"] = defaults.version if defaults else 0
+        data["default_sections"] = list(defaults.sections) if defaults else []
+        policy = getattr(shop, "reviewpolicy", None)
+        data["overrides"] = (policy.overrides if policy.overrides is not None else list(FIELDS)) if policy else []
+        data["can_set_defaults"] = shop.pk in managed and can_set_defaults(user)
         if shop.pk not in managed:
             for field in ("recipients", "owner", "supervisor", "event_rules", "product_owners"):
                 data["alerts"].pop(field, None)
@@ -748,6 +756,9 @@ class PolicyInput(sz.Serializer):
 def write(request, store, action):
     d, user = request.data, request.user
     version = sz.IntegerField(min_value=0)
+    if action == "copy":
+        from .configuration import copy_sections
+        return copy_sections(store, user, d)
     if action == "history":
         start, end = window(d)
         today = timezone.now().astimezone(BJ).date()
@@ -829,6 +840,11 @@ def write(request, store, action):
     sync_minutes = sz.ChoiceField(choices=[5, 10, 15], allow_null=True).run_validation(d.get("sync_minutes"))
     interval = sz.ChoiceField(choices=[1, 3, 24]).run_validation(d.get("interval"))
     hour = sz.IntegerField(min_value=0, max_value=23).run_validation(d.get("hour"))
+    if action == "configure" and d.get("mode") in ("defaults", "restore"):
+        return apply_sections(store, user, dict(**settings, alerts=alerts, interval=interval, hour=hour,
+            sync_minutes=sync_minutes, version=version.run_validation(d.get("version"))), d["mode"],
+            sz.ListField(child=sz.ChoiceField(choices=list(FIELDS))).run_validation(d.get("sections")),
+            version.run_validation(d.get("defaults_version")))
     if action == "trial":
         stars = sz.IntegerField(min_value=1, max_value=5).run_validation(d.get("stars"))
         text = sz.CharField(max_length=3000, allow_blank=True).run_validation(d.get("text", ""))
@@ -848,7 +864,14 @@ def write(request, store, action):
                                   bool(set(alerts["severe"]).intersection(reasons))) if level else [])
     with transaction.atomic():
         cfg, _ = ReviewSettings.objects.select_for_update().get_or_create(store=store, defaults={"editor": user})
-        policy, _ = ReviewPolicy.objects.select_for_update().get_or_create(store=store, defaults={"editor": user})
+        policy, created = ReviewPolicy.objects.select_for_update().get_or_create(store=store, defaults={"editor": user})
+        store.reviewpolicy = policy
+        store.reviewsettings = cfg
+        old = config_data(store)
+        candidate = dict(**settings, alerts=alerts, interval=interval, hour=hour, sync_minutes=sync_minutes)
+        overrides = set(policy.overrides if policy.overrides is not None else ([] if created else FIELDS))
+        overrides.update(key for key in FIELDS if snapshot(old,key) != snapshot(candidate,key))
+        policy.overrides = sorted(overrides)
         if policy.version != version.run_validation(d.get("version")):
             raise ValidationError("配置已更新，请重新加载")
         if settings["auto_enabled"] and not cfg.auto_enabled:

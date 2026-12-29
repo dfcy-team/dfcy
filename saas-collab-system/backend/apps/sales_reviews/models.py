@@ -51,7 +51,15 @@ class ReviewReply(models.Model):
     created = models.DateTimeField(auto_now_add=True)
 
 
+class ReviewDefaults(models.Model):
+    tenant = models.OneToOneField("tenants.Tenant", on_delete=models.PROTECT)
+    sections = models.JSONField(default=dict)
+    version = models.PositiveIntegerField(default=0)
+    editor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+
+
 class ReviewPolicy(models.Model):
+    overrides = models.JSONField(null=True, editable=False)
     store = models.OneToOneField("masterdata.StoreMaster", on_delete=models.PROTECT)
     alerts = models.JSONField(default=dict)
     interval = models.PositiveSmallIntegerField(default=1)

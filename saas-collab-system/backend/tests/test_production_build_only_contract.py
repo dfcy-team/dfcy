@@ -143,6 +143,7 @@ def test_archive_migrations_cannot_reuse_registered_release():
         "apps/sales_reviews/migrations/0006_minute_schedule.py",
         "apps/sales_reviews/migrations/0007_review_aftersales.py",
         "apps/sales_reviews/migrations/0008_corrected_topics.py",
+        "apps/sales_reviews/migrations/0009_defaults.py",
         "apps/sales_management/migrations/0002_operating_permissions.py",
         "apps/sales_management/migrations/0003_operatingorder_campaign_operatingorder_demand_end_and_more.py",
         "apps/sales_management/migrations/0004_supply_summary_permission.py",

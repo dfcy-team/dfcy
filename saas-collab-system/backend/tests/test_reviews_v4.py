@@ -751,3 +751,65 @@ def test_report_bounds_scopes_and_backfill(setup):
     assert read()["total"] == 3
     mark_reports(now+timedelta(hours=1))
     assert events.count() == 2 and not ReviewReply.objects.exists()
+
+
+def test_defaults_override_restore_and_stale_save(setup):
+    from apps.masterdata.models import StoreMaster
+    from tests.test_reviews_v3 import BASE
+    from apps.sales_reviews.models import ReviewEvent
+    client, _, store, _ = setup
+    other = StoreMaster.objects.create(tenant=store.tenant, platform=store.platform, code="other", name="other",
+                                        country_code="PH", currency="PHP", timezone="Asia/Manila")
+    def config(s):
+        return client.get(BASE, {"view":"config", "store":s.pk}).data["data"]
+    def save(s, cfg):
+        return client.post(f"{BASE}{s.pk}/configure/", cfg, format="json")
+    def publish(value):
+        cfg = config(store)
+        cfg["alerts"]["hours"][0] = value
+        cfg.update(mode="defaults", sections=["clock"])
+        assert save(store,cfg).status_code == 200
+    publish(3)
+    assert config(other)["alerts"]["hours"][0] == 3
+    cfg = config(store)
+    cfg["alerts"]["hours"][0] = 5
+    assert save(store,cfg).status_code == 200
+    assert save(store,cfg).status_code == 400
+    publish(7)
+    assert config(store)["alerts"]["hours"][0] == 5
+    assert config(other)["alerts"]["hours"][0] == 7
+    cfg = config(store)
+    cfg.update(mode="restore", sections=["clock"])
+    assert save(store,cfg).status_code == 200
+    assert config(store)["alerts"]["hours"][0] == 7
+    assert ReviewEvent.objects.filter(store=store, action="恢复继承").exists()
+
+
+def test_bulk_copy_rechecks_permissions_and_disables_rules(setup):
+    from apps.masterdata.models import StoreMaster
+    from tests.test_reviews_v3 import BASE, create_scope
+    from apps.sales_reviews.models import ReviewPolicy, ReviewSettings
+    client, actor, store, _ = setup
+    target = StoreMaster.objects.create(tenant=store.tenant, platform=store.platform, code="copy", name="copy",
+                                         country_code="PH", currency="PHP", timezone="Asia/Manila")
+    foreign = create_scope("external")[2]
+    config = ReviewPolicy.objects.create(store=store, editor=actor, alerts=dict(DEFAULT, owner=999999))
+    ReviewSettings.objects.create(store=store, editor=actor, auto_enabled=True, scheduled=True,
+        templates=[dict(name="A", language="en", content="Hi")],rules=[
+            dict(template="A", stars=[5], priority=1, enabled=True, include=[],exclude=[])])
+    url=f"{BASE}{store.pk}/copy/"
+    payload = dict(version=0, targets=[target.pk, foreign.pk], sections=["notice","reply"])
+    response = client.post(url,payload,format="json")
+    assert response.status_code == 200
+    assert all(r["reason"] for r in response.data["data"]["rows"])
+    assert not ReviewSettings.objects.filter(store=target).exists()
+    config.alerts["owner"] = actor.pk
+    config.save()
+    planned=client.post(url,payload,format="json").data["data"]["rows"]
+    assert not planned[0]["reason"] and planned[1]["reason"]
+    payload.update(confirm=True, versions={str(target.pk):planned[0]["version"]})
+    result=client.post(url,payload,format="json").data["data"]["rows"]
+    assert result[0]["saved"] and result[1]["reason"]
+    cfg=ReviewSettings.objects.get(store=target)
+    assert not cfg.auto_enabled and not cfg.scheduled and not cfg.rules[0]["enabled"]
+    assert client.post(url,payload,format="json").data["data"]["rows"][0]["reason"]

@@ -1,5 +1,6 @@
 """Review follow-up and non-deliverable notification previews."""
 import re
+from copy import deepcopy
 from datetime import timedelta
 from hashlib import sha256
 
@@ -25,9 +26,9 @@ SCENE = REVIEW_PREVIEW
 
 def policy_for(store):
     try:
-        return {**DEFAULT, **store.reviewpolicy.alerts}
+        return deepcopy({**DEFAULT, **store.reviewpolicy.alerts})
     except ReviewPolicy.DoesNotExist:
-        return DEFAULT.copy()
+        return deepcopy(DEFAULT)
 
 
 def risk(stars, text, policy):
