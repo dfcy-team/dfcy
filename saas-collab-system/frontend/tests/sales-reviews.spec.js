@@ -119,9 +119,11 @@ it('preserves both draft fields on cancelled navigation',async()=>{
 
 
 it('continues across the page boundary and shows exact deadline states',async()=>{
-  request.mockResolvedValueOnce(ok({stores})).mockResolvedValueOnce(ok({rows:[{id:30}],count:31}))
+  request.mockResolvedValueOnce(ok({stores})).mockResolvedValueOnce(ok({})).mockResolvedValueOnce(ok({rows:[{id:30}],count:31}))
     .mockResolvedValueOnce(ok({rows:[{id:31}],count:31}))
   const w=shallowMount(SalesReviews,{global})
+  await flushPromises()
+  w.vm.change('list')
   await flushPromises()
   w.vm.detail=30
   expect(w.vm.hasNextPage).toBe(true)
@@ -168,5 +170,52 @@ it('rejects late detail and statistics responses after switching scope',async()=
   await flushPromises()
   expect(w.vm.result.total).toBe(7)
   expect(w.vm.selected).toEqual([7])
+  w.unmount()
+})
+
+it('opens a 30-day overview and immediately scopes platform and shop clicks', async()=>{
+  request.mockResolvedValueOnce(ok({stores})).mockResolvedValue(ok({rows:[],count:0}))
+  const w=mount(SalesReviews,{global})
+  await flushPromises()
+  const initial=request.mock.calls[1][0].params
+  expect(initial.view).toBe('stats')
+  expect(Date.parse(initial.end)-Date.parse(initial.start)).toBe(29*86400000)
+  expect(w.findAll('[role=tab]')).toHaveLength(5)
+  await w.get('[data-shop="3"]').trigger('click')
+  expect(request.mock.lastCall[0].params.stores).toBe('3')
+  await w.get('[data-platform="shopee"]').trigger('click')
+  expect(request.mock.lastCall[0].params.stores).toBe('7')
+  expect(w.vm.draft).toEqual([])
+  w.vm.change('issues')
+  expect(request.mock.lastCall[0].params.start).toBeUndefined()
+  w.unmount()
+})
+
+it('searches authorized shops by code/name and clears only within platform until reset',async()=>{
+  const options=[{...stores[0],name:'同名',site:'PH',code:'L09'},{...stores[1],name:'同名',site:'SG',code:'S08'},
+    {...stores[0],id:9,name:'备用',code:'L10'}]
+  request.mockResolvedValueOnce(ok({stores:options})).mockResolvedValue(ok({rows:[],count:0}))
+  const w=mount(SalesReviews,{global})
+  await flushPromises()
+  const search=w.get('input[placeholder="搜索店铺编码或名称"]')
+  await search.setValue('同名')
+  expect(w.findAll('[data-shop]')).toHaveLength(2)
+  await search.setValue('l09')
+  expect(w.findAll('[data-shop]')).toHaveLength(1)
+  expect(w.get('[data-shop="3"]').attributes('title')).toContain('L09 · 同名 · PH')
+  w.vm.page=5
+  await w.get('[data-shop="3"]').trigger('click')
+  expect(request.mock.lastCall[0].params).toMatchObject({page:1,stores:'3'})
+  await w.get('[data-platform="shopee"]').trigger('click')
+  expect(w.text()).toContain('已清除不属于当前平台的店铺')
+  expect(request.mock.lastCall[0].params.stores).toBe('7')
+  await w.get('[data-platform="lazada"]').trigger('click')
+  await w.get('[data-shop="9"]').trigger('click')
+  w.vm.chooseShop(null)
+  expect(request.mock.lastCall[0].params.stores).toBe('3,9')
+  w.vm.reset()
+  const last=request.mock.lastCall[0].params
+  expect(last.stores).toBe('3,7,9')
+  expect(Date.parse(last.end)-Date.parse(last.start)).toBe(29*86400000)
   w.unmount()
 })

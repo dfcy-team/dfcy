@@ -117,7 +117,8 @@ def priority(qs):
                   for i, h in enumerate((2, 4, 24))], output_field=DateTimeField())
     return qs.filter(Q(stars__lte=3, first_seen_at__isnull=True) | Q(issue__isnull=False)).annotate(
         stage=Coalesce("issue__state", Value("unassigned")), rank=level,
-        deadline=Coalesce("issue__due", due), warning=Coalesce("issue__warning", warn))
+        deadline=Coalesce("issue__due", due), warning=Coalesce("issue__warning", warn),
+        escalation_at=Coalesce("issue__escalation_at", F("deadline") + timedelta(hours=24)))
 
 
 def mapped_products(qs):
@@ -159,8 +160,10 @@ def filter_reviews(qs, p, now):
         qs = qs.filter(pk=number(p["review"]))
     if p.get("stars"):
         qs = qs.filter(stars=sz.IntegerField(min_value=1, max_value=5).run_validation(p["stars"]))
-    if p.get("metric") in ("good", "low", "valid"):
-        qs = qs.filter(stars__range={"good": (4, 5), "low": (1, 3), "valid": (1, 5)}[p["metric"]])
+    if p.get("metric") in ("good", "low", "neutral"):
+        qs = qs.filter(sentiment=p["metric"])
+    if p.get("metric") == "valid":
+        qs = qs.filter(stars__range=(1, 5))
     for key in ("sku", "product", "store_id"):
         if key in p:
             qs = qs.filter(**{key: number(p[key]) if key == "store_id" else p[key]})
@@ -189,7 +192,7 @@ def filter_reviews(qs, p, now):
         if stage == "late":
             qs = qs.filter(deadline__lte=now)
         elif stage == "late24":
-            qs = qs.filter(deadline__lte=now-timedelta(hours=24))
+            qs = qs.filter(escalation_at__lte=now)
         elif stage == "backlog":
             qs = qs.filter(issue__next_check__lte=now)
         elif stage == "soon":
@@ -210,9 +213,24 @@ def filter_reviews(qs, p, now):
     return qs.order_by(Case(When(openable, then=0), default=1), "stars", "-posted", "-pk")
 
 
+def classified(qs, selected):
+    # Group matching policies to keep cross-store aggregates weighted by reviews.
+    groups = {}
+    for store_id, policy in ReviewPolicy.objects.filter(store_id__in=selected).values_list("store_id", "alerts"):
+        low = set(policy.get("stars", DEFAULT["stars"]))
+        good = set(policy.get("good", DEFAULT["good"])) - low
+        groups.setdefault((tuple(sorted(low)), tuple(sorted(good))), []).append(store_id)
+    conditions = []
+    for (low, good), stores_in_group in groups.items():
+        conditions.append(When(store_id__in=stores_in_group, then=Case(
+            When(stars__in=low, then=Value("low")), When(stars__in=good, then=Value("good")),
+            default=Value("neutral"))))
+    return qs.alias(sentiment=Case(*conditions, When(stars__lte=3, then=Value("low")), default=Value("good")))
+
+
 def totals():
     return dict(total=Count("pk"), valid=Count("pk", filter=Q(stars__range=(1, 5))),
-                good=Count("pk", filter=Q(stars__range=(4, 5))), low=Count("pk", filter=Q(stars__range=(1, 3))),
+                good=Count("pk", filter=Q(sentiment="good")), low=Count("pk", filter=Q(sentiment="low")),
                 avg=Avg("stars", filter=Q(stars__range=(1, 5))),
                 unanswered=Count("pk", filter=Q(replied=False) & ~Q(attempt__status="sent")),
                 unknown=Count("pk", filter=Q(replied__isnull=True) & ~Q(attempt__status="sent")))
@@ -222,9 +240,11 @@ def stats(qs, params, now):
     qs = qs.order_by()
     start, end = window(params)
     end = end or datetime.combine(now.astimezone(BJ).date()+timedelta(days=1), time.min, BJ)
-    start = start or end-timedelta(days=7)
+    start = start or end-timedelta(days=30)
     if not 0 < (end-start).days <= 366:
         raise ValidationError("趋势图请选择 1–366 天")
+    active = priority(qs).exclude(stage="resolved").aggregate(
+        open=Count("pk"), overdue=Count("pk", filter=Q(deadline__lte=now)))
     qs = qs.filter(posted__gte=start, posted__lt=end)
     daily = {d["date"]: d for d in qs.annotate(date=Cast(F("posted")+timedelta(hours=8), DateField())).values("date").annotate(**totals())}
     trend = [daily.get(d, dict(date=d, good=0, low=0, total=0))
@@ -255,7 +275,7 @@ def stats(qs, params, now):
     names = {(s, p): title for s, p, title in catalog_rows.values_list("store_id", "platform_product_id", "title")}
     for g in shown:
         g["title"] = names.get((g["shop_key"], g["product_key"]), "")
-    return dict(**qs.aggregate(**totals()), trend=trend, distribution=distribution,
+    return dict(**active, **qs.aggregate(**totals()), trend=trend, distribution=distribution,
                 products=dict(count=len(products), rows=shown))
 
 
@@ -390,6 +410,8 @@ def read(request):
             data["staff"] = staff(shop)
             data["manage_feishu"] = may_configure_feishu(user)
         return data
+    if view == "stats" or p.get("metric") in ("good", "low", "neutral"):
+        qs = classified(qs, selected)
     if view == "stats":
         return stats(qs, p, now)
     if view not in ("list", "issues", "detail"):
@@ -403,7 +425,7 @@ def read(request):
             unassigned=Count("pk", filter=Q(stage="unassigned") | unavailable_owners(active)),
             soon=Count("pk", filter=Q(warning__lte=now, deadline__gt=now)),
             late=Count("pk", filter=Q(deadline__lte=now)),
-            late24=Count("pk", filter=Q(deadline__lte=now-timedelta(hours=24))),
+            late24=Count("pk", filter=Q(escalation_at__lte=now)),
             backlog=Count("pk", filter=Q(issue__next_check__lte=now)),
             waiting_since=Min("issue__next_check", filter=Q(issue__next_check__lte=now)),
             oldest=Min("deadline", filter=Q(deadline__lte=now)))
@@ -462,6 +484,14 @@ class CalendarInput(sz.Serializer):
 
 
 class PolicyInput(sz.Serializer):
+    good = sz.ListField(child=sz.IntegerField(min_value=1, max_value=5), max_length=5, required=False)
+
+    def validate(self, data):
+        data.setdefault("good", sorted(set(DEFAULT["good"]) - set(data["stars"])))
+        if set(data["good"]) & set(data["stars"]):
+            raise sz.ValidationError("好评与差评星级不能重叠")
+        return data
+
     calendar = CalendarInput(allow_null=True, default=None)
     severe_hours = sz.IntegerField(min_value=1, max_value=168, default=1)
     enabled = sz.BooleanField()

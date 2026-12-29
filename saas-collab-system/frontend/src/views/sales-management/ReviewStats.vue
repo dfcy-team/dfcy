@@ -1,26 +1,32 @@
 <script setup>
-import { computed } from 'vue'
-const props = defineProps({ data: Object })
+import { computed, ref } from 'vue'
+const props = defineProps({ data: Object, productsOnly: Boolean })
 const emit = defineEmits(['drill'])
 const rate = (n, d) => d ? (100*n/d).toFixed(2)+'%' : '—'
 const cards = computed(() => {
   const d = props.data
-  return [['评论总数',d.total,{}],['好评率',rate(d.good,d.valid),{metric:'good'}],['差评率',rate(d.low,d.valid),{metric:'low'}],
-    ['未回复',d.unanswered,{state:'unanswered'}],['平均评分',d.avg?.toFixed(2) ?? '—',{metric:'valid'}],['状态未知',d.unknown,{state:'unknown'}]]
+  return [['新增评价',d.total,{}],['平均评分',d.avg?.toFixed(2) ?? '—',{metric:'valid'}],
+    ['好评率',rate(d.good,d.valid),{metric:'good'}],['新增差评',d.low,{metric:'low'}],
+    ['全部在办',d.open,{stage:'open'}],['已超时',d.overdue,{stage:'late'}]]
 })
-const peak = computed(() => Math.max(1,...props.data.trend.map(d => d.total)))
+const mode=ref('total')
+const value=d=>mode.value==='rate' ? (d.valid ? 100*d.low/d.valid : null) : d[mode.value]
+const label=d=>value(d)==null?'—':mode.value==='total'?d.total:value(d).toFixed(2)+(mode.value==='rate'?'%':'')
+const peak = computed(() => Math.max(1,...props.data.trend.map(d => value(d) ?? 0)))
+const drillDay=d=>emit('drill',{start:d.date,end:d.date,metric:{rate:'low',avg:'valid'}[mode.value]})
 </script>
 <template>
-  <section class="metrics">
+  <section v-if="!productsOnly" class="metrics">
     <button v-for="[label,value,query] in cards" :key="label" @click="emit('drill',query)">{{label}}<strong>{{value}}</strong></button>
   </section>
-  <section class="charts">
-    <div><b>每日评价 · 好评 / 低星</b>
+  <section v-if="!productsOnly" class="charts">
+    <div><b>每日趋势</b>
+      <el-radio-group v-model="mode" size="small"><el-radio-button value="total">评价数</el-radio-button><el-radio-button value="rate">差评率</el-radio-button><el-radio-button value="avg">平均分</el-radio-button></el-radio-group>
       <div class="trend">
         <div v-for="d in data.trend" :key="d.date">
-          <button v-for="key in ['good','low']" :key="key" :class="key" :style="{height: 105*d[key]/peak+'px'}"
-            :title="d.date+' · '+d[key]" @click="emit('drill',{metric:key,start:d.date,end:d.date})">{{d[key] || ''}}</button>
-          <button @click="emit('drill',{start:d.date,end:d.date})">{{d.date.slice(5)}}</button>
+          <button :class="mode==='rate'?'low':'good'" :style="{height: 105*value(d)/peak+'px'}"
+            :title="d.date+' · '+label(d)" @click="drillDay(d)">{{label(d)}}</button>
+          <button @click="drillDay(d)">{{d.date.slice(5)}}</button>
         </div>
       </div>
     </div>

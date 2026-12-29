@@ -6,9 +6,13 @@ import ReviewStats from './ReviewStats.vue'
 import ReviewDetail from './ReviewDetail.vue'
 import ReviewSync from './ReviewSync.vue'
 
-const tabs={list:'评论列表',issues:'差评管理',stats:'评论统计',templates:'回复模板',rules:'自动回复规则',logs:'操作记录'}
+const tabs={stats:'评价概览',list:'评论列表',products:'商品评价',issues:'差评管理',templates:'评论设置'}
+const sections={templates:'回复模板',rules:'自动回复规则',alerts:'差评预警与日历',logs:'操作记录'}
+const searchShop=ref(''), showAll=ref(false)
+const brands={shopee:'Shopee',lazada:'Lazada',tiktok:'TikTok Shop'}
+
 const replies={open:'待回复',sent:'已回复',failed:'回复异常',blocked:'不可回复',unanswered:'未回复',unknown:'状态未知'}
-const tab=ref('list'), shops=ref([]), selected=ref([]), draft=ref([]), range=ref([date(6),date()])
+const tab=ref('stats'), shops=ref([]), selected=ref([]), draft=ref([]), range=ref([date(29),date()])
 const query=ref({}), page=ref(1), result=ref(), badge=ref(0), checked=ref([]), table=ref()
 const loading=ref(false), error=ref(''), detail=ref(), sync=ref(false), batch=ref(), previous=ref(), alerts=ref(false)
 const assigning=ref(), assignee=ref()
@@ -41,7 +45,7 @@ async function assign(){
   }finally{busy.value=false}
 }
 const offset=ref(0), now=ref(Date.now()), expanded=ref([]), busy=ref(false)
-const config=computed(()=>['templates','rules'].includes(tab.value))
+const config=computed(()=>['templates','rules','alerts'].includes(tab.value))
 const store=computed(()=>shops.value.find(s=>s.id===selected.value[0]))
 const groups=computed(()=>[...new Set(shops.value.map(s=>s.platform))])
 const count=computed(()=>result.value?.products?.count ?? result.value?.count ?? 0)
@@ -52,16 +56,31 @@ const scope=computed(()=>draft.value.length ? draft.value : options.value.map(s=
 const appliedFilters=ref('')
 const filters=computed(()=>JSON.stringify([query.value,range.value]))
 const pending=computed(()=>scope.value.join()!==selected.value.join() || filters.value!==appliedFilters.value)
+const visibleShops=computed(()=>{
+  const term=searchShop.value.trim().toLowerCase()
+  if(term)return options.value.filter(s=>[s.code,s.name,s.site].join(' ').toLowerCase().includes(term))
+  return showAll.value?options.value:options.value.slice(0,10)
+})
+function chooseShop(id){
+  draft.value=id==null?[]:!multi.value?[id]:draft.value.includes(id)?draft.value.filter(v=>v!==id):[...draft.value,id]
+  apply()
+}
 function platformChanged(){
+  searchShop.value=''
+  showAll.value=false
   const valid=draft.value.filter(id=>options.value.some(s=>s.id===id))
   notice.value=valid.length===draft.value.length?'':'已清除不属于当前平台的店铺'
   draft.value=valid
+  const message=notice.value
+  apply()
+  notice.value=message
 }
 function reset(){
   draft.value=[]
   platform.value=notice.value=''
-  multi.value=false
-  range.value=tab.value==='issues'?[]:[date(6),date()]
+  multi.value=showAll.value=false
+  searchShop.value=''
+  range.value=tab.value==='issues'?[]:[date(29),date()]
   query.value=tab.value==='issues'?{stage:'open'}:tab.value==='stats'?{sort:'avg'}:{}
   apply()
 }
@@ -88,7 +107,7 @@ async function load(reset=true){
   result.value=null
   loading.value=false
   if(config.value || !selected.value.length)return
-  const params={view:tab.value,stores:selected.value.join(','),page:page.value,...query.value}
+  const params={view:tab.value==='products'?'stats':tab.value,stores:selected.value.join(','),page:page.value,...query.value}
   if(range.value?.length)Object.assign(params,{start:range.value[0],end:range.value[1]})
   loading.value=true
   try{
@@ -104,9 +123,9 @@ let beforeConfig
 function change(key){
   sync.value=alerts.value=false
   detail.value=assigning.value=null
-  if(!config.value && ['templates','rules'].includes(key)){
+  if(!config.value && ['templates','rules','alerts'].includes(key)){
     beforeConfig={selected:selected.value,draft:draft.value,platform:platform.value,multi:multi.value}
-  }else if(config.value && !['templates','rules'].includes(key) && beforeConfig){
+  }else if(config.value && !['templates','rules','alerts'].includes(key) && beforeConfig){
     selected.value=beforeConfig.selected
     draft.value=beforeConfig.draft
     platform.value=beforeConfig.platform
@@ -117,7 +136,7 @@ function change(key){
   query.value=key==='issues'?{stage:'open'}:key==='stats'?{sort:'avg'}:{}
   previous.value=null
   if(key==='issues')range.value=[]
-  else if(!range.value?.length)range.value=[date(6),date()]
+  else if(!range.value?.length)range.value=[date(29),date()]
   load()
 }
 function apply(){
@@ -130,15 +149,16 @@ function apply(){
 }
 function dates(n){range.value=n?[date(n-1),date()]:[];apply()}
 function drill(params){
-  previous.value={range:range.value,page:page.value,q:query.value,y:window.scrollY}
+  previous.value={from:tab.value,range:range.value,page:page.value,q:query.value,y:window.scrollY}
   query.value={...params}
   if(params.start){range.value=[params.start,params.end];delete query.value.start;delete query.value.end}
-  tab.value='list'
+  tab.value=params.stage?'issues':'list'
+  if(params.stage)range.value=[]
   load()
 }
 async function back(){
   const p=previous.value
-  tab.value='stats'
+  tab.value=p.from
   query.value=p.q
   range.value=p.range
   page.value=p.page
@@ -200,32 +220,43 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
   <header><h2>评论管理</h2><span>外发关闭 · 买家回复与飞书通知仅可预览</span>
     <el-button v-if="tab==='list'" type="primary" :disabled="pending || !shops.some(s=>selected.includes(s.id) && s.manage && s.platform!=='tiktok')" @click="sync=true">同步评论</el-button>
   </header>
-  <el-tabs :model-value="tab" @tab-click="pane=>change(pane.paneName)">
+  <el-tabs :model-value="sections[tab]?'templates':tab" @tab-click="pane=>change(pane.paneName)">
     <el-tab-pane v-for="(name,key) in tabs" :key="key" :name="key" :label="name+(key==='issues'?' · '+badge:'')"/>
   </el-tabs>
+  <div v-if="sections[tab]" class="bar">
+    <el-button v-for="(label,key) in sections" :key="key" :type="tab===key?'primary':''" @click="change(key)">{{label}}</el-button>
+  </div>
+  <div class="scope-row">
+    <span>平台</span>
+    <button v-for="g in ['',...groups]" :key="g" :data-platform="g" :aria-pressed="platform===g" @click="platform=g;platformChanged()">
+      <i v-if="g" :class="g">{{g==='tiktok'?'♪':g[0].toUpperCase()}}</i>{{brands[g] || g || '全部'}}
+    </button>
+  </div>
+  <div class="scope-row">
+    <span>店铺</span>
+    <button :aria-pressed="!draft.length" @click="chooseShop(null)">全部</button>
+    <button v-for="s in visibleShops" :key="s.id" :data-shop="s.id" :aria-pressed="draft.includes(s.id)"
+      :title="[s.code,s.name,s.site,s.manage?'':'只读'].filter(Boolean).join(' · ')" @click="chooseShop(s.id)">
+      {{s.code || s.name}}{{s.manage?'':' · 只读'}}
+    </button>
+    <small v-if="!visibleShops.length">没有匹配的店铺</small>
+    <button v-if="options.length>10 && !searchShop" @click="showAll=!showAll">{{showAll?'收起':'展开全部'}}</button>
+    <el-input v-model="searchShop" clearable placeholder="搜索店铺编码或名称" style="width:190px"/>
+    <button :aria-pressed="multi" @click="multi=!multi;if(!multi && draft.length>1)chooseShop(draft[0])">{{multi?'退出多选':'多选'}}</button>
+  </div>
   <div class="bar">
-    <el-select v-model="platform" clearable placeholder="全部平台" @change="platformChanged">
-      <el-option v-for="g in groups" :key="g" :label="g" :value="g"/>
-    </el-select>
     <details v-if="multi && draft.length" class="shop-summary">
       <summary>已选 {{draft.length}} 家 · 查看明细</summary>
       <div v-for="s in options.filter(s=>draft.includes(s.id))" :key="s.id">
         {{s.code}} · {{s.name}} · {{s.site}} {{s.manage?'':'只读'}}
       </div>
     </details>
-    <el-select no-match-text="没有匹配的店铺编号或名称" :key="String(multi)" :model-value="multi?draft:draft[0]" :multiple="multi"
-      filterable clearable collapse-tags collapse-tags-tooltip placeholder="全部可见店铺" style="width:300px"
-      @update:model-value="value=>draft=multi?(value || []):value?[value]:[]">
-      <el-option v-for="s in options" :key="s.id" :value="s.id"
-        :label="[s.code,s.name,s.site,s.platform,s.manage?'':'只读'].filter(Boolean).join(' · ')"/>
-    </el-select>
-    <el-button :disabled="multi && draft.length>1" @click="multi=!multi">{{multi?'单选':'多选'}} {{draft.length || ''}}</el-button>
     <el-button type="primary" @click="apply">查询</el-button><el-button @click="reset">重置</el-button>
     <small v-if="notice">{{notice}}</small>
     <small v-if="pending">尚未查询，仍显示上次结果（{{selected.length===1?store?.name:selected.length+' 家店铺'}}）</small>
     <template v-if="!config">
-      <el-date-picker v-model="range" type="daterange" value-format="YYYY-MM-DD" :clearable="tab!=='stats'" range-separator="至" start-placeholder="不限起日" end-placeholder="不限止日"/>
-      <el-button v-for="n in [1,2,7]" :key="n" @click="dates(n)">{{n===1?'今天':'近 '+n+' 天'}}</el-button>
+      <el-date-picker v-model="range" type="daterange" value-format="YYYY-MM-DD" :clearable="!['stats','products'].includes(tab)" range-separator="至" start-placeholder="不限起日" end-placeholder="不限止日"/>
+      <el-button v-for="n in [1,2,7,30]" :key="n" @click="dates(n)">{{n===1?'今天':'近 '+n+' 天'}}</el-button>
       <small>北京时间</small>
       <el-button v-if="tab==='list'" @click="range=[date(1),date(1)];query={metric:'low'};apply()">昨日低星</el-button>
     </template>
@@ -275,9 +306,9 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       <el-button v-if="tab==='list'" :disabled="pending" @click="result?.rows.filter(r=>r.manage && !r.issue && r.replied===false && !r.attempt && r.platform!=='tiktok').forEach(r=>table.toggleRowSelection(r,true))">选择可操作项</el-button>
       <el-button :disabled="pending" v-if="checked.length" :loading="busy" @click="preview">批量预览（{{checked.length}}）</el-button>
     </div>
-    <template v-if="tab==='stats'">
+    <template v-if="['stats','products'].includes(tab)">
       <el-radio-group v-model="query.sort" @change="apply"><el-radio-button value="avg">低评分优先</el-radio-button><el-radio-button value="low">低星数优先</el-radio-button><el-radio-button value="rate">差评率优先</el-radio-button><el-radio-button value="volume">评价数优先</el-radio-button></el-radio-group>
-      <ReviewStats v-if="result" :data="result" @drill="drill"/>
+      <ReviewStats v-if="result?.products" :products-only="tab==='products'" :data="result" @drill="drill"/>
     </template>
     <template v-else-if="tab==='logs'">
       <div class="bar">
@@ -356,6 +387,14 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
 </main>
 </template>
 <style scoped>
+.scope-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px 0;border-bottom:1px solid var(--el-border-color-lighter)}
+.scope-row span{color:var(--el-text-color-secondary);width:52px}
+.scope-row button{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border:0;border-radius:4px;background:transparent;color:inherit;cursor:pointer}
+.scope-row button:hover,.scope-row [aria-pressed=true]{background:var(--el-color-primary-light-9);color:var(--el-color-primary)}
+.scope-row i{background:#171717;color:white;border-radius:4px;font:700 12px/18px sans-serif;width:18px}
+.scope-row .shopee{background:#ee4d2d}
+.scope-row .lazada{background:linear-gradient(135deg,#ff8c00,#ed0080 55%,#4822e4)}
+
 .reviews{padding:20px;color:#25384d;background:white;font-size:14px;line-height:1.55}
 header,.bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:16px}
 header h2{font-size:21px;margin:0}

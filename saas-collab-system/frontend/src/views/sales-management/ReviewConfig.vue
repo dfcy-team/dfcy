@@ -100,11 +100,29 @@ async function applyCopy(){
         <el-select v-model="cfg.alerts[key]" filterable clearable :value-on-clear="null" :multiple="key==='recipients'">
           <el-option v-for="u in cfg.staff" :key="u.id" :value="u.id" :label="u.name+(u.bound?' · 飞书已绑定':' · 未绑定')"/>
         </el-select></el-form-item></div>
-      <el-checkbox-group v-model="cfg.alerts.stars"><el-checkbox v-for="n in 5" :key="n" :value="n">{{n}} 星预警</el-checkbox></el-checkbox-group>
+      <el-form-item label="差评星级"><el-checkbox-group v-model="cfg.alerts.stars"><el-checkbox v-for="n in 5" :key="n" :value="n" :disabled="cfg.alerts.good.includes(n)">{{n}} 星</el-checkbox></el-checkbox-group></el-form-item>
+      <el-form-item label="好评星级"><el-checkbox-group v-model="cfg.alerts.good"><el-checkbox v-for="n in 5" :key="n" :value="n" :disabled="cfg.alerts.stars.includes(n)">{{n}} 星</el-checkbox></el-checkbox-group></el-form-item>
+      <p>未选中的星级计入中评。命中投诉词的评价保留原星级。</p>
       <el-form-item v-for="key in ['negative','severe']" :key="key" :label="key==='negative'?'普通风险词':'严重投诉词'">
         <el-input type="textarea" :model-value="cfg.alerts[key].join(', ')" @change="v=>cfg.alerts[key]=words(v)" placeholder="用逗号或换行分隔"/>
       </el-form-item>
-      <div class="line"><el-form-item v-for="n in 4" :key="n" :label="levels[n]+' · 时限（小时）'"><el-input-number v-model="cfg.alerts.hours[n-1]" :min="1" :max="168"/></el-form-item>
+      <el-form-item label="北京时间工作日历">
+        <el-switch :model-value="!!cfg.alerts.calendar" active-text="按工作时段" inactive-text="连续计时"
+          @change="on=>cfg.alerts.calendar=on?{days:[1,2,3,4,5],slots:[['09:00','18:00']],holidays:[],extra:[]}:null"/>
+      </el-form-item>
+      <template v-if="cfg.alerts.calendar">
+        <el-checkbox-group v-model="cfg.alerts.calendar.days"><el-checkbox v-for="n in 7" :key="n" :value="n">周{{'一二三四五六日'[n-1]}}</el-checkbox></el-checkbox-group>
+        <div class="line" v-for="(slot,i) in cfg.alerts.calendar.slots" :key="i">
+          <el-time-picker v-model="cfg.alerts.calendar.slots[i]" is-range format="HH:mm" value-format="HH:mm" :clearable="false"/>
+          <el-button :disabled="cfg.alerts.calendar.slots.length===1" @click="cfg.alerts.calendar.slots.splice(i,1)">移除时段</el-button>
+        </div>
+        <el-button :disabled="cfg.alerts.calendar.slots.length>=12" @click="cfg.alerts.calendar.slots.push(['18:00','20:00'])">增加时段</el-button>
+        <el-form-item v-for="key in ['holidays','extra']" :key="key" :label="key==='holidays'?'节假日':'调休上班'">
+          <el-date-picker type="dates" value-format="YYYY-MM-DD" :model-value="cfg.alerts.calendar[key]" @update:model-value="v=>cfg.alerts.calendar[key]=v || []"/>
+        </el-form-item>
+      </template>
+      <el-form-item label="严重投诉（小时）"><el-input-number v-model="cfg.alerts.severe_hours" :min="1" :max="168"/></el-form-item>
+      <div class="line"><el-form-item v-for="n in 4" :key="n" :label="['一星','二星','三星','高星风险'][n-1]+' · 时限（小时）'"><el-input-number v-model="cfg.alerts.hours[n-1]" :min="1" :max="168"/></el-form-item>
         <el-form-item label="预警阈值 %"><el-input-number v-model="cfg.alerts.threshold" :min="1" :max="99"/></el-form-item>
         <el-form-item label="超时重复间隔（小时）"><el-input-number v-model="cfg.alerts.repeat" :min="1" :max="48"/></el-form-item>
       </div>

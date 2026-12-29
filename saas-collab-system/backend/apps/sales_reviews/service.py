@@ -33,7 +33,8 @@ def may_manage(user, store_id):
 def decision(review, config, trace=None):
     if review.replied is not False or hasattr(review, "attempt"):
         return "skip", ""
-    if risk(review.stars, review.text, policy_for(config.store))[0]:
+    policy = policy_for(config.store)
+    if review.stars not in policy["good"] or risk(review.stars, review.text, policy)[0]:
         return "manual", ""
     templates = {t["name"]: t["content"] for t in config.templates if t.get("enabled", True)}
     rules = [ReplyRule(review.store_id, review.platform, templates[r["template"]], r["stars"],

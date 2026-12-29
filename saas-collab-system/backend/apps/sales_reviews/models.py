@@ -68,10 +68,14 @@ class ReviewCase(models.Model):
     started = models.DateTimeField()
     due = models.DateTimeField()
     warning = models.DateTimeField(null=True)
+    escalation_at = models.DateTimeField(null=True, editable=False)
 
     def save(self, *args, **kwargs):
         from .alerts import warning_at
+        from datetime import timedelta
+        from .worktime import advance
         self.warning = warning_at(self)
+        self.escalation_at = advance(self.due, timedelta(hours=24), self.snapshot.get("calendar"))
         super().save(*args, **kwargs)
 
     next_check = models.DateTimeField(null=True, db_index=True)

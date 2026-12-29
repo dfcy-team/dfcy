@@ -16,7 +16,7 @@ from .rules import _normalize
 from .worktime import advance, elapsed
 
 LEVELS = {1: "紧急", 2: "高优先", 3: "普通", 4: "关键词"}
-DEFAULT = dict(enabled=False, stars=[1, 2, 3], negative=[], severe=[], hours=[2, 4, 8, 8], severe_hours=1, calendar=None,
+DEFAULT = dict(enabled=False, stars=[1, 2, 3], good=[4, 5], negative=[], severe=[], hours=[2, 4, 8, 8], severe_hours=1, calendar=None,
                auto_assign=False, owner=None, supervisor=None, recipients=[], channels=["internal"],
                threshold=80, repeat=4)
 SCENE = REVIEW_PREVIEW
@@ -200,7 +200,7 @@ def detect(review, policy, historical=False):
     due = advance(start, timedelta(hours=hours), snapshot.get("calendar"))
     if issue:
         if issue.level > level or set(reasons) - set(issue.reasons):
-            urgent = level == 1 and issue.level > level
+            urgent = bool(set(policy["severe"]).intersection(reasons) - set(issue.reasons))
             issue.level = min(level, issue.level)
             issue.reasons = list(dict.fromkeys(issue.reasons + reasons))
             issue.due = min(issue.due, due)
@@ -209,7 +209,7 @@ def detect(review, policy, historical=False):
             issue.version += 1
             issue.save()
             track(issue, "风险变化")
-            if urgent and not historical:
+            if urgent and not historical and issue.state != "resolved":
                 record_stage(issue, "严重投诉升级")
         return issue
     owner = None if historical else default_owner(review.store, policy)

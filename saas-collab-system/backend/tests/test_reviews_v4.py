@@ -71,3 +71,45 @@ def test_calendar_boundaries():
     assert overnight.is_valid()
     assert advance(FRIDAY, timedelta(hours=4), overnight.validated_data) == FRIDAY.replace(
         day=26, hour=2, minute=0)
+
+
+def test_neutral_drill_and_open_scope(setup):
+    from apps.sales_reviews.models import ReviewPolicy
+    from tests.test_reviews_v3 import BASE
+    client, actor, store, row = setup
+    row.stars = 3
+    row.first_seen_at = FRIDAY
+    row.save()
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts={"stars": [1, 2], "good": [4, 5]})
+    stats = client.get(BASE, {"view": "stats"}).data["data"]
+    assert stats["low"] == stats["good"] == stats["open"] == 0
+    assert len(stats["trend"]) == 30
+    for metric, expected in (("neutral", 1), ("good", 0), ("low", 0)):
+        assert client.get(BASE, {"view": "list", "metric": metric}).data["data"]["count"] == expected
+
+
+def test_workday_escalation(setup):
+    from unittest.mock import patch
+    from apps.sales_reviews.alerts import scan_due
+    from apps.sales_reviews.models import ReviewPolicy, ReviewEvent, ReviewReply
+    actor, store, row = setup[1:]
+    policy = dict(DEFAULT, calendar=WORK, enabled=True, recipients=[actor.pk])
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts=policy)
+    row.first_seen_at = FRIDAY
+    row.stars = 1
+    row.save()
+    with patch("apps.sales_reviews.alerts.timezone.now", return_value=FRIDAY):
+        issue = detect(row, policy)
+    at = FRIDAY.replace(day=30, hour=16, minute=30)
+    from apps.sales_reviews.workspace import priority
+    from apps.sales_reviews.models import ProductReview
+    pending = priority(ProductReview.objects.filter(pk=row.pk))
+    assert not pending.filter(escalation_at__lt=at).exists()
+    assert pending.filter(escalation_at=at).exists()
+    assert phase(issue, at - timedelta(seconds=1))[0] == "超时提醒 5"
+    with patch("apps.sales_reviews.alerts.timezone.now", return_value=at):
+        scan_due()
+        scan_due()
+    events = ReviewEvent.objects.filter(kind="alert").exclude(action="首次预警")
+    assert list(events.values_list("action", "status")) == [("超时24小时升级", "preview")]
+    assert not ReviewReply.objects.exists()
