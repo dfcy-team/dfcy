@@ -125,5 +125,27 @@ def test_cold_scope(example):
         order.normalized_status = 'cancelled'
         order.save()
         rows = tenant_cancellations(orders, cases, user.tenant_id, True, now)
-        assert sum(row['n'] for row in rows) == 1
-        assert rows[0]['platform_id'] == order.platform_id
+        if rows is not None:
+            assert sum(row['n'] for row in rows) == 1
+            assert rows[0]['platform_id'] == order.platform_id
+        result = client_for(user).get(BASE, dict(unified=1, facets=1, hide_exempt=1))
+        assert sum(sum(g['store_id'].values()) for g in result.json()['data']['facets'].values()) == 2
+
+
+def test_unsafe_tracking_plan_uses_fallback(example):
+    from django.db import connection
+    from apps.sales_management.aftersales_api import tenant_cancellations
+    if connection.vendor != 'mysql':
+        pytest.skip('MySQL execution plans only')
+    user, order, _, _ = example
+    seen = []
+    def stale(execute, sql, params, many, context):
+        if 'idx_price_store_day' in sql:
+            assert sql.startswith('EXPLAIN ')
+            seen.append(True)
+            return execute("SELECT 1, 'UNION', '<derived4>', NULL, 'ALL', NULL, NULL, NULL, NULL", (), many, context)
+        return execute(sql, params, many, context)
+    with connection.execute_wrapper(stale):
+        rows = tenant_cancellations(type(order).objects.filter(tenant=user.tenant),
+                                   AftersalesCase.objects.filter(tenant=user.tenant), user.tenant_id, True, timezone.now())
+    assert seen and rows is None

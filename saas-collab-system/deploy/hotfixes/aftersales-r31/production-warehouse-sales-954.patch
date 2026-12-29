@@ -1,6 +1,6 @@
 --- a/apps/sales_management/aftersales_api.py
 +++ b/apps/sales_management/aftersales_api.py
-@@ -256,50 +256,124 @@
+@@ -256,50 +256,131 @@
      return qs
 
 
@@ -75,7 +75,14 @@
 +        LIMIT 4001
 +    """
 +    with db.cursor() as cur:
-+        cur.execute(sql, [tenant_id, hide, db.ops.adapt_datetimefield_value(now), tenant_id, tenant_id])
++        params = [tenant_id, hide, db.ops.adapt_datetimefield_value(now), tenant_id, tenant_id]
++        # Stale statistics may turn the tracking join into a repeated full scan.
++        cur.execute('EXPLAIN ' + sql, params)
++        if not any(row[2].startswith('<derived') and row[4] in ('ref', 'eq_ref')
++                   and any(ref.endswith('.o.id') or ref == 'o.id' for ref in (row[8] or '').split(','))
++                   for row in cur.fetchall() if row[2]):
++            return None
++        cur.execute(sql, params)
 +        rows = cur.fetchmany(4001)
 +    platforms = {}
 +    if len(rows) > 4000:
@@ -158,7 +165,7 @@
      if unified:
          for data in result.values():
              for name, (field, _) in GROUPS.items():
-@@ -321,15 +395,19 @@
+@@ -321,15 +402,19 @@
      name = recipient.get('name_masked') if isinstance(recipient, dict) else None
      if isinstance(name, str) and len(name) == 4 and name.endswith('***'):
          row['recipient_masked'] = name
@@ -181,7 +188,7 @@
          if isinstance(buyer, str) and len(buyer) == 7 and buyer.startswith('***') and buyer[3:].isdigit():
              row['buyer_id_masked'] = buyer
      if platform == 'tiktok':
-@@ -380,6 +458,9 @@
+@@ -380,6 +465,9 @@
              if not detail and len(rows) == 2:
                  break
      if rows:
@@ -191,7 +198,7 @@
          row['reverse_legs'] = rows
          row['reverse_more'] = len(legs) > len(rows)
          row['reverse_collected'] = timestamp(snap.get('collected_at_utc'))
-@@ -422,6 +503,7 @@
+@@ -422,6 +510,7 @@
          from .views import _pagination
          orders, refunds = source_rows(request)
          cases = visible_cases(request.user)
@@ -199,7 +206,7 @@
          warehouse_orders = orders.exclude(normalized_status='cancelled').filter(pk__in=Subquery(cases.filter(source_key__startswith='order:').values('order_id')))
          warehouse_orders = warehouse_orders.order_by().annotate(source_key=Concat(Value('order:'), Cast('pk', CharField())))
          orders = orders.filter(normalized_status='cancelled').order_by().annotate(
-@@ -442,15 +524,15 @@
+@@ -442,15 +531,15 @@
              ).order_by().values('order_id')
              orders = orders.exclude(pk__in=Subquery(exempt))
          if request.query_params.get('facets') == '1':

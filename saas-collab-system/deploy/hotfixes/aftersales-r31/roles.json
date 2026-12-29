@@ -2,7 +2,7 @@
   "production-backend-1": {
     "apps/sales_management/aftersales_api.py": [
       "bbed39a78511e22c94f879697dae12877aa4c0e3b7819b02bd2abdc9d1dd50b7",
-      "3f968a6edf9c99071093712929d530591c6e7b6c769c1748f8cede93e91c8c68"
+      "7272fe67eb160ddc349b65efcde2e0762ee61dbf377629c1e5474da6d252d26e"
     ],
     "apps/sales_management/services.py": [
       "fc70ad0870ef84d51ceecc0f74224b4be61f6790a6fbff5544913e7c8124f25a",
@@ -20,7 +20,7 @@
   "production-warehouse-sales-954": {
     "apps/sales_management/aftersales_api.py": [
       "bbed39a78511e22c94f879697dae12877aa4c0e3b7819b02bd2abdc9d1dd50b7",
-      "3f968a6edf9c99071093712929d530591c6e7b6c769c1748f8cede93e91c8c68"
+      "7272fe67eb160ddc349b65efcde2e0762ee61dbf377629c1e5474da6d252d26e"
     ],
     "apps/sales_management/services.py": [
       "fc70ad0870ef84d51ceecc0f74224b4be61f6790a6fbff5544913e7c8124f25a",
