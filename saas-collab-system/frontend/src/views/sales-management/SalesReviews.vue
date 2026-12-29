@@ -4,6 +4,7 @@ import { get,post,date,stamp,levels,stages,states,kinds } from './reviewWorkspac
 import { ElMessageBox, ElMessage } from 'element-plus'
 import { downloadApiFile } from '../../api/request'
 import ReviewConfig from './ReviewConfig.vue'
+import ReviewReport from './ReviewReport.vue'
 import ReviewProduct from './ReviewProduct.vue'
 import ReviewStats from './ReviewStats.vue'
 import ReviewDetail from './ReviewDetail.vue'
@@ -164,9 +165,9 @@ function quickFilter(key){
   apply()
 }
 function dates(n){range.value=n?[date(n-1),date()]:[];apply()}
-const productPage=ref(null)
-function showProduct(key){
-  productPage.value={key,stores:selected.value.join(','),range:[...range.value],scroll:window.scrollY}
+const productPage=ref(null), reportOpen=ref(false)
+function showProduct(key,period){
+  productPage.value={key,stores:key.store_id?String(key.store_id):selected.value.join(','),range:period || [...range.value],scroll:window.scrollY}
   window.scrollTo(0,0)
 }
 async function closeProduct(){
@@ -266,6 +267,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
 <main v-show="!productPage" class="reviews">
   <header><h2>评论管理</h2><span>外发关闭 · 买家回复与飞书通知仅可预览</span>
     <el-button v-if="['list','products','issues'].includes(tab)" :disabled="pending || busy || loading || !count" @click="exportCurrent">导出 Excel</el-button>
+    <el-button :disabled="pending || !selected.length" @click="reportOpen=true">日报与周报</el-button>
     <el-button @click="change('logs');query.kind='product_alert';load()">商品预警记录</el-button>
     <el-button v-if="tab==='list'" type="primary" :disabled="pending || !shops.some(s=>selected.includes(s.id) && s.manage && s.platform!=='tiktok')" @click="sync=true">同步评论</el-button>
   </header>
@@ -433,6 +435,9 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
     <el-pagination v-if="tab!=='stats' && count" :disabled="pending" v-model:current-page="page" :total="count" :page-size="30" layout="total,prev,pager,next" @current-change="load(false)"/>
   </section>
   <ReviewDetail v-if="detail" :id="detail" :next-id="nextId" :has-next-page="hasNextPage" @close="detail=null" @next="nextReview" @changed="load(false)"/>
+  <el-drawer v-model="reportOpen" size="min(960px,100%)" title="日报与周报 · 仅预览" destroy-on-close>
+    <ReviewReport v-if="reportOpen" :shops="shops.filter(s=>selected.includes(s.id))" @product="(key,period)=>{reportOpen=false;showProduct(key,period)}"/>
+  </el-drawer>
   <ReviewSync v-if="sync" :stores="shops" :selected="selected" @close="sync=false" @done="load(false)" @logs="sync=false;change('logs');query.kind='sync';load()"/>
   <el-drawer v-model="alerts" title="差评预警设置" size="min(800px,100%)" destroy-on-close>
     <ReviewConfig v-if="alerts && store" :store="store" :stores="shops" tab="alerts"/>

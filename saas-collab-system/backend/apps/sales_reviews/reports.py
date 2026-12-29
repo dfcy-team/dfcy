@@ -1,0 +1,76 @@
+"""Read-time reports. Scheduled markers contain no message or executable payload."""
+from datetime import timedelta
+
+from django.db.models import Avg, Count, F, Min, Q
+from rest_framework.exceptions import ValidationError
+
+from .models import ProductReview, ReviewEvent, ReviewPolicy
+from .worktime import BJ
+
+
+def bounds(now, period):
+    today = now.astimezone(BJ).replace(hour=0, minute=0, second=0, microsecond=0)
+    if period == "weekly":
+        end = today - timedelta(days=today.weekday())
+        return end - timedelta(days=7), end
+    if period != "daily":
+        raise ValidationError("无效报告周期")
+    return today - timedelta(days=1), today
+
+
+def mark_reports(now):
+    local = now.astimezone(BJ)
+    for policy in ReviewPolicy.objects.filter(alerts__reports_enabled=True).iterator():
+        if local.strftime("%H:%M") != policy.alerts.get("report_time", "09:00"):
+            continue
+        for kind in (["daily", "weekly"] if local.weekday() == 0 else ["daily"]):
+            start, end = bounds(now, kind)
+            key = f"report:{policy.store_id}:{kind}:{start.date()}"
+            if ReviewEvent.objects.filter(unique_key=key).exists():
+                continue
+            total = ProductReview.objects.filter(store_id=policy.store_id, posted__gte=start, posted__lt=end).count()
+            ReviewEvent.objects.get_or_create(unique_key=key, defaults=dict(
+                store_id=policy.store_id, kind="report", action="日报" if kind=="daily" else "周报",
+                status="preview" if total else "skipped", data=dict(total=total, start=start.date().isoformat(),
+                    end=(end.date()-timedelta(days=1)).isoformat())))
+
+
+def report(qs, params, now, user, selected, managed):
+    from .workspace import classified, stats, totals, priority
+    scope = params.get("scope", "company")
+    if scope == "store" and len(selected) != 1:
+        raise ValidationError("店铺报告请选择一家店铺")
+    if scope == "owner":
+        qs = qs.filter(issue__owner=user, store_id__in=managed)
+    elif scope not in ("company", "store"):
+        raise ValidationError("无效报告范围")
+    start, end = bounds(now, params.get("period", "daily"))
+    span = dict(start=start.date().isoformat(), end=(end.date()-timedelta(days=1)).isoformat())
+    qs = classified(qs, selected).order_by()
+    summary = stats(qs, dict(**span, overview="1"), now)
+    current = qs.filter(posted__gte=start, posted__lt=end)
+    previous = qs.filter(posted__gte=start-(end-start), posted__lt=start)
+    summary.update(**span, as_of=now, silent=not summary["total"], previous=previous.aggregate(**totals()),
+                   distribution={str(n): count for n, count in current.values_list("stars").annotate(n=Count("pk"))})
+    fields = ("store_id", "product")
+    old = {(r["store_id"],r["product"]):r for r in previous.values(*fields).annotate(n=Count("pk"),avg=Avg("stars"))}
+    products = list(current.values(*fields,"store__code").annotate(**totals()).order_by("-low","store_id","product"))
+    declines = []
+    for product in products:
+        before = old.get((product["store_id"],product["product"]))
+        if before and before["avg"] > product["avg"]:
+            declines.append(dict(**product, prior=before["avg"], prior_n=before["n"], drop=before["avg"]-product["avg"]))
+    summary["top_low"] = [p for p in products if p["low"]][:10]
+    summary["declines"] = sorted(declines, key=lambda p: -p["drop"])[:10]
+    oldest = priority(qs).exclude(stage="resolved").filter(deadline__lte=now).aggregate(d=Min("deadline"))["d"]
+    summary["oldest_minutes"] = int((now-oldest).total_seconds()/60) if oldest else None
+    owners = qs.filter(store_id__in=managed, issue__isnull=False).filter(
+        ~Q(issue__state="resolved") | Q(issue__resolved__gte=start, issue__resolved__lt=end))
+    summary["owners"] = []
+    for row in owners.values("issue__owner_id","issue__owner__full_name").annotate(
+            done=Count("pk",filter=Q(issue__state="resolved")), active=Count("pk",filter=~Q(issue__state="resolved")),
+            duration=Avg(F("issue__resolved")-F("issue__started"))):
+        duration = row.pop("duration")
+        row["minutes"] = round(duration.total_seconds()/60) if duration is not None else None
+        summary["owners"].append(row)
+    return summary

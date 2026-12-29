@@ -121,6 +121,12 @@ async function applyCopy(){
         <el-input type="textarea" :model-value="cfg.alerts[key].join(', ')" @change="v=>cfg.alerts[key]=words(v)" placeholder="用逗号或换行分隔"/>
       </el-form-item>
       <fieldset v-if="editable">
+        <legend>汇总预览 · 北京时间</legend>
+        <el-switch v-model="cfg.alerts.reports_enabled" active-text="每日生成日报预览，周一同时生成周报预览"/>
+        <el-time-picker v-model="cfg.alerts.report_time" value-format="HH:mm" format="HH:mm" :clearable="false"/>
+        <p>无新增时静默。记录仅用于核对，不投递或补发。</p>
+      </fieldset>
+      <fieldset v-if="editable">
         <legend>逐事件预警 · 仅预览</legend>
         <div class="line" v-for="event in cfg.events" :key="event">
           <b>{{event}}</b>

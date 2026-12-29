@@ -70,6 +70,8 @@ def dispatch_review_sync():
         except ValidationError:
             continue
     scan_due()
+    from .reports import mark_reports
+    mark_reports(now)
 
 
 @shared_task

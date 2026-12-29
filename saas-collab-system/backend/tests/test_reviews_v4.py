@@ -712,3 +712,42 @@ def test_three_exports_and_formula_safety(setup):
         params["stores"] = str(other.pk)
         assert client.get(BASE, params).status_code == 403
     assert ReviewEvent.objects.filter(kind="export").count() == 3
+
+
+def test_report_bounds_scopes_and_backfill(setup):
+    from unittest.mock import patch
+    from apps.sales_reviews.models import ProductReview, ReviewEvent, ReviewPolicy, ReviewReply
+    from apps.sales_reviews.reports import mark_reports
+    from tests.test_reviews_v3 import BASE
+    client, actor, store, row = setup
+    now = FRIDAY.replace(day=28, hour=9, minute=0)
+    row.posted = now - timedelta(days=20)
+    row.save()
+    policy = dict(DEFAULT, enabled=True, auto_assign=True, owner=actor.pk, reports_enabled=True)
+    ReviewPolicy.objects.create(store=store, alerts=policy, editor=actor)
+    detect(row, policy)
+    def read(**params):
+        with patch("apps.sales_reviews.workspace.timezone.now",return_value=now):
+            return client.get(BASE, dict(view="report", **params)).data["data"]
+    assert read(scope="store", stores=str(store.pk))["silent"]
+    assert read()["open"] == 1
+    for i, delta in enumerate((-1,0,86399,86400)):
+        item = ProductReview.objects.create(store=store, platform="shopee", shop="9", external_id=f"r{i}",
+            product="p", stars=1, posted=now.replace(hour=0)-timedelta(days=1)+timedelta(seconds=delta))
+        detect(item, policy)
+    for scope in ("company","store","owner"):
+        data = read(scope=scope,stores=str(store.pk))
+        assert data["total"] == data["distribution"]["1"] == 2
+        assert not data["silent"] and data["top_low"][0]["low"] == 2
+        assert {"shops","topics","previous","declines","open","overdue","owners","abnormal"} <= data.keys()
+    week = read(period="weekly")
+    assert week["start"] == "2026-12-21" and week["end"] == "2026-12-27" and week["total"] == 3
+    mark_reports(now)
+    mark_reports(now)
+    events = ReviewEvent.objects.filter(kind="report", status="preview")
+    assert events.count() == 2
+    item.posted = now - timedelta(days=1)
+    item.save()
+    assert read()["total"] == 3
+    mark_reports(now+timedelta(hours=1))
+    assert events.count() == 2 and not ReviewReply.objects.exists()

@@ -588,6 +588,9 @@ def read(request):
             data["staff"] = staff(shop)
             data["manage_feishu"] = may_configure_feishu(user)
         return data
+    if view == "report":
+        from .reports import report
+        return report(qs, p, now, user, selected, managed)
     if view == "product":
         return product_summary(classified(qs, selected), p, now, user)
     if view == "stats" or p.get("metric") in ("good", "low", "neutral"):
@@ -692,6 +695,8 @@ class EventRuleInput(sz.Serializer):
 
 
 class PolicyInput(sz.Serializer):
+    reports_enabled = sz.BooleanField(default=False)
+    report_time = sz.RegexField(r"^(?:[01]\d|2[0-3]):[0-5]\d$", default="09:00")
     event_rules = sz.DictField(child=EventRuleInput(), required=False)
     product_owners = sz.DictField(child=sz.IntegerField(min_value=1), required=False)
 
