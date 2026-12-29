@@ -18,7 +18,7 @@ from apps.masterdata.models import StoreMaster
 from apps.products.models import ProductSKU
 from apps.permissions.services import check_user_permission
 from .alerts import (DEFAULT, limit_hours, default_owner, eligible, policy_for, preview_card, preview_routes, phase, redact, risk,
-                     routes, transition, translation, warning_at)
+                     related_cases, routes, transition, translation, warning_at)
 from .api import SettingsInput
 from .worktime import elapsed
 from .product_alerts import TOPICS
@@ -93,7 +93,7 @@ def may_configure_feishu(user):
 def config_data(store):
     cfg = getattr(store, "reviewsettings", None) or ReviewSettings(store=store)
     policy = getattr(store, "reviewpolicy", None) or ReviewPolicy(store=store)
-    return dict(**SettingsInput(cfg).data, alerts=policy_for(store), interval=policy.interval, hour=policy.hour,
+    return dict(**SettingsInput(cfg).data, alerts=policy_for(store), interval=policy.interval, sync_minutes=policy.sync_minutes, hour=policy.hour,
                 version=policy.version, updated=policy.updated, last_sync=cfg.last_sync, status=cfg.status)
 
 
@@ -193,7 +193,7 @@ def filter_reviews(qs, p, now):
                                                            title__icontains=word).order_by()
             names |= Q(store_id=shop, product__in=matching.values("platform_product_id"))
         from django.db.models.functions import SHA256
-        qs = qs.filter(Q(sku__icontains=word) | Q(text__icontains=word) | Q(product__icontains=word) |
+        qs = qs.filter(Q(order_ref=word) | Q(sku__icontains=word) | Q(text__icontains=word) | Q(product__icontains=word) |
                        Q(translation__chinese__icontains=word, translation__source_digest=SHA256("text")) | names)
     openable = Q(replied=False, attempt__isnull=True)
     answered = Q(replied=True) | Q(attempt__status="sent")
@@ -553,6 +553,9 @@ def read(request):
         row = get_object_or_404(qs, pk=number(p.get("review")))
         result = serialize_rows([row], managed, True)[0]
         result["events"] = logs(events.filter(review=row))
+        if row.store_id in managed and result.get("issue"):
+            result["after_cases"] = list(related_cases(row, user).values("id", "return_status", "source_key"))
+            result["after_id"] = row.issue.aftersales_id if hasattr(row, "issue") else None
         if row.store_id in managed and hasattr(row, "attempt"):
             a = row.attempt
             result["receipt"] = dict(content=a.content, operator=a.operator.full_name or a.operator.username,
@@ -659,7 +662,8 @@ def write(request, store, action):
             row = get_object_or_404(ProductReview.objects.select_for_update(), store=store, pk=number(d.get("id")))
             note = sz.CharField(max_length=2000, allow_blank=True).run_validation(d.get("note", ""))
             owner = number(d["owner"]) if d.get("owner") else None
-            issue = transition(row, user, d.get("operation"), version.run_validation(d.get("version")), owner, note)
+            issue = transition(row, user, d.get("operation"), version.run_validation(d.get("version")), owner, note,
+                               after_id=number(d["after_id"]) if d.get("after_id") else None)
             return dict(version=issue.version, state=issue.state)
     if action == "preview":
         selected = ids(d.get("ids"))
@@ -691,6 +695,7 @@ def write(request, store, action):
         if not eligible(store, pk):
             raise ValidationError("请选择有本店权限的有效员工")
     settings = valid(SettingsInput, d)
+    sync_minutes = sz.ChoiceField(choices=[5, 10, 15], allow_null=True).run_validation(d.get("sync_minutes"))
     interval = sz.ChoiceField(choices=[1, 3, 24]).run_validation(d.get("interval"))
     hour = sz.IntegerField(min_value=0, max_value=23).run_validation(d.get("hour"))
     if action == "trial":
@@ -722,7 +727,7 @@ def write(request, store, action):
             setattr(cfg, key, value)
         cfg.editor = user
         cfg.save()
-        for key, value in dict(alerts=alerts, interval=interval, hour=hour).items():
+        for key, value in dict(alerts=alerts, interval=interval, hour=hour, sync_minutes=sync_minutes).items():
             if getattr(policy, key) != value:
                 changes.append(key)
             setattr(policy, key, value)

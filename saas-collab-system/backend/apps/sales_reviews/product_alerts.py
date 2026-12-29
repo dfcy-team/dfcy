@@ -68,7 +68,13 @@ def refresh(store, changed, now):
     settings = {**DEFAULT, **policy.alerts}
     active = ReviewEvent.objects.filter(store=store, kind="product_alert", finished__isnull=True)
     existing = {(e.data["product"], e.action, e.data["topic"]): e for e in active}
-    products = (set(changed) | {key[0] for key in existing}) - {""}
+    changed = set(changed)
+    checked = policy.product_checked_at
+    if not checked or policy.updated > checked or checked.astimezone(BJ).date() != now.astimezone(BJ).date():
+        # Revisit dormant products on window rollover or rule change, never import-only history.
+        changed.update(ProductReview.objects.filter(store=store, imported_history=False)
+                       .values_list("product", flat=True).distinct())
+    products = (changed | {key[0] for key in existing}) - {""}
     samples = defaultdict(list)
     rows = ProductReview.objects.filter(store=store, product__in=products).values_list(
         "product", "posted", "stars", "text")
@@ -82,3 +88,4 @@ def refresh(store, changed, now):
                 data=dict(product=product, topic=topic, version=policy.version, **evidence))
     if existing:
         active.filter(pk__in=[event.pk for event in existing.values()]).update(finished=now)
+    ReviewPolicy.objects.filter(pk=policy.pk).update(product_checked_at=now)

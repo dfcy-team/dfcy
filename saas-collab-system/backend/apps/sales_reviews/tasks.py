@@ -51,9 +51,16 @@ def dispatch_review_sync():
     now = timezone.now().astimezone(BJ)
     for cfg in ReviewSettings.objects.filter(scheduled=True).select_related("store__reviewpolicy", "editor"):
         policy = getattr(cfg.store, "reviewpolicy", None)
-        if policy and (now.hour - policy.hour) % policy.interval:
-            continue
-        slot = f"schedule:{cfg.pk}:{now:%Y%m%d%H}"
+        if policy and policy.sync_minutes:
+            minutes = policy.sync_minutes
+            start = now.replace(minute=now.minute - now.minute % minutes, second=0, microsecond=0)
+            slot = f"schedule:{cfg.pk}:{start:%Y%m%d%H%M}"
+            if cfg.last_sync and cfg.last_sync >= start:
+                continue
+        else:
+            if policy and (now.hour - policy.hour) % policy.interval:
+                continue
+            slot = f"schedule:{cfg.pk}:{now:%Y%m%d%H}"
         if ReviewEvent.objects.filter(unique_key=slot).exists():
             continue
         if not may_manage(cfg.editor, cfg.store_id):

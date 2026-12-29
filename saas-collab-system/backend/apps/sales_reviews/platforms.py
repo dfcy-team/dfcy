@@ -85,6 +85,7 @@ def shopee_rows(client):
         for row in data["item_comment_list"]:
             reply = (row.get("comment_reply") or {}).get("reply", "")
             yield str(row["comment_id"]), dict(
+                order_ref=str(row.get("order_sn") or "") or None,
                 product=str(row["item_id"]), sku=row.get("model_sku") or order_sku(
                     client.authorization.store, row.get("order_sn"), row["item_id"]),
                 stars=int(row["rating_star"]), text=row.get("comment") or "",
@@ -233,6 +234,7 @@ def _lazada_rows(client, store, since, window, metrics):
                 continue
             reply = row.get("seller_reply") or ""
             yield str(row["id"]), dict(
+                order_ref=str(row.get("order_id") or "") or None,
                 product=str(row["product_id"]), stars=int(row["ratings"]["product_rating"]),
                 sku=order_sku(store, row.get("order_id"), row["product_id"]),
                 videos=video_urls(row.get("review_videos")),

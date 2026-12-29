@@ -336,7 +336,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       <el-select v-model="query.date_field" placeholder="买家发表时间">
         <el-option label="买家发表时间" value="posted"/><el-option label="首次同步时间" value="first_seen"/>
       </el-select>
-      <el-input v-model="query.q" clearable placeholder="商品、SKU、原文或译文"  @keyup.enter="apply"/>
+      <el-input v-model="query.q" clearable placeholder="订单号、商品、SKU、原文或译文"  @keyup.enter="apply"/>
       <template v-if="tab==='issues'">
         <el-select v-model="query.level" clearable placeholder="风险等级"><el-option v-for="n in 4" :key="n" :label="levels[n]" :value="n"/></el-select>
         <el-input v-model="query.owner" clearable placeholder="负责人姓名" @keyup.enter="apply"/>

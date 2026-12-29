@@ -18,12 +18,16 @@ async function load(){
 watch(()=>props.store.id,load,{immediate:true})
 function addTemplate(){cfg.value.templates.push({name:'',language:'en',content:'',enabled:true})}
 function addRule(){cfg.value.rules.push({template:'',stars:[5],enabled:false,include:[],exclude:[],priority:100})}
+function setIntervalMinutes(minutes){
+  cfg.value.sync_minutes=minutes<60?minutes:null
+  if(minutes>=60)cfg.value.interval=minutes/60
+}
 async function submit(test){
   if(busy.value || !editable.value)return
   busy.value=true
   try{
-    const {templates,rules,auto_enabled,scheduled,alerts,interval,hour,version}=cfg.value
-    const data=await post(props.store.id,test?'trial':'configure',{templates,rules,auto_enabled,scheduled,alerts,interval,hour,version,stars:stars.value,text:sample.value})
+    const {templates,rules,auto_enabled,scheduled,alerts,interval,sync_minutes,hour,version}=cfg.value
+    const data=await post(props.store.id,test?'trial':'configure',{templates,rules,auto_enabled,scheduled,alerts,interval,sync_minutes,hour,version,stars:stars.value,text:sample.value})
     if(test)trial.value=data
     else {ElMessage.success('配置已保存');await load()}
   }finally{busy.value=false}
@@ -73,8 +77,10 @@ async function applyCopy(){
     </template>
     <template v-else-if="tab==='rules'">
       <div class="line"><el-switch v-model="cfg.scheduled" active-text="定时同步"/>
-        <el-select v-model="cfg.interval"><el-option v-for="n in [1,3,24]" :key="n" :value="n" :label="'每 '+n+' 小时'"/></el-select>
-        北京时间起始小时 <el-input-number v-model="cfg.hour" :min="0" :max="23"/>
+        <el-select :model-value="cfg.sync_minutes || cfg.interval*60" @change="setIntervalMinutes">
+          <el-option v-for="n in [5,10,15,60,180,1440]" :key="n" :value="n" :label="n<60?'每 '+n+' 分钟':'每 '+n/60+' 小时'"/>
+        </el-select>
+        <template v-if="!cfg.sync_minutes">北京时间起始小时 <el-input-number v-model="cfg.hour" :min="0" :max="23"/></template>
         <el-switch v-model="cfg.auto_enabled" active-text="五星自动规则（外发关闭）"/>
       </div>
       <p>四星仅人工确认，低星、风险词和排除词优先转人工。优先级数字越小越优先。</p>

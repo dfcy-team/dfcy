@@ -27,6 +27,7 @@ class ProductReview(models.Model):
     images = models.JSONField(default=list)
     videos = models.JSONField(null=True, editable=False)
     posted = models.DateTimeField()
+    order_ref = models.CharField(max_length=191, null=True, editable=False)
     first_seen_at = models.DateTimeField(null=True, editable=False)
     imported_history = models.BooleanField(null=True, editable=False)
     replied = models.BooleanField(null=True)
@@ -52,6 +53,8 @@ class ReviewPolicy(models.Model):
     store = models.OneToOneField("masterdata.StoreMaster", on_delete=models.PROTECT)
     alerts = models.JSONField(default=dict)
     interval = models.PositiveSmallIntegerField(default=1)
+    sync_minutes = models.PositiveSmallIntegerField(null=True)
+    product_checked_at = models.DateTimeField(null=True, editable=False)
     hour = models.PositiveSmallIntegerField(default=0)
     editor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
     version = models.PositiveIntegerField(default=0)
@@ -69,6 +72,7 @@ class ReviewCase(models.Model):
     started = models.DateTimeField()
     due = models.DateTimeField()
     warning = models.DateTimeField(null=True)
+    aftersales = models.ForeignKey("sales_management.AftersalesCase", null=True, on_delete=models.PROTECT)
     escalation_at = models.DateTimeField(null=True, editable=False)
 
     def save(self, *args, **kwargs):

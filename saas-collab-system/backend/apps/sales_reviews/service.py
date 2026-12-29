@@ -104,6 +104,8 @@ def synchronize(config, window=None, metrics=None):
                     **values, "first_seen_at": timezone.now(), "imported_history": bool(window) or not config.last_sync})
             changed = created or review.stars != values["stars"] or review.text != values.get("text", "")
             if not created:
+                if review.order_ref:
+                    values.pop("order_ref", None)
                 if review.replied is True:
                     values.pop("replied")
                     values.pop("response")

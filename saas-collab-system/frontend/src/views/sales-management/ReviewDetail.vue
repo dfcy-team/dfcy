@@ -59,17 +59,20 @@ async function retry(){
     changed.value=!!draft.note
   }
 }
-async function follow(operation){
+async function follow(operation,afterId){
   const r=row.value
   if(busy.value || changed.value)return
   busy.value=true
   try{
-    await post(r.store,'follow',{id:r.id,version:r.issue.version,operation,note:note.value,owner:owner.value})
+    await post(r.store,'follow',{id:r.id,version:r.issue.version,operation,after_id:afterId,note:note.value,owner:owner.value})
     emit('changed')
     if(props.id===r.id){
-      const draft=text.value
+      const draft=text.value, memo=note.value
       await load()
-      if(props.id===r.id)text.value=draft
+      if(props.id===r.id){
+        text.value=draft
+        if(operation==='link_after')note.value=memo
+      }
     }
   }finally{busy.value=false}
 }
@@ -95,6 +98,16 @@ async function follow(operation){
         <el-select v-if="row.issue.state!=='resolved'" v-model="owner" filterable placeholder="选择负责人">
           <el-option v-for="u in row.staff" :key="u.id" :value="u.id" :label="u.name+(u.bound?' · 已绑定':' · 未绑定飞书')"/>
         </el-select>
+        <section>
+          <b>订单售后</b>
+          <p v-if="!row.after_cases?.length">未找到有权查看的同店同订单售后单</p>
+          <p v-for="item in row.after_cases" :key="item.id">
+            {{item.source_key}} · {{({pending:'待回仓',partial:'部分回仓',received:'已回仓',not_required:'无需回仓',unknown:'待确认',cancelled:'已取消',failed:'失败'})[item.return_status]}}
+            <el-tag v-if="row.after_id===item.id">已关联</el-tag>
+            <el-button v-else-if="!row.after_id && ['working','checking'].includes(row.issue.state)" :disabled="busy || changed" @click="follow('link_after',item.id)">关联售后</el-button>
+          </p>
+          <small v-if="row.after_id">售后完成后仍需填写处理结果并手动结案。</small>
+        </section>
         <el-input v-model="note" type="textarea" maxlength="2000" placeholder="内部备注、退回理由或解决说明"/>
         <el-button v-for="key in allowed[row.issue.state]" :key="key" :disabled="busy || changed || (key==='assign' && !owner) || (['return','note','resolve'].includes(key) && !note.trim())" @click="follow(key)">{{actions[key]}}</el-button>
       </template>

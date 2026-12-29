@@ -227,7 +227,17 @@ def detect(review, policy, historical=False):
     return issue
 
 
-def transition(review, actor, action, version, owner_id=None, note=""):
+def related_cases(review, actor):
+    from apps.permissions.services import check_user_permission
+    from apps.sales_management.aftersales import READ, visible_cases
+    cases = visible_cases(actor)
+    if not review.order_ref or not check_user_permission(actor, READ):
+        return cases.none()
+    return cases.filter(store_id=review.store_id, order__tenant_id=actor.tenant_id,
+                        order__store_id=review.store_id, order__external_order_id=review.order_ref)
+
+
+def transition(review, actor, action, version, owner_id=None, note="", after_id=None):
     issue = ReviewCase.objects.select_for_update().filter(review=review).first()
     if not issue and version == 0:
         issue = detect(review, policy_for(review.store), historical=True)
@@ -238,6 +248,30 @@ def transition(review, actor, action, version, owner_id=None, note=""):
     before = issue.state
     allowed = {"unassigned": ("assign", "note"), "working": ("assign", "note", "submit", "resolve"),
                "checking": ("return", "resolve", "note", "assign"), "resolved": ("reopen",)}
+    if action == "link_after" and before in ("working", "checking"):
+        if issue.aftersales_id:
+            raise ValidationError("已关联售后单")
+        case = related_cases(review, actor).select_for_update().filter(pk=after_id).first()
+        if not case:
+            raise ValidationError("售后单不可用")
+        issue.aftersales = case
+        issue.version += 1
+        issue.save()
+        track(issue, "关联售后", actor, case_id=case.pk)
+        return issue
+    if action == "resolve" and issue.aftersales_id:
+        case = related_cases(review, actor).select_for_update().filter(pk=issue.aftersales_id).first()
+        if not case:
+            raise ValidationError("售后单不可用")
+        if case.return_status not in ("received", "not_required"):
+            raise ValidationError("关联售后尚未完成")
+        if case.refund_id:
+            from apps.commerce.models import RefundReturn
+            refund = RefundReturn.objects.select_for_update().filter(
+                pk=case.refund_id, store_id=review.store_id, tenant_id=actor.tenant_id,
+                sales_order_id=case.order_id).first()
+            if not refund or refund.normalized_status != "completed":
+                raise ValidationError("关联退款尚未完成")
     if action not in allowed[before] or (action in ("note", "return", "resolve") and not note.strip()):
         raise ValidationError("阶段不允许该操作，或缺少必要说明")
     now = timezone.now()

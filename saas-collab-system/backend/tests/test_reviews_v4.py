@@ -313,3 +313,99 @@ def test_product_page_scope_and_periods(setup):
     assert result["keywords"]["broken"] == 1
     assert result["comparison"][0]["avg"] == 1
     assert result["master"] is False
+
+
+@pytest.mark.parametrize("minutes", [5, 10, 15])
+def test_minute_slots_recover_without_replay(setup, minutes):
+    from unittest.mock import patch
+    from apps.sales_reviews.models import ReviewEvent, ReviewSettings, ReviewPolicy
+    from apps.sales_reviews.tasks import dispatch_review_sync
+    _, actor, store, _ = setup
+    ReviewSettings.objects.create(store=store, editor=actor, scheduled=True)
+    ReviewPolicy.objects.create(store=store, editor=actor, sync_minutes=minutes)
+    at = FRIDAY.replace(minute=0)
+    with patch("apps.sales_reviews.tasks.sync_reviews.apply_async") as enqueue:
+        for minute in (0, 1, minutes-1, minutes, minutes+1, 3*minutes+1):
+            with patch("apps.sales_reviews.tasks.timezone.now", return_value=at+timedelta(minutes=minute)):
+                dispatch_review_sync()
+                dispatch_review_sync()
+                ReviewEvent.objects.filter(kind="sync").update(status="success")
+        assert enqueue.call_count == 3
+        assert ReviewEvent.objects.filter(kind="sync").values("unique_key").distinct().count() == 3
+
+
+def test_recompute_without_new_reviews(setup):
+    from apps.sales_reviews.models import ReviewPolicy, ReviewEvent, ProductReview
+    from apps.sales_reviews.product_alerts import refresh
+    _, actor, store, row = setup
+    policy = ReviewPolicy.objects.create(store=store, editor=actor, alerts=dict(DEFAULT, enabled=True))
+    row.product = "p"
+    row.posted = FRIDAY
+    row.first_seen_at = FRIDAY
+    row.imported_history = False
+    row.save()
+    for i in range(10):
+        ProductReview.objects.create(store=store, shop="9", platform="shopee", external_id=f"r{i}",
+            product="p", stars=1 if i==0 else 5, posted=FRIDAY if i<9 else FRIDAY-timedelta(days=6))
+    policy.alerts["product_limits"] = dict(samples=10, percent=19)
+    policy.save()
+    refresh(store, {"p"}, FRIDAY)
+    current = ReviewEvent.objects.filter(action="差评率异常", finished__isnull=True)
+    assert not current.exists()
+    refresh(store, set(), FRIDAY+timedelta(days=1))
+    assert current.count() == 1
+    policy.alerts["product_limits"]["percent"] = 25
+    policy.save()
+    refresh(store, set(), FRIDAY+timedelta(days=1))
+    assert not current.exists()
+    policy.alerts["product_limits"]["percent"] = 15
+    policy.save()
+    refresh(store, set(), FRIDAY+timedelta(days=1))
+    assert current.count() == 1
+
+
+def test_after_sales_manual_close_and_store_boundary(setup):
+    from tests.test_sales_management import create_order, grant, create_scope
+    from apps.sales_management.aftersales import READ, AftersalesCase
+    from apps.sales_reviews.alerts import transition
+    from rest_framework.exceptions import ValidationError
+    _, actor, store, row = setup
+    grant(actor, READ)
+    order = create_order(store.tenant, store, "after")
+    row.order_ref = order.external_order_id
+    row.save()
+    case = AftersalesCase.objects.create(store=store, tenant=store.tenant, order=order, source_key="local",
+                                         return_status="pending")
+    tenant, _, other, _ = create_scope("unrelated")
+    foreign = AftersalesCase.objects.create(store=other, tenant=tenant, source_key="foreign")
+    issue = detect(row, dict(DEFAULT, owner=actor.pk, auto_assign=True))
+    with pytest.raises(ValidationError, match="售后单不可用"):
+        transition(row, actor, "link_after", issue.version, after_id=foreign.pk)
+    from apps.masterdata.models import StoreMaster
+    second = StoreMaster.objects.create(tenant=store.tenant, platform=store.platform, code="other", name="other",
+                                        country_code="PH", currency="PHP", timezone="Asia/Manila")
+    wrong = AftersalesCase.objects.create(store=second, tenant=store.tenant, order=order, source_key="wrong")
+    with pytest.raises(ValidationError, match="售后单不可用"):
+        transition(row, actor, "link_after", issue.version, after_id=wrong.pk)
+    issue = transition(row, actor, "link_after", issue.version, after_id=case.pk)
+    with pytest.raises(ValidationError, match="尚未完成"):
+        transition(row, actor, "resolve", issue.version, note="result")
+    from tests.test_sales_management import create_run, NOW
+    from apps.commerce.models import RefundReturn
+    refund = RefundReturn.objects.create(tenant=store.tenant, store=store, platform=store.platform, sales_order=order,
+        source_run=create_run(store.tenant, "refund_return", "after"), external_return_id="return-after",
+        case_type="return_refund", raw_status="PENDING", normalized_status="pending", requested_at_utc=NOW,
+        updated_at_utc=NOW, currency="PHP", refund_amount="20.0000", payload_hash="a"*64)
+    case.refund = refund
+    case.return_status = "received"
+    case.save()
+    issue.refresh_from_db()
+    assert issue.state == "working"
+    with pytest.raises(ValidationError):
+        transition(row, actor, "resolve", issue.version, note=" ")
+    with pytest.raises(ValidationError, match="关联退款尚未完成"):
+        transition(row, actor, "resolve", issue.version, note="confirmed")
+    refund.normalized_status = "completed"
+    refund.save()
+    done = transition(row, actor, "resolve", issue.version, note="confirmed")
+    assert done.state == "resolved" and done.next_check is None
