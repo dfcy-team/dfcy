@@ -1,0 +1,262 @@
+--- a/apps/sales_management/aftersales_api.py
++++ b/apps/sales_management/aftersales_api.py
+@@ -256,50 +256,59 @@
+     return qs
+
+
+-def facet_batches(group, cancelled):
+-    # Bound each MySQL cancellation scan. Resolve platform labels after grouping
+-    # so the optimizer cannot start at platform and walk every order for it.
+-    if connections[group.db].vendor != 'mysql' or not cancelled:
+-        yield group
+-        return
+-    ids = group.values_list('pk', flat=True)
+-    low = ids.order_by('pk').first()
+-    if low is None:
+-        return
+-    high = ids.order_by('-pk').first()
+-    if high is None:
+-        return
+-    width = max(500000, (high - low) // 32 + 1)
+-    for start in range(low, high + 1, width):
+-        yield group.filter(pk__gte=start, pk__lt=min(start + width, high + 1))
+-
+-
+-def list_counts(groups, unified=False):
++def case_ids(cases, prefix):
++    # Only a candidate set. list_fields still checks the exact key, store and scope.
++    from django.db.models import BigIntegerField
++    from django.db.models.functions import Substr
++    return cases.filter(source_key__startswith=prefix).order_by().annotate(
++        source_id=Cast(Substr('source_key', len(prefix) + 1), BigIntegerField())).values('source_id')
++
++
++def cancelled_counts(group, cases):
++    # One statement / one snapshot. Group the full set by store first, then
++    # reclassify only orders with a tracking case, without fetching order IDs.
++    keys = ('platform_id', 'store_id', 'normalized_status')
++    totals = group.order_by().values(*keys).annotate(bucket=Value('unknown', output_field=CharField()),
++                                                     n=Count('*'), tracked=Value(0))
++    tracked = group.filter(pk__in=Subquery(case_ids(cases, 'cancelled:'))).order_by().values(
++        *keys, bucket=F('stock_state')).annotate(n=Count('*'), tracked=Value(1))
++    for row in totals.union(tracked, all=True).iterator(chunk_size=256):
++        row['case_type'] = 'cancelled'
++        row['stock_state'] = row.pop('bucket')
++        if row.pop('tracked'):
++            if row['stock_state'] == 'unknown':
++                continue
++            yield dict(row, stock_state='unknown', n=-row['n'])
++        yield row
++
++
++def list_counts(groups, unified=False, cases=None):
+     from collections import Counter
+     # Route depends only on these grouped values. Grouping by the CASE as well
+     # would repeat the correlated warehouse lookup for every WHEN branch.
+     fields = ('store_id', 'case_type', 'normalized_status', 'stock_state')
+     counts = {}
+     for index, group in enumerate(groups):
+-        for batch in facet_batches(group, index == 0):
+-            # Cancelled orders use only forward joins and scalar subqueries.
+-            # MySQL can group them without sorting distinct primary keys.
+-            count = Count('*') if index == 0 and connections[group.db].vendor == 'mysql' else Count('pk', distinct=True)
+-            for row in batch.order_by().values('platform_id', *fields).annotate(n=count).iterator(chunk_size=256):
+-                platform = row['platform_id']
+-                if platform not in counts:
+-                    counts[platform] = {k: Counter() for k in (*fields, 'route')}
+-                for key in fields:
+-                    counts[platform][key][str(row[key])] += row['n']
+-                route = ('validation' if row['case_type'] == 'platform_validation'
+-                         else STATE_ROUTE.get(row['stock_state'], 'unknown'))
+-                counts[platform]['route'][route] += row['n']
++        if index == 0 and cases is not None and connections[group.db].vendor == 'mysql':
++            rows = cancelled_counts(group, cases)
++        else:
++            rows = group.order_by().values('platform_id', *fields).annotate(
++                n=Count('pk', distinct=True)).iterator(chunk_size=256)
++        for row in rows:
++            platform = row['platform_id']
++            if platform not in counts:
++                counts[platform] = {k: Counter() for k in (*fields, 'route')}
++            for key in fields:
++                counts[platform][key][str(row[key])] += row['n']
++            route = ('validation' if row['case_type'] == 'platform_validation'
++                     else STATE_ROUTE.get(row['stock_state'], 'unknown'))
++            counts[platform]['route'][route] += row['n']
+     model = SalesOrder._meta.get_field('platform').remote_field.model
+     result = {}
+     for pk, label in model.objects.using(groups[0].db).filter(pk__in=counts).values_list('pk', 'platform_type'):
+         target = result.setdefault(label, {k: Counter() for k in (*fields, 'route')})
+         for key, totals in counts[pk].items():
+-            target[key].update(totals)
++            target[key].update({code: n for code, n in totals.items() if n})
+     if unified:
+         for data in result.values():
+             for name, (field, _) in GROUPS.items():
+@@ -321,15 +330,19 @@
+     name = recipient.get('name_masked') if isinstance(recipient, dict) else None
+     if isinstance(name, str) and len(name) == 4 and name.endswith('***'):
+         row['recipient_masked'] = name
++    platform = row['platform']
++    if platform == 'tiktok':
++        buyer = data.get('buyer_id_masked')
++        if isinstance(buyer, str) and len(buyer) == 7 and buyer.startswith('***') and buyer[3:].isdigit():
++            row['buyer_id_masked'] = buyer
+     if not refund:
+         return
+-    platform = row['platform']
+     contexts = data.get('return_contexts')
+     info = contexts.get(source.external_return_id) if isinstance(contexts, dict) else None
+     if not isinstance(info, dict) or timestamp(info.get('updated')) != timestamp(source.updated_at_utc.isoformat()):
+         info = {}
+-    if platform in ('tiktok', 'lazada'):
+-        buyer = (data if platform == 'tiktok' else info).get('buyer_id_masked')
++    if platform == 'lazada':
++        buyer = info.get('buyer_id_masked')
+         if isinstance(buyer, str) and len(buyer) == 7 and buyer.startswith('***') and buyer[3:].isdigit():
+             row['buyer_id_masked'] = buyer
+     if platform == 'tiktok':
+@@ -380,6 +393,9 @@
+             if not detail and len(rows) == 2:
+                 break
+     if rows:
++        # A sparse logistics snapshot may omit the status supplied on the same return.
++        if legacy and len(rows) == 1 and rows[0]['number'] and rows[0]['number'] == info.get('reverse_number'):
++            rows[0]['status'] = rows[0]['status'] or value(info, 'reverse_status')
+         row['reverse_legs'] = rows
+         row['reverse_more'] = len(legs) > len(rows)
+         row['reverse_collected'] = timestamp(snap.get('collected_at_utc'))
+@@ -442,15 +458,13 @@
+             ).order_by().values('order_id')
+             orders = orders.exclude(pk__in=Subquery(exempt))
+         if request.query_params.get('facets') == '1':
+-            if connections[orders.db].vendor == 'mysql':
+-                # Membership only skips absent cases. Full store/tenant checks remain in stock_state.
+-                keys = cases.filter(source_key__startswith='cancelled:').order_by().values('source_key')
+-                orders = orders.annotate(stock_state=Case(
+-                    When(source_key__in=Subquery(keys), then=F('stock_state')),
+-                    default=Value('unknown'), output_field=CharField()))
+             from .aftersales_requests import requests
+-            return success_response({'facets': list_counts((orders, refunds, warehouse_orders), unified),
++            return success_response({'facets': list_counts((orders, refunds, warehouse_orders), unified, cases),
+                                      'manual': requests(request.user, READ).count()})
++        if request.query_params.get('stock_group') == 'pending' or request.query_params.get('return_status') == 'pending':
++            pending = cases.filter(return_status='pending')
++            orders = orders.filter(pk__in=Subquery(case_ids(pending, 'cancelled:')))
++            refunds = refunds.filter(pk__in=Subquery(case_ids(pending, 'refund:')))
+         orders = grouped_filter(orders, 'cancelled', request.query_params)
+         refunds = grouped_filter(refunds, 'refund', request.query_params)
+         warehouse_orders = grouped_filter(warehouse_orders, 'order', request.query_params)
+--- a/apps/sales_management/services.py
++++ b/apps/sales_management/services.py
+@@ -227,6 +227,10 @@
+         ).first()
+         if sales_order and sales_order.external_order_id != external_order_id:
+             sales_order = None
++    same_revision = bool(existing and existing.sales_order_id and existing.updated_at_utc == updated_at
++                         and existing.raw_status == payload.get('raw_status')
++                         and existing.normalized_status == payload.get('normalized_status')
++                         and existing.currency == payload.get('currency'))
+     linked_now = bool(existing and not existing.sales_order_id and sales_order)
+     order_links = link_order_skus(sales_order, source_run) if sales_order else 0
+     defaults = {
+@@ -367,6 +371,19 @@
+                     if isinstance(value, str) and 0 < len(value.strip()) <= limit and value.isprintable():
+                         info[key] = value.strip()
+             contexts = dict(details.get('return_contexts') or {})
++            previous = contexts.get(external_return_id)
++            if same_revision and isinstance(previous, dict) and timestamp(previous.get('updated')) == timestamp(info['updated']):
++                # Sparse responses for the same revision must not erase verified display fields.
++                for field in ('buyer_masked', 'buyer_id_masked'):
++                    if not info.get(field) and previous.get(field):
++                        info[field] = previous[field]
++                if store.platform.platform_type == 'shopee':
++                    if context.get('negotiation_omitted') and not info.get('buyer_offer') and previous.get('buyer_offer'):
++                        info['buyer_offer'] = previous['buyer_offer']
++                        info['offer_deadline'] = previous.get('offer_deadline')
++                    if not info.get('reverse_number') and previous.get('reverse_number') and not info.get('reverse_status'):
++                        info['reverse_number'] = previous['reverse_number']
++                        info['reverse_status'] = previous.get('reverse_status', '')
+             if contexts.get(external_return_id) != info:
+                 contexts[external_return_id] = info
+                 details['return_contexts'] = contexts
+--- a/apps/integrations/adapters.py
++++ b/apps/integrations/adapters.py
+@@ -1225,6 +1225,7 @@
+             pending = record.get('status') in ('REQUESTED', 'PROCESSING')
+             normalized['return_context'] = {
+                 'buyer_offer': buyer_offer(record, currency),
++                'negotiation_omitted': pending and 'negotiation' not in record and 'negotiation_status' not in record,
+                 'reverse_status': record.get('reverse_logistics_status'),
+                 'reverse_number': record.get('tracking_number'),
+                 'buyer_masked': username.strip()[0] + '***' if isinstance(username, str) and username.strip() else None,
+--- a/apps/sales_management/management/commands/restore_return_evidence.py
++++ b/apps/sales_management/management/commands/restore_return_evidence.py
+@@ -36,7 +36,7 @@
+     return times.pop() if len(times) == 1 else None
+
+
+-def fetch(case):
++def fetch(case, *, local_only=False):
+     f = case.refund
+     auth = f.source_run.sync_job.store_authorization
+     platform = f.platform.code
+@@ -45,15 +45,28 @@
+             and case.store_id == f.store_id == auth.store_id and case.order_id == f.sales_order_id
+             and auth.integration_config.sync_read_enabled and not a.restricted_return(f)):
+         raise ValueError('scope')
+-    cls = {'shopee': ShopeeReadonlyClient, 'lazada': LazadaReadonlyClient, 'tiktok': TikTokReadonlyClient}[platform]
+-    client = cls(auth.integration_config, auth)
+-    client.resource_type = 'refund_return'
+-    client.preflight()
++    if not local_only:
++        cls = {'shopee': ShopeeReadonlyClient, 'lazada': LazadaReadonlyClient, 'tiktok': TikTokReadonlyClient}[platform]
++        client = cls(auth.integration_config, auth)
++        client.resource_type = 'refund_return'
++        client.preflight()
+     ref = f.external_return_id
+     if not ref or (platform == 'lazada' and not f.sales_order_id):
+         return None, ''
+     if f.sales_order_id and (f.sales_order.store_id != f.store_id or f.sales_order.tenant_id != f.tenant_id):
+         raise ValueError('order scope')
++    if local_only:
++        if not f.sales_order_id or f.sales_order.platform_id != f.platform_id:
++            return None, ''
++        approved = signed_approval(f, platform, auth.platform_store_id) if not case.platform_approved_at else None
++        details = f.sales_order.source_details or {}
++        snapshot = (details.get('platform_return_logistics') or {}).get(ref)
++        tracking = ''
++        if (not case.tracking_no and isinstance(snapshot, dict) and snapshot.get('status') == 'ok'
++                and snapshot.get('platform') == platform and snapshot.get('order_sn') == f.sales_order.external_order_id
++                and snapshot.get('return_destination') == 'merchant'):
++            tracking = a.return_tracking_number(f, reverse=snapshot)
++        return approved, tracking
+     if platform == 'tiktok':
+         if not re.fullmatch('[0-9]{6,35}', ref) or not auth.shop_cipher:
+             raise ValueError('invalid return')
+@@ -80,6 +93,7 @@
+         parser.add_argument('--actor', type=int, required=True)
+         parser.add_argument('--platform', choices=['shopee','lazada','tiktok'], required=True)
+         parser.add_argument('--after', type=int, default=0)
++        parser.add_argument('--local-only', action='store_true', help='Only signed events and verified local return snapshots')
+         parser.add_argument('--apply', action='store_true')
+
+     def handle(self, **opts):
+@@ -91,7 +105,7 @@
+             refund__platform__code=opts['platform'], expectation_reviewed=False, resolution='',
+             timed_out_at__isnull=True, return_status__in=['pending','partial','review']).exclude(
+             refund__normalized_status__in=['cancelled','canceled'])
+-        if opts['platform'] == 'shopee':
++        if opts['platform'] == 'shopee' or (opts.get('local_only') and opts['platform'] == 'tiktok'):
+             from django.db.models import Q
+             cases = cases.filter(Q(platform_approved_at__isnull=True) | Q(tracking_no=''))
+         elif opts['platform'] == 'tiktok':
+@@ -103,7 +117,7 @@
+         for case in cases.select_related('refund__platform', 'refund__sales_order',
+                 'refund__source_run__sync_job__store_authorization__integration_config').order_by('pk')[:10]:
+             try:
+-                approved, tracking = fetch(case)
++                approved, tracking = fetch(case, local_only=True) if opts.get('local_only') else fetch(case)
+             except Exception as exc:
+                 raise CommandError(f'Read stopped after={last} error={type(exc).__name__}') from None
+             counts['read'] += 1

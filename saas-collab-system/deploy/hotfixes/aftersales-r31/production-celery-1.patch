@@ -1,0 +1,43 @@
+--- a/apps/sales_management/services.py
++++ b/apps/sales_management/services.py
+@@ -227,6 +227,10 @@
+         ).first()
+         if sales_order and sales_order.external_order_id != external_order_id:
+             sales_order = None
++    same_revision = bool(existing and existing.sales_order_id and existing.updated_at_utc == updated_at
++                         and existing.raw_status == payload.get('raw_status')
++                         and existing.normalized_status == payload.get('normalized_status')
++                         and existing.currency == payload.get('currency'))
+     linked_now = bool(existing and not existing.sales_order_id and sales_order)
+     order_links = link_order_skus(sales_order, source_run) if sales_order else 0
+     defaults = {
+@@ -367,6 +371,19 @@
+                     if isinstance(value, str) and 0 < len(value.strip()) <= limit and value.isprintable():
+                         info[key] = value.strip()
+             contexts = dict(details.get('return_contexts') or {})
++            previous = contexts.get(external_return_id)
++            if same_revision and isinstance(previous, dict) and timestamp(previous.get('updated')) == timestamp(info['updated']):
++                # Sparse responses for the same revision must not erase verified display fields.
++                for field in ('buyer_masked', 'buyer_id_masked'):
++                    if not info.get(field) and previous.get(field):
++                        info[field] = previous[field]
++                if store.platform.platform_type == 'shopee':
++                    if context.get('negotiation_omitted') and not info.get('buyer_offer') and previous.get('buyer_offer'):
++                        info['buyer_offer'] = previous['buyer_offer']
++                        info['offer_deadline'] = previous.get('offer_deadline')
++                    if not info.get('reverse_number') and previous.get('reverse_number') and not info.get('reverse_status'):
++                        info['reverse_number'] = previous['reverse_number']
++                        info['reverse_status'] = previous.get('reverse_status', '')
+             if contexts.get(external_return_id) != info:
+                 contexts[external_return_id] = info
+                 details['return_contexts'] = contexts
+--- a/apps/integrations/adapters.py
++++ b/apps/integrations/adapters.py
+@@ -1300,6 +1300,7 @@
+             pending = record.get('status') in ('REQUESTED', 'PROCESSING')
+             normalized['return_context'] = {
+                 'buyer_offer': buyer_offer(record, currency),
++                'negotiation_omitted': pending and 'negotiation' not in record and 'negotiation_status' not in record,
+                 'reverse_status': record.get('reverse_logistics_status'),
+                 'reverse_number': record.get('tracking_number'),
+                 'buyer_masked': username.strip()[0] + '***' if isinstance(username, str) and username.strip() else None,
