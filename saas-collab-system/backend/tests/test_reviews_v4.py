@@ -592,3 +592,40 @@ def test_beijing_period_drills_and_old_issues(setup):
     row.save()
     result = read("product", product="item", store_id=store.pk, **dates)
     assert result["week"]["previous"] is None and result["products"]["rows"][0]["change"] is None
+
+
+def test_correct_topics_and_resync(setup):
+    from apps.sales_reviews.models import ReviewPolicy, ReviewEvent
+    from tests.test_reviews_v3 import BASE
+    client, actor, store, row = setup
+    row.text = "wrong size"
+    row.save()
+    rules = {"规格": ["size"], "包装": ["package"], "设计": ["design"]}
+    policy = dict(DEFAULT, topic_rules=rules)
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts=policy)
+    issue = detect(row, policy)
+    assert client.get(BASE, {"view":"stats"}).data["data"]["topics"] == {"规格": 1}
+    data = dict(id=row.pk, operation="classify", version=issue.version, topics=["包装","设计","设计"])
+    url = f"{BASE}{store.pk}/follow/"
+    assert client.post(url, data, format="json").status_code == 200
+    assert client.post(url, data, format="json").status_code == 400
+    from unittest.mock import patch
+    from apps.sales_reviews.models import ReviewSettings
+    from apps.sales_reviews.service import synchronize
+    cfg = ReviewSettings.objects.create(store=store, editor=actor, last_sync=row.posted)
+    with patch("apps.sales_reviews.service.client_for") as factory:
+        api = factory.return_value
+        api.authorization.platform = row.platform
+        api.authorization.platform_store_id = row.shop
+        api._request.return_value = {"response": {"more": False, "item_comment_list": [
+            dict(comment_id=row.external_id, item_id="456", rating_star=1, model_sku="s",
+                 comment="size", create_time=int(row.posted.timestamp()))]}}
+        synchronize(cfg)
+        synchronize(cfg)
+    row.refresh_from_db()
+    assert row.text == "size"
+    assert ReviewEvent.objects.filter(kind="revision", data__text="wrong size").count() == 1
+    assert client.get(BASE, {"view":"stats"}).data["data"]["topics"] == {"包装": 1, "设计": 1}
+    for name, count in [("包装",1),("设计",1),("规格",0)]:
+        assert client.get(BASE, {"view":"list","topic":name}).data["data"]["count"] == count
+    assert ReviewEvent.objects.filter(review=row, actor=actor, action="修正问题分类").count() == 1

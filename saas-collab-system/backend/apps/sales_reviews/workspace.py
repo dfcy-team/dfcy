@@ -22,7 +22,7 @@ from .alerts import (DEFAULT, limit_hours, default_owner, eligible, policy_for, 
                      related_cases, routes, transition, translation, warning_at)
 from .api import SettingsInput
 from .worktime import elapsed
-from .product_alerts import TOPICS
+from .product_alerts import TOPICS, topics
 from .models import ProductReview, ReviewCase, ReviewEvent, ReviewPolicy, ReviewReply, ReviewSettings
 from .service import READ, MANAGE, stores, decision
 from .tasks import BJ, submit_sync
@@ -139,18 +139,32 @@ def unavailable_owners(qs):
     return blocked
 
 
-def topic_filter(name):
-    if name not in TOPICS:
-        raise ValidationError("未知问题分类")
-    condition = Q()
-    for term in TOPICS[name]:
-        condition |= Q(text__icontains=term)
+def topic_groups(qs):
+    policies = dict(ReviewPolicy.objects.filter(store_id__in=qs.values("store_id")).values_list("store_id", "alerts"))
+    groups = {}
+    for store in qs.values_list("store_id", flat=True).order_by().distinct():
+        for name, terms in policies.get(store, {}).get("topic_rules", TOPICS).items():
+            groups.setdefault(name, {}).setdefault(tuple(terms), []).append(store)
+    for value in qs.exclude(corrected_topics=None).values_list("corrected_topics", flat=True).order_by().distinct():
+        for name in value.strip().splitlines():
+            groups.setdefault(name, {})
+    return groups
+
+
+def topic_filter(name, groups):
+    condition = Q(corrected_topics__contains=f"\n{name}\n")
+    for terms, stores_for_rule in groups.get(name, {}).items():
+        matches = Q()
+        for term in terms:
+            matches |= Q(text__icontains=term)
+        if matches:
+            condition |= Q(store_id__in=stores_for_rule, corrected_topics__isnull=True) & matches
     return condition
 
 
 def filter_reviews(qs, p, now):
     if p.get("topic"):
-        qs = qs.filter(topic_filter(p["topic"]))
+        qs = qs.filter(topic_filter(p["topic"], topic_groups(qs)))
     qs = dated(qs, "first_seen_at" if p.get("date_field") == "first_seen" else "posted", p)
     if p.get("content") == "videos":
         qs = qs.filter(videos__isnull=False).exclude(videos=[])
@@ -274,7 +288,11 @@ def stats(qs, params, now):
     for shop in shops:
         before = prior.get(shop["store_id"])
         shop["change"] = shop["avg"] - before if before and shop["avg"] else None
-    counts = qs.aggregate(**{name: Count("pk", filter=topic_filter(name)) for name in TOPICS})
+    groups_by_topic = topic_groups(qs)
+    aliases = {f"category_{i}": name for i, name in enumerate(groups_by_topic)}
+    values = qs.aggregate(**{key: Count("pk", filter=topic_filter(name, groups_by_topic))
+                             for key, name in aliases.items()})
+    counts = {aliases[key]: value for key, value in values.items()}
     incidents = ReviewEvent.objects.filter(store_id__in=qs.values("store_id"), kind="product_alert",
                                           finished__isnull=True).values_list("store_id", "action", "data")
     abnormal = {}
@@ -473,9 +491,18 @@ def product_summary(qs, params, now, user):
     period = dated(scope, "posted", params)
     result["comparison"] = list(period.values("platform", "store_id", "store__code", "product", "sku").annotate(
         **totals()).order_by("-total", "store__code", "sku"))
-    terms = {f"word_{i}": term for i, term in enumerate(term for group in TOPICS.values() for term in group)}
-    counts = period.aggregate(**{key: Count("pk", filter=Q(text__icontains=term)) for key, term in terms.items()})
-    words = {terms[key]: count for key, count in counts.items()}
+    assignments = {}
+    for groups in topic_groups(period).values():
+        for terms, stores_for_rule in groups.items():
+            for term in terms:
+                assignments.setdefault(term, set()).update(stores_for_rule)
+    words = {}
+    keys = list(assignments)
+    for start in range(0, len(keys), 100):
+        chunk = keys[start:start+100]
+        counts = period.aggregate(**{f"word_{i}": Count("pk", filter=Q(
+            text__icontains=term, store_id__in=assignments[term])) for i, term in enumerate(chunk)})
+        words.update({term: counts[f"word_{i}"] for i, term in enumerate(chunk)})
     result["keywords"] = {k: v for k, v in sorted(words.items(), key=lambda pair: -pair[1]) if v}
     pairs = set(scope.values_list("store_id", "product").distinct())
     history = ReviewEvent.objects.filter(store_id__in={s for s, _ in pairs}, kind="product_alert").order_by("-pk")
@@ -598,6 +625,9 @@ def read(request):
         result = serialize_rows([row], managed, True)[0]
         result["events"] = logs(events.filter(review=row))
         if row.store_id in managed and result.get("issue"):
+            policy = policy_for(row.store)
+            result["topic_options"] = list(policy["topic_rules"])
+            result["topics"] = sorted(topics(row.text, policy, row.corrected_topics))
             result["after_cases"] = list(related_cases(row, user).values("id", "return_status", "source_key"))
             result["after_id"] = row.issue.aftersales_id if hasattr(row, "issue") else None
         if row.store_id in managed and hasattr(row, "attempt"):
@@ -647,6 +677,15 @@ class ProductThresholds(sz.Serializer):
 
 
 class PolicyInput(sz.Serializer):
+    topic_rules = sz.DictField(child=sz.ListField(child=sz.CharField(max_length=60),
+                                                min_length=1, max_length=30), required=False)
+
+    def validate_topic_rules(self, rules):
+        if not 1 <= len(rules) <= 30 or any(
+                not name.strip() or name != name.strip() or len(name)>30 or len(name.splitlines()) != 1 for name in rules):
+            raise sz.ValidationError("请配置 1 至 30 个名称有效的问题分类")
+        return rules
+
     product_limits = ProductThresholds(required=False)
     good = sz.ListField(child=sz.IntegerField(min_value=1, max_value=5), max_length=5, required=False)
 
@@ -707,7 +746,9 @@ def write(request, store, action):
             note = sz.CharField(max_length=2000, allow_blank=True).run_validation(d.get("note", ""))
             owner = number(d["owner"]) if d.get("owner") else None
             issue = transition(row, user, d.get("operation"), version.run_validation(d.get("version")), owner, note,
-                               after_id=number(d["after_id"]) if d.get("after_id") else None)
+                               after_id=number(d["after_id"]) if d.get("after_id") else None,
+                               labels=sz.ListField(child=sz.CharField(max_length=30), max_length=30).run_validation(
+                                   d.get("topics", [])))
             return dict(version=issue.version, state=issue.state)
     if action == "preview":
         selected = ids(d.get("ids"))

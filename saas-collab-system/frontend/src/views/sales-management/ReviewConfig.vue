@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { get, post, levels, stamp } from './reviewWorkspace'
+const newTopic=ref('')
 const props = defineProps({ store:Object, stores:Array, tab:String })
 const cfg = ref(), busy = ref(false), sample = ref(''), stars = ref(5), trial = ref(), target = ref(), copy = ref()
 const words = s => [...new Set(s.normalize('NFKC').toLowerCase().split(/[,，\n]/).map(v=>v.trim().replace(/\s+/g,' ')).filter(Boolean))]
@@ -116,6 +117,19 @@ async function applyCopy(){
       <el-form-item v-for="key in ['negative','severe']" :key="key" :label="key==='negative'?'普通风险词':'严重投诉词'">
         <el-input type="textarea" :model-value="cfg.alerts[key].join(', ')" @change="v=>cfg.alerts[key]=words(v)" placeholder="用逗号或换行分隔"/>
       </el-form-item>
+      <fieldset v-if="cfg.alerts.topic_rules">
+        <legend>问题分类与关键词 · 同一条评价可命中多类</legend>
+        <div class="line" v-for="(terms,label) in cfg.alerts.topic_rules" :key="label">
+          <b>{{label}}</b>
+          <el-input :model-value="terms.join(', ')" placeholder="关键词用逗号分隔" @change="v=>cfg.alerts.topic_rules[label]=words(v)"/>
+          <el-button @click="delete cfg.alerts.topic_rules[label]">移除</el-button>
+        </div>
+        <div class="line">
+          <el-input v-model.trim="newTopic" maxlength="30" placeholder="新分类名称"/>
+          <el-button :disabled="!newTopic || newTopic in cfg.alerts.topic_rules || Object.keys(cfg.alerts.topic_rules).length>=30"
+            @click="cfg.alerts.topic_rules[newTopic]=[newTopic];newTopic=''">新增分类</el-button>
+        </div>
+      </fieldset>
       <fieldset v-if="cfg.alerts.product_limits">
         <legend>商品异常预览 · 按店铺和平台商品分别计算</legend>
         <div class="line">

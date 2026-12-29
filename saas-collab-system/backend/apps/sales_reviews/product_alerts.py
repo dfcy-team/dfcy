@@ -15,9 +15,11 @@ TOPICS = {"破损": ("破损", "broken", "damaged"), "包装": ("包装", "packa
           "缺件": ("缺件", "missing parts"), "物流": ("物流", "late delivery")}
 
 
-def topics(text):
+def topics(text, policy, corrected=None):
+    if corrected is not None:
+        return set(corrected.strip().splitlines())
     value = _normalize(text or "")
-    return {key for key, terms in TOPICS.items() if any(term in value for term in terms)}
+    return {key for key, terms in policy.get("topic_rules", TOPICS).items() if any(_normalize(term) in value for term in terms)}
 
 
 def evaluate(samples, now, policy):
@@ -25,7 +27,7 @@ def evaluate(samples, now, policy):
     start = now.astimezone(BJ).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=6)
     total = points = recent = recent_points = previous = previous_points = low = burst = 0
     counts = Counter()
-    for posted, stars, text in samples:
+    for posted, stars, text, *correction in samples:
         if posted > now or not 1 <= stars <= 5:
             continue
         total += 1
@@ -33,7 +35,7 @@ def evaluate(samples, now, policy):
         if posted >= start:
             recent += 1
             recent_points += stars
-            counts.update(topics(text))
+            counts.update(topics(text, policy, *correction))
             if stars in policy["stars"]:
                 low += 1
                 burst += posted > now - timedelta(hours=24)
@@ -77,9 +79,9 @@ def refresh(store, changed, now):
     products = (changed | {key[0] for key in existing}) - {""}
     samples = defaultdict(list)
     rows = ProductReview.objects.filter(store=store, product__in=products).values_list(
-        "product", "posted", "stars", "text")
-    for product, posted, stars, text in rows.iterator():
-        samples[product].append((posted, stars, text))
+        "product", "posted", "stars", "text", "corrected_topics")
+    for product, *sample in rows.iterator():
+        samples[product].append(sample)
     for product, reviews in samples.items():
         for (name, topic), evidence in evaluate(reviews, now, settings).items():
             if existing.pop((product, name, topic), None) or product not in changed:

@@ -13,13 +13,13 @@ from apps.integrations.feishu_delivery import active_user, card, REVIEW_PREVIEW
 from apps.integrations.models import FeishuConfigRule, FeishuConnection, FeishuIdentity
 from .models import ReviewCase, ReviewEvent, ReviewPolicy
 from .rules import _normalize
-from .product_alerts import LIMITS
+from .product_alerts import LIMITS, TOPICS, topics
 from .worktime import advance, elapsed
 
 LEVELS = {1: "紧急", 2: "高优先", 3: "普通", 4: "关键词"}
 DEFAULT = dict(enabled=False, stars=[1, 2, 3], good=[4, 5], negative=[], severe=[], hours=[2, 4, 8, 8], severe_hours=1, calendar=None,
                auto_assign=False, owner=None, supervisor=None, recipients=[], channels=["internal"],
-               threshold=80, repeat=4, escalation_hours=24, product_limits=LIMITS)
+               threshold=80, repeat=4, escalation_hours=24, product_limits=LIMITS, topic_rules=TOPICS)
 SCENE = REVIEW_PREVIEW
 
 
@@ -237,7 +237,7 @@ def related_cases(review, actor):
                         order__store_id=review.store_id, order__external_order_id=review.order_ref)
 
 
-def transition(review, actor, action, version, owner_id=None, note="", after_id=None):
+def transition(review, actor, action, version, owner_id=None, note="", after_id=None, labels=None):
     issue = ReviewCase.objects.select_for_update().filter(review=review).first()
     if not issue and version == 0:
         issue = detect(review, policy_for(review.store), historical=True)
@@ -248,6 +248,18 @@ def transition(review, actor, action, version, owner_id=None, note="", after_id=
     before = issue.state
     allowed = {"unassigned": ("assign", "note"), "working": ("assign", "note", "submit", "resolve"),
                "checking": ("return", "resolve", "note", "assign"), "resolved": ("reopen",)}
+    if action == "classify" and before != "resolved":
+        policy = policy_for(review.store)
+        if not labels or not set(labels) <= set(policy["topic_rules"]):
+            raise ValidationError("请选择本店已配置的问题分类")
+        previous = sorted(topics(review.text, policy, review.corrected_topics))
+        selected = sorted(set(labels))
+        review.corrected_topics = "\n" + "\n".join(selected) + "\n"
+        review.save(update_fields=["corrected_topics"])
+        issue.version += 1
+        issue.save()
+        track(issue, "修正问题分类", actor, previous=previous, topics=selected)
+        return issue
     if action == "link_after" and before in ("working", "checking"):
         if issue.aftersales_id:
             raise ValidationError("已关联售后单")

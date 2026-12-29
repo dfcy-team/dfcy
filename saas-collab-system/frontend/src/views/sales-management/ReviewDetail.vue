@@ -3,6 +3,7 @@ import { ref, watch, onBeforeUnmount, nextTick } from 'vue'
 import { get, post, stamp, stages, actions, allowed, levels, states } from './reviewWorkspace'
 const props=defineProps({ id:Number, nextId:Number, hasNextPage:Boolean })
 const emit=defineEmits(['close','next','changed'])
+const categories=ref([])
 const row=ref(), text=ref(''), note=ref(''), owner=ref(null), busy=ref(false), preview=ref(false)
 function mayLeave(){
   return !busy.value && ((!note.value && text.value===(row.value?.suggestion || '')) ||
@@ -23,6 +24,7 @@ async function load(){
   catch{if(n===generation)unavailable.value=true;return}
   if(n!==generation)return
   row.value=r
+  categories.value=[...(r.topics || [])]
   text.value=r.suggestion || ''
   await nextTick()
   const focus=new URLSearchParams(location.search)
@@ -64,14 +66,14 @@ async function follow(operation,afterId){
   if(busy.value || changed.value)return
   busy.value=true
   try{
-    await post(r.store,'follow',{id:r.id,version:r.issue.version,operation,after_id:afterId,note:note.value,owner:owner.value})
+    await post(r.store,'follow',{id:r.id,version:r.issue.version,operation,topics:operation==='classify'?categories.value:undefined,after_id:afterId,note:note.value,owner:owner.value})
     emit('changed')
     if(props.id===r.id){
       const draft=text.value, memo=note.value
       await load()
       if(props.id===r.id){
         text.value=draft
-        if(operation==='link_after')note.value=memo
+        if(['link_after','classify'].includes(operation))note.value=memo
       }
     }
   }finally{busy.value=false}
@@ -99,6 +101,13 @@ async function follow(operation,afterId){
           <el-option v-for="u in row.staff" :key="u.id" :value="u.id" :label="u.name+(u.bound?' · 已绑定':' · 未绑定飞书')"/>
         </el-select>
         <section>
+          <div v-if="row.topic_options?.length">
+            <b>商品问题</b>
+            <el-select v-model="categories" multiple filterable :disabled="row.issue.state==='resolved'" placeholder="可选多个问题">
+              <el-option v-for="name in row.topic_options" :key="name" :label="name" :value="name"/>
+            </el-select>
+            <el-button v-if="row.issue.state!=='resolved'" :disabled="busy || changed || !categories.length" @click="follow('classify')">保存分类</el-button>
+          </div>
           <b>订单售后</b>
           <p v-if="!row.after_cases?.length">未找到有权查看的同店同订单售后单</p>
           <p v-for="item in row.after_cases" :key="item.id">
@@ -136,7 +145,7 @@ async function follow(operation,afterId){
     </article>
     <el-button :disabled="!nextId && !hasNextPage" @click="mayLeave() && emit('next',nextId)">下一条</el-button>
     <h3>操作与通知轨迹</h3>
-    <p v-for="e in row.events" :key="e.id">{{stamp(e.created)}} · {{e.actor}} · {{e.action}} · {{states[e.status]}} {{e.data.note}} <span v-if="e.kind==='revision'">{{e.data.stars}} 星 · {{e.data.text}} {{e.data.chinese}} · {{e.data.image_count}} 图 {{e.data.video_count}} 视频</span> {{e.data.channel}} {{e.data.role}} {{e.data.name}} {{e.data.reason}}</p>
+    <p v-for="e in row.events" :key="e.id">{{stamp(e.created)}} · {{e.actor}} · {{e.action}} · {{states[e.status]}} {{e.data.note}} <span v-if="e.action==='修正问题分类'">{{e.data.previous?.join('、')}} → {{e.data.topics?.join('、')}}</span> <span v-if="e.kind==='revision'">{{e.data.stars}} 星 · {{e.data.text}} {{e.data.chinese}} · {{e.data.image_count}} 图 {{e.data.video_count}} 视频</span> {{e.data.channel}} {{e.data.role}} {{e.data.name}} {{e.data.reason}}</p>
   </section>
 </el-drawer>
 </template>
