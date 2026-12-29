@@ -138,3 +138,37 @@ def test_date_source_and_quick_filters(setup):
     assert count(metric="good", quick="risk", content="images") == 1
     assert count(quick="open", content="text") == 1
     assert count(content="empty") == count(metric="low") == 0
+
+
+def test_weighted_spu_and_unknown_variant(setup):
+    from apps.products.models import ProductSKU, ProductSPU
+    from apps.listings.models import PlatformProductDetail
+    from apps.masterdata.models import StoreMaster
+    from apps.sales_reviews.models import ProductReview
+    from tests.test_reviews_v3 import BASE
+    client, _, store, row = setup
+    tenant = store.tenant
+    second = StoreMaster.objects.create(tenant=tenant, platform=store.platform, code="other", name="other",
+                                        country_code="PH", currency="PHP", timezone="Asia/Manila")
+    spu = ProductSPU.objects.create(tenant=tenant, spu_code="WEIGHT", product_name="Test")
+    row.product, row.sku = "p", "small"
+    row.save()
+    for shop, code in [(store, "small"), (second, "large")]:
+        sku = ProductSKU.objects.create(tenant=tenant, spu=spu, sku_code=code, product_name="Test")
+        PlatformProductDetail.objects.create(tenant=tenant, store=shop, platform=shop.platform,
+            platform_product_id="p", platform_variant_id=code, platform_sku=code, internal_sku=sku)
+    for i in range(3):
+        ProductReview.objects.create(store=second, product="p", sku="large", posted=row.posted,
+                                     external_id=str(i), shop="other", platform="shopee", stars=5)
+    def products(group):
+        return client.get(BASE, {"view": "stats", "group": group}).data["data"]["products"]["rows"]
+    result = products("spu")
+    assert len(result) == 1 and result[0]["avg"] == 4
+    assert len(result[0]["variants"]) == 2
+    assert client.get(BASE, {"view": "list", "spu": spu.pk}).data["data"]["count"] == 4
+    assert len(products("sku")) == 2
+    ProductReview.objects.create(store=second, product="p", sku="", posted=row.posted,
+                                 external_id="unknown", shop="other", platform="shopee", stars=2)
+    assert sum(x["total"] for x in products("spu")) == 5
+    assert sum(x["total"] for x in products("unmapped")) == 1
+    assert len(products("platform")) == 2

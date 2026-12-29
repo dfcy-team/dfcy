@@ -327,6 +327,10 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       <el-button :disabled="pending" v-if="checked.length" :loading="busy" @click="preview">批量预览（{{checked.length}}）</el-button>
     </div>
     <template v-if="['stats','products'].includes(tab)">
+      <el-radio-group v-if="tab==='products'" :model-value="query.group || 'spu'" @change="value=>{query.group=value;apply()}">
+        <el-radio-button value="spu">内部 SPU</el-radio-button><el-radio-button value="sku">内部 SKU</el-radio-button>
+        <el-radio-button value="platform">平台商品</el-radio-button><el-radio-button value="unmapped">未关联</el-radio-button>
+      </el-radio-group>
       <el-radio-group v-model="query.sort" @change="apply"><el-radio-button value="avg">低评分优先</el-radio-button><el-radio-button value="low">低星数优先</el-radio-button><el-radio-button value="rate">差评率优先</el-radio-button><el-radio-button value="volume">评价数优先</el-radio-button></el-radio-group>
       <ReviewStats v-if="result?.products" :products-only="tab==='products'" :data="result" @drill="drill"/>
     </template>

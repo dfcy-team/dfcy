@@ -15,6 +15,7 @@ from apps.accounts.models import CustomUser
 from apps.integrations.models import FeishuIdentity
 from apps.listings.models import PlatformProductDetail
 from apps.masterdata.models import StoreMaster
+from apps.products.models import ProductSKU
 from apps.permissions.services import check_user_permission
 from .alerts import (DEFAULT, limit_hours, default_owner, eligible, policy_for, preview_card, preview_routes, phase, redact, risk,
                      routes, transition, translation, warning_at)
@@ -131,7 +132,9 @@ def mapped_products(qs):
         products.add(row["product"])
     details = PlatformProductDetail.objects.filter(
         store_id__in=stores, tenant_id=F("store__tenant_id"), platform_product_id__in=products,
-        internal_sku__isnull=False).order_by().values("store_id", "platform_product_id", "platform_sku").annotate(
+        internal_sku__tenant_id=F("store__tenant_id"),
+        internal_sku__spu__tenant_id=F("store__tenant_id")).exclude(platform_sku="").order_by().values(
+            "store_id", "platform_product_id", "platform_sku").annotate(
             matches=Count("internal_sku_id", distinct=True), key=Min("internal_sku_id")).filter(matches=1)
     return {(d["store_id"], d["platform_product_id"], d["platform_sku"]): d["key"] for d in details}
 
@@ -161,11 +164,13 @@ def filter_reviews(qs, p, now):
             qs = qs.exclude(stage="resolved")
         if p["quick"] == "late":
             qs = qs.filter(deadline__lte=now)
-    if p.get("mapped"):
-        target = number(p["mapped"])
+    if p.get("mapped") or p.get("spu"):
+        mapping = mapped_products(qs)
+        targets = ({number(p["mapped"])} if p.get("mapped") else set(ProductSKU.objects.filter(
+            pk__in=mapping.values(), spu_id=number(p["spu"])).values_list("pk", flat=True)))
         scope = Q(pk__in=[])
-        for (store, product, sku), key in mapped_products(qs).items():
-            if key == target:
+        for (store, product, sku), key in mapping.items():
+            if key in targets:
                 scope |= Q(store_id=store, product=product, sku=sku)
         qs = qs.filter(scope)
     if p.get("review"):
@@ -263,12 +268,23 @@ def stats(qs, params, now):
              for d in (start.date()+timedelta(days=i) for i in range((end-start).days))]
     distribution = dict(qs.values_list("stars").annotate(n=Count("pk")))
     mapping = mapped_products(qs)
+    catalog = ProductSKU.objects.select_related("spu").in_bulk(set(mapping.values()))
+    dimension = params.get("group", "spu")
     groups = {}
     for row in qs.values("store_id", "product", "sku").annotate(
             **totals(), points=Sum("stars", filter=Q(stars__range=(1, 5)))):
         key = (row["store_id"], row["product"], row["sku"])
         mapped = mapping.get(key)
-        group = groups.setdefault(mapped or key, dict(mapped=mapped, shop_key=key[0], product_key=key[1], sku_key=key[2]))
+        sku = catalog.get(mapped)
+        if dimension == "unmapped" and sku:
+            continue
+        spu = sku.spu if sku and dimension == "spu" else None
+        identity = key[:2] if dimension == "platform" else spu.pk if spu else mapped or key
+        group = groups.setdefault(identity, dict(mapped=mapped if dimension == "sku" else None,
+            spu=spu.pk if spu else None, code=spu.spu_code if spu else sku.sku_code if sku and dimension == "sku" else "",
+            shop_key=key[0], product_key=key[1], sku_key=None if dimension == "platform" else key[2], variants=[]))
+        group["variants"].append(dict(store_id=key[0], product=key[1], sku=key[2],
+            internal=sku.sku_code if sku else None, total=row["total"], avg=row["avg"], low=row["low"]))
         for field in ("points", "total", "good", "low", "valid", "unanswered", "unknown"):
             group[field] = group.get(field, 0) + (row[field] or 0)
         group["avg"] = group["points"]/group["valid"] if group["valid"] else None
@@ -285,7 +301,11 @@ def stats(qs, params, now):
         store_id__in={g["shop_key"] for g in shown}, tenant_id=F("store__tenant_id"),
         platform_product_id__in={g["product_key"] for g in shown}).order_by("pk")
     names = {(s, p): title for s, p, title in catalog_rows.values_list("store_id", "platform_product_id", "title")}
+    shop_codes = dict(StoreMaster.objects.filter(
+        pk__in={v["store_id"] for g in shown for v in g["variants"]}).values_list("pk", "code"))
     for g in shown:
+        for variant in g["variants"]:
+            variant["shop"] = shop_codes.get(variant["store_id"], "")
         g["title"] = names.get((g["shop_key"], g["product_key"]), "")
     return dict(**active, **qs.aggregate(**totals()), trend=trend, distribution=distribution,
                 products=dict(count=len(products), rows=shown))

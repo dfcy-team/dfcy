@@ -9,6 +9,13 @@ const cards = computed(() => {
     ['好评率',rate(d.good,d.valid),{metric:'good'}],['新增差评',d.low,{metric:'low'}],
     ['全部在办',d.open,{stage:'open'}],['已超时',d.overdue,{stage:'late'}]]
 })
+function productFilter(r){
+  if(r.spu)return {spu:r.spu}
+  if(r.mapped)return {mapped:r.mapped}
+  const key={store_id:r.shop_key,product:r.product_key}
+  if(r.sku_key!=null)key.sku=r.sku_key
+  return key
+}
 const mode=ref('total')
 const value=d=>mode.value==='rate' ? (d.valid ? 100*d.low/d.valid : null) : d[mode.value]
 const label=d=>value(d)==null?'—':mode.value==='total'?d.total:value(d).toFixed(2)+(mode.value==='rate'?'%':'')
@@ -36,16 +43,30 @@ const drillDay=d=>emit('drill',{start:d.date,end:d.date,metric:{rate:'low',avg:'
     </div>
   </section>
   <el-table :data="data.products.rows" empty-text="当前范围暂无商品评价">
+    <el-table-column type="expand">
+      <template #default="{row}">
+        <el-table :data="row.variants">
+          <el-table-column prop="shop" label="店铺"/>
+          <el-table-column prop="product" label="平台商品"/>
+          <el-table-column prop="internal" label="内部 SKU"><template #default="{row:v}">{{v.internal || '未关联'}}</template></el-table-column>
+          <el-table-column prop="sku" label="平台 SKU"><template #default="{row:v}">{{v.sku || '规格未知'}}</template></el-table-column>
+          <el-table-column label="评分"><template #default="{row:v}">{{v.avg?.toFixed(2) ?? '—'}}</template></el-table-column>
+          <el-table-column label="评价数"><template #default="{row:v}">
+            <el-button link type="primary" @click="emit('drill',{store_id:v.store_id,product:v.product,sku:v.sku})">{{v.total}}</el-button>
+          </template></el-table-column>
+        </el-table>
+      </template>
+    </el-table-column>
     <el-table-column label="商品 / SKU" min-width="240"><template #default="{row:r}">
-      <el-button link type="primary" @click="emit('drill',r.mapped ? {mapped:r.mapped} : {store_id:r.shop_key,product:r.product_key,sku:r.sku_key})">
-        {{r.title}} {{r.mapped ? '内部 SKU #'+r.mapped : [r.shop_key,r.product_key,r.sku_key].join(' / ')}}
+      <el-button link type="primary" @click="emit('drill',productFilter(r))">
+        {{r.title}} {{r.code || [r.variants?.[0]?.shop,r.product_key,r.sku_key].filter(Boolean).join(' / ') || '未关联'}}
       </el-button></template></el-table-column>
     <el-table-column prop="total" label="评价数"/>
     <el-table-column label="评分"><template #default="{row}">{{row.avg?.toFixed(2) ?? '—'}}</template></el-table-column>
     <el-table-column label="好评率"><template #default="{row}">{{rate(row.good,row.valid)}}</template></el-table-column>
     <el-table-column label="差评率"><template #default="{row}">{{rate(row.low,row.valid)}}</template></el-table-column>
     <el-table-column label="低星"><template #default="{row:r}">
-      <el-button link @click="emit('drill',{metric:'low',...(r.mapped ? {mapped:r.mapped} : {store_id:r.shop_key,product:r.product_key,sku:r.sku_key})})">{{r.low}}</el-button>
+      <el-button link @click="emit('drill',{metric:'low',...(productFilter(r))})">{{r.low}}</el-button>
     </template></el-table-column><el-table-column prop="unanswered" label="未回复"/>
   </el-table>
 </template>
