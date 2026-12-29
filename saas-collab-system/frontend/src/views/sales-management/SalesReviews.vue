@@ -3,6 +3,7 @@ import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { get,post,date,stamp,levels,stages,states,kinds } from './reviewWorkspace'
 import { ElMessageBox, ElMessage } from 'element-plus'
 import { downloadApiFile } from '../../api/request'
+import ReviewAlerts from './ReviewAlerts.vue'
 import ReviewConfig from './ReviewConfig.vue'
 import ReviewReport from './ReviewReport.vue'
 import ReviewProduct from './ReviewProduct.vue'
@@ -11,7 +12,7 @@ import ReviewDetail from './ReviewDetail.vue'
 import ReviewSync from './ReviewSync.vue'
 
 const tabs={stats:'评价概览',list:'评论列表',products:'商品评价',issues:'差评管理',templates:'评论设置'}
-const sections={templates:'回复模板',rules:'自动回复规则',alerts:'差评预警与日历',logs:'操作记录'}
+const sections={templates:'回复模板',rules:'自动回复规则',alerts:'差评预警与日历',logs:'操作日志'}
 const searchShop=ref(''), showAll=ref(false)
 const brands={shopee:'Shopee',lazada:'Lazada',tiktok:'TikTok Shop'}
 
@@ -136,7 +137,14 @@ async function load(reset=true){
   finally{if(n===generation)loading.value=false}
 }
 let beforeConfig
-function change(key){
+const center=ref(false)
+function logHistory(kind){
+  // Keep the drawer's shop scope when leaving single-store settings.
+  if(config.value)beforeConfig=null
+  change('logs',{kind})
+}
+function change(key,criteria){
+  center.value=false
   sync.value=alerts.value=false
   detail.value=assigning.value=null
   if(!config.value && ['templates','rules','alerts'].includes(key)){
@@ -149,13 +157,14 @@ function change(key){
     beforeConfig=null
   }
   tab.value=key
-  query.value=key==='issues'?{stage:'open'}:key==='stats'?{sort:'avg'}:{}
+  query.value=criteria || (key==='issues'?{stage:'open'}:key==='stats'?{sort:'avg'}:{})
   previous.value=null
   if(key==='issues')range.value=[]
   else if(!range.value?.length)range.value=[date(29),date()]
   load()
 }
 function apply(){
+  center.value=false
   selected.value=[...scope.value]
   notice.value=''
   assigning.value=detail.value=batch.value=null
@@ -300,7 +309,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
   <header><h2>评论管理</h2><span>外发关闭 · 买家回复与飞书通知仅可预览</span>
     <el-button v-if="['list','products','issues'].includes(tab)" :disabled="pending || busy || loading || !count" @click="exportCurrent">导出 Excel</el-button>
     <el-button :disabled="pending || !selected.length" @click="reportOpen=true">日报与周报</el-button>
-    <el-button @click="change('logs');query.kind='product_alert';load()">商品预警记录</el-button>
+    <el-button :disabled="pending || !selected.length" @click="center=true">飞书预警</el-button>
     <el-button v-if="tab==='list'" type="primary" :disabled="pending || !shops.some(s=>selected.includes(s.id) && s.manage && s.platform!=='tiktok')" @click="sync=true">同步评论</el-button>
   </header>
   <el-tabs :model-value="sections[tab]?'templates':tab" @tab-click="pane=>change(pane.paneName)">
@@ -478,11 +487,12 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
     </el-table>
     <el-pagination v-if="tab!=='stats' && count" :disabled="pending" v-model:current-page="page" :total="count" :page-size="30" layout="total,prev,pager,next" @current-change="load(false)"/>
   </section>
+  <ReviewAlerts v-if="center" :shops="shops.filter(s=>selected.includes(s.id))" :remaining="remaining" @close="center=false" @history="logHistory"/>
   <ReviewDetail v-if="detail" :id="detail" :next-id="nextId" :has-next-page="hasNextPage" @close="detail=null" @next="nextReview" @changed="load(false)"/>
   <el-drawer v-model="reportOpen" size="min(960px,100%)" title="日报与周报 · 仅预览" destroy-on-close>
     <ReviewReport v-if="reportOpen" :shops="shops.filter(s=>selected.includes(s.id))" @product="(key,period)=>{reportOpen=false;showProduct(key,period)}"/>
   </el-drawer>
-  <ReviewSync v-if="sync" :stores="shops" :selected="sync===true?selected:[sync.store_id]" :failed="sync===true?undefined:sync" @close="sync=false" @done="load(false)" @logs="sync=false;change('logs');query.kind='sync';load()"/>
+  <ReviewSync v-if="sync" :stores="shops" :selected="sync===true?selected:[sync.store_id]" :failed="sync===true?undefined:sync" @close="sync=false" @done="load(false)" @logs="logHistory('sync')"/>
   <el-drawer v-model="alerts" title="差评预警设置" size="min(800px,100%)" destroy-on-close>
     <ReviewConfig v-if="alerts && store" :store="store" :stores="shops" tab="alerts"/>
   </el-drawer>

@@ -510,3 +510,54 @@ it('keeps low-score sort, page, stores and range after a day and SKU drill',asyn
   expect(request.mock.calls.at(-1)[0].params).toMatchObject({view:'stats',group:'spu',sort:'avg',page:3,stores:'3,7',start:range[0],end:range[1]})
   w.unmount()
 })
+
+it('opens Feishu alerts for the applied stores and checks routes without creating delivery jobs',async()=>{
+  const issue={state:'working',owner_name:'运营',bound:true}
+  const row={id:81,store:3,manage:true,name:'A',product:'P1',issue}
+  request.mockImplementation(async({params:p})=>ok(!p.view?{stores}:p.view==='config'?{manage_feishu:true}:
+    p.view==='detail'?{...row,card:{receivable:2,routes:[],links:{}}}:p.view==='issues'?{rows:[row],count:1}:{rows:[],count:0}))
+  const w=mount(SalesReviews,{global,attachTo:document.body})
+  try{
+    await flushPromises()
+    const entry=w.findAll('button').find(b=>b.text()==='飞书预警')
+    expect(entry).toBeTruthy()
+    await entry.trigger('click')
+    await flushPromises()
+    const center=w.findComponent({name:'ReviewAlerts'})
+    expect(center.exists()).toBe(true)
+    expect(request.mock.calls.some(([c])=>c.params.view==='issues' && c.params.stage==='all' && c.params.stores==='3,7' && !c.params.start)).toBe(true)
+    await center.vm.filter('missing')
+    expect(request.mock.lastCall[0].params).toMatchObject({no_receiver:'1',stage:'open'})
+    await center.vm.preview(row)
+    expect(center.vm.card.card.receivable).toBe(2)
+    await center.vm.filter('resolved')
+    expect(center.vm.card).toBeNull()
+    expect(request.mock.lastCall[0].params.stage).toBe('resolved')
+    center.vm.$emit('history','alert')
+    await flushPromises()
+    expect(request.mock.lastCall[0].params).toMatchObject({view:'logs',kind:'alert',stores:'3,7'})
+    expect(request.mock.calls.every(([c])=>c.method==='get')).toBe(true)
+  }finally{w.unmount()}
+})
+
+it('rejects read-only card access and drops a late card after switching the alert filter',async()=>{
+  let resolve
+  request.mockImplementation(({params:p})=>p.view==='detail'?new Promise(done=>{resolve=done}):Promise.resolve(ok({rows:[],count:0})))
+  const {default:ReviewAlerts}=await import('../src/views/sales-management/ReviewAlerts.vue')
+  const w=shallowMount(ReviewAlerts,{global,props:{shops:stores,remaining:()=>''}})
+  await flushPromises()
+  const row={id:5,store:3,manage:true}
+  await w.vm.preview({...row,store:7})
+  expect(resolve).toBeUndefined()
+  const delayed=w.vm.preview(row)
+  await w.vm.filter('late')
+  resolve(ok({...row,card:{text:'stale'}}))
+  await delayed
+  expect(w.vm.card).toBeNull()
+  request.mockResolvedValueOnce(ok({...row,store:7,card:{text:'wrong store'}}))
+  await w.vm.preview(row)
+  expect(w.vm.card).toBeNull()
+  expect(w.vm.error).toContain('核对')
+  expect(request.mock.calls.every(([c])=>c.method==='get')).toBe(true)
+  w.unmount()
+})
