@@ -26,6 +26,8 @@ class ProductReview(models.Model):
     text = models.TextField(blank=True)
     images = models.JSONField(default=list)
     posted = models.DateTimeField()
+    first_seen_at = models.DateTimeField(null=True, editable=False)
+    imported_history = models.BooleanField(null=True, editable=False)
     replied = models.BooleanField(null=True)
     response = models.TextField(blank=True)
 

@@ -13,9 +13,10 @@ from apps.integrations.feishu_delivery import active_user, card, REVIEW_PREVIEW
 from apps.integrations.models import FeishuConfigRule, FeishuConnection, FeishuIdentity
 from .models import ReviewCase, ReviewEvent, ReviewPolicy
 from .rules import _normalize
+from .worktime import advance, elapsed
 
 LEVELS = {1: "紧急", 2: "高优先", 3: "普通", 4: "关键词"}
-DEFAULT = dict(enabled=False, stars=[1, 2, 3], negative=[], severe=[], hours=[2, 4, 24, 12],
+DEFAULT = dict(enabled=False, stars=[1, 2, 3], negative=[], severe=[], hours=[2, 4, 8, 8], severe_hours=1, calendar=None,
                auto_assign=False, owner=None, supervisor=None, recipients=[], channels=["internal"],
                threshold=80, repeat=4)
 SCENE = REVIEW_PREVIEW
@@ -31,7 +32,7 @@ def policy_for(store):
 def risk(stars, text, policy):
     value = _normalize(text or "")
     hits = []
-    if stars <= 3 or stars in policy["stars"]:
+    if stars in policy["stars"]:
         hits.append((min(stars, 4), f"{stars} 星"))
     for group, rank in (("negative", 4), ("severe", 1)):
         for term in policy[group]:
@@ -60,7 +61,9 @@ def track(issue, action, actor=None, **data):
 
 
 def warning_at(issue):
-    return issue.started + (issue.due - issue.started) * (issue.snapshot["threshold"] / 100)
+    calendar = issue.snapshot.get("calendar")
+    duration = elapsed(issue.started, issue.due, calendar)
+    return advance(issue.started, duration * (issue.snapshot["threshold"] / 100), calendar)
 
 
 def phase(issue, now):
@@ -71,12 +74,13 @@ def phase(issue, now):
     if now < issue.due:
         return "即将超时", issue.due
     step = timedelta(hours=issue.snapshot["repeat"])
-    elapsed = now - issue.due
-    n = elapsed // step
+    calendar = issue.snapshot.get("calendar")
+    overdue = elapsed(issue.due, now, calendar)
+    n = overdue // step
     escalation = timedelta(hours=24)
-    following = issue.due + (n + 1) * step
-    if elapsed < escalation:
-        following = min(following, issue.due + escalation)
+    following = advance(issue.due, (n + 1) * step, calendar)
+    if overdue < escalation:
+        following = min(following, advance(issue.due, escalation, calendar))
     elif n * step <= escalation:
         return "超时24小时升级", following
     return (f"超时提醒 {n}" if n else "到期升级"), following
@@ -176,12 +180,24 @@ def scan_due():
             issue.save(update_fields=["next_check"])
 
 
+def limit_hours(policy, level, reasons):
+    if set(policy["severe"]).intersection(reasons):
+        return policy.get("severe_hours", 1)
+    return policy["hours"][level - 1]
+
+
 def detect(review, policy, historical=False):
     level, reasons = risk(review.stars, review.text, policy)
     if not level:
         return
-    due = review.posted + timedelta(hours=policy["hours"][level - 1])
     issue = ReviewCase.objects.select_for_update().filter(review=review).first()
+    if not issue and review.imported_history:
+        return
+    start = issue.started if issue else review.first_seen_at or review.posted
+    snapshot = issue.snapshot if issue else policy
+    hours = (limit_hours(snapshot, level, reasons) if review.first_seen_at
+             else snapshot["hours"][level - 1])
+    due = advance(start, timedelta(hours=hours), snapshot.get("calendar"))
     if issue:
         if issue.level > level or set(reasons) - set(issue.reasons):
             urgent = level == 1 and issue.level > level
@@ -198,7 +214,7 @@ def detect(review, policy, historical=False):
         return issue
     owner = None if historical else default_owner(review.store, policy)
     issue = ReviewCase.objects.create(review=review, owner=owner, state="working" if owner else "unassigned",
-                                      started=review.posted, due=due, snapshot=policy, level=level,
+                                      started=start, due=due, snapshot=policy, level=level,
                                       reasons=reasons, historical=historical)
     track(issue, "存量跟进" if historical else "发现风险")
     if not historical and policy["enabled"]:
@@ -237,7 +253,8 @@ def transition(review, actor, action, version, owner_id=None, note=""):
         issue.state = "working" if issue.owner else "unassigned"
         issue.started = now
         issue.snapshot = policy_for(review.store)
-        issue.due = now + timedelta(hours=issue.snapshot["hours"][issue.level - 1])
+        hours = limit_hours(issue.snapshot, issue.level, issue.reasons)
+        issue.due = advance(now, timedelta(hours=hours), issue.snapshot.get("calendar"))
         issue.next_check = warning_at(issue) if issue.snapshot["enabled"] else None
     elif action != "note":
         if not eligible(review.store, issue.owner_id):

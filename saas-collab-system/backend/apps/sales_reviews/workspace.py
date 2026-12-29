@@ -16,7 +16,7 @@ from apps.integrations.models import FeishuIdentity
 from apps.listings.models import PlatformProductDetail
 from apps.masterdata.models import StoreMaster
 from apps.permissions.services import check_user_permission
-from .alerts import (DEFAULT, default_owner, eligible, policy_for, preview_card, preview_routes, phase, redact, risk,
+from .alerts import (DEFAULT, limit_hours, default_owner, eligible, policy_for, preview_card, preview_routes, phase, redact, risk,
                      routes, transition, translation, warning_at)
 from .api import SettingsInput
 from .models import ProductReview, ReviewCase, ReviewEvent, ReviewPolicy, ReviewReply, ReviewSettings
@@ -112,10 +112,10 @@ def priority(qs):
     # Existing low ratings remain visible without creating synthetic production tickets.
     level = Coalesce("issue__level", "stars", output_field=IntegerField())
     due = Case(*[When(stars=i+1, then=F("posted")+timedelta(hours=h))
-                 for i, h in enumerate(DEFAULT["hours"][:3])], output_field=DateTimeField())
+                 for i, h in enumerate((2, 4, 24))], output_field=DateTimeField())
     warn = Case(*[When(stars=i+1, then=F("posted")+timedelta(hours=h*0.8))
-                  for i, h in enumerate(DEFAULT["hours"][:3])], output_field=DateTimeField())
-    return qs.filter(Q(stars__lte=3) | Q(issue__isnull=False)).annotate(
+                  for i, h in enumerate((2, 4, 24))], output_field=DateTimeField())
+    return qs.filter(Q(stars__lte=3, first_seen_at__isnull=True) | Q(issue__isnull=False)).annotate(
         stage=Coalesce("issue__state", Value("unassigned")), rank=level,
         deadline=Coalesce("issue__due", due), warning=Coalesce("issue__warning", warn))
 
@@ -275,11 +275,11 @@ def catalog(rows):
 
 def issue_for(row):
     issue = getattr(row, "issue", None)
-    if issue or row.stars > 3:
+    if issue or row.stars > 3 or row.first_seen_at:
         return issue
     return ReviewCase(review=row, level=row.stars, reasons=[f"{row.stars} 星"], snapshot=DEFAULT,
                       historical=True, version=0, started=row.posted,
-                      due=row.posted+timedelta(hours=DEFAULT["hours"][row.stars-1]))
+                      due=row.posted+timedelta(hours=(2, 4, 24)[row.stars-1]))
 
 
 def serialize_rows(rows, managed, detail=False):
@@ -440,7 +440,30 @@ def read(request):
                 handoff=handoff, badge=priority(all_reviews).exclude(stage="resolved").count())
 
 
+class CalendarInput(sz.Serializer):
+    days = sz.ListField(child=sz.IntegerField(min_value=1, max_value=7), min_length=1, max_length=7)
+    slots = sz.ListField(child=sz.ListField(child=sz.RegexField(r"^(?:[01]\d|2[0-3]):[0-5]\d$"),
+                                           min_length=2, max_length=2), min_length=1, max_length=12)
+    holidays = sz.ListField(child=sz.DateField(), max_length=366)
+    extra = sz.ListField(child=sz.DateField(), max_length=366)
+
+    def validate(self, data):
+        slots = sorted(data["slots"])
+        for i, (start, end) in enumerate(slots):
+            if start == end or (i and slots[i-1][1] > start) or (
+                    start > end and (i != len(slots)-1 or end > slots[0][0])):
+                raise sz.ValidationError("工作时段为空或交叠")
+        if set(data["holidays"]) & set(data["extra"]):
+            raise sz.ValidationError("同一天不能同时休假和调休上班")
+        data["slots"] = slots
+        for key in ("holidays", "extra"):
+            data[key] = [day.isoformat() for day in data[key]]
+        return data
+
+
 class PolicyInput(sz.Serializer):
+    calendar = CalendarInput(allow_null=True, default=None)
+    severe_hours = sz.IntegerField(min_value=1, max_value=168, default=1)
     enabled = sz.BooleanField()
     auto_assign = sz.BooleanField()
     owner = sz.IntegerField(min_value=1, allow_null=True)
@@ -535,7 +558,7 @@ def write(request, store, action):
             trace.setdefault("reason", "命中风险预警" if level else "无适用的启用模板或规则")
         owner = default_owner(store, alerts)
         return dict(level=level, reasons=reasons, mode=mode, suggestion=suggestion, trace=trace, outbound=False,
-                    hours=alerts["hours"][level-1] if level else None,
+                    hours=limit_hours(alerts, level, reasons) if level else None,
                     owner=(owner.full_name or owner.username) if owner else "",
                     routes=routes(store, alerts, owner and owner.pk, "首次预警", level) if level else [])
     with transaction.atomic():

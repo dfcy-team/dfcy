@@ -130,7 +130,7 @@ def test_automatic_replies_only_for_new_eligible_reviews(shop):
     grant(user, MANAGE)
     now = timezone.now()
     config = ReviewSettings.objects.create(
-        store=store, editor=user, auto_enabled=True, enabled_since=now-timedelta(minutes=1),
+        store=store, editor=user, auto_enabled=True, last_sync=now, enabled_since=now-timedelta(minutes=1),
         templates=[dict(name="EN", language="en", content="Thanks")],
         rules=[dict(template="EN", stars=[4, 5], priority=1, enabled=True, include=[], exclude=["late"])],
     )

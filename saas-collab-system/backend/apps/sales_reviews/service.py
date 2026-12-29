@@ -98,7 +98,8 @@ def synchronize(config, window=None, metrics=None):
             continue
         with transaction.atomic():
             review, created = ProductReview.objects.select_for_update().get_or_create(
-                store=store, platform=auth.platform, shop=auth.platform_store_id, external_id=external_id, defaults=values)
+                store=store, platform=auth.platform, shop=auth.platform_store_id, external_id=external_id, defaults={
+                    **values, "first_seen_at": timezone.now(), "imported_history": bool(window) or not config.last_sync})
             changed = created or review.stars != values["stars"] or review.text != values.get("text", "")
             if not created:
                 if review.replied is True:
@@ -112,7 +113,7 @@ def synchronize(config, window=None, metrics=None):
             if changed:
                 detect(review, policy, historical=bool(window) or not config.last_sync)
             added += int(created)
-        if created and not window and config.auto_enabled and decision(review, config)[0] == "auto" and rules.OUTBOUND_ALLOWED:
+        if created and not review.imported_history and config.auto_enabled and decision(review, config)[0] == "auto" and rules.OUTBOUND_ALLOWED:
             send(review.pk, store, config.editor)
         count += 1
     result = dict(read=scanned, added=added, updated=updated, **metrics)
