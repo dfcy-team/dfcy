@@ -97,7 +97,7 @@ HISTORICAL_ATTRIBUTION_SOURCE = "bd_settlement_v2_history"
 HISTORICAL_ATTRIBUTION_BATCH_SIZE = 5000
 
 
-@shared_task(name="influencers.refresh_affiliate_order_attributions", queue="celery")
+@shared_task(name="influencers.refresh_affiliate_order_attributions")
 def refresh_affiliate_order_attributions_task(
     tenant_id, changed_since=None, order_ids=None, start_date=None, end_date=None,
 ):
@@ -166,7 +166,7 @@ def refresh_affiliate_order_attributions_task(
     return result
 
 
-@shared_task(name="influencers.dispatch_daily_affiliate_order_attribution_refreshes")
+@shared_task(name="influencers.dispatch_daily_affiliate_order_attribution_refreshes", queue="celery")
 def dispatch_daily_affiliate_order_attribution_refreshes_task():
     """Queue one tenant-isolated attribution refresh for tenants with order facts."""
     tenant_ids = list(
