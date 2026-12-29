@@ -123,6 +123,7 @@ async function load(reset=true){
   if(config.value || !selected.value.length)return
   const params={view:tab.value==='products'?'stats':tab.value,stores:selected.value.join(','),page:page.value,...query.value}
   if(tab.value==='stats')params.overview='1'
+  if(tab.value==='list')params.quick_counts='1'
   if(range.value?.length)Object.assign(params,{start:range.value[0],end:range.value[1]})
   loading.value=true
   try{
@@ -315,9 +316,12 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
     </button>
   </div>
     <div v-if="tab==='list'" class="scope-row">
-      <span>快捷</span>
+      <span>快捷筛选</span>
       <button v-for="[key,label] in [['','全部'],['openable','待回复'],['low','新增差评'],['risk','风险评论'],['open','待处理'],['late','已超时']]"
-        :key="key" :aria-pressed="(query.quick || (query.state==='open'?'openable':query.state) || query.metric || '')===key" @click="quickFilter(key)">{{label}}</button>
+        :key="key" :aria-pressed="(query.quick || (query.state==='open'?'openable':query.state) || query.metric || '')===key" @click="quickFilter(key)">{{label}}
+        <small v-if="!pending && result?.quick_counts">{{result.quick_counts[key || 'all']}}</small>
+      </button>
+      <small>待处理和已超时不限日期</small>
     </div>
   <div class="scope-row">
     <span>店铺</span>
@@ -345,7 +349,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
         {{s.code}} · {{s.name}} · {{s.site}} {{s.manage?'':'只读'}}
       </div>
     </details>
-    <el-button type="primary" @click="apply">查询</el-button><el-button @click="reset">重置</el-button>
+
     <small v-if="notice">{{notice}}</small>
     <small v-if="pending">尚未查询，仍显示上次结果（{{selected.length===1?store?.name:selected.length+' 家店铺'}}）</small>
     <template v-if="!config">
@@ -354,6 +358,17 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       <small>北京时间</small>
       <el-button v-if="tab==='list'" @click="range=[date(1),date(1)];query={metric:'low'};apply()">昨日低星</el-button>
     </template>
+    <template v-if="['list','issues'].includes(tab)">
+      <el-select v-model="query.date_field" placeholder="买家发表时间">
+        <el-option label="买家发表时间" value="posted"/><el-option label="首次同步时间" value="first_seen"/>
+      </el-select>
+      <el-input v-model="query.q" clearable placeholder="订单号、商品、SKU、原文或译文"  @keyup.enter="apply"/>
+      <template v-if="tab==='issues'">
+        <el-select v-model="query.level" clearable placeholder="风险等级"><el-option v-for="n in 4" :key="n" :label="levels[n]" :value="n"/></el-select>
+        <el-input v-model="query.owner" clearable placeholder="负责人姓名" @keyup.enter="apply"/>
+      </template>
+    </template>
+    <el-button type="primary" @click="apply">查询</el-button><el-button @click="reset">重置</el-button>
   </div>
   <el-alert v-if="selected.some(id=>shops.some(s=>s.id===id && s.platform==='tiktok'))" type="info" title="TikTok Shop 商品评价接口尚未核实，暂不可同步或回复" :closable="false"/>
   <el-alert v-if="error" type="error" :title="error" :closable="false"/>
@@ -392,15 +407,6 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       <small>角标为所有授权店铺全部未结案数</small>
     </div>
     <div v-if="['list','issues'].includes(tab)" class="bar">
-      <el-select v-model="query.date_field" placeholder="买家发表时间">
-        <el-option label="买家发表时间" value="posted"/><el-option label="首次同步时间" value="first_seen"/>
-      </el-select>
-      <el-input v-model="query.q" clearable placeholder="订单号、商品、SKU、原文或译文"  @keyup.enter="apply"/>
-      <template v-if="tab==='issues'">
-        <el-select v-model="query.level" clearable placeholder="风险等级"><el-option v-for="n in 4" :key="n" :label="levels[n]" :value="n"/></el-select>
-        <el-input v-model="query.owner" clearable placeholder="负责人姓名" @keyup.enter="apply"/>
-      </template>
-
       <el-button :disabled="pending" v-if="tab==='issues' && checked.length" @click="assignDialog">批量指派</el-button>
       <el-button v-if="tab==='list'" :disabled="pending" @click="result?.rows.filter(r=>r.manage && !r.removed_at && !r.issue && r.replied===false && !r.attempt && r.platform!=='tiktok').forEach(r=>table.toggleRowSelection(r,true))">选择可操作项</el-button>
       <el-button v-if="tab==='list' && checked.length" :disabled="pending" :loading="busy" @click="translateSelected">批量补译（仅复用同店缓存）</el-button>
@@ -507,9 +513,12 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
 </main>
 </template>
 <style scoped>
-.scope-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px 0;border-bottom:1px solid var(--el-border-color-lighter)}
-.scope-row span{color:var(--el-text-color-secondary);width:68px}
-.scope-row button{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border:0;border-radius:4px;background:transparent;color:inherit;cursor:pointer}
+.scope-row{position:relative;display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:3px 0 3px 74px;font-size:13px}
+.scope-row:has([data-platform]){border-bottom:1px solid var(--el-border-color-lighter);padding-bottom:6px;margin-bottom:4px}
+.scope-row + .bar{margin-top:10px}
+.scope-row button[data-shop]{max-width:100%;overflow-wrap:anywhere}
+.scope-row>span{position:absolute;top:6px;left:0;font-weight:600;width:72px}
+.scope-row button{display:inline-flex;align-items:center;gap:5px;padding:5px 8px;border:0;border-radius:4px;background:transparent;color:inherit;cursor:pointer}
 .scope-row button:hover,.scope-row [aria-pressed=true]{background:var(--el-color-primary-light-9);color:var(--el-color-primary)}
 .scope-row i{background:#171717;color:white;border-radius:4px;font:700 12px/18px sans-serif;width:18px}
 .scope-row .shopee{background:#ee4d2d}
@@ -519,9 +528,10 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
 header,.bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:16px}
 header h2{font-size:21px;margin:0}
 header span,small{color:#64778b}
-header .el-button{margin-left:auto}
+header .el-button{margin-left:0}
+header span{margin-right:auto}
 .bar .el-select{width:145px}
-.bar .el-input{width:200px}
+.bar .el-input{width:min(265px,100%)}
 .bar .el-button{margin:0}
 .bar :deep(.el-date-editor){flex:0 1 285px}
 .el-image{width:68px;height:52px;margin:4px 6px 0 0;border-radius:6px;vertical-align:middle}

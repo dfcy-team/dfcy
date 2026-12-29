@@ -1949,3 +1949,22 @@ def test_lazada_rate_limit_interrupts_waiting_worker_before_next_http():
             release.set()
         future.result(timeout=2)
     assert pauses == [0.25, 2]
+
+
+def test_quick_counts_match_each_click_across_dates_and_custom_stars(setup):
+    from tests.test_reviews_v3 import BASE
+    from apps.sales_reviews.models import ReviewPolicy, ProductReview
+    client,actor,store,row=setup
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts={"stars":[1,2]})
+    day = row.posted.astimezone(BJ).date()
+    ProductReview.objects.create(store=store,platform=row.platform,shop=row.shop,external_id="old",
+        posted=row.posted-timedelta(days=50),stars=1)
+    ProductReview.objects.create(store=store,platform=row.platform,shop=row.shop,external_id="neutral",
+        posted=row.posted,stars=3,replied=True,first_seen_at=row.posted)
+    args = dict(view="list", stores=str(store.pk), start=day, end=day)
+    data = client.get(BASE, dict(args,quick_counts="1")).data["data"]["quick_counts"]
+    assert data == dict(all=2,low=1,openable=1,risk=1,open=2,late=1)
+    for key,params in [("all",{}),("low",dict(metric="low")),("openable",dict(state="open")),
+                       ("risk",dict(quick="risk")),("open",dict(quick="open")),("late",dict(quick="late"))]:
+        base = dict(view="list", stores=str(store.pk)) if key in ("open","late") else args
+        assert client.get(BASE,dict(base,**params)).data["data"]["count"] == data[key]

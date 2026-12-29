@@ -626,6 +626,17 @@ def read(request):
     if view != "detail":
         all_reviews = all_reviews.filter(removed_at=None)
     qs = all_reviews.filter(store_id__in=selected)
+    quick_counts = None
+    if view == "list" and p.get("quick_counts") == "1":
+        # Shortcuts reset advanced filters. Only open/overdue span every date.
+        period = dated(qs, "posted", p) if p.get("start") or p.get("end") else qs.filter(
+            posted__gte=datetime.combine(now.astimezone(BJ).date()-timedelta(days=29), time.min, BJ))
+        quick_counts = classified(period, selected).aggregate(
+            all=Count("pk"), low=Count("pk", filter=Q(sentiment="low")),
+            openable=Count("pk", filter=Q(replied=False, attempt__isnull=True)))
+        quick_counts["risk"] = priority(period).count()
+        quick_counts.update(priority(qs).exclude(stage="resolved").aggregate(
+            open=Count("pk"), late=Count("pk", filter=Q(deadline__lte=now))))
     events = ReviewEvent.objects.filter(store_id__in=selected).exclude(kind="cross_alert").select_related("store", "actor").order_by("-pk")
 
     def logs(items):
@@ -778,7 +789,7 @@ def read(request):
             result["manage_feishu"] = may_configure_feishu(user)
         return result
     return dict(**page(qs, p, lambda rows: serialize_rows(rows, managed)), now=now,
-                handoff=handoff, badge=priority(all_reviews).exclude(stage="resolved").count())
+                handoff=handoff, quick_counts=quick_counts, badge=priority(all_reviews).exclude(stage="resolved").count())
 
 
 class CalendarInput(sz.Serializer):
