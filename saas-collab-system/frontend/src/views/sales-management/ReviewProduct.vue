@@ -1,0 +1,102 @@
+<script setup>
+import {ref,onMounted,onBeforeUnmount,computed} from 'vue'
+import {get,stamp} from './reviewWorkspace'
+import ReviewStats from './ReviewStats.vue'
+import ReviewDetail from './ReviewDetail.vue'
+const props=defineProps({scope:Object})
+defineEmits(['back'])
+const tab=ref('商品概览'),data=ref(),rows=ref(),error=ref(''),detail=ref(),page=ref(1),filter=ref({})
+const base={...props.scope.key,stores:props.scope.stores,start:props.scope.range[0],end:props.scope.range[1]}
+const title=computed(()=>data.value?.products.rows[0])
+const score=n=>n==null?'—':n.toFixed(2)
+let revision=0
+async function load(){
+  const id=++revision
+  rows.value=null
+  error.value=''
+  try{
+    if(!data.value){
+      const result=await get({...base,view:'product'})
+      if(id!==revision)return
+      data.value=result
+    }
+    if(['买家评价','差评与售后'].includes(tab.value)){
+      const issues=tab.value==='差评与售后'
+      const params={...base,stage:'all',...filter.value,view:issues?'issues':'list',page:page.value}
+      if(issues && ['open','late'].includes(params.stage)){delete params.start;delete params.end}
+      const result=await get(params)
+      if(id===revision)rows.value=result
+    }
+  }catch(e){if(id===revision)error.value=e.message}
+}
+function change(name,params={}){
+  tab.value=name
+  filter.value={...params}
+  page.value=1
+  detail.value=null
+  load()
+}
+onMounted(load)
+onBeforeUnmount(()=>revision++)
+</script>
+<template>
+<main class="product-review">
+  <el-button @click="$emit('back')">返回原页面</el-button>
+  <h2>商品评价详情 · {{title?.title || base.product || title?.code}}</h2>
+  <p>{{scope.range.join(' 至 ')}} · 北京时间 · 仅在当前授权范围内统计</p>
+  <el-alert v-if="error" type="error" :title="error" :closable="false"/>
+  <el-button v-if="error" @click="load">重试</el-button>
+  <template v-if="data">
+    <el-tabs :model-value="tab" @tab-click="pane=>change(pane.paneName)">
+      <el-tab-pane v-for="name in ['商品概览','评价分析','买家评价','差评与售后']" :key="name" :name="name" :label="name"/>
+    </el-tabs>
+    <template v-if="tab==='商品概览'">
+      <el-image v-if="title?.picture" :src="title.picture" fit="contain" style="width:104px;height:104px"/>
+      <p>商品编码 · {{title?.code || base.product || '未关联'}}</p>
+      <a v-if="data.master" href="/products/master" target="_blank" rel="noopener">进入商品主数据</a>
+      <p>评分来源为已同步的有效评价，按原评加权 · {{stamp(data.as_of)}} · 暂无官方评分快照</p>
+      <div class="scores"><article v-for="[key,name] in [['lifetime','累计'],['week','近 7 天'],['month','近 30 天']]" :key="key">
+        {{name}} <strong>{{score(data[key].avg)}}</strong> {{data[key].valid}} 条
+        <span v-if="key!=='lifetime'"> · 前期 {{score(data[key].previous)}}</span>
+      </article></div>
+      <p v-for="item in data.abnormal" :key="item.store_id+item.product">{{item.product}} · {{item.labels.join('、')}}</p>
+      <el-table :data="title?.variants || []">
+        <el-table-column prop="shop" label="店铺"/><el-table-column prop="product" label="平台商品"/>
+        <el-table-column prop="internal" label="内部 SKU"/><el-table-column prop="sku" label="平台 SKU"/>
+      </el-table>
+    </template>
+    <template v-else-if="tab==='评价分析'">
+      <p>投诉关键词 <el-tag v-for="(count,word) in data.keywords" :key="word">{{word}} · {{count}}</el-tag></p>
+      <el-table :data="data.comparison">
+        <el-table-column prop="platform" label="平台"/><el-table-column prop="store__code" label="店铺"/>
+        <el-table-column prop="sku" label="规格"/><el-table-column label="评分"><template #default="{row}">{{score(row.avg)}}</template></el-table-column>
+        <el-table-column label="评价数"><template #default="{row}"><el-button link @click="change('买家评价',{store_id:row.store_id,product:row.product,sku:row.sku})">{{row.total}}</el-button></template></el-table-column>
+      </el-table>
+      <ReviewStats :data="data" @drill="q=>change(q.stage?'差评与售后':'买家评价',q)" @product="q=>change('买家评价',q)"/>
+    </template>
+    <template v-else>
+      <template v-if="tab==='差评与售后'">
+        <h3>最近 50 条商品预警预览</h3>
+        <p v-for="(e,i) in data.history" :key="i">{{stamp(e.created)}} · {{e.product}} · {{e.action}} {{e.topic}} · {{e.finished?'已恢复':'仍命中'}}</p>
+      </template>
+      <el-input v-model="filter.q" clearable placeholder="原文或译文" @keyup.enter="page=1;load()"/>
+      <el-button @click="page=1;load()">查询</el-button><el-button @click="change(tab)">重置</el-button>
+      <el-table :data="rows?.rows || []">
+        <el-table-column prop="sku" label="规格"/>
+        <el-table-column label="评价"><template #default="{row}">{{row.stars}} 星 · {{row.text || '仅评分'}}<p>{{row.chinese || row.translation}}</p></template></el-table-column>
+        <el-table-column label="负责人"><template #default="{row}">{{row.issue?.owner_name || '—'}}</template></el-table-column>
+        <el-table-column label="详情"><template #default="{row}"><el-button link @click="detail=row.id">查看原评与记录</el-button></template></el-table-column>
+      </el-table>
+      <el-pagination v-if="rows" v-model:current-page="page" :page-size="30" :total="rows.count" @current-change="load"/>
+    </template>
+  </template>
+  <ReviewDetail v-if="detail" :id="detail" @close="detail=null" @changed="load"/>
+</main>
+</template>
+<style scoped>
+.product-review{padding:20px;color:#20334a}
+.scores{display:flex;gap:12px;flex-wrap:wrap}
+article{flex:1;padding:18px;background:#f5f8fd;border-radius:8px}
+strong{font-size:24px;margin:0 10px}
+.el-input{max-width:320px;margin:10px}
+</style>

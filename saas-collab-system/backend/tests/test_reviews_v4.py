@@ -298,3 +298,18 @@ def test_overview_drill(setup):
     for name in data["topics"]:
         assert client.get(BASE, {"view": "list", "topic": name}).data["data"]["count"] == 1
     assert client.get(BASE, {"view": "list", "topic": "物流"}).data["data"]["count"] == 0
+
+
+def test_product_page_scope_and_periods(setup):
+    from tests.test_reviews_v3 import BASE
+    client, actor, store, row = setup
+    row.product = "p"
+    row.text = "broken packaging"
+    row.save()
+    assert client.get(BASE, {"view": "product"}).status_code == 400
+    assert client.get(BASE, {"view": "product", "store_id": store.pk, "product": "other"}).status_code == 404
+    result = client.get(BASE, {"view": "product", "store_id": store.pk, "product": "p"}).data["data"]
+    assert result["lifetime"]["total"] == result["week"]["total"] == result["month"]["total"] == 1
+    assert result["keywords"]["broken"] == 1
+    assert result["comparison"][0]["avg"] == 1
+    assert result["master"] is False

@@ -321,13 +321,14 @@ def stats(qs, params, now):
     catalog_rows = PlatformProductDetail.objects.filter(
         store_id__in={g["shop_key"] for g in shown}, tenant_id=F("store__tenant_id"),
         platform_product_id__in={g["product_key"] for g in shown}).order_by("pk")
-    names = {(s, p): title for s, p, title in catalog_rows.values_list("store_id", "platform_product_id", "title")}
+    names = {(s, p): (title, image(url)) for s, p, title, url in catalog_rows.values_list(
+        "store_id", "platform_product_id", "title", "platform_image_url")}
     shop_codes = dict(StoreMaster.objects.filter(
         pk__in={v["store_id"] for g in shown for v in g["variants"]}).values_list("pk", "code"))
     for g in shown:
         for variant in g["variants"]:
             variant["shop"] = shop_codes.get(variant["store_id"], "")
-        g["title"] = names.get((g["shop_key"], g["product_key"]), "")
+        g["title"], g["picture"] = names.get((g["shop_key"], g["product_key"]), ("", ""))
     return dict(**summary, distribution=distribution,
                 products=dict(count=len(products), rows=shown))
 
@@ -405,6 +406,47 @@ def log_data(event):
     return data
 
 
+def product_summary(qs, params, now, user):
+    if not (params.get("mapped") or params.get("spu") or (params.get("store_id") and params.get("product"))):
+        raise ValidationError("请选择商品")
+    keys = {k: params[k] for k in ("spu", "mapped", "product", "sku", "store_id") if k in params}
+    scope = filter_reviews(qs, keys, now).order_by()
+    if not scope.exists():
+        from rest_framework.exceptions import NotFound
+        raise NotFound("未找到可见商品评价")
+    end = datetime.combine(now.astimezone(BJ).date() + timedelta(days=1), time.min, BJ)
+    options = params.copy()
+    options["group"] = "spu" if params.get("spu") else "sku" if params.get("mapped") else "platform"
+    result = stats(scope, options, now)
+    for key, days in (("week", 7), ("month", 30)):
+        start = end - timedelta(days=days)
+        current = scope.filter(posted__gte=start, posted__lt=end).aggregate(**totals())
+        previous = scope.filter(posted__gte=start-timedelta(days=days), posted__lt=start).aggregate(score=Avg("stars"))
+        result[key] = dict(**current, previous=previous["score"])
+    result["lifetime"] = scope.aggregate(**totals())
+    result["master"] = all(check_user_permission(user, code) for code in (
+        "menu.products.products_master.view", "products.master.view"))
+    period = dated(scope, "posted", params)
+    result["comparison"] = list(period.values("platform", "store_id", "store__code", "product", "sku").annotate(
+        **totals()).order_by("-total", "store__code", "sku"))
+    terms = {f"word_{i}": term for i, term in enumerate(term for group in TOPICS.values() for term in group)}
+    counts = period.aggregate(**{key: Count("pk", filter=Q(text__icontains=term)) for key, term in terms.items()})
+    words = {terms[key]: count for key, count in counts.items()}
+    result["keywords"] = {k: v for k, v in sorted(words.items(), key=lambda pair: -pair[1]) if v}
+    pairs = set(scope.values_list("store_id", "product").distinct())
+    history = ReviewEvent.objects.filter(store_id__in={s for s, _ in pairs}, kind="product_alert").order_by("-pk")
+    result["history"] = []
+    for event in history.iterator():
+        if (event.store_id, event.data["product"]) in pairs:
+            result["history"].append(dict(action=event.action, created=event.created, finished=event.finished,
+                                          product=event.data["product"], topic=event.data["topic"]))
+            if len(result["history"]) == 50:
+                break
+    result["abnormal"] = [item for item in result["abnormal"] if (item["store_id"], item["product"]) in pairs]
+    result["as_of"] = now
+    return result
+
+
 def read(request):
     p, user, now = request.query_params, request.user, timezone.now()
     view = p["view"]
@@ -469,6 +511,8 @@ def read(request):
             data["staff"] = staff(shop)
             data["manage_feishu"] = may_configure_feishu(user)
         return data
+    if view == "product":
+        return product_summary(classified(qs, selected), p, now, user)
     if view == "stats" or p.get("metric") in ("good", "low", "neutral"):
         qs = classified(qs, selected)
     if view == "stats":

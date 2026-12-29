@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 const props = defineProps({ data: Object, productsOnly: Boolean })
-const emit = defineEmits(['drill'])
+const emit = defineEmits(['drill','product'])
 const rate = (n, d) => d ? (100*n/d).toFixed(2)+'%' : '—'
 const cards = computed(() => {
   const d = props.data
@@ -48,7 +48,7 @@ const drillDay=d=>emit('drill',{start:d.date,end:d.date,metric:mode.value==='tot
     <div><b>异常商品 · 当前未恢复</b>
       <p v-if="!data.abnormal?.length">暂无异常记录</p>
       <button class="rank" v-for="item in data.abnormal" :key="item.store_id+'-'+item.product"
-        @click="emit('drill',{store_id:item.store_id,product:item.product})">
+        @click="emit('product',{store_id:item.store_id,product:item.product})">
         {{data.shops.find(s=>s.store_id===item.store_id)?.store__code}} · {{item.product}} <span>{{item.labels.join(' · ')}}</span>
       </button>
     </div>
@@ -79,7 +79,7 @@ const drillDay=d=>emit('drill',{start:d.date,end:d.date,metric:mode.value==='tot
       </template>
     </el-table-column>
     <el-table-column label="商品 / SKU" min-width="240"><template #default="{row:r}">
-      <el-button link type="primary" @click="emit('drill',productFilter(r))">
+      <el-button link type="primary" @click="emit('product',productFilter(r))">
         {{r.title}} {{r.code || [r.variants?.[0]?.shop,r.product_key,r.sku_key].filter(Boolean).join(' / ') || '未关联'}}
       </el-button></template></el-table-column>
     <el-table-column prop="total" label="评价数"/>

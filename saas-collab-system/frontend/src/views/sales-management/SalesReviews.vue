@@ -2,6 +2,7 @@
 import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { get,post,date,stamp,levels,stages,states,kinds } from './reviewWorkspace'
 import ReviewConfig from './ReviewConfig.vue'
+import ReviewProduct from './ReviewProduct.vue'
 import ReviewStats from './ReviewStats.vue'
 import ReviewDetail from './ReviewDetail.vue'
 import ReviewSync from './ReviewSync.vue'
@@ -161,6 +162,17 @@ function quickFilter(key){
   apply()
 }
 function dates(n){range.value=n?[date(n-1),date()]:[];apply()}
+const productPage=ref(null)
+function showProduct(key){
+  productPage.value={key,stores:selected.value.join(','),range:[...range.value],scroll:window.scrollY}
+  window.scrollTo(0,0)
+}
+async function closeProduct(){
+  const y=productPage.value.scroll
+  productPage.value=null
+  await nextTick()
+  window.scrollTo(0,y)
+}
 function drill(params){
   previous.value={from:tab.value,range:range.value,page:page.value,q:query.value,y:window.scrollY}
   query.value={...params}
@@ -230,7 +242,8 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
 </script>
 
 <template>
-<main class="reviews">
+<ReviewProduct v-if="productPage" :scope="productPage" @back="closeProduct"/>
+<main v-show="!productPage" class="reviews">
   <header><h2>评论管理</h2><span>外发关闭 · 买家回复与飞书通知仅可预览</span>
     <el-button v-if="tab==='list'" type="primary" :disabled="pending || !shops.some(s=>selected.includes(s.id) && s.manage && s.platform!=='tiktok')" @click="sync=true">同步评论</el-button>
   </header>
@@ -339,7 +352,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
         <el-radio-button value="platform">平台商品</el-radio-button><el-radio-button value="unmapped">未关联</el-radio-button>
       </el-radio-group>
       <el-radio-group v-if="tab==='products'" v-model="query.sort" @change="apply"><el-radio-button value="avg">低评分优先</el-radio-button><el-radio-button value="low">低星数优先</el-radio-button><el-radio-button value="rate">差评率优先</el-radio-button><el-radio-button value="volume">评价数优先</el-radio-button></el-radio-group>
-      <ReviewStats v-if="tab==='stats'?result?.trend:result?.products" :products-only="tab==='products'" :data="result" @drill="drill"/>
+      <ReviewStats v-if="tab==='stats'?result?.trend:result?.products" :products-only="tab==='products'" :data="result" @drill="drill" @product="showProduct"/>
     </template>
     <template v-else-if="tab==='logs'">
       <div class="bar">
