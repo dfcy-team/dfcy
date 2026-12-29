@@ -673,6 +673,7 @@ if SALES_NINE_SNAPSHOT_ENABLED:
     }
 
 FLASH_SALES_WORKERS_ENABLED = os.getenv("FLASH_SALES_WORKERS_ENABLED", "false").lower() == "true"
+LAZADA_FLASH_LIVE_ENABLED = os.getenv("LAZADA_FLASH_LIVE_ENABLED", "false").lower() == "true"
 FLASH_SALES_LIVE_ENABLED = os.getenv("FLASH_SALES_LIVE_ENABLED", "false").lower() == "true"
 FLASH_SALES_NOTIFICATIONS_ENABLED = os.getenv("FLASH_SALES_NOTIFICATIONS_ENABLED", "false").lower() == "true"
 

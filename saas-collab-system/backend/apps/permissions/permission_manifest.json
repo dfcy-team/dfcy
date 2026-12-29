@@ -39176,6 +39176,264 @@
       "guard_source_sha256": "2d7522a31d1a2092c2872eca5ce4926f4463f0546cdbb8c284711967c5d852d4"
     },
     {
+      "route": "api/internal/marketing/flash-sales/lazada/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "flash_sales",
+      "guard_source_sha256": "ef50fd677b5816672451eebb5dd4138126902c952ad92882806785129622e99e"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "flash_sales",
+      "guard_source_sha256": "ef50fd677b5816672451eebb5dd4138126902c952ad92882806785129622e99e"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "flash_sales"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/checks/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "flash_sales",
+      "guard_source_sha256": "9757b5ac1ae4b44cd1f4ccda0b9ac5d20979fec7076874950b47cda490aacea2"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/checks/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "flash_sales",
+      "guard_source_sha256": "9757b5ac1ae4b44cd1f4ccda0b9ac5d20979fec7076874950b47cda490aacea2"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/checks/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "flash_sales"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/checks/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "flash_sales",
+      "guard_source_sha256": "e9f31cbb298360421a181efca31b9420b36a1cac0ddd4828ba3dd9b3faf4f954"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/execution/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "flash_sales",
+      "guard_source_sha256": "7d2025bdf4c81b923904829b2fef6b266aa90aa9f0a4de35e2050099adece403"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/execution/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "flash_sales",
+      "guard_source_sha256": "7d2025bdf4c81b923904829b2fef6b266aa90aa9f0a4de35e2050099adece403"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/execution/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "flash_sales"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/execution/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "flash_sales",
+      "guard_source_sha256": "35891e7ad0b41ae8eb5b417930b52566629e7ef4111b0ea6188410412c6d5b7d"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/rules/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "flash_sales",
+      "guard_source_sha256": "9b1ab01c79b67a94740289ae21bc81caa72c11d8c3e26ebd39fdf0b2541808a9"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/rules/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "flash_sales",
+      "guard_source_sha256": "9b1ab01c79b67a94740289ae21bc81caa72c11d8c3e26ebd39fdf0b2541808a9"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/rules/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "flash_sales"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/rules/",
+      "method": "PUT",
+      "action": "update",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "flash_sales",
+      "guard_source_sha256": "3dea6b55e21febfe008f89b06aea73c3a2676c66dab51ee96237125c0e3fae12"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/sku-preview/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "flash_sales",
+      "guard_source_sha256": "b8373c642630cb4cb5a1c4a4c2903d7ce3d3159070e6ebddcaa26f17c34ea49b"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/sku-preview/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "flash_sales",
+      "guard_source_sha256": "b8373c642630cb4cb5a1c4a4c2903d7ce3d3159070e6ebddcaa26f17c34ea49b"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/sku-preview/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "flash_sales"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/slots/",
+      "method": "GET",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "flash_sales",
+      "guard_source_sha256": "1aa178e748f123d05bf4ae80e8f56e3bd6470596c2944c04917226181168bb4f"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/slots/",
+      "method": "HEAD",
+      "action": "read",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "flash_sales",
+      "guard_source_sha256": "1aa178e748f123d05bf4ae80e8f56e3bd6470596c2944c04917226181168bb4f"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/slots/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "IsAuthenticated"
+      ],
+      "owner": "flash_sales"
+    },
+    {
+      "route": "api/internal/marketing/flash-sales/lazada/<int:store_id>/worker/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": null,
+      "policy": "subject_channel_or_object_guard",
+      "permission_classes": [
+        "IsRPAAgent"
+      ],
+      "owner": "flash_sales",
+      "guard_source_sha256": "d0994057676a9fdb6a52c6da6a210e5d1ecb648e088f43948aae24bd64f5be23"
+    },
+    {
       "route": "api/internal/marketing/flash-sales/notifications/",
       "method": "OPTIONS",
       "action": "exempt",
@@ -60901,5 +61159,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "6d98eba88531a80794167c6184aca97923c7c5e7e13054617e1a0c9cea882f3c"
+  "catalog_hash": "56d22e7a7dfc89b024760d2a4fd60bb21c185ba15d946c1066facf6d9c4e4af1"
 }

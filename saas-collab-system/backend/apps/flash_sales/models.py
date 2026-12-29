@@ -190,3 +190,11 @@ class ImportMapping(TenantRecord):
 class AppPacer(models.Model):
     key = models.CharField(primary_key=True, max_length=64)
     next_request_at = models.DateTimeField()
+
+
+class LazadaRule(TenantRecord):
+    store = models.OneToOneField("masterdata.StoreMaster", on_delete=models.PROTECT)
+    discount_percent = models.PositiveSmallIntegerField(default=5)
+    stock = models.PositiveIntegerField(default=5)
+    hours = models.JSONField()
+    version = models.PositiveIntegerField(default=0)
