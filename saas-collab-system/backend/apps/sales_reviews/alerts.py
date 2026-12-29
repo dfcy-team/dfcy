@@ -20,7 +20,7 @@ from .worktime import advance, elapsed
 LEVELS = {1: "紧急", 2: "高优先", 3: "普通", 4: "关键词"}
 DEFAULT = dict(enabled=False, stars=[1, 2, 3], good=[4, 5], negative=[], severe=[], hours=[2, 4, 8, 8], severe_hours=1, calendar=None,
                auto_assign=False, owner=None, supervisor=None, recipients=[], channels=["internal"],
-               cross_stores=[], reports_enabled=False, report_time="09:00", threshold=80, repeat=4, escalation_hours=24, product_limits=LIMITS, topic_rules=TOPICS)
+               cross_stores=[], reports_enabled=False, weekly_day=1, weekly_time="09:00", report_scopes=["store"], report_time="09:00", threshold=80, repeat=4, escalation_hours=24, product_limits=LIMITS, topic_rules=TOPICS)
 SCENE = REVIEW_PREVIEW
 
 

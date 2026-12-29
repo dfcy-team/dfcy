@@ -19,20 +19,49 @@ def bounds(now, period):
 
 
 def mark_reports(now):
+    from .alerts import eligible
+    from .service import MANAGE, stores
     local = now.astimezone(BJ)
-    for policy in ReviewPolicy.objects.filter(alerts__reports_enabled=True).iterator():
-        if local.strftime("%H:%M") != policy.alerts.get("report_time", "09:00"):
+    for policy in ReviewPolicy.objects.filter(alerts__reports_enabled=True).select_related("store").iterator():
+        cfg = policy.alerts
+        daily = cfg.get("report_time", "09:00")
+        periods = []
+        if local.strftime("%H:%M") == daily:
+            periods.append("daily")
+        if local.isoweekday() == cfg.get("weekly_day", 1) and local.strftime("%H:%M") == cfg.get("weekly_time", daily):
+            periods.append("weekly")
+        if not periods or not eligible(policy.store, policy.editor_id):
             continue
-        for kind in (["daily", "weekly"] if local.weekday() == 0 else ["daily"]):
+        for kind in periods:
             start, end = bounds(now, kind)
-            key = f"report:{policy.store_id}:{kind}:{start.date()}"
-            if ReviewEvent.objects.filter(unique_key=key).exists():
-                continue
-            total = ProductReview.objects.filter(store_id=policy.store_id, posted__gte=start, posted__lt=end).count()
-            ReviewEvent.objects.get_or_create(unique_key=key, defaults=dict(
-                store_id=policy.store_id, kind="report", action="日报" if kind=="daily" else "周报",
-                status="preview" if total else "skipped", data=dict(total=total, start=start.date().isoformat(),
-                    end=(end.date()-timedelta(days=1)).isoformat())))
+            for scope in cfg.get("report_scopes", ["store"]):
+                if scope == "store":
+                    users = [policy.editor_id]
+                elif scope == "company":
+                    users = [cfg.get("supervisor") or policy.store.leader_id]
+                else:
+                    users = [cfg.get("owner") or policy.store.operator_id, *cfg.get("recipients", [])]
+                    users.extend(cfg.get("product_owners", {}).values())
+                for pk in set(users) - {None}:
+                    actor = eligible(policy.store, pk)
+                    if not actor:
+                        continue
+                    target = str(policy.store_id) if scope == "store" else f"{scope}:{actor.pk}"
+                    key = f"report:{target}:{kind}:{start.date()}"
+                    if ReviewEvent.objects.filter(unique_key=key).exists():
+                        continue
+                    qs = ProductReview.objects.filter(posted__gte=start, posted__lt=end).exclude(imported_history=True)
+                    if scope == "store":
+                        qs = qs.filter(store_id=policy.store_id)
+                    else:
+                        qs = qs.filter(store__in=stores(actor, MANAGE))
+                    if scope == "owner":
+                        qs = qs.filter(issue__owner=actor)
+                    total = qs.count()
+                    ReviewEvent.objects.get_or_create(unique_key=key, defaults=dict(
+                        store_id=policy.store_id, actor=actor, kind="report", action="日报" if kind=="daily" else "周报",
+                        status="preview" if total else "skipped", data=dict(scope=scope, total=total,
+                            start=start.date().isoformat(), end=(end.date()-timedelta(days=1)).isoformat())))
 
 
 def report(qs, params, now, user, selected, managed):

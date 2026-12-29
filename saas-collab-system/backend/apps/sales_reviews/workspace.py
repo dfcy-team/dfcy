@@ -556,7 +556,7 @@ def read(request):
                 for e in items]
 
     if view == "logs":
-        events = dated(events, "created", p)
+        events = dated(events, "created", p).exclude(Q(kind="report") & ~Q(actor=user) & ~Q(data__scope="store"))
         for key in ("kind", "status"):
             if p.get(key):
                 events = events.filter(**{key: p[key]})
@@ -731,6 +731,10 @@ class EventRuleInput(sz.Serializer):
 class PolicyInput(sz.Serializer):
     cross_stores = sz.ListField(child=sz.IntegerField(min_value=1), max_length=50, default=list)
     reports_enabled = sz.BooleanField(default=False)
+    weekly_day = sz.IntegerField(min_value=1, max_value=7, default=1)
+    weekly_time = sz.RegexField(r"^(?:[01]\d|2[0-3]):[0-5]\d$", required=False)
+    report_scopes = sz.ListField(child=sz.ChoiceField(choices=["company", "store", "owner"]),
+                                 min_length=1, max_length=3, default=["store"])
     report_time = sz.RegexField(r"^(?:[01]\d|2[0-3]):[0-5]\d$", default="09:00")
     event_rules = sz.DictField(child=EventRuleInput(), required=False)
     product_owners = sz.DictField(child=sz.IntegerField(min_value=1), required=False)
@@ -858,6 +862,7 @@ def write(request, store, action):
     if action not in ("configure", "trial"):
         raise ValidationError("不支持此操作")
     alerts = valid(PolicyInput, d.get("alerts"))
+    alerts.setdefault("weekly_time", alerts["report_time"])
     peers = set(alerts["cross_stores"])
     if peers and (store.pk in peers or len(peers) != len(alerts["cross_stores"]) or
                   stores(user, MANAGE).filter(pk__in=peers).exclude(platform__platform_type="tiktok").count() != len(peers)):

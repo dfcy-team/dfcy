@@ -1112,3 +1112,33 @@ def test_lazada_throttle_slows_remaining_reads():
         gate.request("GET", "https://example.invalid")
         gate.request("GET", "https://example.invalid")
         assert 0.25 < pause.call_args.args[0] <= 1
+
+
+def test_report_independent_clock_scopes_and_silence(setup):
+    from apps.sales_reviews.models import ReviewPolicy, ReviewEvent, ReviewReply
+    from apps.sales_reviews.reports import mark_reports
+    from tests.test_reviews_v3 import user_for, grant, READ, MANAGE
+    _, actor, store, row = setup
+    supervisor = user_for(store.tenant, "supervisor")
+    grant(supervisor, READ)
+    grant(supervisor, MANAGE)
+    now = FRIDAY.replace(day=29, hour=10, minute=25)
+    row.posted = now - timedelta(days=1)
+    row.save()
+    settings = dict(DEFAULT, enabled=True, auto_assign=True, owner=actor.pk, supervisor=supervisor.pk,
+        reports_enabled=True, report_time="10:25", weekly_time="11:10", weekly_day=2,
+        report_scopes=["store","company","owner"])
+    ReviewPolicy.objects.create(store=store, alerts=settings, editor=actor)
+    detect(row, settings)
+    events = ReviewEvent.objects.filter(kind="report")
+    mark_reports(now.replace(hour=9, minute=0))
+    assert not events.exists()
+    mark_reports(now)
+    mark_reports(now)
+    assert {e.data["scope"] for e in events} == {"store", "company", "owner"}
+    assert events.filter(status="preview", action="日报").count() == 3
+    assert events.get(data__scope="company").actor_id == supervisor.pk
+    assert events.get(data__scope="owner").actor_id == actor.pk
+    mark_reports(now.replace(hour=11, minute=10))
+    assert events.filter(status="skipped", action="周报").count() == 3
+    assert not events.filter(status="queued").exists() and not ReviewReply.objects.exists()

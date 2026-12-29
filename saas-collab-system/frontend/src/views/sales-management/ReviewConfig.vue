@@ -167,8 +167,18 @@ async function applyCopy(){
       </el-form-item>
       <fieldset v-if="editable">
         <legend>汇总预览 · 北京时间</legend>
-        <el-switch v-model="cfg.alerts.reports_enabled" active-text="每日生成日报预览，周一同时生成周报预览"/>
-        <el-time-picker v-model="cfg.alerts.report_time" value-format="HH:mm" format="HH:mm" :clearable="false"/>
+        <el-switch v-model="cfg.alerts.reports_enabled" active-text="定时生成汇总预览（北京时间）"/>
+        <el-form-item label="日报"><el-time-picker v-model="cfg.alerts.report_time" value-format="HH:mm" format="HH:mm" :clearable="false"/></el-form-item>
+        <el-form-item label="周报">
+          <el-select v-model="cfg.alerts.weekly_day" style="width:110px">
+            <el-option v-for="n in 7" :key="n" :value="n" :label="'周'+'一二三四五六日'[n-1]"/>
+          </el-select>
+          <el-time-picker v-model="cfg.alerts.weekly_time" value-format="HH:mm" format="HH:mm" :clearable="false"/>
+        </el-form-item>
+        <el-checkbox-group v-model="cfg.alerts.report_scopes" :min="1">
+          <el-checkbox value="company">主管授权范围</el-checkbox><el-checkbox value="store">本店</el-checkbox>
+          <el-checkbox value="owner">各负责人在授权店铺的评价</el-checkbox>
+        </el-checkbox-group>
         <p>无新增时静默。记录仅用于核对，不投递或补发。</p>
       </fieldset>
       <fieldset v-if="editable">

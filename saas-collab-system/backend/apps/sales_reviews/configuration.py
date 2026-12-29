@@ -14,7 +14,7 @@ FIELDS = {
     "topics": ("topic_rules", "negative", "severe"),
     "alerts": ("product_limits", "event_rules"),
     "clock": ("hours", "severe_hours", "calendar", "threshold", "repeat", "escalation_hours"),
-    "notice": ("reports_enabled", "report_time", "channels", "recipients", "owner", "supervisor", "auto_assign"),
+    "notice": ("reports_enabled", "report_time", "weekly_day", "weekly_time", "report_scopes", "channels", "recipients", "owner", "supervisor", "auto_assign"),
 }
 ROOT = {"templates", "rules", "interval", "sync_minutes", "hour"}
 
