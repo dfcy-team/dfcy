@@ -1,5 +1,7 @@
 """Attribute unresolved messages once, without reallocating credited records."""
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+
+BJ = timezone(timedelta(hours=8))
 
 
 def attribute(tasks, source, details, ledger, selected):
@@ -21,9 +23,13 @@ def attribute(tasks, source, details, ledger, selected):
         candidates = set(names.split(","))
         if not candidates <= windows.keys():
             continue
-        eligible = {no: start.timestamp() for no in candidates
-                    for start, stop in [windows[no]]
-                    if start.timestamp() <= created and (not stop or created <= stop.timestamp())}
+        eligible = {}
+        for no in candidates:
+            start, stop = windows[no]
+            day = start.astimezone(BJ).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+            if day <= created and (not stop or created <= stop.timestamp()):
+                ts = start.timestamp()
+                eligible[no] = (day, ts <= created, ts if ts <= created else -ts)
         latest = max(eligible.values(), default=None)
         owners = [no for no, stamp in eligible.items() if stamp == latest]
         if len(owners) != 1 or owners[0] not in selected:

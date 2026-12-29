@@ -118,14 +118,37 @@ def api(task):
     return request
 
 
+def day_start(task):
+    return task.dispatch_time.astimezone(BJ).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def distribute(group, invitations, now):
+    """Each product search already yields one item per invitation ID."""
+    assigned = defaultdict(list)
+    windows = [(day_start(t).timestamp(), t.dispatch_time.timestamp(),
+                (t.finalized_at if t.status == "completed" else now).timestamp(), t.pk) for t in group]
+    for created, people in invitations:
+        candidates = [(day, start, pk) for day, start, end, pk in windows if day <= created <= end]
+        if not candidates:
+            continue
+        # Latest dispatch day, then last dispatch by send time or first one that morning.
+        def priority(item):
+            day, start, pk = item
+            return day, start <= created, start if start <= created else -start, -pk
+        owner = max(candidates, key=priority)[2]
+        assigned[owner].append((created, people))
+    return assigned
+
+
 def calculate(task, invitations, now):
     from apps.influencers.models import SampleFulfillment, normalize_tiktok_username
 
     handles = defaultdict(dict)
     unique = set()
     sent = 0
+    start = day_start(task)
     for created, recipients in invitations:
-        if created < task.dispatch_time.timestamp() or created > now.timestamp():
+        if created < start.timestamp() or created > now.timestamp():
             continue
         sent += len(recipients)
         unique.update(recipients)
@@ -137,7 +160,7 @@ def calculate(task, invitations, now):
     matches = 0
     samples = SampleFulfillment.objects.filter(
         tenant_id=task.tenant_id, outreach_task_id=task.pk, store_id=task.store_id,
-        sample_sent_at__range=(task.dispatch_time, now), is_deleted=False,
+        sample_sent_at__range=(start, now), is_deleted=False,
     ).exclude(status=SampleFulfillment.Status.CANCELLED).select_related("influencer").prefetch_related("items")
     for sample in samples:
         products = {i.external_product_id for i in sample.items.all() if i.external_product_id}
@@ -166,19 +189,24 @@ def collect(tenant, now):
             if not task.finalized_at or not task.dispatch_time <= task.finalized_at <= now:
                 failed[task.task_no] = "invalid_finish"
                 continue
-            previous = cached(task)
-            if previous:
-                results[str(task.pk)] = previous[0]
-                continue
         groups[task.store_id, task.external_product_id].append(task)
     for (_, product), group in groups.items():
         try:
-            first = min(t.dispatch_time for t in group)
+            # A change in ownership must invalidate even a closed task's cached count.
+            scope = sorted([binding(t) for t in group])
+            if all(t.status == "completed" for t in group):
+                prior = [cached(t) for t in group]
+                if all(item and item[0].get("midnight_scope") == scope for item in prior):
+                    results.update({str(t.pk): item[0] for t, item in zip(group, prior)})
+                    continue
+            first = min(day_start(t) for t in group)
             last = max(t.finalized_at if t.status == "completed" else now for t in group)
-            invites = list(fetch(api(group[0]), product, first.timestamp(), last.timestamp()))
+            invites = distribute(group, fetch(api(group[0]), product, first.timestamp(), last.timestamp()), now)
+            batch = {}
             for task in group:
                 end = task.finalized_at if task.status == "completed" else now
-                results[str(task.pk)] = calculate(task, invites, end)
+                batch[str(task.pk)] = dict(calculate(task, invites[task.pk], end), midnight_scope=scope)
+            results.update(batch)
         except Exception as exc:
             for task in group:
                 failed[task.task_no] = type(exc).__name__
