@@ -1,5 +1,6 @@
 """Authorized review workspace. All previews are read-only and never enqueue delivery."""
 from datetime import datetime, time, timedelta
+from django.utils.crypto import salted_hmac
 
 
 from django.db import transaction
@@ -677,16 +678,27 @@ def write(request, store, action):
             auth = client_for(store).authorization
         except ReviewUnavailable:
             auth = None
+        previous = sz.DictField(child=sz.CharField(max_length=64)).run_validation(d.get("previous", {}))
         result = []
         for row in rows:
-            mode, content = decision(row, cfg)
+            trace = {}
+            mode, content = decision(row, cfg, trace)
             reason = ("已回复或状态未知" if row.replied is not False else "已有发送记录" if hasattr(row, "attempt")
                       else "需人工处理" if mode in ("skip", "manual") else "")
             if not reason and (not auth or auth.platform_store_id != row.shop or auth.platform != row.platform
                                or (auth.expires_at and auth.expires_at <= timezone.now())):
                 reason = "授权无效或店铺绑定已变更"
-            language = next((t["language"] for t in cfg.templates if t["content"] == content and t.get("enabled", True)), "")
-            result.append(dict(id=row.pk, reason=reason, language=language, content="" if reason else content, mode=mode))
+            language = next((t["language"] for t in cfg.templates if t["name"] == trace.get("template")), "")
+            delay = trace.get("delay_minutes", 0) if mode == "auto" else 0
+            inputs = (user.pk, store.pk, row.pk, row.shop, row.stars, row.text, row.replied, cfg.updated,
+                      getattr(getattr(store, "reviewpolicy", None), "version", 0), mode, content, language, delay)
+            fingerprint = salted_hmac("review.preview", repr(inputs), algorithm="sha256").hexdigest()
+            if previous and previous.get(str(row.pk)) != fingerprint:
+                reason = "评价、规则或授权已变化，请重新预览"
+            if row.imported_history and mode == "auto":
+                reason = "历史导入不参与自动回复"
+            result.append(dict(id=row.pk, reason=reason, language=language, content="" if reason else content,
+                               mode=mode, delay_minutes=delay, fingerprint=fingerprint))
         return dict(rows=result, outbound=False)
     if action not in ("configure", "trial"):
         raise ValidationError("不支持此操作")

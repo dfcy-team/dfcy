@@ -204,15 +204,17 @@ function progress(i){
   const start=Date.parse(i.started)
   return Math.min(100,Math.max(0,Math.floor(100*(now.value-start)/(Date.parse(i.due)-start))))
 }
-async function preview(){
+async function preview(recheck=false){
   const n=generation, rows=[...checked.value]
   busy.value=true
   try{
     const items=await Promise.all([...new Set(rows.map(r=>r.store))].map(async id=>{
       const group=rows.filter(r=>r.store===id)
       const reason=!group[0].manage?'只读':group[0].platform==='tiktok'?'接口未核实':''
-      const list=reason?group.map(r=>({id:r.id,reason})):(await post(id,'preview',{ids:group.map(r=>r.id)})).rows
-      return {shop:group[0].name,list,eligible:list.filter(r=>!r.reason).length}
+      const prior=recheck===true?batch.value?.find(item=>item.id===id)?.list:null
+      const previous=prior?Object.fromEntries(prior.map(item=>[item.id,item.fingerprint])):undefined
+      const list=reason?group.map(r=>({id:r.id,reason})):(await post(id,'preview',{ids:group.map(r=>r.id),previous})).rows
+      return {id,shop:group[0].name,list,eligible:list.filter(r=>!r.reason).length}
     }))
     if(n===generation && !pending.value)batch.value=items
   }finally{busy.value=false}
@@ -431,9 +433,11 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
   </el-dialog>
   <el-dialog :model-value="!!batch" title="批量回复预览 · 禁止外发" @close="batch=null">
     <p>选中 {{checked.length}} · 可预览 {{batch?.reduce((n,g)=>n+g.eligible,0)}}</p>
-    <section v-for="g in batch" :key="g.shop"><b>{{g.shop}} · 可处理 {{g.eligible}} · 排除 {{g.list.length-g.eligible}}</b>
-      <p v-for="r in g.list" :key="r.id">#{{r.id}} · {{r.language}} {{r.reason || r.content}}</p>
+    <section v-for="g in batch" :key="g.id"><b>{{g.shop}} · 可处理 {{g.eligible}} · 排除 {{g.list.length-g.eligible}}</b>
+      <p v-for="r in g.list" :key="r.id">#{{r.id}} · {{r.language}} {{r.reason || r.content}}
+        <small v-if="!r.reason && r.delay_minutes"> · 延迟 {{r.delay_minutes}} 分钟，仅预览，不会排队</small></p>
     </section>
+    <el-button :loading="busy" :disabled="pending" @click="preview(true)">按最新状态复检</el-button>
     <el-button disabled>确认发送</el-button>
   </el-dialog>
 </main>

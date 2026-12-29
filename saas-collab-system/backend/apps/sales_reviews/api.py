@@ -19,11 +19,15 @@ class Template(serializers.Serializer):
     enabled = serializers.BooleanField(default=True)
     name = serializers.CharField(max_length=60)
     language = serializers.CharField(max_length=30)
+    site = serializers.CharField(max_length=10, required=False, allow_blank=True)
     content = serializers.CharField(max_length=500)
 
 
 class Rule(serializers.Serializer):
     template = serializers.CharField(max_length=60)
+    alternatives = serializers.ListField(child=serializers.CharField(max_length=60), max_length=99, required=False)
+    language = serializers.CharField(max_length=30, required=False, allow_blank=True)
+    delay_minutes = serializers.IntegerField(min_value=0, max_value=1440, required=False)
     stars = serializers.ListField(child=serializers.IntegerField(min_value=4, max_value=5), allow_empty=False)
     include = serializers.ListField(child=serializers.CharField(max_length=80), max_length=100)
     exclude = serializers.ListField(child=serializers.CharField(max_length=80), max_length=100)
@@ -40,10 +44,10 @@ class SettingsInput(serializers.Serializer):
     def validate(self, data):
         names = {t["name"] for t in data["templates"]}
         live = {t["name"] for t in data["templates"] if t.get("enabled", True)}
-        if len(names) != len(data["templates"]) or any(r["template"] not in live for r in data["rules"]):
+        if len(names) != len(data["templates"]) or any(not {r["template"], *r.get("alternatives", [])} <= live for r in data["rules"]):
             raise ValidationError("模板名须唯一，规则须引用有效模板。")
-        if data["auto_enabled"] and not any(r["enabled"] and 5 in r["stars"] for r in data["rules"]):
-            raise ValidationError("请先启用五星回复规则。")
+        if data["auto_enabled"] and not any(r["enabled"] and r["stars"] for r in data["rules"]):
+            raise ValidationError("请先启用好评回复规则。")
         return data
 
 

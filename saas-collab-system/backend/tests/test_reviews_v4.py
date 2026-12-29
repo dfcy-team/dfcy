@@ -409,3 +409,60 @@ def test_after_sales_manual_close_and_store_boundary(setup):
     refund.save()
     done = transition(row, actor, "resolve", issue.version, note="confirmed")
     assert done.state == "resolved" and done.next_check is None
+
+
+def test_multilingual_rule_preview_only(setup):
+    from apps.sales_reviews.models import ReviewSettings, ReviewReply
+    from apps.sales_reviews.service import decision
+    _, actor, store, row = setup
+    row.stars, row.text = 4, "great"
+    cfg = ReviewSettings(store=store, editor=actor, enabled_since=row.posted, auto_enabled=True,
+        templates=[dict(name=name, language=lang, site=site, content=name)
+                   for name, lang, site in [("one","en","PH"), ("two","en","PH"), ("three","id","ID")]],
+        rules=[dict(template="one", alternatives=["two","three"], language="en", stars=[4,5], include=["great"],
+                    exclude=["late"], priority=1, enabled=True, delay_minutes=15)])
+    trace = {}
+    first = decision(row, cfg, trace)
+    assert first[0] == "auto" and first[1] in ("one","two")
+    assert first == decision(row, cfg) and trace["delay_minutes"] == 15
+    row.text = "great but late"
+    assert decision(row, cfg, trace)[0] == "manual" and "排除" in trace["reason"]
+    row.text = "great"
+    store.country_code = "ID"
+    assert decision(row, cfg)[0] == "manual"
+    store.country_code = "PH"
+    cfg.rules[0]["language"] = ""
+    assert decision(row, cfg)[0] == "manual"
+    assert not ReviewReply.objects.exists()
+
+
+def test_delay_preview_revalidates_without_queue(setup):
+    from unittest.mock import patch
+    from apps.sales_reviews.models import ReviewSettings, ReviewReply, ReviewEvent
+    from tests.test_reviews_v3 import BASE
+    client, actor, store, row = setup
+    row.stars, row.text = 5, "great"
+    row.save()
+    ReviewSettings.objects.create(store=store, editor=actor, enabled_since=row.posted, auto_enabled=True,
+        templates=[dict(name="en", language="en", content="Thanks")],
+        rules=[dict(template="en", language="en", stars=[5], include=[], exclude=[], priority=1,
+                    enabled=True, delay_minutes=15)])
+    url = f"{BASE}{store.pk}/preview/"
+    with patch("apps.sales_reviews.workspace.client_for") as factory:
+        auth = factory.return_value.authorization
+        auth.platform, auth.platform_store_id, auth.expires_at = row.platform, row.shop, None
+        data = {"ids":[row.pk]}
+        initial = client.post(url, data, format="json").data["data"]["rows"][0]
+        assert initial["delay_minutes"] == 15
+        data["previous"] = {str(row.pk): initial["fingerprint"]}
+        row.text = "refund"
+        row.save()
+        result = client.post(url, data, format="json").data["data"]["rows"][0]
+        assert result["reason"] and not result["content"]
+        row.text = "great"
+        row.replied = True
+        row.save()
+        assert client.post(url, data, format="json").data["data"]["rows"][0]["reason"]
+        with patch("apps.sales_reviews.api.stores",return_value=type(store).objects.none()):
+            assert client.post(url, data, format="json").status_code in (403,404)
+    assert not ReviewReply.objects.exists() and not ReviewEvent.objects.exists()

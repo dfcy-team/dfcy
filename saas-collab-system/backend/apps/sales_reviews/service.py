@@ -1,3 +1,5 @@
+from hashlib import sha256
+
 from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -36,9 +38,24 @@ def decision(review, config, trace=None):
     policy = policy_for(config.store)
     if review.stars not in policy["good"] or risk(review.stars, review.text, policy)[0]:
         return "manual", ""
-    templates = {t["name"]: t["content"] for t in config.templates if t.get("enabled", True)}
-    rules = [ReplyRule(review.store_id, review.platform, templates[r["template"]], r["stars"],
-                       r["include"], r["exclude"], r["priority"], r["template"]) for r in config.rules if r["enabled"] and r["template"] in templates]
+    templates = {t["name"]: t for t in config.templates if t.get("enabled", True)}
+    rules = []
+    for rule in config.rules:
+        if not rule["enabled"] or review.stars not in rule["stars"]:
+            continue
+        language = rule.get("language")
+        names = dict.fromkeys([rule["template"], *rule.get("alternatives", [])])
+        candidates = [t for name in names if (t := templates.get(name)) and t.get("language")
+                      and (not t.get("site") or t["site"].upper() == config.store.country_code.upper())
+                      and (language is None or t["language"] == language)]
+        if not candidates:
+            # Keep exclusions in force even when a higher priority template is unavailable.
+            candidates = [dict(name="", content="")]
+        seed = f"{review.store_id}:{review.platform}:{review.external_id}:{review.text}:{rule['priority']}"
+        template = candidates[int.from_bytes(sha256(seed.encode()).digest()[:8], "big") % len(candidates)]
+        rules.append(ReplyRule(review.store_id, review.platform, template["content"], rule["stars"],
+                               rule["include"], rule["exclude"], rule["priority"], template["name"],
+                               language or "", rule.get("delay_minutes", 0)))
     return decide_reply(store_id=review.store_id, platform=review.platform, stars=review.stars,
                         text=review.text, replied=review.replied, rules=rules, trace=trace,
                         auto_enabled=bool(config.auto_enabled and config.enabled_since and review.posted >= config.enabled_since))
@@ -61,8 +78,9 @@ def send(review_id, store, user, content=None):
             raise ValidationError("店铺绑定已变更。")
         if automatic:
             config = ReviewSettings.objects.select_for_update().get(store=store)
-            action, content = decision(review, config)
-            if action != "auto" or config.editor_id != user.pk:
+            trace = {}
+            action, content = decision(review, config, trace)
+            if action != "auto" or config.editor_id != user.pk or trace.get("delay_minutes") or review.imported_history:
                 return
         attempt = ReviewReply.objects.create(review=review, operator=user, content=content, automatic=automatic)
     try:

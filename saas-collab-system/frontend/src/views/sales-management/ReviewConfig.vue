@@ -6,7 +6,7 @@ const props = defineProps({ store:Object, stores:Array, tab:String })
 const cfg = ref(), busy = ref(false), sample = ref(''), stars = ref(5), trial = ref(), target = ref(), copy = ref()
 const words = s => [...new Set(s.normalize('NFKC').toLowerCase().split(/[,，\n]/).map(v=>v.trim().replace(/\s+/g,' ')).filter(Boolean))]
 const editable = computed(()=>props.store.manage && props.store.platform !== 'tiktok')
-const references = t => cfg.value.rules.filter(r=>r.template===t.name).length
+const references = t => cfg.value.rules.filter(r=>r.template===t.name || r.alternatives?.includes(t.name)).length
 const valid = computed(()=>cfg.value.templates.filter(t=>t.enabled !== false))
 let generation = 0
 async function load(){
@@ -17,7 +17,7 @@ async function load(){
 }
 watch(()=>props.store.id,load,{immediate:true})
 function addTemplate(){cfg.value.templates.push({name:'',language:'en',content:'',enabled:true})}
-function addRule(){cfg.value.rules.push({template:'',stars:[5],enabled:false,include:[],exclude:[],priority:100})}
+function addRule(){cfg.value.rules.push({template:'',alternatives:[],language:'',delay_minutes:0,stars:[5],enabled:false,include:[],exclude:[],priority:100})}
 function setIntervalMinutes(minutes){
   cfg.value.sync_minutes=minutes<60?minutes:null
   if(minutes>=60)cfg.value.interval=minutes/60
@@ -67,6 +67,7 @@ async function applyCopy(){
         <div class="line">
           <el-input v-model="t.name" placeholder="模板名称" maxlength="60" :disabled="!!references(t)"/>
           <el-select v-model="t.language" filterable allow-create placeholder="语言"><el-option v-for="lang in ['en','fil','ms','id','th','vi','zh']" :key="lang" :value="lang"/></el-select>
+          <el-input v-model="t.site" maxlength="10" placeholder="站点编码，空为通用"/>
           <el-switch v-model="t.enabled" active-text="启用" :disabled="!!references(t)"/>
           <span>引用 {{references(t)}} 条</span><el-button :disabled="!!references(t)" @click="cfg.templates.splice(i,1)">删除</el-button>
         </div>
@@ -81,13 +82,16 @@ async function applyCopy(){
           <el-option v-for="n in [5,10,15,60,180,1440]" :key="n" :value="n" :label="n<60?'每 '+n+' 分钟':'每 '+n/60+' 小时'"/>
         </el-select>
         <template v-if="!cfg.sync_minutes">北京时间起始小时 <el-input-number v-model="cfg.hour" :min="0" :max="23"/></template>
-        <el-switch v-model="cfg.auto_enabled" active-text="五星自动规则（外发关闭）"/>
+        <el-switch v-model="cfg.auto_enabled" active-text="好评自动规则（仅试算）"/>
       </div>
-      <p>四星仅人工确认，低星、风险词和排除词优先转人工。优先级数字越小越优先。</p>
+      <p>按店铺好评星级、站点与语言匹配。旧规则四星需确认，风险或排除词优先转人工。优先级数字越小越优先。</p>
       <article v-for="(r,i) in cfg.rules" :key="i">
         <div class="line"><el-switch v-model="r.enabled" active-text="启用"/>
           <el-checkbox-group v-model="r.stars"><el-checkbox v-for="n in [4,5]" :key="n" :value="n">{{n}} 星</el-checkbox></el-checkbox-group>
           <el-select v-model="r.template" placeholder="选择模板"><el-option v-for="t in valid" :key="t.name" :value="t.name" :label="t.name+' · '+t.language"/></el-select>
+          <el-select v-model="r.language" placeholder="目标语言"><el-option v-for="lang in [...new Set(valid.map(t=>t.language))]" :key="lang" :value="lang"/></el-select>
+          <el-select v-model="r.alternatives" multiple placeholder="其他候选模板"><el-option v-for="t in valid.filter(t=>t.name!==r.template)" :key="t.name" :value="t.name" :label="t.name+' · '+t.language"/></el-select>
+          延迟分钟 <el-input-number v-model="r.delay_minutes" :min="0" :max="1440"/>
           优先级 <el-input-number v-model="r.priority" :min="1" :max="999"/>
           <el-button @click="cfg.rules.splice(i,1)">删除</el-button></div>
         <el-form-item v-for="key in ['include','exclude']" :key="key" :label="key==='include'?'包含任一词':'排除任一词'">

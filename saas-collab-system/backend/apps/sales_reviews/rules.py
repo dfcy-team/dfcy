@@ -23,6 +23,8 @@ class ReplyRule:
     exclude: tuple[str, ...] = ()
     priority: int = 100
     name: str = ""
+    language: str = ""
+    delay_minutes: int = 0
 
 
 def _normalize(value):
@@ -53,8 +55,8 @@ def decide_reply(*, store_id, platform, stars, text, replied, rules, auto_enable
             continue
         if not rule.template.strip():
             return "manual", ""
-        action = "auto" if stars == 5 and auto_enabled and content else "confirm"
+        action = "auto" if (stars == 5 or rule.language) and auto_enabled and content else "confirm"
         if trace is not None:
-            trace.update(template=rule.name, priority=rule.priority)
+            trace.update(template=rule.name, priority=rule.priority, delay_minutes=rule.delay_minutes)
         return action, rule.template
     return "manual", ""
