@@ -20,7 +20,7 @@ from apps.products.models import ProductSKU
 from apps.permissions.services import check_user_permission
 from .alerts import (DEFAULT, limit_hours, default_owner, eligible, policy_for, preview_card, preview_routes, phase, redact, risk,
                      related_cases, exchanges, check_after, routes, transition, translation, warning_at)
-from .api import SettingsInput
+from .api import SettingsInput, require_trial, trial_proof
 from .worktime import elapsed
 from .exports import export_xlsx
 from .configuration import FIELDS, apply_sections, can_set_defaults, snapshot
@@ -949,6 +949,7 @@ def write(request, store, action):
             trace.setdefault("reason", "命中风险预警" if level else "无适用的启用模板或规则")
         owner = default_owner(store, alerts)
         return dict(level=level, reasons=reasons, mode=mode, suggestion=suggestion, trace=trace, outbound=False,
+                    trial_proof=trial_proof(user, store, d.get("version"), settings, alerts) if mode == "auto" else None,
                     hours=limit_hours(alerts, level, reasons) if level else None,
                     owner=(owner.full_name or owner.username) if owner else "",
                     routes=routes(store, alerts, owner and owner.pk, "首次预警",
@@ -967,6 +968,7 @@ def write(request, store, action):
             raise PermissionDenied("跨店监控范围已变化，请由具备完整权限的管理员调整")
         if policy.version != version.run_validation(d.get("version")):
             raise ValidationError("配置已更新，请重新加载")
+        require_trial(user, store, policy, cfg, settings, alerts, d.get("trial_proof"))
         if settings["auto_enabled"] and not cfg.auto_enabled:
             cfg.enabled_since = timezone.now()
         changes = [key for key, value in settings.items() if getattr(cfg, key) != value]

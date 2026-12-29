@@ -34,6 +34,12 @@ def test_rules_and_backlog(shop):
     old = timezone.now()
     data = dict(scheduled=True, auto_enabled=True, templates=[dict(name="EN", language="en", content="Thanks")],
                 rules=[dict(template="EN", stars=[4, 5], priority=1, enabled=True, include=[], exclude=[])])
+    from apps.sales_reviews.workspace import config_data
+    assert client.post(url+"settings/", data, format="json").status_code == 400
+    trial = {**config_data(store), **data, "stars":5, "text":"Great"}
+    result = client.post(url+"trial/", trial, format="json").data["data"]
+    assert result["mode"] == "auto" and not result["outbound"]
+    data["trial_proof"] = result["trial_proof"]
     assert client.post(url+"settings/", data, format="json").status_code == 200
     config = ReviewSettings.objects.get()
     review = ProductReview(store=store, platform="shopee", stars=5, text="Great", posted=old, replied=False)

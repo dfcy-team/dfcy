@@ -51,6 +51,25 @@ class SettingsInput(serializers.Serializer):
         return data
 
 
+def trial_proof(user, store, version, settings, alerts):
+    import json
+    from django.utils.crypto import salted_hmac
+    risk = {key: alerts.get(key) for key in ("stars", "good", "negative", "severe")}
+    values = [user.pk, store.pk, store.country_code, version, settings["templates"], settings["rules"], risk]
+    return salted_hmac("sales_reviews.trial", json.dumps(values, sort_keys=True), algorithm="sha256").hexdigest()
+
+
+def require_trial(user, store, policy, cfg, values, alerts, proof):
+    from django.utils.crypto import constant_time_compare
+    if not values["auto_enabled"]:
+        return
+    if cfg.auto_enabled and values["templates"] == cfg.templates and values["rules"] == cfg.rules:
+        return
+    expected = trial_proof(user, store, policy.version, values, alerts)
+    if not isinstance(proof, str) or not constant_time_compare(expected, proof):
+        raise ValidationError("请先用当前配置试算并命中自动规则，再保存。")
+
+
 class Filters(serializers.Serializer):
     page = serializers.IntegerField(default=1, min_value=1)
     stars = serializers.IntegerField(min_value=1, max_value=5, required=False)
@@ -127,13 +146,15 @@ class Reviews(APIView):
             with transaction.atomic():
                 config, _ = ReviewSettings.objects.select_for_update().get_or_create(store=store, defaults={"editor": request.user})
                 data = serializer.validated_data
+                policy, _ = ReviewPolicy.objects.select_for_update().get_or_create(store=store, defaults={"editor": request.user})
+                from .alerts import DEFAULT
+                require_trial(request.user, store, policy, config, data, {**DEFAULT, **policy.alerts}, request.data.get("trial_proof"))
                 if data["auto_enabled"] and not config.auto_enabled:
                     config.enabled_since = timezone.now()
                 config.editor = request.user
                 for key, value in data.items():
                     setattr(config, key, value)
                 config.save()
-                policy, _ = ReviewPolicy.objects.select_for_update().get_or_create(store=store, defaults={"editor": request.user})
                 policy.version += 1
                 policy.editor = request.user
                 policy.save()

@@ -60,7 +60,7 @@ async function submit(test){
   busy.value=true
   try{
     const {templates,rules,auto_enabled,scheduled,alerts,interval,sync_minutes,hour,version}=cfg.value
-    const data=await post(props.store.id,test?'trial':'configure',{templates,rules,auto_enabled,scheduled,alerts,interval,sync_minutes,hour,version,stars:stars.value,text:sample.value})
+    const data=await post(props.store.id,test?'trial':'configure',{templates,rules,auto_enabled,scheduled,alerts,interval,sync_minutes,hour,version,stars:stars.value,text:sample.value,trial_proof:trial.value?.trial_proof})
     if(test)trial.value=data
     else {ElMessage.success('配置已保存');await load()}
   }finally{busy.value=false}

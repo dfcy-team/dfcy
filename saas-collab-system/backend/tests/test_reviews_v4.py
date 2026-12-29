@@ -1230,3 +1230,25 @@ def test_revised_review_loses_translation_preserves_evidence(setup):
     assert revision.data["text"] == row.text and revision.data["chinese"] == "旧译文"
     row.refresh_from_db()
     assert row.text == "Updated" and not translation(row)[0]
+
+
+def test_enable_auto_requires_matching_trial(setup):
+    from tests.test_reviews_v3 import BASE
+    from apps.sales_reviews.models import ReviewReply, ReviewSettings
+    client, _, store, _ = setup
+    url = f"{BASE}{store.pk}/"
+    data = client.get(BASE, {"view":"config","store":store.pk}).data["data"]
+    assert not data["auto_enabled"]
+    data.update(stars=5, text="Good", auto_enabled=True,
+        templates=[dict(name="hello", language="en", content="Hello")],
+        rules=[dict(template="hello", language="en", stars=[5], priority=1, enabled=True, include=[], exclude=[])])
+    def save():
+        return client.post(url+"configure/", data, format="json").status_code
+    assert save() == 400 and not ReviewSettings.objects.exists()
+    trial = client.post(url+"trial/", data, format="json").data["data"]
+    assert trial["mode"] == "auto" and not trial["outbound"]
+    data["trial_proof"] = trial["trial_proof"]
+    data["templates"][0]["content"] = "Changed"
+    assert save() == 400
+    data["templates"][0]["content"] = "Hello"
+    assert save() == 200 and not ReviewReply.objects.exists()
