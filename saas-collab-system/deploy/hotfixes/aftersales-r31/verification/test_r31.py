@@ -111,3 +111,19 @@ def test_tiktok_order_buyer_mask(example):
     row = {'platform':'tiktok'}
     return_summary(order,row)
     assert 'buyer_id_masked' not in row
+
+def test_cold_scope(example):
+    from django.db import connection
+    from apps.sales_management.aftersales_api import tenant_cancellations
+    user, order, refund, _ = example
+    orders = type(order).objects.filter(tenant=user.tenant)
+    cases = AftersalesCase.objects.filter(tenant=user.tenant)
+    now = timezone.now()
+    assert tenant_cancellations(orders.filter(store=order.store), cases, user.tenant_id, True, now) is None
+    assert tenant_cancellations(orders, cases.none(), user.tenant_id, True, now) is None
+    if connection.vendor == 'mysql':
+        order.normalized_status = 'cancelled'
+        order.save()
+        rows = tenant_cancellations(orders, cases, user.tenant_id, True, now)
+        assert sum(row['n'] for row in rows) == 1
+        assert rows[0]['platform_id'] == order.platform_id

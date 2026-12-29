@@ -1,11 +1,13 @@
 """Disposable isolated MySQL only."""
 from time import perf_counter
 import os
+import pytest
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from tests.test_aftersales_actions import BASE, example, client_for
 
 
+@pytest.mark.django_db(transaction=True)
 def test_volume(example):
     user, order, refund, _ = example
     mysql = connection.vendor == 'mysql'
@@ -56,6 +58,10 @@ def test_volume(example):
     from apps.sales_management.aftersales_models import AftersalesCase
     from django.utils import timezone
     from datetime import timedelta
+    with connection.cursor() as c:
+        c.execute("SHOW INDEX FROM sales_order WHERE Key_name='idx_price_store_day'")
+        if not c.fetchone():
+            c.execute("CREATE INDEX idx_price_store_day ON sales_order(tenant_id,store_id,business_date,normalized_status)")
     last = 0
     for lo in range(0,6000,250):
         ids = list(type(order).objects.filter(pk__gt=last).order_by('pk').values_list('pk',flat=True)[:250])

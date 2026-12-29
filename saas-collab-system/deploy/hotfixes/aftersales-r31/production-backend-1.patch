@@ -1,6 +1,6 @@
 --- a/apps/sales_management/aftersales_api.py
 +++ b/apps/sales_management/aftersales_api.py
-@@ -256,50 +256,59 @@
+@@ -256,50 +256,132 @@
      return qs
 
 
@@ -31,6 +31,77 @@
 +        source_id=Cast(Substr('source_key', len(prefix) + 1), BigIntegerField())).values('source_id')
 +
 +
++def tenant_cancellations(orders, cases, tenant_id, hide, now):
++    # Only the unfiltered, tenant-wide scope can use this covering index.
++    db = connections[orders.db]
++    if db.vendor != 'mysql' or orders.db != cases.db:
++        return None
++    from django.core.exceptions import EmptyResultSet
++    def scope(query):
++        return query.order_by().values('pk').query.get_compiler(using=orders.db).as_sql()
++    try:
++        for qs in (orders, cases):
++            if scope(qs) != scope(qs.model.objects.filter(tenant_id=tenant_id)):
++                return None
++    except EmptyResultSet:
++        return None
++    # Validate store/platform uniqueness and compute both buckets in one snapshot.
++    # Never assume the store's current platform describes historical orders.
++    sql = """
++        SELECT 0, tenant_id, platform_id, store_id, NULL, 0 FROM (
++            SELECT DISTINCT tenant_id, platform_id, store_id FROM sales_order
++            FORCE INDEX (uniq_sales_order_external) WHERE tenant_id=%s LIMIT 1001
++        ) pairs
++        UNION ALL
++        SELECT /*+ INDEX(o idx_price_store_day) */ 1, NULL, NULL, o.store_id, 'unknown', COUNT(*)
++        FROM sales_order o WHERE o.tenant_id=%s AND o.normalized_status='cancelled'
++        GROUP BY o.store_id
++        UNION ALL
++        SELECT 2, NULL, o.platform_id, o.store_id,
++          CASE WHEN %s AND t.order_id=o.id AND t.refund_id IS NULL AND t.requires_return=0
++                    AND t.return_status='not_required' AND NOT EXISTS (
++                        SELECT 1 FROM sales_management_returnallocation a WHERE a.case_id=t.id)
++               THEN NULL
++               WHEN t.requires_return=1 AND t.return_status IN ('pending','partial')
++                    AND (t.due_at<=%s OR (t.refund_id IS NOT NULL AND t.platform_approved_at IS NULL
++                         AND t.expectation_reviewed=0)) THEN 'review'
++               ELSE t.return_status END AS state, COUNT(*)
++        FROM sales_management_aftersalescase t STRAIGHT_JOIN sales_order o
++          ON o.id=CAST(SUBSTRING(t.source_key,11) AS UNSIGNED)
++          AND o.store_id=t.store_id AND o.tenant_id=t.tenant_id
++        WHERE t.tenant_id=%s AND t.source_key LIKE 'cancelled:%%'
++          AND t.source_key=CONCAT('cancelled:',o.id) AND o.normalized_status='cancelled'
++        GROUP BY o.platform_id,o.store_id,5
++        LIMIT 4001
++    """
++    with db.cursor() as cur:
++        cur.execute(sql, [tenant_id, tenant_id, hide, db.ops.adapt_datetimefield_value(now), tenant_id])
++        rows = cur.fetchmany(4001)
++    platforms = {}
++    if len(rows) > 4000:
++        return None
++    for kind, _, platform, store, state, n in rows:
++        if kind == 0:
++            if store in platforms or len(platforms) >= 1000:
++                return None
++            platforms[store] = platform
++    result = []
++    for kind, _, platform, store, state, n in rows:
++        if not kind:
++            continue
++        if store not in platforms or (kind == 2 and platform != platforms[store]):
++            return None
++        row = dict(platform_id=platforms[store], store_id=store, normalized_status='cancelled',
++                   case_type='cancelled', stock_state='unknown', n=n)
++        if kind == 1:
++            result.append(row)
++        elif state != 'unknown':
++            result.append(dict(row, n=-n))
++            if state is not None:
++                result.append(dict(row, stock_state=state))
++    return result
++
++
 +def cancelled_counts(group, cases):
 +    # One statement / one snapshot. Group the full set by store first, then
 +    # reclassify only orders with a tracking case, without fetching order IDs.
@@ -49,7 +120,7 @@
 +        yield row
 +
 +
-+def list_counts(groups, unified=False, cases=None):
++def list_counts(groups, unified=False, cases=None, cancellations=None):
      from collections import Counter
      # Route depends only on these grouped values. Grouping by the CASE as well
      # would repeat the correlated warehouse lookup for every WHEN branch.
@@ -70,7 +141,7 @@
 -                         else STATE_ROUTE.get(row['stock_state'], 'unknown'))
 -                counts[platform]['route'][route] += row['n']
 +        if index == 0 and cases is not None and connections[group.db].vendor == 'mysql':
-+            rows = cancelled_counts(group, cases)
++            rows = cancellations if cancellations is not None else cancelled_counts(group, cases)
 +        else:
 +            rows = group.order_by().values('platform_id', *fields).annotate(
 +                n=Count('pk', distinct=True)).iterator(chunk_size=256)
@@ -86,6 +157,8 @@
      model = SalesOrder._meta.get_field('platform').remote_field.model
      result = {}
      for pk, label in model.objects.using(groups[0].db).filter(pk__in=counts).values_list('pk', 'platform_type'):
++        if not any(counts[pk]['store_id'].values()):
++            continue
          target = result.setdefault(label, {k: Counter() for k in (*fields, 'route')})
          for key, totals in counts[pk].items():
 -            target[key].update(totals)
@@ -93,7 +166,7 @@
      if unified:
          for data in result.values():
              for name, (field, _) in GROUPS.items():
-@@ -321,15 +330,19 @@
+@@ -321,15 +403,19 @@
      name = recipient.get('name_masked') if isinstance(recipient, dict) else None
      if isinstance(name, str) and len(name) == 4 and name.endswith('***'):
          row['recipient_masked'] = name
@@ -116,7 +189,7 @@
          if isinstance(buyer, str) and len(buyer) == 7 and buyer.startswith('***') and buyer[3:].isdigit():
              row['buyer_id_masked'] = buyer
      if platform == 'tiktok':
-@@ -380,6 +393,9 @@
+@@ -380,6 +466,9 @@
              if not detail and len(rows) == 2:
                  break
      if rows:
@@ -126,7 +199,15 @@
          row['reverse_legs'] = rows
          row['reverse_more'] = len(legs) > len(rows)
          row['reverse_collected'] = timestamp(snap.get('collected_at_utc'))
-@@ -442,15 +458,13 @@
+@@ -422,6 +511,7 @@
+         from .views import _pagination
+         orders, refunds = source_rows(request)
+         cases = visible_cases(request.user)
++        scoped_orders = orders
+         warehouse_orders = orders.exclude(normalized_status='cancelled').filter(pk__in=Subquery(cases.filter(source_key__startswith='order:').values('order_id')))
+         warehouse_orders = warehouse_orders.order_by().annotate(source_key=Concat(Value('order:'), Cast('pk', CharField())))
+         orders = orders.filter(normalized_status='cancelled').order_by().annotate(
+@@ -442,15 +532,15 @@
              ).order_by().values('order_id')
              orders = orders.exclude(pk__in=Subquery(exempt))
          if request.query_params.get('facets') == '1':
@@ -138,7 +219,9 @@
 -                    default=Value('unknown'), output_field=CharField()))
              from .aftersales_requests import requests
 -            return success_response({'facets': list_counts((orders, refunds, warehouse_orders), unified),
-+            return success_response({'facets': list_counts((orders, refunds, warehouse_orders), unified, cases),
++            cancellations = tenant_cancellations(scoped_orders, cases, request.user.tenant_id,
++                                                 request.query_params.get('hide_exempt') == '1', now)
++            return success_response({'facets': list_counts((orders, refunds, warehouse_orders), unified, cases, cancellations),
                                       'manual': requests(request.user, READ).count()})
 +        if request.query_params.get('stock_group') == 'pending' or request.query_params.get('return_status') == 'pending':
 +            pending = cases.filter(return_status='pending')
