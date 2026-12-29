@@ -1,0 +1,6 @@
+{
+  "path": "apps/sales_management/aftersales_api.py",
+  "before": "0ae717f93f01d5c0dba9a3debc1f8187fe00054baf716ea2d99f9b0bde8f4ade",
+  "after": "d752623330487d5aef977f8f50ed78621fe48fe515d6bce7d40b500f9257ecb9",
+  "patch": "1611e0d32e44d30c1a5790dfb2a72973c9c5bc7664e8c0a385a02218d42ba477"
+}

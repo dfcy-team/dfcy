@@ -1,0 +1,134 @@
+--- a/apps/sales_management/aftersales_api.py
++++ b/apps/sales_management/aftersales_api.py
+@@ -277,64 +277,68 @@
+             if scope(qs) != scope(qs.model.objects.filter(tenant_id=tenant_id)):
+                 return None
+     except EmptyResultSet:
+         return None
+-    # Validate store/platform uniqueness and group the narrow projection in one snapshot.
+-    # Never assume the store's current platform describes historical orders.
+-    sql = """
+-        SELECT 0, tenant_id, platform_id, store_id, NULL, 0 FROM (
+-            SELECT DISTINCT tenant_id, platform_id, store_id FROM sales_order
+-            FORCE INDEX (uniq_sales_order_external) WHERE tenant_id=%s LIMIT 1001
+-        ) pairs
+-        UNION ALL
+-        SELECT /*+ INDEX(o idx_so_cancel_cover) NO_MERGE(t) */ 1, NULL, NULL, o.store_id,
++    # The covering index carries the historical platform, including multi-platform stores.
++    state_sql = """CASE WHEN %s AND c.order_id=CAST(SUBSTRING(c.source_key,11) AS UNSIGNED)
++                        AND c.refund_id IS NULL AND c.requires_return=0 AND c.return_status='not_required'
++                        AND NOT EXISTS (SELECT 1 FROM sales_management_returnallocation a WHERE a.case_id=c.id)
++                   THEN NULL
++                   WHEN c.requires_return=1 AND c.return_status IN ('pending','partial')
++                        AND (c.due_at<=%s OR (c.refund_id IS NOT NULL AND c.platform_approved_at IS NULL
++                             AND c.expectation_reviewed=0)) THEN 'review'
++                   ELSE c.return_status END"""
++    sql = f"""
++        SELECT /*+ INDEX(o idx_so_cancel_cover) NO_MERGE(t) */ o.platform_id, o.store_id,
+                COALESCE(t.state, 'unknown'), COUNT(*)
+         FROM sales_order o LEFT JOIN (
+             SELECT store_id, CAST(SUBSTRING(source_key,11) AS UNSIGNED) AS oid,
+-              CASE WHEN %s AND order_id=CAST(SUBSTRING(source_key,11) AS UNSIGNED)
+-                        AND refund_id IS NULL AND requires_return=0 AND return_status='not_required'
+-                        AND NOT EXISTS (SELECT 1 FROM sales_management_returnallocation a WHERE a.case_id=c.id)
+-                   THEN NULL
+-                   WHEN requires_return=1 AND return_status IN ('pending','partial')
+-                        AND (due_at<=%s OR (refund_id IS NOT NULL AND platform_approved_at IS NULL
+-                             AND expectation_reviewed=0)) THEN 'review'
+-                   ELSE return_status END AS state
++              {state_sql} AS state
+             FROM sales_management_aftersalescase c
+             WHERE tenant_id=%s AND source_key LIKE 'cancelled:%%'
+               AND source_key=CONCAT('cancelled:',CAST(SUBSTRING(source_key,11) AS UNSIGNED))
+         ) t ON t.oid=o.id AND t.store_id=o.store_id
+         WHERE o.tenant_id=%s AND o.normalized_status='cancelled'
+           AND (t.oid IS NULL OR t.state IS NOT NULL)
+-        GROUP BY o.store_id,5
++        GROUP BY o.platform_id, o.store_id, 3
+         LIMIT 4001
+     """
+     with db.cursor() as cur:
+-        params = [tenant_id, hide, db.ops.adapt_datetimefield_value(now), tenant_id, tenant_id]
++        params = [hide, db.ops.adapt_datetimefield_value(now), tenant_id, tenant_id]
+         # Stale statistics may turn the tracking join into a repeated full scan.
+         cur.execute('EXPLAIN ' + sql, params)
++        plan = cur.fetchall()
++        if not any(row[2] == 'o' and row[6] == 'idx_so_cancel_cover' for row in plan):
++            return None
+         if not any(row[2].startswith('<derived') and row[4] in ('ref', 'eq_ref')
+                    and any(ref.endswith('.o.id') or ref == 'o.id' for ref in (row[8] or '').split(','))
+-                   for row in cur.fetchall() if row[2]):
+-            return None
++                   for row in plan if row[2]):
++            # Cold statistics can leave the derived table unindexed. Use the unique
++            # source key directly instead of counting via correlated subqueries.
++            sql = f"""
++                SELECT /*+ INDEX(o idx_so_cancel_cover) */ o.platform_id, o.store_id,
++                       IF(c.id IS NULL, 'unknown', {state_sql}) AS bucket, COUNT(*)
++                FROM sales_order o
++                LEFT JOIN sales_management_aftersalescase c
++                  ON c.tenant_id=o.tenant_id AND c.store_id=o.store_id
++                 AND c.source_key=CONCAT('cancelled:',o.id)
++                WHERE o.tenant_id=%s AND o.normalized_status='cancelled'
++                GROUP BY o.platform_id, o.store_id, 3
++                HAVING bucket IS NOT NULL
++                LIMIT 4001
++            """
++            params = [hide, db.ops.adapt_datetimefield_value(now), tenant_id]
++            cur.execute('EXPLAIN ' + sql, params)
++            if not any(row[2] == 'c' and row[4] == 'eq_ref' and row[6] == 'uniq_aftersales_source'
++                       for row in cur.fetchall()):
++                return None
+         cur.execute(sql, params)
+         rows = cur.fetchmany(4001)
+-    platforms = {}
+     if len(rows) > 4000:
+         return None
+-    for kind, _, platform, store, state, n in rows:
+-        if kind == 0:
+-            if store in platforms or len(platforms) >= 1000:
+-                return None
+-            platforms[store] = platform
+-    result = []
+-    for kind, _, platform, store, state, n in rows:
+-        if not kind:
+-            continue
+-        if store not in platforms:
+-            return None
+-        result.append(dict(platform_id=platforms[store], store_id=store, normalized_status='cancelled',
+-                           case_type='cancelled', stock_state=state, n=n))
+-    return result
++    return [dict(platform_id=platform, store_id=store, normalized_status='cancelled',
++                 case_type='cancelled', stock_state=state, n=n)
++            for platform, store, state, n in rows]
+
+
+ def cancelled_counts(group, cases):
+     # One statement / one snapshot. Group the full set by store first, then
+@@ -520,9 +524,14 @@
+         def prepare(qs, kind):
+             return with_route(list_fields(qs, kind, cases, now))
+         orders, refunds, warehouse_orders = prepare(orders,'cancelled'), prepare(refunds,'refund'), prepare(warehouse_orders,'order')
+         unified = request.query_params.get('unified') == '1'
+-        if request.query_params.get('hide_exempt') == '1':
++        pending_only = (request.query_params.get('stock_group') == 'pending' or
++                        request.query_params.get('return_status') == 'pending')
++        # A pending row cannot also be not_required for the same unique case.
++        # Facets ignore list filters and still need the full exemption rule.
++        if request.query_params.get('hide_exempt') == '1' and (
++                not pending_only or request.query_params.get('facets') == '1'):
+             # Positive evidence only. Missing tracking / no lookup is never an exemption.
+             exempt = cases.filter(
+                 source_key=Concat(Value('cancelled:'), Cast('order_id', CharField())),
+                 order_id__isnull=False, refund_id__isnull=True, requires_return=False,
+@@ -535,9 +544,9 @@
+             cancellations = tenant_cancellations(scoped_orders, cases, request.user.tenant_id,
+                                                  request.query_params.get('hide_exempt') == '1', now)
+             return success_response({'facets': list_counts((orders, refunds, warehouse_orders), unified, cases, cancellations),
+                                      'manual': requests(request.user, READ).count()})
+-        if request.query_params.get('stock_group') == 'pending' or request.query_params.get('return_status') == 'pending':
++        if pending_only:
+             pending = cases.filter(return_status='pending')
+             orders = orders.filter(pk__in=Subquery(case_ids(pending, 'cancelled:')))
+             refunds = refunds.filter(pk__in=Subquery(case_ids(pending, 'refund:')))
+         orders = grouped_filter(orders, 'cancelled', request.query_params)
