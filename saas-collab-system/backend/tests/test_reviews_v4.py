@@ -1401,3 +1401,131 @@ def test_translation_reads_hit_cache_and_never_leak_into_reply(setup):
     row.save()
     assert read() == ("","仅评分")
     assert ReviewTranslation.objects.count() == 1 and not ReviewReply.objects.exists()
+
+
+def test_feishu_roles_binding_and_unreachable_filter(setup):
+    from apps.integrations.models import FeishuConnection, FeishuIdentity, FeishuConfigRule, FeishuDelivery
+    from apps.sales_reviews.models import ReviewPolicy, ReviewReply
+    from apps.sales_reviews.alerts import SCENE, routes
+    from tests.test_reviews_v3 import BASE, user_for, READ, MANAGE, grant
+    client, actor, store, row = setup
+    unbound = user_for(store.tenant, "unbound")
+    denied = user_for(store.tenant, "no_scope")
+    for code in (READ,MANAGE):
+        grant(unbound,code)
+    for user in (actor,unbound):
+        user.full_name = "same"
+        user.save()
+    policy = dict(DEFAULT, enabled=True, auto_assign=True, owner=actor.pk, supervisor=actor.pk,
+                  recipients=[actor.pk,unbound.pk,denied.pk], channels=["feishu","internal"])
+    ReviewPolicy.objects.create(store=store,editor=actor,alerts=policy)
+    detect(row, policy)
+    def card():
+        return client.get(BASE,{"view":"detail","review":row.pk}).data["data"]["card"]
+    def count():
+        return client.get(BASE,{"view":"issues","stage":"open","no_receiver":"1"}).data["data"]["count"]
+    assert count() == 1 and "应用连接未启用" in str(card()["routes"])
+    audit = dict(tenant=store.tenant,created_by=actor,updated_by=actor)
+    FeishuConnection.objects.create(**audit,enabled=True,app_id="fixture",app_secret_ref="TEST_ONLY")
+    assert "未绑定飞书" in str(card()["routes"])
+    for user in (actor,denied):
+        FeishuIdentity.objects.create(tenant=store.tenant,user=user,open_id=f"sample-{user.pk}")
+    assert "未命中" in str(card()["routes"]) and count() == 1
+    FeishuConfigRule.objects.create(**audit,kind="notification",name="fixture",code="fixture",enabled=True,
+                                    config={"scene":SCENE,"recipient_user_ids":[actor.pk,unbound.pk,denied.pk]})
+    preview = card()
+    assert preview["receivable"] == 1 and count() == 0 and not preview["delivery"]
+    assert not any(r["id"]==denied.pk for r in preview["routes"])
+    current = routes(store, policy, actor.pk, "到期升级")
+    for channel in ("internal","feishu"):
+        person, = [r for r in current if r["id"]==actor.pk and r["channel"]==channel]
+        assert all(role in person["role"] for role in ("负责人","指定接收人","主管"))
+    staff = client.get(BASE,{"view":"config","store":store.pk}).data["data"]["staff"]
+    assert len({p["name"] for p in staff if "same" in p["name"]}) == 2
+    assert {p["id"] for p in staff} == {actor.pk,unbound.pk}
+    assert not FeishuDelivery.objects.exists() and not ReviewReply.objects.exists()
+
+
+def test_missing_revoked_and_active_staff_assignment(setup):
+    from apps.sales_reviews.alerts import default_owner, stage_routes, transition
+    from apps.sales_reviews.models import ReviewPolicy, ReviewEvent
+    from tests.test_reviews_v3 import BASE, user_for, READ, MANAGE, grant
+    from apps.permissions.models import DataScope
+    client, manager, store, row = setup
+    user = user_for(store.tenant, "before")
+    for code in (READ, MANAGE):
+        grant(user, code, DataScope.ScopeType.CUSTOM, {"store_ids":[str(store.pk)]})
+    policy = dict(DEFAULT, enabled=True,auto_assign=True)
+    assert not default_owner(store,policy)
+    store.operator = user
+    assert default_owner(store,policy) == user
+    user.is_active = False
+    user.save()
+    assert not default_owner(store, policy)
+    user.is_active = True
+    user.save()
+    policy.update(owner=user.pk,recipients=[user.pk])
+    ReviewPolicy.objects.create(store=store,editor=manager,alerts=policy)
+    row.first_seen_at = row.posted+timedelta(days=1)
+    row.save()
+    issue = detect(row,policy)
+    assert issue.owner_id == user.pk and issue.started == row.first_seen_at
+    deadline = issue.due
+    DataScope.objects.filter(role__code=f"{MANAGE}-{user.pk}").update(config={"store_ids":["999999"]})
+    assert not default_owner(store, policy)
+    detail = client.get(BASE, {"view":"detail","review":row.pk}).data["data"]
+    assert user.pk not in {p["id"] for p in detail["staff"]}
+    assert detail["card"]["owner_name"] == "需重新指派"
+    for stage in ("unassigned","open"):
+        assert client.get(BASE, {"view":"issues","stage":stage}).data["data"]["count"] == 1
+    issue = transition(row,manager,"assign",issue.version,manager.pk)
+    assert issue.due == deadline and issue.owner_id == manager.pk
+    assert all(r["id"] != user.pk for r in stage_routes(issue,"到期升级"))
+    assert ReviewEvent.objects.filter(review=row, action="转交",data__previous_owner=user.pk).exists()
+
+
+def test_readonly_all_mutations_rejected(setup):
+    from tests.test_reviews_v3 import BASE, user_for, READ, grant, client_for
+    from apps.sales_reviews.models import ReviewSettings, ReviewCase, ReviewPolicy, ReviewEvent, ReviewReply
+    from unittest.mock import patch
+    _, _, store, row = setup
+    reader = user_for(store.tenant, "reader")
+    grant(reader,READ)
+    client = client_for(reader)
+    assert client.get(BASE, {"view":"detail","review":row.pk}).data["data"]["manage"] is False
+    with patch("apps.sales_reviews.tasks.sync_reviews.apply_async") as enqueue:
+        for action in ("assign","configure","settings","sync","history","follow","copy","mapping","preview","reply"):
+            assert client.post(f"{BASE}{store.pk}/{action}/",{"id":row.pk},format="json").status_code in (403,404)
+        enqueue.assert_not_called()
+    assert not any(m.objects.exists() for m in (ReviewSettings,ReviewCase,ReviewPolicy,ReviewEvent,ReviewReply))
+
+
+def test_handoff_unassigned_unreachable_intersection_and_history(setup):
+    from tests.test_reviews_v3 import BASE
+    from apps.sales_reviews.alerts import transition, preview_card
+    from apps.sales_reviews.models import ReviewPolicy, ProductReview
+    from django.utils import timezone as clock
+    client, actor, store, row = setup
+    cfg = dict(DEFAULT,enabled=True,channels=["feishu"])
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts=cfg)
+    now = clock.now()
+    row.first_seen_at = now-timedelta(hours=3)
+    row.save()
+    first = detect(row,cfg)
+    assert first.state == "unassigned"
+    for i in range(3):
+        other = ProductReview.objects.create(store=store,shop="9",platform="shopee",stars=1,
+            external_id=f"handoff-{i}",posted=now-timedelta(hours=5),first_seen_at=now)
+        issue = detect(other,dict(cfg,auto_assign=True,owner=actor.pk),historical=i==2)
+        if i==1:
+            issue = transition(other,actor,"resolve",issue.version,note="done")
+            assert preview_card(other,issue,"test")["blocked"] == "已解决"
+        if i==2:
+            assert preview_card(other,issue,"test")["blocked"] == "历史回补"
+    def read(stage):
+        return client.get(BASE, {"view":"issues","stage":stage,"no_receiver":"1"}).data["data"]
+    assert read("open")["count"] == 2
+    for key in ("late","unassigned"):
+        result = read(key)
+        assert result["count"] == 1 and result["rows"][0]["id"] == row.pk
+    assert not client.get(BASE,{"view":"detail","review":row.pk}).data["data"]["card"]["delivery"]

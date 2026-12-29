@@ -11,7 +11,7 @@ const ok = data => ({ success: true, data })
 const stores = [{ id:3, platform:'lazada', manage:true, name:'A' }, { id:7, platform:'shopee', manage:false, name:'B' }]
 const global = { plugins:[ElementPlus] }
 const sync = () => shallowMount(ReviewSync,{ props:{ stores, selected:[3,7] },global })
-beforeEach(()=>request.mockReset())
+beforeEach(()=>{request.mockReset()})
 afterEach(()=>vi.useRealTimers())
 
 it('applies authorized scope, discards stale results and never sends while browsing', async()=>{
@@ -318,5 +318,68 @@ it('shows acceptance only after a receipt and measures queue separately',async()
   await vi.advanceTimersByTimeAsync(801)
   await pending
   expect(w.vm.jobs[0]).toMatchObject({status:'success',wait:'1.00',runtime:'2.00',storeId:3})
+  w.unmount()
+})
+
+it.each([true,false])('links only Feishu managers to the notification rules: %s',async admin=>{
+  const card={routes:[],links:{},delivery:false,receivable:0}
+  request.mockResolvedValue(ok({id:1,manage:true,manage_feishu:admin,events:[],templates:[],images:[],card}))
+  const w=mount(ReviewDetail,{global,props:{id:1},attachTo:document.body})
+  try{
+    await flushPromises()
+    const root=document.body.querySelector('.el-drawer')
+    expect(root.textContent).toContain('未投递')
+    expect(root.textContent).toContain('群通知及原卡片更新未启用')
+    expect(!!root.querySelector('a[href="/integrations/feishu?tab=notification"]')).toBe(admin)
+    if(!admin)expect(root.textContent).toContain('联系飞书管理员')
+  }finally{w.unmount()}
+})
+
+it('retains multiple stores after single store settings and resets all open count',async()=>{
+  request.mockImplementation(async({params:p})=>ok(!p.view?{stores}:p.view==='config'?{templates:[],rules:[],alerts:{}}:
+    {count:p.stores==='3'?2:5,badge:5,rows:[]}))
+  const w=shallowMount(SalesReviews,{global})
+  await flushPromises()
+  w.vm.change('issues')
+  w.vm.multi=true
+  w.vm.draft=[3,7]
+  w.vm.apply()
+  w.vm.change('templates')
+  w.vm.draft=[3]
+  w.vm.apply()
+  await flushPromises()
+  expect(w.vm.selected).toEqual([3])
+  w.vm.change('issues')
+  await flushPromises()
+  expect(w.vm.selected).toEqual([3,7])
+  w.vm.draft=[3]
+  w.vm.apply()
+  await flushPromises()
+  expect([w.vm.badge,w.vm.count]).toEqual([5,2])
+  w.vm.reset()
+  await flushPromises()
+  expect([w.vm.badge,w.vm.count]).toEqual([5,5])
+  expect(request.mock.calls.every(([c])=>c.method==='get')).toBe(true)
+  w.unmount()
+})
+
+it('assigns disjoint staff by store and preserves each conflict without replay',async()=>{
+  request.mockImplementation(async({params:p,data})=>{
+    if(data)return ok({rows:data.items.map(i=>i.id===2?{id:i.id,reason:'版本冲突'}:{id:i.id,state:'working'})})
+    if(!p.view)return ok({stores:stores.map(s=>({...s,manage:true}))})
+    if(p.view==='config')return ok({staff:[{id:p.store+100,name:'same'}]})
+    return ok({count:3,badge:3,rows:[]})
+  })
+  const w=shallowMount(SalesReviews,{global})
+  await flushPromises()
+  w.vm.change('issues')
+  await flushPromises()
+  w.vm.checked=[3,3,7].map((store,i)=>({store,id:i+1,issue:{version:1}}))
+  await w.vm.assignDialog()
+  expect(w.vm.assigning.staff).toEqual([])
+  for(const g of w.vm.assigning.groups)g.owner=g.staff[0].id
+  await w.vm.assign()
+  expect(w.vm.assigning.results.map(r=>r.reason || r.state)).toEqual(['working','版本冲突','working'])
+  expect(request.mock.calls.filter(([o])=>o.method==='post').map(([o])=>o.data.owner)).toEqual([103,107])
   w.unmount()
 })
