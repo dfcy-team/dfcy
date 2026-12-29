@@ -11,10 +11,12 @@ const range=ref([date(6),date()]), history=ref(false), busy=ref(false), jobs=ref
 let active=true
 onBeforeUnmount(()=>active=false)
 async function sync(s){
-  const i=jobs.value.push({id:s.id,shop:s.name,status:'queued',data:{}})-1
+  const i=jobs.value.push({storeId:s.id,shop:s.name,status:'提交中',data:{}})-1
   const job=jobs.value[i], start=performance.now()
   try{
     const res=history.value ? await post(s.id,'history',{start:range.value[0],end:range.value[1]}) : await post(s.id,'sync',{reuse_recent:true})
+    job.task=res.task
+    job.accepted=((performance.now()-start)/1000).toFixed(2)
     job.status=res.state
     job.last=res.reused_at
     while(active && ['queued','running'].includes(job.status)){
@@ -22,6 +24,8 @@ async function sync(s){
       await new Promise(resolve=>setTimeout(resolve,800))
       if(!active)return
       Object.assign(job,await get({view:'task',task:res.task}))
+      if(job.data?.started && job.created)job.wait=((Date.parse(job.data.started)-Date.parse(job.created))/1000).toFixed(2)
+      if(job.finished && job.data?.started)job.runtime=((Date.parse(job.finished)-Date.parse(job.data.started))/1000).toFixed(2)
     }
   }catch{job.status='结果未知，请查记录'}
   job.elapsed=((performance.now()-start)/1000).toFixed(2)
@@ -44,8 +48,11 @@ async function run(){
   <el-switch v-model="history" :disabled="busy" active-text="历史补同步" inactive-text="增量"/></p>
   <el-date-picker v-if="history" v-model="range" type="daterange" value-format="YYYY-MM-DD" :disabled="busy" :clearable="false"/>
   <p>补同步限近七个北京时间自然日，受平台可查询范围限制。Lazada 增量五分钟内复用成功结果。</p>
-  <article v-for="j in jobs" :key="j.id">
+  <article v-for="j in jobs" :key="j.storeId">
     <b>{{j.shop}} · {{states[j.status] || j.status}}</b> {{j.elapsed ? j.elapsed+' 秒' : ''}}
+    <p v-if="j.task">记录 #{{j.task}} · 接口返回 {{j.accepted}} 秒
+      <span v-if="j.wait"> · 排队 {{j.wait}} 秒</span><span v-if="j.runtime"> · 执行 {{j.runtime}} 秒</span>
+    </p>
     <p>最近成功 {{stamp(j.status==='success'?j.finished:j.last || j.data.last)}} · 读取 {{j.data.read ?? '—'}} · 新增 {{j.data.added ?? '—'}} · 更新 {{j.data.updated ?? '—'}} {{j.data.reason}}</p>
     <p v-if="j.data.products!=null">商品 {{j.data.products}} · 分页请求 {{j.data.history_calls}} · 详情请求 {{j.data.detail_calls}} · 限流 {{j.data.limits}} 次</p>
   </article>

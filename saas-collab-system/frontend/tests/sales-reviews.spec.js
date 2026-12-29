@@ -282,3 +282,41 @@ it('restores retained drafts only for the authorized employee and review',async(
   expect([restored.vm.note,restored.vm.text]).toEqual(['memo','reply'])
   restored.unmount()
 })
+
+it('distinguishes failed, unauthorized and unmatched shops without expanding scope',async()=>{
+  request.mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce(ok({stores:[]}))
+      .mockResolvedValueOnce(ok({stores})).mockResolvedValue(ok({rows:[],count:0}))
+  const w=mount(SalesReviews,{global})
+  await flushPromises()
+  expect(w.text()).toContain('店铺列表加载失败')
+  expect(w.text()).not.toContain('没有匹配的店铺')
+  await w.vm.initialize()
+  expect(w.text()).toContain('暂无授权店铺')
+  expect(request).toHaveBeenCalledTimes(2)
+  await w.vm.initialize()
+  await w.get('[data-shop="3"]').trigger('click')
+  w.vm.searchShop='nothing here'
+  await flushPromises()
+  expect(w.text()).toContain('没有匹配的店铺')
+  expect(w.vm.selected).toEqual([3])
+  expect(request.mock.lastCall[0].params.stores).toBe('3')
+  w.unmount()
+})
+
+it('shows acceptance only after a receipt and measures queue separately',async()=>{
+  vi.useFakeTimers({toFake:['setTimeout','clearTimeout']})
+  let accept
+  request.mockImplementationOnce(()=>new Promise(resolve=>{accept=resolve}))
+    .mockResolvedValueOnce(ok({id:27,status:'success',created:'2026-01-01T00:00:00Z',
+      finished:'2026-01-01T00:00:03Z',data:{started:'2026-01-01T00:00:01Z',added:0,read:2}}))
+  const w=sync()
+  const pending=w.vm.run()
+  expect(w.vm.jobs[0].status).toBe('提交中')
+  accept(ok({task:27,state:'queued'}))
+  await flushPromises()
+  expect(w.vm.jobs[0].task).toBe(27)
+  await vi.advanceTimersByTimeAsync(801)
+  await pending
+  expect(w.vm.jobs[0]).toMatchObject({status:'success',wait:'1.00',runtime:'2.00',storeId:3})
+  w.unmount()
+})

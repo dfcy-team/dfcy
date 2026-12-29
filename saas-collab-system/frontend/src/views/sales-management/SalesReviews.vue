@@ -245,7 +245,11 @@ onMounted(()=>{
   },15000)
   initialize()
 })
+const shopsLoading=ref(false)
 async function initialize(){
+  if(shopsLoading.value)return
+  shopsLoading.value=true
+  error.value=''
   try{
     shops.value=(await get({})).stores
     selected.value=shops.value.map(s=>s.id)
@@ -261,7 +265,8 @@ async function initialize(){
       query.value={stage:'all',review:detail.value}
     }
     await load()
-  }catch(e){error.value=e.message}
+  }catch(e){error.value=shops.value.length?e.message:'店铺列表加载失败，请重试'}
+  finally{shopsLoading.value=false}
 }
 onBeforeUnmount(()=>{generation++;clearInterval(timer)})
 </script>
@@ -299,7 +304,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       :title="[s.code,s.name,s.site,s.manage?'':'只读'].filter(Boolean).join(' · ')" @click="chooseShop(s.id)">
       {{s.code || s.name}}{{s.manage?'':' · 只读'}}
     </button>
-    <small v-if="!visibleShops.length">没有匹配的店铺</small>
+    <small v-if="shops.length && !visibleShops.length">没有匹配的店铺</small>
     <button v-if="options.length>10 && !searchShop" @click="showAll=!showAll">{{showAll?'收起':'展开全部'}}</button>
     <el-input v-model="searchShop" clearable placeholder="搜索店铺编码或名称" style="width:190px"/>
     <button :aria-pressed="multi" @click="multi=!multi">{{multi?'退出多选':'多选'}}</button>
@@ -331,7 +336,11 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
   <el-alert v-if="selected.some(id=>shops.some(s=>s.id===id && s.platform==='tiktok'))" type="info" title="TikTok Shop 商品评价接口尚未核实，暂不可同步或回复" :closable="false"/>
   <el-alert v-if="error" type="error" :title="error" :closable="false"/>
   <el-button v-if="error" @click="shops.length?load(false):initialize()">重试</el-button>
-  <el-empty v-if="!selected.length" description="暂无可见店铺"/>
+  <p v-if="shopsLoading && !shops.length">正在加载店铺…</p>
+  <template v-else-if="!selected.length">
+    <el-empty v-if="!error" :description="shops.length?'当前平台没有可见店铺':'暂无授权店铺，请联系管理员'"/>
+    <el-button v-if="!error && !shops.length" @click="initialize">重新加载店铺</el-button>
+  </template>
   <template v-else-if="config">
     <ReviewConfig v-if="selected.length===1 && !pending" :key="tab+store.id" :store="store" :stores="shops" :tab="tab"/>
     <el-empty v-else description="请选择一家店铺并查询，以查看和维护配置"/>
