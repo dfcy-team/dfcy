@@ -1304,3 +1304,100 @@ def test_normalized_platform_snapshot_fallback_and_explicit_removal(setup):
         detail = client.get(BASE, {"view":"detail","review":row.pk}).data["data"]
         assert detail["reply_state"] == "平台已删除" and detail["removed_at"]
         assert not ReviewReply.objects.exists()
+
+
+def test_scoped_badges_old_cases_and_personal_order(setup):
+    from django.utils import timezone as clock
+    from apps.masterdata.models import StoreMaster
+    from apps.sales_reviews.models import ProductReview
+    from tests.test_reviews_v3 import BASE, user_for, grant, client_for, READ
+    from apps.permissions.models import DataScope
+    client, actor, store, first = setup
+    other = StoreMaster.objects.create(tenant=store.tenant, platform=store.platform, code="other", name="other",
+                                       country_code="PH", currency="PHP", timezone="Asia/Manila")
+    now = clock.now()
+    first.posted = now-timedelta(days=20)
+    first.first_seen_at = now-timedelta(days=1)
+    first.save()
+    due = {}
+    for n in range(5):
+        row = first if n == 0 else ProductReview.objects.create(store=store if n==1 else other,
+            shop="9", platform="shopee", stars=1, external_id=f"badge-{n}", first_seen_at=now-timedelta(minutes=n),
+            posted=now)
+        issue = detect(row, dict(DEFAULT, auto_assign=True, owner=actor.pk))
+        due[row.pk] = issue.due
+    def read(c, **params):
+        return c.get(BASE, {"view":"issues","stage":"open",**params}).data["data"]
+    selected = read(client,stores=str(store.pk))
+    assert selected["count"] == 2 and selected["badge"] == 5
+    assert selected["rows"][0]["id"] == first.pk
+    today = now.astimezone(BJ).date().isoformat()
+    dated = read(client,stores=str(store.pk),start=today,end=today)
+    assert dated["count"] == 1 and dated["badge"] == 5
+    mine = read(client, mine="1")
+    assert [r["id"] for r in mine["rows"]] == sorted(due,key=due.get)
+    reader = user_for(store.tenant, "limited")
+    grant(reader, READ, DataScope.ScopeType.CUSTOM, {"store_ids":[str(store.pk)]})
+    visible = read(client_for(reader))
+    assert visible["count"] == visible["badge"] == 2
+
+
+def test_card_clock_stop_and_reentry(setup):
+    from unittest.mock import patch
+    from django.utils import timezone as clock
+    from apps.sales_reviews.alerts import transition, scan_due
+    from apps.sales_reviews.models import ReviewPolicy, ReviewEvent
+    from tests.test_reviews_v3 import BASE
+    client, actor, store, row = setup
+    initial = clock.now()
+    row.first_seen_at = initial
+    row.posted = initial-timedelta(days=1)
+    row.save()
+    policy = dict(DEFAULT, enabled=True, owner=actor.pk, auto_assign=True)
+    config = ReviewPolicy.objects.create(store=store, editor=actor, alerts=policy)
+    issue = detect(row, policy)
+    def detail(at):
+        with patch("apps.sales_reviews.alerts.timezone.now",return_value=at), patch(
+                "apps.integrations.feishu_delivery.system_url", side_effect=lambda path: "https://example.invalid"+path):
+            return client.get(BASE, {"view":"detail","review":row.pk}).data["data"]["card"]
+    first = detail(initial)
+    late = detail(initial+timedelta(hours=2))
+    assert first["generated"] == initial and late["generated"] == initial+timedelta(hours=2)
+    assert first["due"] == late["due"] == issue.due and late["countdown"] == "已到期"
+    assert first["countdown"].startswith("剩余") and "北京时间" in str(first)
+    config.alerts["enabled"] = False
+    config.save()
+    assert detail(initial)["blocked"] == "通知关闭"
+    config.alerts.update(enabled=True,stars=[2,3])
+    config.save()
+    assert detail(initial)["blocked"] == "星级未启用"
+    config.alerts.update(stars=[1,2,3])
+    config.save()
+    issue = transition(row,actor,"resolve",issue.version,note="resolved")
+    count = ReviewEvent.objects.count()
+    with patch("apps.sales_reviews.alerts.timezone.now",return_value=issue.due+timedelta(days=1)):
+        scan_due()
+    final = detail(issue.due+timedelta(days=1))
+    assert final["blocked"] == "已解决" and final["routes"] == [] and final["receivable"] == 0
+    assert final["links"] == first["links"] and ReviewEvent.objects.count() == count
+
+
+def test_translation_reads_hit_cache_and_never_leak_into_reply(setup):
+    from hashlib import sha256
+    from apps.sales_reviews.models import ReviewTranslation, ReviewReply
+    from tests.test_reviews_v3 import BASE
+    client, actor, store, row = setup
+    def read():
+        d = client.get(BASE, {"view":"detail", "review":row.pk}).data["data"]
+        assert d["text"] == row.text and not d["suggestion"] and not d["response"]
+        return d["chinese"],d["translation"]
+    assert "未翻译" in read()[1]
+    cached = ReviewTranslation.objects.create(review=row,source_digest=sha256(row.text.encode()).hexdigest(),chinese="不满意")
+    assert read() == read() == ("不满意","中文译文")
+    cached.failed = True
+    cached.save()
+    assert read() == ("","翻译失败")
+    row.text=""
+    row.save()
+    assert read() == ("","仅评分")
+    assert ReviewTranslation.objects.count() == 1 and not ReviewReply.objects.exists()

@@ -419,7 +419,7 @@ def preview_card(review, issue, product):
     from .tasks import BJ
     body = (f"{review.platform} · {review.stars} 星 · {redact(product)} · {redact(review.sku)}\n"
             f"{review.posted.astimezone(BJ):%Y-%m-%d %H:%M} · {snippet}\n{redact(translation(review)[0])}\n"
-            f"{owner_name} · {state} · 截止 {issue.due.astimezone(BJ):%Y-%m-%d %H:%M} 北京时间 · {countdown}")
+            f"{owner_name} · {state} · 截止 {issue.due.astimezone(BJ):%Y-%m-%d %H:%M} 北京时间 · 生成时{countdown}")
     message = NotificationMessage(tenant_id=store.tenant_id, title=title, message=snippet, message_type=SCENE)
     try:
         payload = card(title, body + f"\n生成于 {now.astimezone(BJ):%Y-%m-%d %H:%M} 北京时间 · 仅预览", path)
