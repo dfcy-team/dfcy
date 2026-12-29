@@ -956,3 +956,61 @@ def test_offline_product_scan_no_platform_and_rule_recovery(setup):
         queue.assert_not_called()
     cfg.refresh_from_db()
     assert cfg.status == "平台限流" and cfg.last_sync is None
+
+
+def test_cross_spu_monitor_recovery_and_revoke(setup):
+    from apps.products.models import ProductSKU, ProductSPU
+    from apps.listings.models import PlatformProductDetail
+    from apps.masterdata.models import StoreMaster
+    from apps.sales_reviews.models import ProductReview, ReviewEvent, ReviewPolicy
+    from apps.sales_reviews.tasks import scan_product_alerts
+    from tests.test_reviews_v3 import BASE
+    from django.utils import timezone as clock
+    client, actor, store, row = setup
+    tenant = store.tenant
+    other = StoreMaster.objects.create(tenant=tenant, platform=store.platform, code="two", name="other",
+                                       country_code="PH", currency="PHP", timezone="Asia/Manila")
+    spu = ProductSPU.objects.create(tenant=tenant, spu_code="MON", product_name="test")
+    sku = ProductSKU.objects.create(tenant=tenant, spu=spu, sku_code="mon", product_name="test")
+    for shop in (store, other):
+        PlatformProductDetail.objects.create(tenant=tenant, store=shop, platform=shop.platform,
+            platform_product_id="p", platform_variant_id="a", platform_sku="s", internal_sku=sku)
+        ProductReview.objects.create(store=shop, product="p", sku="s", posted=clock.now(), imported_history=False,
+                                     external_id="mon", shop="shop", platform="shopee", stars=3)
+    policy = ReviewPolicy.objects.create(store=store, editor=actor, alerts=dict(DEFAULT, enabled=True,
+        product_limits={"burst": 2, "score": 1}, owner=actor.pk, supervisor=actor.pk))
+    second = ReviewPolicy.objects.create(store=other, editor=actor, alerts=dict(DEFAULT, enabled=True, stars=[1, 2]))
+    events = ReviewEvent.objects.filter(kind="cross_alert", action="集中差评")
+    def scan():
+        ReviewPolicy.objects.update(product_checked_at=None)
+        scan_product_alerts()
+    scan()
+    assert not events.exists()
+    policy.alerts["cross_stores"] = [other.pk]
+    policy.save()
+    scan()
+    assert not events.exists()
+    second.alerts["stars"].append(3)
+    second.save()
+    scan()
+    scan()
+    first = events.get()
+    assert first.status == "preview" and first.data["count"] == 2
+    assert first.data["routes"][0]["id"] == actor.pk and "主管" in first.data["routes"][0]["role"]
+    params = dict(view="product", spu=spu.pk, stores=f"{store.pk},{other.pk}", cross_store="1")
+    detail = client.get(BASE, params).data["data"]
+    assert any(x["name"] == "集中差评" for x in detail["cross_alerts"])
+    assert any(x["action"] == "集中差评" for x in detail["cross_history"])
+    assert not client.get(BASE, {**params, "stores":str(store.pk)}).data["data"]["cross_history"]
+    second.alerts["enabled"] = False
+    second.save()
+    scan()
+    assert events.get().finished
+    second.alerts["enabled"] = True
+    second.save()
+    scan()
+    assert events.count() == 2
+    actor.is_active = False
+    actor.save()
+    scan()
+    assert not events.filter(finished__isnull=True).exists()

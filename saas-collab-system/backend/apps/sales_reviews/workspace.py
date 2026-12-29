@@ -487,6 +487,16 @@ def product_summary(qs, params, now, user):
         if not params.get("spu") or not params.get("stores"):
             raise ValidationError("请选择授权店铺和内部 SPU")
         result["cross_alerts"] = cross_store_preview(scope, now)
+        shops = set(scope.values_list("store_id", flat=True).distinct())
+        result["cross_history"] = []
+        events = ReviewEvent.objects.filter(store_id__in=shops, kind="cross_alert",
+            data__spu=number(params["spu"])).order_by("-pk")
+        for event in events.iterator():
+            if set(event.data["stores"]) <= shops:
+                result["cross_history"].append(dict(action=event.action, created=event.created,
+                    finished=event.finished, topic=event.data["topic"]))
+                if len(result["cross_history"]) == 50:
+                    break
     for key, days in (("week", 7), ("month", 30)):
         start = end - timedelta(days=days)
         current = scope.filter(posted__gte=start, posted__lt=end).aggregate(**totals())
@@ -536,7 +546,7 @@ def read(request):
     managed = set(stores(user, MANAGE).values_list("pk", flat=True)) & selected
     all_reviews = ProductReview.objects.filter(store_id__in=scopes)
     qs = all_reviews.filter(store_id__in=selected)
-    events = ReviewEvent.objects.filter(store_id__in=selected).select_related("store", "actor").order_by("-pk")
+    events = ReviewEvent.objects.filter(store_id__in=selected).exclude(kind="cross_alert").select_related("store", "actor").order_by("-pk")
 
     def logs(items):
         return [dict(id=e.pk, store=redact(e.store.name), store_id=e.store_id, review=e.review_id,
@@ -582,6 +592,9 @@ def read(request):
     if view == "config":
         shop = get_object_or_404(visible.filter(pk__in=selected), pk=number(p.get("store")))
         data = config_data(shop)
+        if set(data["alerts"]["cross_stores"]) - set(stores(user, MANAGE).values_list("pk", flat=True)):
+            data["alerts"]["cross_stores"] = []
+            data["cross_restricted"] = True
         data["events"] = EVENTS
         defaults = ReviewDefaults.objects.filter(tenant=user.tenant).first()
         data["defaults_version"] = defaults.version if defaults else 0
@@ -590,7 +603,7 @@ def read(request):
         data["overrides"] = (policy.overrides if policy.overrides is not None else list(FIELDS)) if policy else []
         data["can_set_defaults"] = shop.pk in managed and can_set_defaults(user)
         if shop.pk not in managed:
-            for field in ("recipients", "owner", "supervisor", "event_rules", "product_owners"):
+            for field in ("recipients", "owner", "supervisor", "event_rules", "product_owners", "cross_stores"):
                 data["alerts"].pop(field, None)
         else:
             data["staff"] = staff(shop)
@@ -706,6 +719,7 @@ class EventRuleInput(sz.Serializer):
 
 
 class PolicyInput(sz.Serializer):
+    cross_stores = sz.ListField(child=sz.IntegerField(min_value=1), max_length=50, default=list)
     reports_enabled = sz.BooleanField(default=False)
     report_time = sz.RegexField(r"^(?:[01]\d|2[0-3]):[0-5]\d$", default="09:00")
     event_rules = sz.DictField(child=EventRuleInput(), required=False)
@@ -834,6 +848,10 @@ def write(request, store, action):
     if action not in ("configure", "trial"):
         raise ValidationError("不支持此操作")
     alerts = valid(PolicyInput, d.get("alerts"))
+    peers = set(alerts["cross_stores"])
+    if peers and (store.pk in peers or len(peers) != len(alerts["cross_stores"]) or
+                  stores(user, MANAGE).filter(pk__in=peers).exclude(platform__platform_type="tiktok").count() != len(peers)):
+        raise PermissionDenied("请选择其他有管理权限的有效店铺")
     event_users = {pk for rule in alerts.get("event_rules", {}).values() for pk in rule["recipients"]}
     event_users.update(alerts.get("product_owners", {}).values())
     for pk in (event_users | {alerts["owner"], alerts["supervisor"], *alerts["recipients"]}) - {None}:
@@ -875,6 +893,8 @@ def write(request, store, action):
         overrides = set(policy.overrides if policy.overrides is not None else ([] if created else FIELDS))
         overrides.update(key for key in FIELDS if snapshot(old,key) != snapshot(candidate,key))
         policy.overrides = sorted(overrides)
+        if set(policy.alerts.get("cross_stores", [])) - set(stores(user, MANAGE).values_list("pk", flat=True)):
+            raise PermissionDenied("跨店监控范围已变化，请由具备完整权限的管理员调整")
         if policy.version != version.run_validation(d.get("version")):
             raise ValidationError("配置已更新，请重新加载")
         if settings["auto_enabled"] and not cfg.auto_enabled:
@@ -888,6 +908,8 @@ def write(request, store, action):
             if getattr(policy, key) != value:
                 changes.append(key)
             setattr(policy, key, value)
+        if not alerts["enabled"] or set(old["alerts"].get("cross_stores", [])) != peers:
+            ReviewEvent.objects.filter(store=store, kind="cross_alert", finished__isnull=True).update(finished=timezone.now())
         policy.editor = user
         policy.version += 1
         policy.save()

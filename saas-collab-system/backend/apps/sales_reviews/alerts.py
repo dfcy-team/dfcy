@@ -20,7 +20,7 @@ from .worktime import advance, elapsed
 LEVELS = {1: "紧急", 2: "高优先", 3: "普通", 4: "关键词"}
 DEFAULT = dict(enabled=False, stars=[1, 2, 3], good=[4, 5], negative=[], severe=[], hours=[2, 4, 8, 8], severe_hours=1, calendar=None,
                auto_assign=False, owner=None, supervisor=None, recipients=[], channels=["internal"],
-               reports_enabled=False, report_time="09:00", threshold=80, repeat=4, escalation_hours=24, product_limits=LIMITS, topic_rules=TOPICS)
+               cross_stores=[], reports_enabled=False, report_time="09:00", threshold=80, repeat=4, escalation_hours=24, product_limits=LIMITS, topic_rules=TOPICS)
 SCENE = REVIEW_PREVIEW
 
 
@@ -89,7 +89,7 @@ def phase(issue, now):
     return (f"超时提醒 {n}" if n else "到期升级"), following
 
 
-def routes(store, policy, owner_id, stage, severe=False):
+def routes(store, policy, owner_id, stage, severe=False, *, fallback_leader=True):
     ids = [owner_id, *policy["recipients"]] if stage not in ("转交", "指派") else [owner_id]
     escalation = ""
     if not eligible(store, owner_id):
@@ -102,7 +102,7 @@ def routes(store, policy, owner_id, stage, severe=False):
         escalation = "紧急风险"
     supervisor = None
     if escalation:
-        supervisor = policy["supervisor"] if eligible(store, policy["supervisor"]) else store.leader_id
+        supervisor = policy["supervisor"] if eligible(store, policy["supervisor"]) else (store.leader_id if fallback_leader else None)
         ids.append(supervisor)
     connection = FeishuConnection.objects.filter(tenant_id=store.tenant_id, enabled=True).exclude(
         app_id="").exclude(app_secret_ref="").exists()

@@ -208,6 +208,13 @@ async function applyCopy(){
             @click="cfg.alerts.topic_rules[newTopic]=[newTopic];newTopic=''">新增分类</el-button>
         </div>
       </fieldset>
+      <el-form-item label="跨店 SPU 监控" v-if="editable">
+        <el-select multiple filterable clearable v-model="cfg.alerts.cross_stores" placeholder="默认仅本店，选择参与监控的其他店铺" :disabled="cfg.cross_restricted">
+          <el-option v-for="s in stores.filter(s=>s.manage && s.id!==store.id && s.platform!=='tiktok')" :key="s.id" :value="s.id" :label="s.code+' · '+s.name"/>
+        </el-select>
+        <p v-if="cfg.cross_restricted">您没有完整店铺权限，请联系管理员调整监控范围。</p>
+        <p v-else>参与店铺均须启用预警。按各店差评口径汇总，使用本店阈值，仅向有全部店铺权限的人员生成预览。</p>
+      </el-form-item>
       <fieldset v-if="cfg.alerts.product_limits">
         <legend>商品异常预览 · 按店铺和平台商品分别计算</legend>
         <div class="line">

@@ -71,9 +71,11 @@ def cross_store_preview(scope, now):
         return []
     policies = {p.store_id: {**DEFAULT, **p.alerts} for p in ReviewPolicy.objects.filter(store_id__in=shops)}
     rows = scope.values_list("store_id", "posted", "stars", "text", "corrected_topics").iterator()
+    rules = next((policies[key] for key in sorted(policies)
+                  if set(policies[key].get("cross_stores", [])) == shops - {key}), policies.get(min(shops), DEFAULT))
     samples = ((*sample, policies.get(store, DEFAULT)) for store, *sample in rows)
     return [dict(name=name, topic=topic, **evidence)
-            for (name, topic), evidence in evaluate(samples, now, DEFAULT).items()]
+            for (name, topic), evidence in evaluate(samples, now, rules).items()]
 
 
 @transaction.atomic
@@ -83,6 +85,8 @@ def refresh(store, changed, now, *, scheduled=False, from_sync=False):
     if not policy or not policy.alerts.get("enabled"):
         return
     settings = {**DEFAULT, **policy.alerts}
+    if scheduled:
+        refresh_cross(policy, settings, now)
     active = ReviewEvent.objects.filter(store=store, kind="product_alert", finished__isnull=True)
     existing = {(e.data["product"], e.action, e.data["topic"]): e for e in active}
     changed = set(changed)
@@ -118,3 +122,68 @@ def refresh(store, changed, now, *, scheduled=False, from_sync=False):
         active.filter(pk__in=[event.pk for event in existing.values()]).update(finished=now)
     if not from_sync:
         ReviewPolicy.objects.filter(pk=policy.pk).update(product_checked_at=max(checked, now) if checked else now)
+
+
+def refresh_cross(policy, settings, now):
+    """Run under the anchor policy lock. Never place aggregate data in single-store logs."""
+    from apps.products.models import ProductSKU
+    from .alerts import DEFAULT, eligible, routes
+    from .service import MANAGE, stores
+    from .workspace import mapped_products
+    active = ReviewEvent.objects.filter(store=policy.store, kind="cross_alert", finished__isnull=True)
+    peers = set(settings["cross_stores"])
+    if not peers:
+        active.update(finished=now)
+        return
+    ids = peers | {policy.store_id}
+    shops = stores(policy.editor, MANAGE).filter(tenant_id=policy.store.tenant_id, pk__in=ids).exclude(
+        platform__platform_type="tiktok").in_bulk()
+    policies = {p.store_id: {**DEFAULT, **p.alerts} for p in ReviewPolicy.objects.filter(
+        store_id__in=ids, alerts__enabled=True)}
+    if set(shops) != ids or set(policies) != ids:
+        active.update(finished=now)
+        return
+    scope = ProductReview.objects.filter(store_id__in=ids, imported_history=False)
+    mapping = mapped_products(scope)
+    skus = dict(ProductSKU.objects.filter(pk__in=mapping.values(), tenant_id=policy.store.tenant_id)
+                .values_list("pk", "spu_id"))
+    groups = defaultdict(list)
+    members = defaultdict(set)
+    rows = scope.values_list("store_id", "product", "sku", "posted", "stars", "text", "corrected_topics")
+    for shop, product, sku, *sample in rows.iterator():
+        spu = skus.get(mapping.get((shop, product, sku)))
+        if spu:
+            groups[spu].append((*sample, policies[shop]))
+            members[spu].add(shop)
+    existing = {(e.data["spu"], e.action, e.data["topic"]): e for e in active}
+    allowed = {}
+
+    def authorized(pk):
+        if pk and pk not in allowed:
+            allowed[pk] = all(eligible(shop, pk) for shop in shops.values())
+        return pk if pk and allowed[pk] else None
+
+    routing = {}
+    for spu, samples in groups.items():
+        if len(members[spu]) < 2:
+            continue
+        for (name, topic), evidence in evaluate(samples, now, settings).items():
+            owner = authorized(settings.get("product_owners", {}).get(f"spu:{spu}") or settings["owner"])
+            if (owner, name) not in routing:
+                rule = settings.get("event_rules", {}).get(name, {})
+                recipients = [pk for pk in rule.get("recipients", settings["recipients"]) if authorized(pk)]
+                targets = dict(settings, supervisor=authorized(settings["supervisor"]) or authorized(policy.store.leader_id),
+                               recipients=recipients)
+                routing[owner, name] = routes(policy.store, targets, owner, name, fallback_leader=False)
+            data = dict(spu=spu, stores=sorted(ids), topic=topic, version=policy.version,
+                        routes=routing[owner, name], **evidence)
+            previous = existing.pop((spu, name, topic), None)
+            if previous:
+                if previous.data != data:
+                    previous.data = data
+                    previous.save(update_fields=["data"])
+            else:
+                ReviewEvent.objects.create(store=policy.store, kind="cross_alert", action=name,
+                                           status="preview", data=data)
+    if existing:
+        active.filter(pk__in=[e.pk for e in existing.values()]).update(finished=now)

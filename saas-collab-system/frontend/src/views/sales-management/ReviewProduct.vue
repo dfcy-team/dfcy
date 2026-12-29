@@ -56,7 +56,7 @@ onBeforeUnmount(()=>revision++)
       <p>商品编码 · {{title?.code || base.product || '未关联'}}</p>
       <section v-if="base.spu && scope.stores.includes(',')">
         <el-switch v-model="cross" active-text="按当前授权店铺跨店试算 SPU 预警" @change="data=null;load()"/>
-        <p v-if="cross">按各店差评定义、统一默认阈值计算，仅试算，不产生通知。</p>
+        <p v-if="cross">按各店差评定义试算，优先使用范围匹配的监控店阈值，否则使用所选店铺中 ID 最小店铺的阈值。历史仅显示已授权范围的监控预览。</p>
         <el-tag v-for="hit in data.cross_alerts" :key="hit.name+hit.topic">{{hit.name}} {{hit.topic}} {{hit.count || ''}}</el-tag>
         <p v-if="cross && !data.cross_alerts?.length">未命中或有效店铺不足两家</p>
       </section>
@@ -84,6 +84,7 @@ onBeforeUnmount(()=>revision++)
     <template v-else>
       <template v-if="tab==='差评与售后'">
         <h3>最近 50 条商品预警预览</h3>
+        <p v-for="(e,i) in data.cross_history" :key="'cross'+i">{{stamp(e.created)}} · 跨店 SPU · {{e.action}} {{e.topic}} · {{e.finished?'已恢复':'仍命中'}} · 仅预览</p>
         <p v-for="(e,i) in data.history" :key="i">{{stamp(e.created)}} · {{e.product}} · {{e.action}} {{e.topic}} · {{e.finished?'已恢复':'仍命中'}}</p>
       </template>
       <el-input v-model="filter.q" clearable placeholder="原文或译文" @keyup.enter="page=1;load()"/>
