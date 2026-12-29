@@ -833,3 +833,87 @@ def test_preview_links_redacted_no_internal_notes(setup):
     assert len(preview["feishu"]["elements"][-1]["actions"]) == 2
     assert all(s not in str(preview) for s in ("buyer@", "12345678901", "private-marker", "/path"))
     assert not preview["delivery"]
+
+
+def test_incremental_cold_item_one_and_zero(setup):
+    from unittest.mock import patch
+    from django.utils import timezone
+    from apps.sales_reviews.service import synchronize
+    from apps.sales_reviews.models import ProductReview, ReviewSettings, ReviewReply, ReviewEvent
+    from tests.test_sales_management import create_order
+    _, actor, store, _ = setup
+    store.platform.platform_type = "lazada"
+    store.platform.save(update_fields=["platform_type"])
+    from tests.test_sales_management import create_run
+    from functools import partial
+    with patch("tests.test_sales_management.create_run", partial(create_run, platform="lazada")):
+        create_order(store.tenant, store, "cold")
+    now = timezone.now()
+    cfg = ReviewSettings.objects.create(store=store, editor=actor, last_sync=now-timedelta(minutes=6))
+    data = dict(id=12345,product_id="PRODUCT-cold", order_id="ORDER-cold",review_type="PRODUCT_REVIEW",
+                ratings={"product_rating":5},submit_time=int(now.timestamp()*1000),can_reply=True)
+    def read(path, query):
+        if "item_id" in query:
+            assert query["item_id"] == "PRODUCT-cold"
+            return {"data":{"id_list":[12345],"total":2,"page_size":1}}
+        assert path == "/rest/review/seller/list/v2" and query["id_list"] == "[12345]"
+        return {"data":{"review_list":[data]}}
+    with patch("apps.sales_reviews.service.client_for") as factory, patch("apps.sales_reviews.service.post_reply") as send:
+        api = factory.return_value
+        api.authorization.platform = "lazada"
+        api.authorization.platform_store_id = "9"
+        api._request.side_effect = read
+        result = synchronize(cfg)
+        assert [result[k] for k in ("added","history_calls","detail_calls","limits")] == [1,2,1,0]
+        assert ProductReview.objects.filter(store=store,external_id="12345").count()==1
+        cfg.refresh_from_db()
+        api._request.side_effect = None
+        api._request.return_value={"success":True,"data":{"current":1,"page_size":10,"total":0}}
+        with patch("apps.sales_reviews.platforms.timezone.now",return_value=now+timedelta(minutes=7)):
+            result=synchronize(cfg)
+        assert [result[k] for k in ("added","history_calls","detail_calls","limits")] == [0,1,0,0]
+        send.assert_not_called()
+    assert not ReviewReply.objects.exists() and not ReviewEvent.objects.filter(status="queued").exists()
+
+
+def test_shopee_repeated_cursor_then_resume(setup):
+    from unittest.mock import patch
+    from django.utils import timezone
+    from apps.sales_reviews.service import synchronize, ReviewUnavailable
+    from apps.sales_reviews.models import ProductReview, ReviewSettings, ReviewReply
+    _, actor, store, _ = setup
+    start = timezone.now()-timedelta(days=1)
+    cfg = ReviewSettings.objects.create(store=store,editor=actor,last_sync=start)
+    def page(pk, more):
+        item = dict(comment_id=pk,item_id=5,model_sku="sku",rating_star=5,create_time=int(start.timestamp()))
+        return {"response":{"item_comment_list":[item],"more":more,"next_cursor":"c"}}
+    with patch("apps.sales_reviews.service.client_for") as factory:
+        api=factory.return_value
+        api.authorization.platform="shopee"
+        api.authorization.platform_store_id="9"
+        api._request.side_effect=[page(101,True),page(102,True)]
+        with pytest.raises(ReviewUnavailable,match="游标重复"):
+            synchronize(cfg)
+        cfg.refresh_from_db()
+        assert cfg.last_sync==start
+        api._request.side_effect=[page(101,True),page(102,False)]
+        assert synchronize(cfg)["added"]==0
+    assert ProductReview.objects.filter(external_id__in=["101","102"]).count()==2
+    assert not ReviewReply.objects.exists()
+
+
+@pytest.mark.parametrize("status,label",[("unknown","待核实"),("rejected","平台拒绝"),("sent","已回复")])
+def test_receipt_is_not_resubmitted(setup,status,label):
+    from unittest.mock import patch
+    from tests.test_reviews_v3 import BASE
+    from apps.sales_reviews.models import ReviewReply
+    client,actor,store,row=setup
+    receipt=ReviewReply.objects.create(review=row,operator=actor,automatic=False,content="snapshot",status=status)
+    detail=client.get(BASE,{"view":"detail","review":row.pk}).data["data"]
+    assert detail["reply_state"]==label and detail["receipt"]["status"]==status
+    with patch("apps.sales_reviews.service.post_reply") as send:
+        for _ in range(2):
+            assert client.post(f"{BASE}{store.pk}/reply/",dict(id=row.pk,content="again"),format="json").status_code in (400,403)
+        send.assert_not_called()
+    assert ReviewReply.objects.count()==1
+    assert ReviewReply.objects.filter(pk=receipt.pk, created=receipt.created, operator=actor, content="snapshot",status=status).exists()
