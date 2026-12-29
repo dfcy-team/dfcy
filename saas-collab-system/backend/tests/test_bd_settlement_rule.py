@@ -83,6 +83,47 @@ def sample_context():
     return SimpleNamespace(tenant=tenant, user=user, sample=sample)
 
 
+def test_bundle_fills_only_when_no_eligible_single_product_sample(sample_context):
+    from copy import copy
+    from apps.influencers.attribution import _eligible_candidate, _group_sample_candidates
+
+    single = sample_context.sample
+    bundle = copy(single)
+    bundle.product_id = "P-1,P-2"
+    bundle.sampled_at = instant(8, 2)
+    order = fact(sample_context.tenant)
+    for single_month, expected in ((7, single), (9, bundle)):
+        single.sampled_at = instant(single_month, 1)
+        samples = [bundle, single]
+        for candidates in (samples, _group_sample_candidates(samples, product_required=True)):
+            assert _eligible_candidate(candidates, order, product_required=True) is expected
+
+
+def test_strict_multiple_product_ids_are_exact_and_idempotent(sample_context):
+    from apps.influencers.attribution import _eligible_candidate, _group_sample_candidates
+
+    tenant, sample = sample_context.tenant, sample_context.sample
+    sample.product_id = "123, 456，789, 456, "
+    QuerySet.update(BdSampleAttributionSnapshot.objects.filter(pk=sample.pk), product_id=sample.product_id)
+    orders = [fact(tenant, name=f"order-{i}", product_id=pid)
+              for i, pid in enumerate(("123", "456", "789", "45", "4560"))]
+    groups = _group_sample_candidates([sample], product_required=True)
+    assert len(groups) == 3
+    assert all(len(rows) == 1 for _, rows in groups.values())
+    for candidates in ([sample], groups):
+        assert [_eligible_candidate(candidates, order, product_required=True) for order in orders] == [
+            sample, sample, sample, None, None,
+        ]
+        blank = SimpleNamespace(creator_username_normalized="creator-account", shop_abbr="store-affiliate",
+                                product_id="", data_time=instant())
+        assert _eligible_candidate(candidates, blank, product_required=True) is None
+    for mode, expected in (("fallback", orders), ("strict", orders[:3])):
+        for _ in range(2):
+            refresh_order_attributions(tenant=tenant, attribution=mode, order_ids=[o.pk for o in orders])
+        rows = BdOrderAttributionSnapshot.objects.filter(tenant=tenant, rule=mode)
+        assert sorted(rows.values_list("order_snapshot_id", flat=True)) == sorted(o.pk for o in expected)
+
+
 def attribution(context, order, *, version=None):
     return BdOrderAttributionSnapshot.objects.create(
         tenant=context.tenant, order_snapshot=order, sample_attribution=context.sample,
