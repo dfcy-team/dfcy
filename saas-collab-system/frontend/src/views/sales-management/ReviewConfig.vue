@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { get, post, levels, stamp } from './reviewWorkspace'
-const newTopic=ref('')
+const newTopic=ref(''), productKey=ref(''), productOwner=ref(null)
 const props = defineProps({ store:Object, stores:Array, tab:String })
 const cfg = ref(), busy = ref(false), sample = ref(''), stars = ref(5), trial = ref(), target = ref(), copy = ref()
 const words = s => [...new Set(s.normalize('NFKC').toLowerCase().split(/[,，\n]/).map(v=>v.trim().replace(/\s+/g,' ')).filter(Boolean))]
@@ -14,7 +14,10 @@ async function load(){
   const n=++generation
   cfg.value=copy.value=trial.value=target.value=null
   const data=await get({view:'config',store:props.store.id})
-  if(n===generation) cfg.value=data
+  if(n!==generation)return
+  data.alerts.event_rules ||= {}
+  data.alerts.product_owners ||= {}
+  cfg.value=data
 }
 watch(()=>props.store.id,load,{immediate:true})
 function addTemplate(){cfg.value.templates.push({name:'',language:'en',content:'',enabled:true})}
@@ -117,6 +120,30 @@ async function applyCopy(){
       <el-form-item v-for="key in ['negative','severe']" :key="key" :label="key==='negative'?'普通风险词':'严重投诉词'">
         <el-input type="textarea" :model-value="cfg.alerts[key].join(', ')" @change="v=>cfg.alerts[key]=words(v)" placeholder="用逗号或换行分隔"/>
       </el-form-item>
+      <fieldset v-if="editable">
+        <legend>逐事件预警 · 仅预览</legend>
+        <div class="line" v-for="event in cfg.events" :key="event">
+          <b>{{event}}</b>
+          <el-switch :model-value="cfg.alerts.event_rules[event]?.enabled ?? true"
+            @change="v=>cfg.alerts.event_rules[event]={enabled:v,recipients:cfg.alerts.event_rules[event]?.recipients ?? [...cfg.alerts.recipients]}"/>
+          <el-select multiple filterable :model-value="cfg.alerts.event_rules[event]?.recipients ?? cfg.alerts.recipients"
+            placeholder="指定接收人" @update:model-value="ids=>cfg.alerts.event_rules[event]={enabled:cfg.alerts.event_rules[event]?.enabled ?? true,recipients:ids}">
+            <el-option v-for="u in cfg.staff" :key="u.id" :value="u.id" :label="u.name+' #'+u.id+(u.bound?'':' · 未绑定')"/>
+          </el-select>
+          <el-button v-if="cfg.alerts.event_rules[event]" @click="delete cfg.alerts.event_rules[event]">恢复默认</el-button>
+        </div>
+        <div class="line">
+          <el-input v-model.trim="productKey" maxlength="240" placeholder="平台商品 ID"/>
+          <el-select v-model="productOwner" filterable placeholder="商品负责人">
+            <el-option v-for="u in cfg.staff" :key="u.id" :label="u.name+' #'+u.id" :value="u.id"/>
+          </el-select>
+          <el-button :disabled="!productOwner || !productKey || productKey==='__proto__'"
+            @click="cfg.alerts.product_owners[productKey]=productOwner;productKey=''">设置负责人</el-button>
+        </div>
+        <p v-for="(id,key) in cfg.alerts.product_owners" :key="key">{{key}} · {{cfg.staff.find(u=>u.id===id)?.name || '需重新指派'}}
+          <el-button link @click="delete cfg.alerts.product_owners[key]">移除</el-button>
+        </p>
+      </fieldset>
       <fieldset v-if="cfg.alerts.topic_rules">
         <legend>问题分类与关键词 · 同一条评价可命中多类</legend>
         <div class="line" v-for="(terms,label) in cfg.alerts.topic_rules" :key="label">

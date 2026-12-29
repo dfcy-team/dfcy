@@ -22,7 +22,7 @@ from .alerts import (DEFAULT, limit_hours, default_owner, eligible, policy_for, 
                      related_cases, routes, transition, translation, warning_at)
 from .api import SettingsInput
 from .worktime import elapsed
-from .product_alerts import TOPICS, topics
+from .product_alerts import EVENTS, TOPICS, topics, cross_store_preview
 from .models import ProductReview, ReviewCase, ReviewEvent, ReviewPolicy, ReviewReply, ReviewSettings
 from .service import READ, MANAGE, stores, decision
 from .tasks import BJ, submit_sync
@@ -480,6 +480,10 @@ def product_summary(qs, params, now, user):
     options = params.copy()
     options["group"] = "spu" if params.get("spu") else "sku" if params.get("mapped") else "platform"
     result = stats(scope, options, now)
+    if params.get("cross_store") == "1":
+        if not params.get("spu") or not params.get("stores"):
+            raise ValidationError("请选择授权店铺和内部 SPU")
+        result["cross_alerts"] = cross_store_preview(scope, now)
     for key, days in (("week", 7), ("month", 30)):
         start = end - timedelta(days=days)
         current = scope.filter(posted__gte=start, posted__lt=end).aggregate(**totals())
@@ -575,8 +579,9 @@ def read(request):
     if view == "config":
         shop = get_object_or_404(visible.filter(pk__in=selected), pk=number(p.get("store")))
         data = config_data(shop)
+        data["events"] = EVENTS
         if shop.pk not in managed:
-            for field in ("recipients", "owner", "supervisor"):
+            for field in ("recipients", "owner", "supervisor", "event_rules", "product_owners"):
                 data["alerts"].pop(field, None)
         else:
             data["staff"] = staff(shop)
@@ -676,7 +681,25 @@ class ProductThresholds(sz.Serializer):
     topic = sz.IntegerField(min_value=1, max_value=100000)
 
 
+class EventRuleInput(sz.Serializer):
+    enabled = sz.BooleanField()
+    recipients = sz.ListField(child=sz.IntegerField(min_value=1), max_length=50)
+
+
 class PolicyInput(sz.Serializer):
+    event_rules = sz.DictField(child=EventRuleInput(), required=False)
+    product_owners = sz.DictField(child=sz.IntegerField(min_value=1), required=False)
+
+    def validate_event_rules(self, rules):
+        if set(rules) - set(EVENTS):
+            raise sz.ValidationError("未知预警类型")
+        return rules
+
+    def validate_product_owners(self, owners):
+        if len(owners) > 500 or any(not key.strip() or len(key)>240 for key in owners):
+            raise sz.ValidationError("商品负责人配置无效")
+        return owners
+
     topic_rules = sz.DictField(child=sz.ListField(child=sz.CharField(max_length=60),
                                                 min_length=1, max_length=30), required=False)
 
@@ -787,7 +810,9 @@ def write(request, store, action):
     if action not in ("configure", "trial"):
         raise ValidationError("不支持此操作")
     alerts = valid(PolicyInput, d.get("alerts"))
-    for pk in set([alerts["owner"], alerts["supervisor"], *alerts["recipients"]]) - {None}:
+    event_users = {pk for rule in alerts.get("event_rules", {}).values() for pk in rule["recipients"]}
+    event_users.update(alerts.get("product_owners", {}).values())
+    for pk in (event_users | {alerts["owner"], alerts["supervisor"], *alerts["recipients"]}) - {None}:
         if not eligible(store, pk):
             raise ValidationError("请选择有本店权限的有效员工")
     settings = valid(SettingsInput, d)

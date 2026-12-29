@@ -629,3 +629,60 @@ def test_correct_topics_and_resync(setup):
     for name, count in [("包装",1),("设计",1),("规格",0)]:
         assert client.get(BASE, {"view":"list","topic":name}).data["data"]["count"] == count
     assert ReviewEvent.objects.filter(review=row, actor=actor, action="修正问题分类").count() == 1
+
+
+def test_cross_store_spu_explicit_only(setup):
+    from apps.products.models import ProductSKU, ProductSPU
+    from apps.listings.models import PlatformProductDetail
+    from apps.masterdata.models import StoreMaster
+    from apps.sales_reviews.models import ProductReview
+    from tests.test_reviews_v3 import BASE, grant, READ, user_for, client_for
+    from apps.permissions.models import DataScope
+    from django.utils import timezone
+    client, _, store, row = setup
+    tenant = store.tenant
+    second = StoreMaster.objects.create(tenant=tenant, platform=store.platform, code="other", name="other",
+                                        country_code="PH", currency="PHP", timezone="Asia/Manila")
+    spu = ProductSPU.objects.create(tenant=tenant, spu_code="CROSS", product_name="Test")
+    sku = ProductSKU.objects.create(tenant=tenant, spu=spu, sku_code="sku", product_name="Test")
+    row.product, row.sku = "p", "s"
+    row.save()
+    for shop in (store, second):
+        PlatformProductDetail.objects.create(tenant=tenant, store=shop, platform=shop.platform,
+            platform_product_id="p", platform_variant_id="a", platform_sku="s", internal_sku=sku)
+        ProductReview.objects.create(store=shop, product="p", sku="s", posted=timezone.now(),
+                                     external_id="second", shop="shop", platform="shopee", stars=1)
+    params = dict(view="product", spu=spu.pk, stores=f"{store.pk},{second.pk}")
+    assert not client.get(BASE, params).data["data"].get("cross_alerts")
+    params["cross_store"] = "1"
+    merged = client.get(BASE, params).data["data"]["cross_alerts"]
+    assert next(x for x in merged if x["name"]=="集中差评")["count"] == 3
+    reader = user_for(tenant, "restricted")
+    grant(reader, READ, DataScope.ScopeType.CUSTOM, {"store_ids":[str(store.pk)]})
+    assert client_for(reader).get(BASE, params).status_code == 403
+
+
+def test_product_preview_owner_and_subscriber_separation(setup):
+    from apps.sales_reviews.models import ReviewPolicy, ReviewEvent, ReviewReply
+    from apps.sales_reviews.product_alerts import refresh
+    from apps.integrations.models import FeishuDelivery
+    from tests.test_reviews_v3 import user_for, grant, READ, MANAGE
+    _, actor, store, row = setup
+    lead = user_for(store.tenant, "lead")
+    for permission in (READ, MANAGE):
+        grant(lead, permission)
+    policy = dict(DEFAULT, enabled=True, supervisor=lead.pk, channels=["feishu"], product_owners={"p":actor.pk},
+                  event_rules={"低评分":{"enabled":True,"recipients":[lead.pk]}})
+    config = ReviewPolicy.objects.create(store=store, editor=actor, alerts=policy)
+    row.product = "p"
+    row.posted = FRIDAY
+    row.save()
+    refresh(store, {"p"}, FRIDAY)
+    routes = ReviewEvent.objects.get(kind="product_alert").data["routes"]
+    assert {r["id"] for r in routes} == {actor.pk, lead.pk} and len(routes)==2
+    assert all(r["reason"]=="应用连接未启用" for r in routes)
+    config.alerts["event_rules"]["低评分"]["enabled"] = False
+    config.save()
+    refresh(store, {"p"}, FRIDAY)
+    assert not ReviewEvent.objects.filter(kind="product_alert", finished__isnull=True).exists()
+    assert not FeishuDelivery.objects.exists() and not ReviewReply.objects.exists()

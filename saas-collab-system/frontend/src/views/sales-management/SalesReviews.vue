@@ -247,6 +247,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
 <ReviewProduct v-if="productPage" :scope="productPage" @back="closeProduct"/>
 <main v-show="!productPage" class="reviews">
   <header><h2>评论管理</h2><span>外发关闭 · 买家回复与飞书通知仅可预览</span>
+    <el-button @click="change('logs');query.kind='product_alert';load()">商品预警记录</el-button>
     <el-button v-if="tab==='list'" type="primary" :disabled="pending || !shops.some(s=>selected.includes(s.id) && s.manage && s.platform!=='tiktok')" @click="sync=true">同步评论</el-button>
   </header>
   <el-tabs :model-value="sections[tab]?'templates':tab" @tab-click="pane=>change(pane.paneName)">
@@ -372,6 +373,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
             <span v-if="row.data.count"> · {{row.data.count}} 条</span>
             <span v-if="row.data.samples"> · 样本 {{row.data.samples}}</span>
             <span v-if="row.data.source"> · {{row.data.source}} {{(row.data.points/row.data.samples).toFixed(2)}}</span>
+            <small v-for="(route,i) in row.data.routes" :key="i">{{route.channel}} · {{route.role}} · {{route.name}} · {{route.reason}}</small>
             <span v-if="row.data.drop"> · 下降 {{row.data.drop.toFixed(2)}}</span>
           </template></template></el-table-column>
         <el-table-column label="操作"><template #default="{row}"><el-button v-if="row.review" link @click="detail=row.review">原评价</el-button></template></el-table-column>

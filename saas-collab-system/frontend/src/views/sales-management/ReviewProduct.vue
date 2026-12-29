@@ -6,6 +6,7 @@ import ReviewDetail from './ReviewDetail.vue'
 const props=defineProps({scope:Object})
 defineEmits(['back'])
 const tab=ref('商品概览'),data=ref(),rows=ref(),error=ref(''),detail=ref(),page=ref(1),filter=ref({})
+const cross=ref(false)
 const base={...props.scope.key,stores:props.scope.stores,start:props.scope.range[0],end:props.scope.range[1]}
 const title=computed(()=>data.value?.products.rows[0])
 const score=n=>n==null?'—':n.toFixed(2)
@@ -16,7 +17,7 @@ async function load(){
   error.value=''
   try{
     if(!data.value){
-      const result=await get({...base,view:'product'})
+      const result=await get({...base,view:'product',cross_store:cross.value?'1':'0'})
       if(id!==revision)return
       data.value=result
     }
@@ -53,6 +54,12 @@ onBeforeUnmount(()=>revision++)
     <template v-if="tab==='商品概览'">
       <el-image v-if="title?.picture" :src="title.picture" fit="contain" style="width:104px;height:104px"/>
       <p>商品编码 · {{title?.code || base.product || '未关联'}}</p>
+      <section v-if="base.spu && scope.stores.includes(',')">
+        <el-switch v-model="cross" active-text="按当前授权店铺跨店试算 SPU 预警" @change="data=null;load()"/>
+        <p v-if="cross">按各店差评定义、统一默认阈值计算，仅试算，不产生通知。</p>
+        <el-tag v-for="hit in data.cross_alerts" :key="hit.name+hit.topic">{{hit.name}} {{hit.topic}} {{hit.count || ''}}</el-tag>
+        <p v-if="cross && !data.cross_alerts?.length">未命中或有效店铺不足两家</p>
+      </section>
       <a v-if="data.master" href="/products/master" target="_blank" rel="noopener">进入商品主数据</a>
       <p>评分来源为已同步的有效评价，按原评加权 · {{stamp(data.as_of)}} · 暂无官方评分快照</p>
       <div class="scores"><article v-for="[key,name] in [['lifetime','累计'],['week','近 7 天'],['month','近 30 天']]" :key="key">

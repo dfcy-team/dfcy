@@ -13,7 +13,7 @@ from apps.integrations.feishu_delivery import active_user, card, REVIEW_PREVIEW
 from apps.integrations.models import FeishuConfigRule, FeishuConnection, FeishuIdentity
 from .models import ReviewCase, ReviewEvent, ReviewPolicy
 from .rules import _normalize
-from .product_alerts import LIMITS, TOPICS, topics
+from .product_alerts import EVENTS, LIMITS, TOPICS, topics
 from .worktime import advance, elapsed
 
 LEVELS = {1: "紧急", 2: "高优先", 3: "普通", 4: "关键词"}
@@ -93,6 +93,8 @@ def routes(store, policy, owner_id, stage, severe=False):
     escalation = ""
     if not eligible(store, owner_id):
         escalation = "无人负责或需重新指派"
+    elif stage in EVENTS[2:]:
+        escalation = stage
     elif stage == "到期升级" or stage.endswith("小时升级"):
         escalation = stage
     elif stage == "严重投诉升级" or (severe and stage == "首次预警"):
@@ -140,12 +142,18 @@ def routes(store, policy, owner_id, stage, severe=False):
 def stage_routes(issue, stage):
     store = issue.review.store
     policy = policy_for(store)
+    severe = bool(set(issue.snapshot["severe"]).intersection(issue.reasons))
+    if stage in ("首次预警", "严重投诉升级"):
+        event = "严重投诉" if severe or stage == "严重投诉升级" else "新增差评"
+        rule = policy.get("event_rules", {}).get(event, {})
+        if not rule.get("enabled", True):
+            return []
+        policy["recipients"] = rule.get("recipients", policy["recipients"])
     if issue.pk and issue.owner_id:
         previous = ReviewEvent.objects.filter(review=issue.review, cycle=issue.cycle, action="转交").values_list(
             "data__previous_owner", flat=True)
         excluded = set(previous) - {issue.owner_id}
         policy["recipients"] = [pk for pk in policy["recipients"] if pk not in excluded]
-    severe = bool(set(issue.snapshot["severe"]).intersection(issue.reasons))
     return routes(store, policy, issue.owner_id, stage, severe)
 
 
