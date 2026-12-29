@@ -383,3 +383,32 @@ it('assigns disjoint staff by store and preserves each conflict without replay',
   expect(request.mock.calls.filter(([o])=>o.method==='post').map(([o])=>o.data.owner)).toEqual([103,107])
   w.unmount()
 })
+
+it('retries only the failed store, preserving successful and unknown jobs',async()=>{
+  vi.useFakeTimers({toFake:['setTimeout','clearTimeout']})
+  const managed=[3,7,8].map(id=>({id,name:'S'+id,manage:true,platform:'shopee'}))
+  let attempts=0
+  request.mockImplementation(async({url,method,params})=>{
+    if(method==='post'){
+      if(url.endsWith('/8/sync/'))return ok({state:'unknown',task:8})
+      if(url.endsWith('/7/sync/'))attempts++
+      return ok({state:'queued',task:url.endsWith('/3/sync/')?3:7})
+    }
+    const failed=params.task===7 && attempts===1
+    return ok({status:failed?'failed':'success',data:{reason:failed?'限流':'',read:1,added:0}})
+  })
+  const w=shallowMount(ReviewSync,{global,props:{stores:managed,selected:[3,7,8]}})
+  let p=w.vm.run()
+  await vi.advanceTimersByTimeAsync(900)
+  await p
+  const jobs=w.vm.jobs
+  expect(jobs.map(j=>j.status)).toEqual(['success','failed','unknown'])
+  await w.vm.retry(jobs[2])
+  p=w.vm.retry(jobs[1])
+  await vi.advanceTimersByTimeAsync(900)
+  await p
+  expect(w.vm.jobs.map(j=>j.status)).toEqual(['success','success','unknown'])
+  expect(request.mock.calls.filter(([o])=>o.method==='post')).toHaveLength(4)
+  expect(attempts).toBe(2)
+  w.unmount()
+})

@@ -1,4 +1,5 @@
 from hashlib import sha256
+from time import perf_counter
 
 from django.db import transaction
 from django.utils import timezone
@@ -98,6 +99,24 @@ def send(review_id, store, user, content=None):
     return status
 
 
+def timed_rows(rows, metrics):
+    iterator = iter(rows)
+    metrics.update(read_ms=0, save_ms=0)
+    while True:
+        started = perf_counter()
+        try:
+            row = next(iterator)
+        except StopIteration:
+            return
+        finally:
+            metrics["read_ms"] += (perf_counter() - started) * 1000
+        started = perf_counter()
+        try:
+            yield row
+        finally:
+            metrics["save_ms"] += (perf_counter() - started) * 1000
+
+
 def synchronize(config, window=None, metrics=None):
     metrics = metrics if metrics is not None else {}
     store = config.store
@@ -114,7 +133,7 @@ def synchronize(config, window=None, metrics=None):
         rows = lazada_rows(client, store, config.last_sync, metrics=metrics)
     policy = policy_for(store)
     count = added = scanned = updated = 0
-    for external_id, values in rows:
+    for external_id, values in timed_rows(rows, metrics):
         if not external_id.isdecimal() or not 1 <= values["stars"] <= 5:
             raise ReviewUnavailable("平台评论格式异常")
         scanned += 1
@@ -177,6 +196,8 @@ def synchronize(config, window=None, metrics=None):
         from .product_alerts import refresh
         refresh(store, changed_products, timezone.now(), from_sync=True)
     result = dict(read=scanned, added=added, updated=updated, **metrics)
+    result["read_ms"] = round(result["read_ms"], 1)
+    result["save_ms"] = round(result["save_ms"], 1)
     if window:
         ReviewSettings.objects.filter(pk=config.pk).update(status=f"历史同步 {count} 条")
     else:

@@ -1,5 +1,5 @@
 <script setup>
-import { ref,onBeforeUnmount } from 'vue'
+import { ref,onBeforeUnmount,nextTick } from 'vue'
 import { get,post,date,states,stamp } from './reviewWorkspace'
 const props=defineProps({ stores:Array, selected:Array })
 const emit=defineEmits(['close','done','logs'])
@@ -10,11 +10,11 @@ const ids=ref(shops.map(s=>s.id))
 const range=ref([date(6),date()]), history=ref(false), busy=ref(false), jobs=ref([])
 let active=true
 onBeforeUnmount(()=>active=false)
-async function sync(s){
-  const i=jobs.value.push({storeId:s.id,shop:s.name,status:'提交中',data:{}})-1
-  const job=jobs.value[i], start=performance.now()
+async function sync(s,index,window){
+  jobs.value[index]={storeId:s.id,shop:s.name,status:'提交中',data:{},window}
+  const job=jobs.value[index], start=performance.now()
   try{
-    const res=history.value ? await post(s.id,'history',{start:range.value[0],end:range.value[1]}) : await post(s.id,'sync',{reuse_recent:true})
+    const res=window ? await post(s.id,'history',window) : await post(s.id,'sync',{reuse_recent:true})
     job.task=res.task
     job.accepted=((performance.now()-start)/1000).toFixed(2)
     job.status=res.state
@@ -28,13 +28,25 @@ async function sync(s){
       if(job.finished && job.data?.started)job.runtime=((Date.parse(job.finished)-Date.parse(job.data.started))/1000).toFixed(2)
     }
   }catch{job.status='结果未知，请查记录'}
+  await nextTick()
   job.elapsed=((performance.now()-start)/1000).toFixed(2)
+}
+async function retry(job){
+  const index=jobs.value.indexOf(job)
+  const shop=shops.find(s=>s.id===job.storeId)
+  if(busy.value || job.status!=='failed' || index<0 || !shop)return
+  busy.value=true
+  try{
+    await sync(shop,index,job.window)
+    if(active)emit('done')
+  }finally{busy.value=false}
 }
 async function run(){
   if(busy.value)return
   jobs.value=[]
   busy.value=true
-  await Promise.all(shops.filter(s=>ids.value.includes(s.id)).map(sync))
+  const window=history.value?{start:range.value[0],end:range.value[1]}:null
+  await Promise.all(shops.filter(s=>ids.value.includes(s.id)).map((shop,index)=>sync(shop,index,window)))
   busy.value=false
   if(active)emit('done')
 }
@@ -53,6 +65,9 @@ async function run(){
     <p v-if="j.task">记录 #{{j.task}} · 接口返回 {{j.accepted}} 秒
       <span v-if="j.wait"> · 排队 {{j.wait}} 秒</span><span v-if="j.runtime"> · 执行 {{j.runtime}} 秒</span>
     </p>
+    <p v-if="j.data.read_ms!=null">读取及规格查询 {{(j.data.read_ms/1000).toFixed(2)}} 秒 · 入库及检测 {{(j.data.save_ms/1000).toFixed(2)}} 秒</p>
+    <p v-if="j.window">补同步 {{j.window.start}} 至 {{j.window.end}} · 北京时间</p>
+    <el-button v-if="j.status==='failed'" :disabled="busy" @click="retry(j)">仅重试此店</el-button>
     <p>最近成功 {{stamp(j.status==='success'?j.finished:j.last || j.data.last)}} · 读取 {{j.data.read ?? '—'}} · 新增 {{j.data.added ?? '—'}} · 更新 {{j.data.updated ?? '—'}} {{j.data.reason}}</p>
     <p v-if="j.data.products!=null">商品 {{j.data.products}} · 分页请求 {{j.data.history_calls}} · 详情请求 {{j.data.detail_calls}} · 限流 {{j.data.limits}} 次</p>
   </article>

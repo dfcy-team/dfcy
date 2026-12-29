@@ -1529,3 +1529,58 @@ def test_handoff_unassigned_unreachable_intersection_and_history(setup):
         result = read(key)
         assert result["count"] == 1 and result["rows"][0]["id"] == row.pk
     assert not client.get(BASE,{"view":"detail","review":row.pk}).data["data"]["card"]["delivery"]
+
+
+def test_cursor_task_history_recovery_and_no_outbound(setup):
+    from unittest.mock import patch
+    from django.utils import timezone as clock
+    from apps.sales_reviews.models import ReviewEvent, ReviewSettings, ReviewReply, ReviewPolicy, ProductReview
+    from apps.sales_reviews.tasks import sync_reviews, dispatch_review_sync
+    from apps.integrations.models import FeishuDelivery
+    from tests.test_reviews_v3 import BASE
+    client, actor, store, _ = setup
+    last = clock.now()-timedelta(hours=1)
+    cfg = ReviewSettings.objects.create(store=store,editor=actor,scheduled=True,last_sync=last,auto_enabled=True,
+        enabled_since=last, templates=[dict(name="en", language="en", content="Thanks")],
+        rules=[dict(template="en", stars=[5], priority=1, enabled=True, include=[],exclude=[])])
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts=dict(DEFAULT,enabled=True), sync_minutes=5)
+    def page(pk,more,stars=5):
+        item = dict(comment_id=pk,item_id=5,model_sku="s",comment="great",rating_star=stars,
+                    create_time=int((last+timedelta(minutes=1)).timestamp()))
+        return {"response":{"item_comment_list":[item],"more":more,"next_cursor":"c"}}
+    def job():
+        args = enqueue.call_args.kwargs["args"]
+        sync_reviews(*args)
+        sync_reviews(*args)
+        cfg.refresh_from_db()
+        return ReviewEvent.objects.get(pk=args[2])
+    with patch("apps.sales_reviews.tasks.sync_reviews.apply_async") as enqueue, \
+            patch("apps.sales_reviews.service.client_for") as factory, \
+            patch("apps.sales_reviews.service.post_reply",side_effect=AssertionError) as send, \
+            patch("apps.integrations.feishu_delivery.enqueue_rule",side_effect=AssertionError) as notice:
+        api = factory.return_value
+        api.authorization.platform, api.authorization.platform_store_id = "shopee","9"
+        api._request.side_effect = [page(801,True),page(802,True)]
+        dispatch_review_sync()
+        dispatch_review_sync()
+        assert enqueue.call_count == 1
+        failed = job()
+        assert failed.status == "failed" and "游标重复" in failed.data["reason"] and cfg.last_sync == last
+        api._request.side_effect = [page(801,True),page(802,False)]
+        assert client.post(f"{BASE}{store.pk}/sync/", {}, format="json").status_code == 200
+        success = job()
+        assert success.status == "success" and success.data["added"] == 0 and cfg.last_sync > last
+        assert success.data["read_ms"] >= 0 and success.data["save_ms"] >= 0
+        assert ProductReview.objects.filter(external_id__in=["801","802"]).count()==2
+        recent = cfg.last_sync
+        day = (last+timedelta(minutes=1)).astimezone(BJ).date().isoformat()
+        api._request.side_effect = [page(803,False,1)]
+        assert client.post(f"{BASE}{store.pk}/history/",{"start":day,"end":day},format="json").status_code == 200
+        history = job()
+        assert history.status=="success" and cfg.last_sync == recent and len(history.data["window"])==2
+        archived = ProductReview.objects.get(external_id="803")
+        assert archived.imported_history and not hasattr(archived, "issue")
+        send.assert_not_called()
+        notice.assert_not_called()
+    assert not ReviewReply.objects.exists() and not FeishuDelivery.objects.exists()
+    assert not ReviewEvent.objects.filter(status__in=["queued","running","unknown"]).exists()
