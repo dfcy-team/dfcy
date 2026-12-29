@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from celery import shared_task
 from django.db import transaction
@@ -99,7 +99,7 @@ HISTORICAL_ATTRIBUTION_BATCH_SIZE = 5000
 
 @shared_task(name="influencers.refresh_affiliate_order_attributions")
 def refresh_affiliate_order_attributions_task(
-    tenant_id, changed_since=None, order_ids=None, start_date=None, end_date=None,
+    tenant_id, changed_since=None, order_ids=None, start_date=None, end_date=None, incremental=False,
 ):
     """Refresh both deterministic attribution modes for one tenant only."""
     from .attribution import STRICT_PRODUCT_MATCH_POLICY
@@ -108,10 +108,10 @@ def refresh_affiliate_order_attributions_task(
     if not Tenant.objects.filter(pk=tenant_id).exists():
         return {**result, "status": "tenant_not_found"}
 
-    parsed_changed_since = None
     scoped = order_ids is not None or start_date is not None or end_date is not None
-    if not scoped and changed_since is None:
-        changed_since = (timezone.now() - timedelta(days=7)).isoformat()
+    if incremental or (not scoped and changed_since is None):
+        return _refresh_pending_orders(tenant_id)
+    parsed_changed_since = None
     parsed_start = parse_performance_date(start_date, field="start_date") if start_date is not None else None
     parsed_end = parse_performance_date(end_date, field="end_date") if end_date is not None else None
     if changed_since:
@@ -176,14 +176,13 @@ def dispatch_daily_affiliate_order_attribution_refreshes_task():
     )
     queued_tenant_ids = []
     skipped_tenant_ids = []
-    changed_since = timezone.now() - timedelta(days=7)
     for tenant_id in tenant_ids:
         if not bd_performance_settings(tenant_id)["daily_attribution_reconciliation_enabled"]:
             skipped_tenant_ids.append(tenant_id)
             continue
         refresh_affiliate_order_attributions_task.delay(
             tenant_id=tenant_id,
-            changed_since=changed_since.isoformat(),
+            incremental=True,
         )
         queued_tenant_ids.append(tenant_id)
     return {
@@ -191,8 +190,56 @@ def dispatch_daily_affiliate_order_attribution_refreshes_task():
         "tenant_count": len(queued_tenant_ids),
         "tenant_ids": queued_tenant_ids,
         "skipped_tenant_ids": skipped_tenant_ids,
-        "changed_since": changed_since.isoformat(),
+        "incremental": True,
     }
+
+
+DELTA_SOURCE = "bd_order_delta_v1"
+
+
+def mark_affiliate_changes(tenant, ids):
+    """Called inside the tenant-locked import transaction, including partial CSV imports."""
+    if not ids:
+        return
+    earliest = AffiliateOrderSnapshot.objects.filter(
+        tenant=tenant, pk__in=ids,
+    ).order_by("updated_at", "pk").values_list("updated_at", "pk").first()
+    state, _ = AffiliateImportState.objects.get_or_create(tenant=tenant, source=DELTA_SOURCE)
+    if state.last_data_time is None or earliest < (state.last_data_time, int(state.cursor)):
+        state.last_data_time, first_id = earliest
+        state.cursor = str(first_id)
+        state.save(update_fields=["last_data_time", "cursor", "updated_at"])
+
+
+def _refresh_pending_orders(tenant_id):
+    # All writers and both delivery paths serialize on Tenant. Keep each batch
+    # and its (timestamp, pk) resume position in the same transaction.
+    count = 0
+    while True:
+        with transaction.atomic():
+            tenant = Tenant.objects.select_for_update().get(pk=tenant_id)
+            state = AffiliateImportState.objects.select_for_update().filter(
+                tenant=tenant, source=DELTA_SOURCE, last_data_time__isnull=False,
+            ).first()
+            if not state:
+                return {"tenant_id": tenant_id, "status": "completed", "orders": count}
+            rows = list(AffiliateOrderSnapshot.objects.filter(
+                Q(updated_at__gt=state.last_data_time) |
+                Q(updated_at=state.last_data_time, pk__gte=int(state.cursor)),
+                tenant=tenant,
+            ).order_by("updated_at", "pk").values_list("updated_at", "pk")[:5001])
+            batch = rows[:5000]
+            if batch:
+                refresh_affiliate_order_attributions_task.run(
+                    tenant_id=tenant_id, order_ids=[pk for _, pk in batch],
+                )
+            count += len(batch)
+            state.last_row_count = len(batch)
+            state.last_data_time = rows[5000][0] if len(rows) > 5000 else None
+            state.cursor = str(rows[5000][1]) if len(rows) > 5000 else ""
+            state.save(update_fields=["last_data_time", "cursor", "last_row_count", "updated_at"])
+            if not state.cursor:
+                return {"tenant_id": tenant_id, "status": "completed", "orders": count}
 
 
 @shared_task(name="influencers.mark_overdue_sample_fulfillments")

@@ -38,7 +38,7 @@ def cleanup_tiktok_ads_authorizations():
     return cleanup_ads_authorizations(limit=50)
 
 
-@shared_task(bind=True, soft_time_limit=840, time_limit=900, acks_late=True)
+@shared_task(bind=True, soft_time_limit=840, time_limit=900, acks_late=True, queue="sync")
 def run_readonly_sync_job(self, sync_job_id, idempotency_key=None, resume_sequence=0):
     sync_job = SyncJob.objects.select_related("tenant", "integration_config").get(pk=sync_job_id)
     dispatch = None
@@ -221,9 +221,13 @@ def refresh_affiliate_ingestion_day(sync_run_id, business_day, generation=None):
     if generation is not None and generation != expected_generation:
         return {"status": "superseded"}
     ids = sorted(set(entry["ids"]))
-    # Ack only after every chunk succeeds. A retry may safely repeat earlier chunks.
-    for offset in range(0, len(ids), 5000):
-        result = refresh_affiliate_order_attributions_task.run(tenant_id=run.tenant_id, order_ids=ids[offset:offset + 5000])
+    # Pre-rollout outbox entries have no durable delta marker; preserve their exact IDs.
+    legacy = entry.get("legacy_ids", []) if entry.get("incremental") else ids
+    batches = [{"order_ids": legacy[offset:offset + 5000]} for offset in range(0, len(legacy), 5000)]
+    if entry.get("incremental"):
+        batches.append({"incremental": True})
+    for scope in batches:
+        result = refresh_affiliate_order_attributions_task.run(tenant_id=run.tenant_id, **scope)
         if not isinstance(result, dict) or result.get("status") != "completed":
             raise RuntimeError("AFFILIATE_REFRESH_NOT_COMPLETED")
     with transaction.atomic():
