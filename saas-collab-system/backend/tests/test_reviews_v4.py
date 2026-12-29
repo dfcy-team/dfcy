@@ -278,3 +278,23 @@ def test_reentry_preview_only(setup):
     assert alerts.count() == 2
     assert alerts.filter(finished__isnull=True).count() == 1
     assert not ReviewReply.objects.exists()
+
+
+def test_overview_drill(setup):
+    from apps.sales_reviews.models import ReviewEvent
+    from tests.test_reviews_v3 import BASE
+    client, _, store, row = setup
+    row.text = "broken broken 包装"
+    row.product = "p"
+    row.save()
+    for name in ("集中差评", "低评分"):
+        ReviewEvent.objects.create(store=store, kind="product_alert", action=name, status="preview",
+                                   data={"product": "p", "topic": ""})
+    data = client.get(BASE, {"view": "stats", "overview": "1"}).data["data"]
+    assert "products" not in data
+    assert data["topics"] == {"破损": 1, "包装": 1}
+    assert data["total"] == data["shops"][0]["total"] == len(data["abnormal"]) == 1
+    assert set(data["abnormal"][0]["labels"]) == {"集中差评", "低评分"}
+    for name in data["topics"]:
+        assert client.get(BASE, {"view": "list", "topic": name}).data["data"]["count"] == 1
+    assert client.get(BASE, {"view": "list", "topic": "物流"}).data["data"]["count"] == 0

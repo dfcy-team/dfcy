@@ -21,6 +21,7 @@ from .alerts import (DEFAULT, limit_hours, default_owner, eligible, policy_for, 
                      routes, transition, translation, warning_at)
 from .api import SettingsInput
 from .worktime import elapsed
+from .product_alerts import TOPICS
 from .models import ProductReview, ReviewCase, ReviewEvent, ReviewPolicy, ReviewReply, ReviewSettings
 from .service import READ, MANAGE, stores, decision
 from .tasks import BJ, submit_sync
@@ -137,7 +138,18 @@ def unavailable_owners(qs):
     return blocked
 
 
+def topic_filter(name):
+    if name not in TOPICS:
+        raise ValidationError("未知问题分类")
+    condition = Q()
+    for term in TOPICS[name]:
+        condition |= Q(text__icontains=term)
+    return condition
+
+
 def filter_reviews(qs, p, now):
+    if p.get("topic"):
+        qs = qs.filter(topic_filter(p["topic"]))
     qs = dated(qs, "first_seen_at" if p.get("date_field") == "first_seen" else "posted", p)
     if p.get("content") == "videos":
         qs = qs.filter(videos__isnull=False).exclude(videos=[])
@@ -253,10 +265,28 @@ def stats(qs, params, now):
         raise ValidationError("趋势图请选择 1–366 天")
     active = priority(qs).exclude(stage="resolved").aggregate(
         open=Count("pk"), overdue=Count("pk", filter=Q(deadline__lte=now)))
+    prior = dict(qs.filter(posted__gte=start-(end-start), posted__lt=start).values(
+        "store_id").annotate(score=Avg("stars")).values_list("store_id", "score"))
     qs = qs.filter(posted__gte=start, posted__lt=end)
+    shops = list(qs.values("store_id", "store__code").annotate(**totals()).order_by("avg", "store_id"))
+    for shop in shops:
+        before = prior.get(shop["store_id"])
+        shop["change"] = shop["avg"] - before if before and shop["avg"] else None
+    counts = qs.aggregate(**{name: Count("pk", filter=topic_filter(name)) for name in TOPICS})
+    incidents = ReviewEvent.objects.filter(store_id__in=qs.values("store_id"), kind="product_alert",
+                                          finished__isnull=True).values_list("store_id", "action", "data")
+    abnormal = {}
+    for store, action, data in incidents:
+        item = abnormal.setdefault((store, data["product"]), dict(store_id=store, product=data["product"], labels=[]))
+        if action not in item["labels"]:
+            item["labels"].append(action)
     daily = {d["date"]: d for d in qs.annotate(date=Cast(F("posted")+timedelta(hours=8), DateField())).values("date").annotate(**totals())}
     trend = [daily.get(d, dict(date=d, good=0, low=0, total=0))
              for d in (start.date()+timedelta(days=i) for i in range((end-start).days))]
+    summary = dict(**active, **qs.aggregate(**totals()), trend=trend,
+                   shops=shops, abnormal=list(abnormal.values()), topics={k: v for k, v in counts.items() if v})
+    if params.get("overview") == "1":
+        return summary
     distribution = dict(qs.values_list("stars").annotate(n=Count("pk")))
     mapping = mapped_products(qs)
     catalog = ProductSKU.objects.select_related("spu").in_bulk(set(mapping.values()))
@@ -298,7 +328,7 @@ def stats(qs, params, now):
         for variant in g["variants"]:
             variant["shop"] = shop_codes.get(variant["store_id"], "")
         g["title"] = names.get((g["shop_key"], g["product_key"]), "")
-    return dict(**active, **qs.aggregate(**totals()), trend=trend, distribution=distribution,
+    return dict(**summary, distribution=distribution,
                 products=dict(count=len(products), rows=shown))
 
 

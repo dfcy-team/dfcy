@@ -20,7 +20,9 @@ const mode=ref('total')
 const value=d=>mode.value==='rate' ? (d.valid ? 100*d.low/d.valid : null) : d[mode.value]
 const label=d=>value(d)==null?'—':mode.value==='total'?d.total:value(d).toFixed(2)+(mode.value==='rate'?'%':'')
 const peak = computed(() => Math.max(1,...props.data.trend.map(d => value(d) ?? 0)))
-const drillDay=d=>emit('drill',{start:d.date,end:d.date,metric:{rate:'low',avg:'valid'}[mode.value]})
+const x=i=>props.data.trend.length===1?300:20+560*i/(props.data.trend.length-1)
+const y=d=>150-130*value(d)/peak.value
+const drillDay=d=>emit('drill',{start:d.date,end:d.date,metric:mode.value==='total'?undefined:'valid'})
 </script>
 <template>
   <section v-if="!productsOnly" class="metrics">
@@ -30,19 +32,38 @@ const drillDay=d=>emit('drill',{start:d.date,end:d.date,metric:{rate:'low',avg:'
     <div><b class="trend-title">每日趋势</b>
       <el-radio-group v-model="mode" size="small"><el-radio-button value="total">评价数</el-radio-button><el-radio-button value="rate">差评率</el-radio-button><el-radio-button value="avg">平均分</el-radio-button></el-radio-group>
       <div class="trend">
-        <div v-for="d in data.trend" :key="d.date">
-          <button :class="mode==='rate'?'low':'good'" :style="{height: 105*value(d)/peak+'px'}"
-            :title="d.date+' · '+label(d)" @click="drillDay(d)">{{label(d)}}</button>
-          <button @click="drillDay(d)">{{d.date.slice(5)}}</button>
-        </div>
+        <svg viewBox="0 0 600 180" role="img" aria-label="每日评价趋势">
+          <path d="M20 20H580 M20 85H580 M20 150H580" stroke="#e4ebf5" fill="none"/>
+          <template v-for="(d,i) in data.trend" :key="d.date">
+            <line v-if="i && value(d)!=null && value(data.trend[i-1])!=null" :x1="x(i-1)" :y1="y(data.trend[i-1])" :x2="x(i)" :y2="y(d)" stroke="#2867ce" stroke-width="2"/>
+            <circle v-if="value(d)!=null" :cx="x(i)" :cy="y(d)" r="4" fill="#2867ce" tabindex="0" role="button"
+              :aria-label="d.date+' '+label(d)" @click="drillDay(d)" @keydown.enter="drillDay(d)">
+              <title>{{d.date}} · {{label(d)}}</title>
+            </circle>
+            <text v-if="i%Math.ceil(data.trend.length/6)===0" :x="x(i)" y="173" text-anchor="middle">{{d.date.slice(5)}}</text>
+          </template>
+        </svg>
       </div>
     </div>
-    <div><b>星级分布</b>
-      <button v-for="n in [5,4,3,2,1]" :key="n" class="dist" @click="emit('drill',{stars:n})">{{n}} 星
-        <progress :value="data.distribution[n] || 0" :max="data.total || 1"/> {{data.distribution[n] || 0}}</button>
+    <div><b>异常商品 · 当前未恢复</b>
+      <p v-if="!data.abnormal?.length">暂无异常记录</p>
+      <button class="rank" v-for="item in data.abnormal" :key="item.store_id+'-'+item.product"
+        @click="emit('drill',{store_id:item.store_id,product:item.product})">
+        {{data.shops.find(s=>s.store_id===item.store_id)?.store__code}} · {{item.product}} <span>{{item.labels.join(' · ')}}</span>
+      </button>
+    </div>
+    <div><b>店铺表现 · 较前期</b>
+      <p v-if="!data.shops?.length">当前范围暂无样本</p>
+      <button class="rank" v-for="s in data.shops" :key="s.store_id" @click="emit('drill',{store_id:s.store_id})">
+        {{s.store__code}} · {{s.total}} 条 <span>{{s.avg?.toFixed(2)}} 分 · 差评率 {{rate(s.low,s.valid)}} · {{s.change==null?'—':(s.change>0?'+':'')+s.change.toFixed(2)}}</span>
+      </button>
+    </div>
+    <div><b>商品问题</b>
+      <p v-if="!Object.keys(data.topics || {}).length">暂无已识别问题</p>
+      <button class="rank" v-for="(n,topic) in data.topics" :key="topic" @click="emit('drill',{topic})">{{topic}} <span>{{n}} 条</span></button>
     </div>
   </section>
-  <el-table :data="data.products.rows" empty-text="当前范围暂无商品评价">
+  <el-table v-if="productsOnly" :data="data.products.rows" empty-text="当前范围暂无商品评价">
     <el-table-column type="expand">
       <template #default="{row}">
         <el-table :data="row.variants">
@@ -78,11 +99,11 @@ button{background:none;color:inherit;border:0;cursor:pointer}
 .metrics button,.charts>div{padding:16px;background:white;border:1px solid #dee6ef;border-radius:10px;text-align:left}
 button:hover{color:#1364c3;background:#eff6ff}
 strong{display:block;font-size:24px;margin-top:10px}
-.trend{display:flex;overflow:auto;height:145px}
-.trend div{display:flex;flex:1;flex-direction:column;justify-content:end;align-items:center}
-.trend button{padding:0;min-width:44px}
-.trend .good,.trend .low{color:white;background:#168775;overflow:hidden}
-.trend .low{background:#ce5948}
-.dist{display:flex;align-items:center;gap:10px;margin-top:10px;width:100%}
-progress{flex:1;accent-color:#168775}
+.trend svg{width:100%;font-size:12px;fill:#64748b}
+.trend circle{cursor:pointer}
+.trend circle:hover,.trend circle:focus{stroke:#96c2ff;stroke-width:5px}
+.charts>div{max-height:360px;overflow:auto}
+.rank{display:flex;width:100%;justify-content:space-between;text-align:left;padding:12px 0;border-bottom:1px solid #edf1f7}
+.rank span{color:#265fa7}
+@media(max-width:780px){.charts{grid-template-columns:1fr}}
 </style>
