@@ -60,6 +60,31 @@ class VideoCertificateTests(Fixture, TransactionTestCase):
         self.assertEqual(self.web.post(review, {"decision": "approve"}, format="json").status_code, 200)
         self.assertEqual(self.web.post(self.target + "status/", {"status": "active"}, format="json").status_code, 200)
 
+    def test_pending_term_requires_owner_and_preserves_review(self):
+        from unittest.mock import patch
+        from apps.integrations import spu_grant_term as terms
+        body = {"align_video_certificate": terms.VIDEO20_PIN}
+        def align():
+            return self.web.patch(self.target, body, format="json").status_code
+        self.assertEqual(align(), 400)
+        self.program.spu_certificate_sha256 = terms.VIDEO20_PIN
+        self.program.save()
+        with patch.object(terms, "VIDEO20_TENANT", self.tenant.pk):
+            self.web.force_authenticate(self.person("other_admin", True))
+            self.assertEqual(align(), 400)
+            self.web.force_authenticate(self.admin)
+            version = self.program.config_version
+            self.assertEqual(align(), 200)
+            self.assertEqual(align(), 200)
+            self.program.refresh_from_db()
+            self.assertEqual(self.program.config_version, version + 1)
+            self.assertEqual(self.program.expires_at, terms.VIDEO20_NOT_AFTER)
+            self.assertEqual(self.program.status, "disabled")
+            self.assertEqual(self.program.approval_status, "pending")
+            self.activate()
+            self.web.force_authenticate(self.admin)
+            self.assertEqual(align(), 400)
+
     def test_isolation_and_receipt(self):
         for data in [self.payload, {"spu_certificate_sha256": self.pin},
                      {**self.payload, "resources": ["products"]}, {"video_certificate_sha256": "ab" * 32}]:

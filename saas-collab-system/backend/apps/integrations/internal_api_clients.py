@@ -10,7 +10,8 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.exceptions import ValidationError
 
 from apps.common.responses import success_response
-from .spu_grant_term import certificate_expiry
+from . import spu_grant_term
+from .spu_grant_term import VIDEO20_PIN, certificate_expiry
 from apps.permissions.api_permissions import (
     IsInternalAPIClientAuditViewer,
     IsInternalAPIClientApprover,
@@ -118,6 +119,26 @@ def client_detail(request, pk):
     if "client_id" in request.data or any(key.startswith("secret") for key in request.data):
         raise ValidationError("Client identifiers and secret metadata cannot be updated.")
     if client.spu_certificate_sha256:
+        if request.data == {"align_video_certificate": VIDEO20_PIN}:
+            with transaction.atomic():
+                client = _client_for_request(request, pk, lock=True)
+                if not (
+                    client.tenant_id == spu_grant_term.VIDEO20_TENANT and client.spu_certificate_sha256 == VIDEO20_PIN
+                    and client.name == VIDEO_SOURCE and client.resources == VIDEO_GRANT
+                    and client.created_by_id == client.updated_by_id == request.user.id
+                    and client.status == InternalAPIClient.Status.DISABLED
+                    and client.approval_status == InternalAPIClient.ApprovalStatus.PENDING
+                    and not client.reviewed_at and not client.approved_by_id
+                ):
+                    raise ValidationError("Only the original pending Video20 application can be aligned.")
+                expiry = certificate_expiry(tenant_id=client.tenant_id, pin=VIDEO20_PIN, video=True, now=timezone.now())
+                if client.expires_at != expiry:
+                    client.expires_at = expiry
+                    client.config_version += 1
+                    client.save(update_fields=["expires_at", "config_version", "updated_at"])
+                    _audit(request=request, client=client, action="updated",
+                           detail={"changed_fields": ["expires_at"], "expires_at": expiry.isoformat()})
+            return success_response(InternalAPIClientSerializer(client).data)
         raise ValidationError("Disable the certificate and register a new identity instead.")
     serializer = InternalAPIClientSerializer(client, data=request.data, partial=True, context={"request": request})
     serializer.is_valid(raise_exception=True)
