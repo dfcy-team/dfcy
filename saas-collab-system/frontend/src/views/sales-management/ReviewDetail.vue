@@ -83,6 +83,7 @@ async function follow(operation){
     <p>{{row.name}} · {{row.site}} · {{row.stars}} 星 · {{stamp(row.posted)}}</p>
     <blockquote id="review-detail">{{row.text || '仅评分'}}</blockquote>
     <p>{{row.chinese || row.translation}}</p>
+    <video v-for="src in row.videos" :key="src" :src="src" controls preload="none" style="max-width:100%;max-height:320px"/>
     <el-image v-for="(src,i) in row.images" :key="src" :src="src" :preview-src-list="row.images" :initial-index="i" preview-teleported style="width:74px;height:74px"/>
     <p>{{row.reply_state}} · {{row.response || '无历史回复'}}</p>
     <p v-if="row.receipt">{{row.receipt.automatic?'自动':'人工'}} · {{row.receipt.operator}} · {{stamp(row.receipt.created)}} · {{row.receipt.status}} · {{row.receipt.content}}</p>

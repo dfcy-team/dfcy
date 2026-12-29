@@ -172,3 +172,69 @@ def test_weighted_spu_and_unknown_variant(setup):
     assert sum(x["total"] for x in products("spu")) == 5
     assert sum(x["total"] for x in products("unmapped")) == 1
     assert len(products("platform")) == 2
+
+
+def test_supervisor_stages_and_repeat_recovery(setup):
+    from unittest.mock import patch
+    from apps.sales_reviews.alerts import scan_due, stage_routes
+    from apps.sales_reviews.models import ReviewPolicy, ReviewEvent
+    from tests.test_reviews_v3 import user_for, grant, READ, MANAGE
+    _, actor, store, row = setup
+    lead = user_for(store.tenant, "lead")
+    for permission in (READ, MANAGE):
+        grant(lead, permission)
+    policy = dict(DEFAULT, enabled=True, auto_assign=True, owner=actor.pk, supervisor=lead.pk, severe=["danger"])
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts=policy)
+    row.first_seen_at = FRIDAY.replace(hour=10, minute=0)
+    row.save()
+    with patch("apps.sales_reviews.alerts.timezone.now", return_value=row.first_seen_at):
+        issue = detect(row, policy)
+    for stage in ("首次预警", "指派", "转交", "即将超时", "超时提醒 1"):
+        assert [r["id"] for r in stage_routes(issue, stage)] == [actor.pk]
+    for stage in ("到期升级", "超时24小时升级", "严重投诉升级"):
+        assert {r["id"] for r in stage_routes(issue, stage)} == {actor.pk, lead.pk}
+    issue.reasons.append("danger")
+    assert {r["id"] for r in stage_routes(issue, "首次预警")} == {actor.pk, lead.pk}
+    for seconds, expected in [(-1441, "首次预警"), (-1440, "即将超时"), (0, "到期升级"),
+                              (14400, "超时提醒 1"), (86400, "超时24小时升级")]:
+        now = issue.due + timedelta(seconds=seconds)
+        assert phase(issue, now)[0] == expected
+        with patch("apps.sales_reviews.alerts.timezone.now", return_value=now):
+            scan_due()
+            scan_due()
+        previews = ReviewEvent.objects.filter(kind="alert", action=expected, status="preview")
+        assert previews.count() == (2 if "升级" in expected else 1)
+    assert not ReviewEvent.objects.filter(action="超时提醒 6").exists()
+
+
+def test_configured_escalation_and_reopen(setup):
+    from unittest.mock import patch
+    from apps.sales_reviews.alerts import transition
+    from apps.sales_reviews.models import ReviewPolicy
+    _, actor, store, row = setup
+    policy = dict(DEFAULT, auto_assign=True, owner=actor.pk, escalation_hours=6)
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts=policy)
+    row.first_seen_at = FRIDAY
+    issue = detect(row, policy)
+    assert issue.escalation_at == issue.due + timedelta(hours=6)
+    issue = transition(row, actor, "submit", issue.version)
+    assert phase(issue, issue.due)[0] == "到期升级"
+    assert phase(issue, issue.escalation_at)[0] == "超时6小时升级"
+    with patch("apps.sales_reviews.alerts.timezone.now", return_value=issue.escalation_at):
+        done = transition(row, actor, "resolve", issue.version, note="completed")
+        assert done.next_check is None
+        new = transition(row, actor, "reopen", done.version)
+        assert new.cycle == issue.cycle + 1
+        assert new.started == issue.escalation_at and new.due == new.started + timedelta(hours=2)
+
+
+def test_video_filter_and_safe_origin(setup):
+    from apps.sales_reviews.platforms import video_urls
+    from tests.test_reviews_v3 import BASE
+    client, _, _, row = setup
+    params = dict(view="list", content="videos")
+    assert client.get(BASE, params).data["data"]["count"] == 0
+    trusted = "https://test.susercontent.com/clip.mp4"
+    row.videos = video_urls([trusted, {"video_url": trusted}, "https://example.invalid/a", "file:///x"])
+    row.save()
+    assert client.get(BASE, params).data["data"]["rows"][0]["videos"] == [trusted]

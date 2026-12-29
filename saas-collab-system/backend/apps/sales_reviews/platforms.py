@@ -54,6 +54,28 @@ def order_sku(store, order_id, item_id):
     return matches[0] if len(matches) == 1 else ""
 
 
+def image(url):
+    from urllib.parse import urlparse
+    if not isinstance(url, str):
+        return ""
+    try:
+        parsed = urlparse(url)
+        if (parsed.scheme == "https" and not parsed.username and parsed.port in (443, None)
+                and (parsed.hostname or "").endswith((".susercontent.com", ".slatic.net", ".shopee.ph",
+                                                      ".shopee.com", ".lazada.com", ".alicdn.com"))):
+            return url
+    except ValueError:
+        pass
+    return ""
+
+
+def video_urls(items):
+    if not isinstance(items, list):
+        return []
+    return list(dict.fromkeys(url for item in items if (
+        url := image(item.get("video_url") if isinstance(item, dict) else item))))
+
+
 def shopee_rows(client):
     cursor = ""
     seen = set()
@@ -66,6 +88,7 @@ def shopee_rows(client):
                 product=str(row["item_id"]), sku=row.get("model_sku") or order_sku(
                     client.authorization.store, row.get("order_sn"), row["item_id"]),
                 stars=int(row["rating_star"]), text=row.get("comment") or "",
+                videos=video_urls((row.get("media") or {}).get("video_url_list") or row.get("video_url_list")),
                 images=(row.get("media") or {}).get("image_url_list") or row.get("image_url_list") or [], posted=datetime.fromtimestamp(row["create_time"], UTC),
                 replied=True if reply else None if row.get("hidden") or row.get("editable") is False else False, response=reply,
             )
@@ -212,6 +235,7 @@ def _lazada_rows(client, store, since, window, metrics):
             yield str(row["id"]), dict(
                 product=str(row["product_id"]), stars=int(row["ratings"]["product_rating"]),
                 sku=order_sku(store, row.get("order_id"), row["product_id"]),
+                videos=video_urls(row.get("review_videos")),
                 text=row.get("review_content") or "", images=row.get("review_images") or [],
                 posted=datetime.fromtimestamp(row["submit_time"]/1000, UTC),
                 replied=True if reply else False if row["can_reply"] is True else None, response=reply,

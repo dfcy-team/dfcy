@@ -25,6 +25,7 @@ class ProductReview(models.Model):
     stars = models.PositiveSmallIntegerField()
     text = models.TextField(blank=True)
     images = models.JSONField(default=list)
+    videos = models.JSONField(null=True, editable=False)
     posted = models.DateTimeField()
     first_seen_at = models.DateTimeField(null=True, editable=False)
     imported_history = models.BooleanField(null=True, editable=False)
@@ -75,7 +76,7 @@ class ReviewCase(models.Model):
         from datetime import timedelta
         from .worktime import advance
         self.warning = warning_at(self)
-        self.escalation_at = advance(self.due, timedelta(hours=24), self.snapshot.get("calendar"))
+        self.escalation_at = advance(self.due, timedelta(hours=self.snapshot.get("escalation_hours", 24)), self.snapshot.get("calendar"))
         super().save(*args, **kwargs)
 
     next_check = models.DateTimeField(null=True, db_index=True)

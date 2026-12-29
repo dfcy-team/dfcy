@@ -124,6 +124,7 @@ async function applyCopy(){
       <el-form-item label="严重投诉（小时）"><el-input-number v-model="cfg.alerts.severe_hours" :min="1" :max="168"/></el-form-item>
       <div class="line"><el-form-item v-for="n in 4" :key="n" :label="['一星','二星','三星','高星风险'][n-1]+' · 时限（小时）'"><el-input-number v-model="cfg.alerts.hours[n-1]" :min="1" :max="168"/></el-form-item>
         <el-form-item label="预警阈值 %"><el-input-number v-model="cfg.alerts.threshold" :min="1" :max="99"/></el-form-item>
+        <el-form-item label="超时升级（工作小时）"><el-input-number v-model="cfg.alerts.escalation_hours" :min="1" :max="720"/></el-form-item>
         <el-form-item label="超时重复间隔（小时）"><el-input-number v-model="cfg.alerts.repeat" :min="1" :max="48"/></el-form-item>
       </div>
       <p>飞书连接、身份绑定和通知规则由<a v-if="cfg.manage_feishu" href="/integrations/feishu" target="_blank" rel="noopener">飞书协同</a><span v-else>飞书管理员</span>维护。此处仅预览，不创建消息或重试任务。</p>

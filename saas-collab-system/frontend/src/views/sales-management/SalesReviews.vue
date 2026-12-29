@@ -44,6 +44,12 @@ async function assign(){
     await load(false)
   }finally{busy.value=false}
 }
+const inlineFilters=[
+  ['stars','星级',[1,2,3,4,5].map(n=>[n,'一二三四五'[n-1]+'星'])],
+  ['metric','评价类型',[['good','好评'],['neutral','中评'],['low','差评']]],
+  ['content','内容',[['text','有文字'],['empty','无文字'],['images','有图片'],['videos','有视频']]],
+  ['state','回复状态',Object.entries({...replies,manual:'人工回复',auto:'自动回复'})]
+]
 const offset=ref(0), now=ref(Date.now()), expanded=ref([]), busy=ref(false)
 const config=computed(()=>['templates','rules','alerts'].includes(tab.value))
 const store=computed(()=>shops.value.find(s=>s.id===selected.value[0]))
@@ -148,7 +154,7 @@ function apply(){
   load()
 }
 function quickFilter(key){
-  query.value=key==='unanswered'?{state:key}:key==='low'?{metric:key}:key?{quick:key}:{}
+  query.value=key==='openable'?{state:'open'}:key==='low'?{metric:key}:key?{quick:key}:{}
   if(['open','late'].includes(key))range.value=[]
   else if(!range.value?.length)range.value=[date(29),date()]
   apply()
@@ -181,6 +187,7 @@ function remaining(i){
   return (delta<0?'超时 ':'剩余 ')+Math.floor(m/60)+'小时 '+m%60+'分'
 }
 function progress(i){
+  if(i.calendar_active || i.state==='resolved')return i.work_progress
   const start=Date.parse(i.started)
   return Math.min(100,Math.max(0,Math.floor(100*(now.value-start)/(Date.parse(i.due)-start))))
 }
@@ -238,6 +245,11 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       <i v-if="g" :class="g">{{g==='tiktok'?'♪':g[0].toUpperCase()}}</i>{{brands[g] || g || '全部'}}
     </button>
   </div>
+    <div v-if="tab==='list'" class="scope-row">
+      <span>快捷</span>
+      <button v-for="[key,label] in [['','全部'],['openable','待回复'],['low','新增差评'],['risk','风险评论'],['open','待处理'],['late','已超时']]"
+        :key="key" :aria-pressed="(query.quick || (query.state==='open'?'openable':query.state) || query.metric || '')===key" @click="quickFilter(key)">{{label}}</button>
+    </div>
   <div class="scope-row">
     <span>店铺</span>
     <button :aria-pressed="!draft.length" @click="chooseShop(null)">全部</button>
@@ -248,10 +260,17 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
     <small v-if="!visibleShops.length">没有匹配的店铺</small>
     <button v-if="options.length>10 && !searchShop" @click="showAll=!showAll">{{showAll?'收起':'展开全部'}}</button>
     <el-input v-model="searchShop" clearable placeholder="搜索店铺编码或名称" style="width:190px"/>
-    <button :aria-pressed="multi" @click="multi=!multi;if(!multi && draft.length>1)chooseShop(draft[0])">{{multi?'退出多选':'多选'}}</button>
+    <button :aria-pressed="multi" @click="multi=!multi">{{multi?'退出多选':'多选'}}</button>
   </div>
+  <template v-if="['list','issues'].includes(tab)">
+    <div v-for="[field,label,values] in inlineFilters" :key="field" class="scope-row">
+      <span>{{label}}</span>
+      <button :aria-pressed="!query[field]" @click="delete query[field];apply()">全部</button>
+      <button v-for="[key,name] in values" :key="key" :aria-pressed="query[field]===key" @click="query[field]=key;apply()">{{name}}</button>
+    </div>
+  </template>
   <div class="bar">
-    <details v-if="multi && draft.length" class="shop-summary">
+    <details v-if="draft.length && (multi || draft.length>1)" class="shop-summary">
       <summary>已选 {{draft.length}} 家 · 查看明细</summary>
       <div v-for="s in options.filter(s=>draft.includes(s.id))" :key="s.id">
         {{s.code}} · {{s.name}} · {{s.site}} {{s.manage?'':'只读'}}
@@ -290,7 +309,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       <el-button v-if="result.handoff.backlog" @click="query={stage:'backlog',mine:query.mine};range=[];apply()">
         待扫描 {{result.handoff.backlog}} · 最早 {{stamp(result.handoff.waiting_since)}}
       </el-button>
-      <small v-if="result.handoff.oldest!=null">最久已超时 {{Math.floor(result.handoff.oldest/60)}} 小时 {{result.handoff.oldest%60}} 分钟</small>
+      <small v-if="result.handoff.oldest!=null">最久已超时（自然时间） {{Math.floor(result.handoff.oldest/60)}} 小时 {{result.handoff.oldest%60}} 分钟</small>
     </div>
     <div v-if="previous" class="bar"><el-button @click="back">返回原统计</el-button>统计明细 · {{query.metric || replies[query.state] || query.sku || '当前范围'}}</div>
     <div v-if="tab==='issues'" class="bar">
@@ -299,24 +318,11 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       <el-button :disabled="pending || selected.length!==1" @click="alerts=true">单店预警设置</el-button>
       <small>角标为所有授权店铺全部未结案数</small>
     </div>
-    <div v-if="tab==='list'" class="scope-row">
-      <span>快捷</span>
-      <button v-for="[key,label] in [['','全部'],['unanswered','待回复'],['low','新增差评'],['risk','风险评论'],['open','待处理'],['late','已超时']]"
-        :key="key" :aria-pressed="(query.quick || query.state || query.metric || '')===key" @click="quickFilter(key)">{{label}}</button>
-    </div>
     <div v-if="['list','issues'].includes(tab)" class="bar">
       <el-select v-model="query.date_field" placeholder="买家发表时间">
         <el-option label="买家发表时间" value="posted"/><el-option label="首次同步时间" value="first_seen"/>
       </el-select>
-      <el-select v-model="query.metric" clearable placeholder="评价分类">
-        <el-option label="好评" value="good"/><el-option label="中评" value="neutral"/><el-option label="差评" value="low"/>
-      </el-select>
-      <el-select v-model="query.content" clearable placeholder="评价内容">
-        <el-option label="有文字" value="text"/><el-option label="无文字" value="empty"/><el-option label="有图片" value="images"/>
-      </el-select>
       <el-input v-model="query.q" clearable placeholder="商品、SKU、原文或译文"  @keyup.enter="apply"/>
-      <el-select v-model="query.stars" clearable placeholder="星级"><el-option v-for="n in 5" :key="n" :value="n" :label="n+' 星'"/></el-select>
-      <el-select v-model="query.state" clearable placeholder="回复状态"><el-option v-for="(label,key) in replies" :key="key" :value="key" :label="label"/></el-select>
       <template v-if="tab==='issues'">
         <el-select v-model="query.level" clearable placeholder="风险等级"><el-option v-for="n in 4" :key="n" :label="levels[n]" :value="n"/></el-select>
         <el-input v-model="query.owner" clearable placeholder="负责人姓名" @keyup.enter="apply"/>
@@ -352,7 +358,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       <el-table-column type="selection" width="44" :selectable="r=>tab==='list' || (r.manage && r.issue.state!=='resolved')"/>
       <el-table-column v-if="tab==='issues'" label="风险与截止时间" min-width="190">
         <template #default="{row:{issue:i}}"><el-tag :type="i.level<3?'danger':'warning'">{{levels[i.level]}}</el-tag> {{i.reasons.join('、')}}
-          <p>{{stamp(i.due)}}</p><el-progress :percentage="progress(i)" :show-text="false" :color="now>=Date.parse(i.due)?'#bf4539':'#31857e'"/>{{remaining(i)}}
+          <p>{{stamp(i.due)}}</p><el-progress :percentage="progress(i)" :show-text="false" :color="now>=Date.parse(i.due)?'#bf4539':'#31857e'"/>{{remaining(i)}}<small v-if="i.calendar_active"> · 倒计时为自然时间，进度按工作时段</small>
         </template>
       </el-table-column>
       <el-table-column label="商品与店铺" min-width="215">
@@ -413,7 +419,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
 </template>
 <style scoped>
 .scope-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px 0;border-bottom:1px solid var(--el-border-color-lighter)}
-.scope-row span{color:var(--el-text-color-secondary);width:52px}
+.scope-row span{color:var(--el-text-color-secondary);width:68px}
 .scope-row button{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border:0;border-radius:4px;background:transparent;color:inherit;cursor:pointer}
 .scope-row button:hover,.scope-row [aria-pressed=true]{background:var(--el-color-primary-light-9);color:var(--el-color-primary)}
 .scope-row i{background:#171717;color:white;border-radius:4px;font:700 12px/18px sans-serif;width:18px}
@@ -429,7 +435,7 @@ header .el-button{margin-left:auto}
 .bar .el-input{width:200px}
 .bar .el-button{margin:0}
 .bar :deep(.el-date-editor){flex:0 1 285px}
-.el-image{width:52px;height:52px;margin:4px 6px 0 0;border-radius:6px;vertical-align:middle}
+.el-image{width:68px;height:52px;margin:4px 6px 0 0;border-radius:6px;vertical-align:middle}
 .el-table p{margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere}
 .clamp{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .stars{color:#bd7306;letter-spacing:2px}

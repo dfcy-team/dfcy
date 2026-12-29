@@ -1,6 +1,6 @@
 """Authorized review workspace. All previews are read-only and never enqueue delivery."""
 from datetime import datetime, time, timedelta
-from urllib.parse import urlparse
+
 
 from django.db import transaction
 from django.db.models import Avg, Case, Count, F, IntegerField, Q, Value, When, DateTimeField
@@ -20,10 +20,11 @@ from apps.permissions.services import check_user_permission
 from .alerts import (DEFAULT, limit_hours, default_owner, eligible, policy_for, preview_card, preview_routes, phase, redact, risk,
                      routes, transition, translation, warning_at)
 from .api import SettingsInput
+from .worktime import elapsed
 from .models import ProductReview, ReviewCase, ReviewEvent, ReviewPolicy, ReviewReply, ReviewSettings
 from .service import READ, MANAGE, stores, decision
 from .tasks import BJ, submit_sync
-from .platforms import client_for, ReviewUnavailable
+from .platforms import client_for, image, ReviewUnavailable
 
 
 def valid(serializer, data):
@@ -65,20 +66,6 @@ def dated(qs, field, params):
 def page(qs, params, render):
     offset = (number(params.get("page", 1))-1)*30
     return dict(count=qs.count(), rows=render(list(qs[offset:offset+30])))
-
-
-def image(url):
-    if not isinstance(url, str):
-        return ""
-    try:
-        parsed = urlparse(url)
-        if (parsed.scheme == "https" and not parsed.username and parsed.port in (443, None)
-                and (parsed.hostname or "").endswith((".susercontent.com", ".slatic.net", ".shopee.ph",
-                                                      ".shopee.com", ".lazada.com", ".alicdn.com"))):
-            return url
-    except ValueError:
-        pass
-    return ""
 
 
 def staff(store):
@@ -152,7 +139,9 @@ def unavailable_owners(qs):
 
 def filter_reviews(qs, p, now):
     qs = dated(qs, "first_seen_at" if p.get("date_field") == "first_seen" else "posted", p)
-    if p.get("content") == "images":
+    if p.get("content") == "videos":
+        qs = qs.filter(videos__isnull=False).exclude(videos=[])
+    elif p.get("content") == "images":
         qs = qs.exclude(images=[])
     elif p.get("content") == "text":
         qs = qs.exclude(text="")
@@ -196,7 +185,9 @@ def filter_reviews(qs, p, now):
                        Q(translation__chinese__icontains=word, translation__source_digest=SHA256("text")) | names)
     openable = Q(replied=False, attempt__isnull=True)
     answered = Q(replied=True) | Q(attempt__status="sent")
-    conditions = {"unanswered": Q(replied=False) & ~answered, "open": openable, "sent": answered,
+    conditions = {"auto": Q(attempt__status="sent", attempt__automatic=True),
+                  "manual": Q(attempt__status="sent", attempt__automatic=False),
+                  "unanswered": Q(replied=False) & ~answered, "open": openable, "sent": answered,
                   "failed": Q(attempt__status__in=["unknown", "pending", "rejected"]),
                   "blocked": ~answered & ~openable, "unknown": Q(replied__isnull=True) & ~answered}
     if p.get("state") in conditions:
@@ -352,12 +343,18 @@ def serialize_rows(rows, managed, detail=False):
         result = dict(id=r.pk, first_seen_at=r.first_seen_at, imported_history=r.imported_history, store=r.store_id, name=r.store.name, site=r.store.country_code,
             platform=r.platform, title=title, picture=picture, product=r.product, sku=r.sku, posted=r.posted,
             stars=r.stars, text=r.text, chinese=chinese, translation=note, manage=can,
+            videos=[safe for src in (r.videos or []) if (safe := image(src))],
             images=[safe for src in (r.images or []) if (safe := image(src))], response=r.response,
             replied=r.replied, reply_state=state, attempt=attempt.status if attempt else None)
         if issue:
             owner = issue.owner
             revoked = bool(owner and issue.state != "resolved" and not eligible(r.store, owner.pk))
-            result["issue"] = dict(level=issue.level, reasons=issue.reasons, due=issue.due, started=issue.started,
+            calendar = issue.snapshot.get("calendar")
+            duration = elapsed(issue.started, issue.due, calendar)
+            current = min(issue.resolved or timezone.now(), issue.due)
+            worked = elapsed(issue.started, max(current, issue.started), calendar)
+            result["issue"] = dict(work_progress=int(100 * worked / duration) if duration else 100,
+                                   calendar_active=bool(calendar), level=issue.level, reasons=issue.reasons, due=issue.due, started=issue.started,
                 state=issue.state, cycle=issue.cycle, version=issue.version, historical=issue.historical,
                 warning=warning_at(issue), found=issue.found, resolved=issue.resolved, notes=r.notes,
                 owner=None if revoked else issue.owner_id,
@@ -528,6 +525,7 @@ class PolicyInput(sz.Serializer):
         return data
 
     calendar = CalendarInput(allow_null=True, default=None)
+    escalation_hours = sz.IntegerField(min_value=1, max_value=720, default=24)
     severe_hours = sz.IntegerField(min_value=1, max_value=168, default=1)
     enabled = sz.BooleanField()
     auto_assign = sz.BooleanField()
@@ -625,7 +623,8 @@ def write(request, store, action):
         return dict(level=level, reasons=reasons, mode=mode, suggestion=suggestion, trace=trace, outbound=False,
                     hours=limit_hours(alerts, level, reasons) if level else None,
                     owner=(owner.full_name or owner.username) if owner else "",
-                    routes=routes(store, alerts, owner and owner.pk, "首次预警", level) if level else [])
+                    routes=routes(store, alerts, owner and owner.pk, "首次预警",
+                                  bool(set(alerts["severe"]).intersection(reasons))) if level else [])
     with transaction.atomic():
         cfg, _ = ReviewSettings.objects.select_for_update().get_or_create(store=store, defaults={"editor": user})
         policy, _ = ReviewPolicy.objects.select_for_update().get_or_create(store=store, defaults={"editor": user})

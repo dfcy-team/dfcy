@@ -18,7 +18,7 @@ from .worktime import advance, elapsed
 LEVELS = {1: "紧急", 2: "高优先", 3: "普通", 4: "关键词"}
 DEFAULT = dict(enabled=False, stars=[1, 2, 3], good=[4, 5], negative=[], severe=[], hours=[2, 4, 8, 8], severe_hours=1, calendar=None,
                auto_assign=False, owner=None, supervisor=None, recipients=[], channels=["internal"],
-               threshold=80, repeat=4)
+               threshold=80, repeat=4, escalation_hours=24)
 SCENE = REVIEW_PREVIEW
 
 
@@ -77,23 +77,24 @@ def phase(issue, now):
     calendar = issue.snapshot.get("calendar")
     overdue = elapsed(issue.due, now, calendar)
     n = overdue // step
-    escalation = timedelta(hours=24)
+    hours = issue.snapshot.get("escalation_hours", 24)
+    escalation = timedelta(hours=hours)
     following = advance(issue.due, (n + 1) * step, calendar)
     if overdue < escalation:
         following = min(following, advance(issue.due, escalation, calendar))
     elif n * step <= escalation:
-        return "超时24小时升级", following
+        return f"超时{hours}小时升级", following
     return (f"超时提醒 {n}" if n else "到期升级"), following
 
 
-def routes(store, policy, owner_id, stage, level=None):
+def routes(store, policy, owner_id, stage, severe=False):
     ids = [owner_id, *policy["recipients"]] if stage not in ("转交", "指派") else [owner_id]
     escalation = ""
     if not eligible(store, owner_id):
         escalation = "无人负责或需重新指派"
-    elif stage.startswith(("到期", "超时24")):
+    elif stage == "到期升级" or stage.endswith("小时升级"):
         escalation = stage
-    elif stage == "严重投诉升级" or (level == 1 and stage == "首次预警"):
+    elif stage == "严重投诉升级" or (severe and stage == "首次预警"):
         escalation = "紧急风险"
     supervisor = None
     if escalation:
@@ -143,7 +144,8 @@ def stage_routes(issue, stage):
             "data__previous_owner", flat=True)
         excluded = set(previous) - {issue.owner_id}
         policy["recipients"] = [pk for pk in policy["recipients"] if pk not in excluded]
-    return routes(store, policy, issue.owner_id, stage, issue.level)
+    severe = bool(set(issue.snapshot["severe"]).intersection(issue.reasons))
+    return routes(store, policy, issue.owner_id, stage, severe)
 
 
 def record_stage(issue, stage, number=0):
