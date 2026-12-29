@@ -5,13 +5,13 @@ from decimal import Decimal
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.tenants.models import Tenant
 from .warehouse_bill_contract import refresh_processing_difference
 from .warehouse_bill_uploads import require_original
 from .warehouse_fee_models import WarehouseBillBatch, WarehouseBillPlan, WarehouseBillUpload
-from .warehouse_fee_services import hash_value, scope_configs
+from .warehouse_fee_services import hash_value, in_scope, scope_configs
 from .warehouse_file_registration import confirm_rows
 
 
@@ -45,27 +45,37 @@ def check_file(job, version):
         raise ValidationError('所选账单存在阻断项，请先核对。')
 
 
-def track_charge(first, repeated, order, warehouse, file_index, number):
-    # Keep the first location once and collect extra locations only for repeated orders.
-    if not order or not warehouse:
-        return
-    current = (warehouse, file_index, number)
-    if order in first:
-        repeated.setdefault(order, [first[order]]).append(current)
-    else:
-        first[order] = current
+class PreviewCharges:
+    def __init__(self, user):
+        from apps.masterdata.models import StoreMaster
+        self.configs = scope_configs(user, 'register')
+        self.stores = {} if self.configs is None else {
+            s.pk: s for s in StoreMaster.objects.filter(tenant=user.tenant).select_related('platform')}
+        self.first = {}
+        self.repeated = {}
+
+    def include(self, file_index, number, data, order):
+        if not in_scope(self.configs, data, self.stores.get(data.get('store_id'))):
+            raise PermissionDenied('所选费用超出登记权限范围，请重新选择。')
+        warehouse = data.get('warehouse_id')
+        if not order or not warehouse or data.get('kind') != 'order' or Decimal(data['amount']) <= 0:
+            return
+        current = (warehouse, file_index, number)
+        if order in self.first:
+            self.repeated.setdefault(order, [self.first[order]]).append(current)
+        else:
+            self.first[order] = current
+
+    def mark(self, files):
+        for group in self.repeated.values():
+            if len({wh for wh, _, _ in group}) > 1:
+                for _, file_index, number in group:
+                    files[file_index]['cross_rows'].append(number)
+        for item in files:
+            item['cross_rows'].sort()
 
 
-def cross_rows(repeated, files):
-    for charges in repeated.values():
-        if len({wh for wh, _, _ in charges}) > 1:
-            for _, file_index, number in charges:
-                files[file_index]['cross_rows'].append(number)
-    for item in files:
-        item['cross_rows'].sort()
-
-
-def freeze(plan, job, item, offset, first, repeated, file_index):
+def freeze(plan, job, item, offset, charges, file_index):
     check_file(job, item.get('version'))
     rows = job.rows.filter(status='valid', fee__isnull=True)
     if set(item) == {'id', 'version', 'rows'}:
@@ -88,8 +98,7 @@ def freeze(plan, job, item, offset, first, repeated, file_index):
 
     selected = rows.order_by('number').values_list('number', 'data', 'source__matching__order_id')
     for number, data, order in selected.iterator(chunk_size=500):
-        if data.get('kind') == 'order' and Decimal(data['amount']) > 0:
-            track_charge(first, repeated, order, data.get('warehouse_id'), file_index, number)
+        charges.include(file_index, number, data, order)
         chunk.append(number)
         subtotal += Decimal(data['amount'])
         count += 1
@@ -122,14 +131,15 @@ def preview(user, data):
     by_id = {j.pk:j for j in jobs}
     if len(by_id) != len(files):
         raise ValidationError('账单重复、无权访问或不存在。')
-    plan = WarehouseBillPlan.objects.create(tenant=user.tenant, actor=user, snapshot={}, scope_hash=scope(user))
+    require_original(user)
+    charges = PreviewCharges(user)
+    plan = WarehouseBillPlan.objects.create(tenant=user.tenant, actor=user, snapshot={}, scope_hash=hash_value(charges.configs))
     selections, parts = [], 0
-    first, repeated = {}, {}
     for pk, item in zip(ids, files):
-        file = freeze(plan, by_id[pk], item, parts, first, repeated, len(selections))
+        file = freeze(plan, by_id[pk], item, parts, charges, len(selections))
         parts += file['batches']
         selections.append(file)
-    cross_rows(repeated, selections)
+    charges.mark(selections)
     plan.snapshot = dict(files=selections, batches=parts, selected=sum(x['selected'] for x in selections),
                          amount=str(sum(Decimal(x['amount']) for x in selections)))
     plan.save(update_fields=['snapshot'])

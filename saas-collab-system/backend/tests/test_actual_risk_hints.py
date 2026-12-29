@@ -66,3 +66,25 @@ def test_return_hints_are_nonblocking_and_filterable(context, status, expected):
     assert set(fee.source['flags']) == expected and fee.amount == 4
     for flag in ('return_received', 'return_review', 'return_pending', 'return'):
         assert filtered(user, {'flag': flag}).exists() == (flag in expected)
+
+
+def test_preview_rejects_inaccessible_warehouse_before_any_batch(context):
+    from apps.permissions.models import DataScope
+    from apps.finance.warehouse_fee_models import WarehouseBillPlan
+    from rest_framework.exceptions import PermissionDenied
+
+    client, user, store, wh = context
+    other = type(wh).objects.create(tenant=user.tenant, code='PH-B', name='B', country_code='PH',
+                                    warehouse_type='third_party')
+    a = actual(context)
+    b = actual((client, user, store, other), name='second.xlsx', charge=5, total=11)
+    assert DataScope.objects.filter(tenant=user.tenant, role__name='finance.warehouse_fees.register').update(
+        scope_type='custom', config={'warehouse_ids': [wh.pk]}) == 1
+    user = type(user).objects.get(pk=user.pk)
+    items = [dict(id=str(j.pk), version=j.version, rows=[1]) for j in [a, b]]
+    with pytest.raises(PermissionDenied):
+        preview(user, dict(operation='plan_preview', files=items))
+    assert not WarehouseBillPlan.objects.exists()
+    assert not WarehouseFee.objects.exists()
+    allowed = preview(user, dict(operation='plan_preview', files=items[:1]))
+    assert allowed['selected'] == 1 and allowed['files'][0]['cross_rows'] == []
