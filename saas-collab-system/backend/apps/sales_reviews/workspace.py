@@ -24,7 +24,7 @@ from .api import SettingsInput
 from .worktime import elapsed
 from .exports import export_xlsx
 from .configuration import FIELDS, apply_sections, can_set_defaults, snapshot
-from .models import ReviewDefaults
+from .models import ReviewDefaults, ReviewMapping
 from .product_alerts import EVENTS, TOPICS, topics, cross_store_preview
 from .models import ProductReview, ReviewCase, ReviewEvent, ReviewPolicy, ReviewReply, ReviewSettings
 from .service import READ, MANAGE, stores, decision
@@ -128,7 +128,51 @@ def mapped_products(qs):
         internal_sku__spu__tenant_id=F("store__tenant_id")).exclude(platform_sku="").order_by().values(
             "store_id", "platform_product_id", "platform_sku").annotate(
             matches=Count("internal_sku_id", distinct=True), key=Min("internal_sku_id")).filter(matches=1)
-    return {(d["store_id"], d["platform_product_id"], d["platform_sku"]): d["key"] for d in details}
+    result = {(d["store_id"], d["platform_product_id"], d["platform_sku"]): d["key"] for d in details}
+    manual = ReviewMapping.objects.filter(store_id__in=stores, product__in=products).filter(
+        Q(internal=None) | Q(internal__tenant_id=F("store__tenant_id"), internal__spu__tenant_id=F("store__tenant_id")))
+    for store, product, sku, key in manual.values_list("store_id", "product", "sku", "internal_id"):
+        if key is None:
+            result.pop((store, product, sku), None)
+        else:
+            result[store, product, sku] = key
+    return result
+
+
+def visible_skus(user):
+    from apps.permissions.ui_p5_scopes import filter_product_skus, filter_product_spus
+    from apps.products.models import ProductSPU
+    permission = "products.master.view"
+    if not all(check_user_permission(user, code) for code in ("menu.products.products_master.view", permission)):
+        raise PermissionDenied()
+    parents = filter_product_spus(user, ProductSPU.objects.filter(tenant=user.tenant), permission)
+    return filter_product_skus(user, ProductSKU.objects.filter(tenant=user.tenant, spu__in=parents), permission)
+
+
+@transaction.atomic
+def map_variant(store, user, data):
+    targets = visible_skus(user)
+    product = sz.CharField(max_length=240).run_validation(data.get("product"))
+    sku = sz.CharField(max_length=191).run_validation(data.get("sku"))
+    code = sz.CharField(max_length=80, allow_blank=True).run_validation(data.get("code"))
+    scope = ProductReview.objects.filter(store=store, product=product, sku=sku)
+    if not scope.select_for_update().order_by("pk").first():
+        raise ValidationError("未找到该店铺规格")
+    before = mapped_products(scope).get((store.pk, product, sku))
+    current = targets.filter(pk=before).first() if before else None
+    if before and not current:
+        raise PermissionDenied()
+    if (current.sku_code if current else "") != data.get("previous"):
+        raise ValidationError("关联已变化，请刷新重试")
+    target = targets.filter(sku_code=code).first() if code else None
+    if code and not target:
+        raise ValidationError("未找到有权查看的内部 SKU")
+    if before == (target.pk if target else None):
+        raise ValidationError("关联未变化")
+    ReviewMapping.objects.update_or_create(store=store, product=product, sku=sku, defaults={"internal":target})
+    ReviewEvent.objects.create(store=store, actor=user, kind="mapping", action="关联规格" if target else "解除关联",
+        status="saved", data=dict(product=product, sku=sku, previous=before, current=target.pk if target else None))
+    return dict(affected=scope.count())
 
 
 def unavailable_owners(qs):
@@ -505,6 +549,15 @@ def product_summary(qs, params, now, user):
     result["lifetime"] = scope.aggregate(**totals())
     result["master"] = all(check_user_permission(user, code) for code in (
         "menu.products.products_master.view", "products.master.view"))
+    if result["master"]:
+        variants = [v for g in result["products"]["rows"] for v in g["variants"]]
+        allowed = dict(visible_skus(user).filter(sku_code__in=[v["internal"] for v in variants if v["internal"]])
+                       .values_list("sku_code", "spu_id"))
+        managed = set(stores(user, MANAGE).exclude(platform__platform_type="tiktok").values_list("pk", flat=True))
+        for variant in variants:
+            variant["master_id"] = allowed.get(variant["internal"])
+            variant["can_map"] = bool(variant["sku"] and variant["store_id"] in managed and
+                                      (not variant["internal"] or variant["master_id"]))
     period = dated(scope, "posted", params)
     result["comparison"] = list(period.values("platform", "store_id", "store__code", "product", "sku").annotate(
         **totals()).order_by("-total", "store__code", "sku"))
@@ -787,6 +840,8 @@ class PolicyInput(sz.Serializer):
 def write(request, store, action):
     d, user = request.data, request.user
     version = sz.IntegerField(min_value=0)
+    if action == "mapping":
+        return map_variant(store, user, d)
     if action == "copy":
         from .configuration import copy_sections
         return copy_sections(store, user, d)

@@ -277,6 +277,7 @@ def test_controller_helper_imports_from_repo_root_and_fingerprints_business_tree
             "apps/sales_reviews/migrations/0008_corrected_topics.py",
             "apps/sales_reviews/migrations/0009_defaults.py",
             "apps/sales_reviews/migrations/0010_after_required.py",
+            "apps/sales_reviews/migrations/0011_review_mapping.py",
             "apps/integrations/migrations/0054_daily_ads_shared_raw.py",
             "apps/permissions/migrations/0054_role_permissions_customized.py",
             "apps/listings/migrations/0005_platformproductdetail_platform_image_url.py",

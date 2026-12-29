@@ -42,6 +42,16 @@ class ProductReview(models.Model):
         indexes = [models.Index(fields=("store", "posted"), name="sales_review_date")]
 
 
+class ReviewMapping(models.Model):
+    store = models.ForeignKey("masterdata.StoreMaster", on_delete=models.PROTECT)
+    product = models.CharField(max_length=240)
+    sku = models.CharField(max_length=191)
+    internal = models.ForeignKey("products.ProductSKU", null=True, on_delete=models.SET_NULL)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("store", "product", "sku"), name="review_mapping_scope")]
+
+
 class ReviewReply(models.Model):
     review = models.OneToOneField(ProductReview, on_delete=models.PROTECT, related_name="attempt")
     operator = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)

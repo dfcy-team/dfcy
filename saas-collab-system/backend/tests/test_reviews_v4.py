@@ -1142,3 +1142,41 @@ def test_report_independent_clock_scopes_and_silence(setup):
     mark_reports(now.replace(hour=11, minute=10))
     assert events.filter(status="skipped", action="周报").count() == 3
     assert not events.filter(status="queued").exists() and not ReviewReply.objects.exists()
+
+
+def test_review_mapping_scoped_unlink_and_relink(setup):
+    from apps.products.models import ProductSKU, ProductSPU
+    from apps.listings.models import PlatformProductDetail
+    from tests.test_reviews_v3 import BASE, grant
+    from apps.sales_reviews.models import ReviewEvent
+    client, actor, store, row = setup
+    spu = ProductSPU.objects.create(tenant=store.tenant, spu_code="ABC", product_name="test")
+    sku = ProductSKU.objects.create(tenant=store.tenant, spu=spu, sku_code="ABC-S", product_name="test")
+    row.product, row.sku = "product", "small"
+    row.save()
+    original = PlatformProductDetail.objects.create(tenant=store.tenant, store=store, platform=store.platform,
+        platform_product_id="product", platform_variant_id="a", platform_sku="small", internal_sku=sku)
+    url = f"{BASE}{store.pk}/mapping/"
+    params = dict(view="product", store_id=store.pk, product=row.product)
+    def variant():
+        data = client.get(BASE, params).data["data"]
+        assert data["lifetime"]["total"] == 1
+        return data["products"]["rows"][0]["variants"][0]
+    change = dict(product=row.product, sku=row.sku, previous=sku.sku_code, code="")
+    assert client.post(url, change, format="json").status_code == 403
+    for code in ("products.master.view", "menu.products.products_master.view"):
+        grant(actor, code)
+    assert variant()["master_id"] == spu.pk
+    assert client.post(url, change, format="json").status_code == 200
+    assert variant()["internal"] is None
+    assert client.get(BASE, dict(view="stats", group="unmapped")).data["data"]["total"] == 1
+    assert client.post(url, change, format="json").status_code == 400
+    change.update(previous="", code="unknown")
+    assert client.post(url, change, format="json").status_code == 400
+    change["code"] = sku.sku_code
+    assert client.post(url, change, format="json").status_code == 200
+    assert variant()["internal"] == sku.sku_code
+    assert client.get(BASE, dict(view="product", spu=spu.pk)).data["data"]["lifetime"]["total"] == 1
+    assert ReviewEvent.objects.filter(kind="mapping").count() == 2
+    original.refresh_from_db()
+    assert original.internal_sku_id == sku.pk

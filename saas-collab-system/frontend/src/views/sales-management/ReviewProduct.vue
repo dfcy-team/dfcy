@@ -1,10 +1,31 @@
 <script setup>
 import {ref,onMounted,onBeforeUnmount,computed} from 'vue'
-import {get,stamp} from './reviewWorkspace'
+import {ElMessageBox,ElMessage} from 'element-plus'
+import {get,post,stamp} from './reviewWorkspace'
 import ReviewStats from './ReviewStats.vue'
 import ReviewDetail from './ReviewDetail.vue'
 const props=defineProps({scope:Object})
-defineEmits(['back'])
+const emit=defineEmits(['back','mapped'])
+const mapping=ref(false)
+async function mapSku(row,unlink){
+  if(mapping.value)return
+  const label=row.shop+' · '+row.product+' · '+row.sku
+  let code=''
+  try{
+    if(unlink)await ElMessageBox.confirm(label+' 将从 '+row.internal+' 解除关联，保留全部原评。','解除评论归集')
+    else code=(await ElMessageBox.prompt(label+' 的全部原评将按此内部 SKU 及所属 SPU 统计。','关联评论规格',{
+      inputPattern:/\S/,inputErrorMessage:'请输入完整内部 SKU 编码',inputPlaceholder:'内部 SKU 编码'
+    })).value.trim()
+  }catch{return}
+  mapping.value=true
+  try{
+    const result=await post(row.store_id,'mapping',{product:row.product,sku:row.sku,previous:row.internal || '',code})
+    ElMessage.success('已重新归集 '+result.affected+' 条评价')
+    emit('mapped')
+    if(base.spu || base.mapped)emit('back')
+    else {data.value=null;await load()}
+  }finally{mapping.value=false}
+}
 const tab=ref('商品概览'),data=ref(),rows=ref(),error=ref(''),detail=ref(),page=ref(1),filter=ref({})
 const cross=ref(false)
 const base={...props.scope.key,stores:props.scope.stores,start:props.scope.range[0],end:props.scope.range[1]}
@@ -60,7 +81,7 @@ onBeforeUnmount(()=>revision++)
         <el-tag v-for="hit in data.cross_alerts" :key="hit.name+hit.topic">{{hit.name}} {{hit.topic}} {{hit.count || ''}}</el-tag>
         <p v-if="cross && !data.cross_alerts?.length">未命中或有效店铺不足两家</p>
       </section>
-      <a v-if="data.master" href="/products/master" target="_blank" rel="noopener">进入商品主数据</a>
+      <p v-if="data.master">关联仅用于评论统计，不改动刊登档案。未知平台规格不自动归集。</p>
       <p>评分来源为已同步的有效评价，按原评加权 · {{stamp(data.as_of)}} · 暂无官方评分快照</p>
       <div class="scores"><article v-for="[key,name] in [['lifetime','累计'],['week','近 7 天'],['month','近 30 天']]" :key="key">
         {{name}} <strong>{{score(data[key].avg)}}</strong> {{data[key].valid}} 条
@@ -69,7 +90,17 @@ onBeforeUnmount(()=>revision++)
       <p v-for="item in data.abnormal" :key="item.store_id+item.product">{{item.product}} · {{item.labels.join('、')}}</p>
       <el-table :data="title?.variants || []">
         <el-table-column prop="shop" label="店铺"/><el-table-column prop="product" label="平台商品"/>
-        <el-table-column prop="internal" label="内部 SKU"/><el-table-column prop="sku" label="平台 SKU"/>
+        <el-table-column label="内部 SKU"><template #default="{row}">
+          <a v-if="row.master_id" :href="'/products/master/'+row.master_id" target="_blank" rel="noopener">{{row.internal}} · 商品档案</a>
+          <span v-else>{{row.internal || '未关联'}}</span>
+        </template></el-table-column>
+        <el-table-column label="平台 SKU"><template #default="{row}">{{row.sku || '未知规格'}}</template></el-table-column>
+        <el-table-column v-if="data.master" label="评论归集"><template #default="{row}">
+          <template v-if="row.can_map">
+            <el-button link :disabled="mapping" @click="mapSku(row,false)">{{row.internal?'改关联':'关联 SKU'}}</el-button>
+            <el-button v-if="row.internal" link :disabled="mapping" @click="mapSku(row,true)">解除关联</el-button>
+          </template>
+        </template></el-table-column>
       </el-table>
     </template>
     <template v-else-if="tab==='评价分析'">

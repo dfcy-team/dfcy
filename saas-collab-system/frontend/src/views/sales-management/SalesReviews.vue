@@ -267,7 +267,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
 </script>
 
 <template>
-<ReviewProduct v-if="productPage" :scope="productPage" @back="closeProduct"/>
+<ReviewProduct v-if="productPage" :scope="productPage" @mapped="load(false)" @back="closeProduct"/>
 <main v-show="!productPage" class="reviews">
   <header><h2>评论管理</h2><span>外发关闭 · 买家回复与飞书通知仅可预览</span>
     <el-button v-if="['list','products','issues'].includes(tab)" :disabled="pending || busy || loading || !count" @click="exportCurrent">导出 Excel</el-button>
