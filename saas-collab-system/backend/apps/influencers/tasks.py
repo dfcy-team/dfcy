@@ -97,7 +97,7 @@ HISTORICAL_ATTRIBUTION_SOURCE = "bd_settlement_v2_history"
 HISTORICAL_ATTRIBUTION_BATCH_SIZE = 5000
 
 
-@shared_task(name="influencers.refresh_affiliate_order_attributions")
+@shared_task(name="influencers.refresh_affiliate_order_attributions", queue="celery")
 def refresh_affiliate_order_attributions_task(
     tenant_id, changed_since=None, order_ids=None, start_date=None, end_date=None,
 ):

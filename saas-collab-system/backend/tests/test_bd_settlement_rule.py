@@ -117,6 +117,7 @@ def test_strict_multiple_product_ids_are_exact_and_idempotent(sample_context):
         blank = SimpleNamespace(creator_username_normalized="creator-account", shop_abbr="store-affiliate",
                                 product_id="", data_time=instant())
         assert _eligible_candidate(candidates, blank, product_required=True) is None
+    assert refresh_affiliate_order_attributions_task.queue == "celery"
     for _ in range(2):
         result = refresh_affiliate_order_attributions_task(tenant.pk, order_ids=[o.pk for o in orders])
         assert result["strict_product_match"] == "single_then_exact_bundle_v1"
