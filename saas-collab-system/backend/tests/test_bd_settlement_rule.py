@@ -214,10 +214,35 @@ def test_missing_does_not_erase_known_status(sample_context, incoming):
     tenant = sample_context.tenant
     upsert(tenant, csv_values(settlement_status="SETTLED"))
     assert upsert(tenant, csv_values(**incoming))[0] == "noop"
-    assert upsert(tenant, csv_values(**incoming, export_time="2026-08-17T12:00:00+00:00"))[0] == "updated"
+    original = AffiliateOrderSnapshot.objects.get(tenant=tenant)
+    assert upsert(tenant, csv_values(**incoming, export_time="2026-08-17T12:00:00+00:00"))[0] == "noop"
     order = AffiliateOrderSnapshot.objects.get(tenant=tenant)
     assert order.settlement_status == SETTLED and order.order_status == "delivered"
-    assert AffiliateOrderRevision.objects.get(tenant=tenant).after_values["settlement_status"] == SETTLED
+    assert order.updated_at == original.updated_at
+    assert order.source_updated_at > original.source_updated_at
+    assert not AffiliateOrderRevision.objects.filter(tenant=tenant).exists()
+
+
+def test_delta_retries_both_modes_and_skips_redelivery(sample_context, monkeypatch):
+    from apps.influencers import tasks
+    tenant = sample_context.tenant
+    fact(tenant, name="untouched")
+    row = fact(tenant, name="new")
+    calls = []
+
+    def refresh(**kwargs):
+        calls.append((kwargs["attribution"], kwargs["order_ids"]))
+        if len(calls) == 2:
+            raise RuntimeError("retry")
+        return {"deleted": 0}
+
+    monkeypatch.setattr(tasks, "refresh_order_attributions", refresh)
+    tasks.mark_affiliate_changes(tenant, [row.pk, row.pk])
+    with pytest.raises(RuntimeError, match="retry"):
+        refresh_affiliate_order_attributions_task.run(tenant.pk, incremental=True)
+    assert refresh_affiliate_order_attributions_task.run(tenant.pk, incremental=True)["orders"] == 1
+    assert refresh_affiliate_order_attributions_task.run(tenant.pk, incremental=True)["orders"] == 0
+    assert calls == [("strict", [row.pk]), ("fallback", [row.pk])] * 2
 
 
 def test_stale_and_unknown_are_rejected_without_writes(sample_context):
