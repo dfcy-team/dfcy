@@ -623,6 +623,8 @@ def read(request):
         raise PermissionDenied()
     managed = set(stores(user, MANAGE).values_list("pk", flat=True)) & selected
     all_reviews = ProductReview.objects.filter(store_id__in=scopes)
+    if view != "detail":
+        all_reviews = all_reviews.filter(removed_at=None)
     qs = all_reviews.filter(store_id__in=selected)
     events = ReviewEvent.objects.filter(store_id__in=selected).exclude(kind="cross_alert").select_related("store", "actor").order_by("-pk")
 
@@ -876,7 +878,7 @@ def write(request, store, action):
         if not start or not end or start.date() < today-timedelta(days=6) or end.date() > today+timedelta(days=1):
             raise ValidationError("补同步仅支持最近七个北京时间自然日")
         cfg, _ = ReviewSettings.objects.get_or_create(store=store, defaults={"editor": user})
-        return submit_sync(cfg, user, window=(start, end))
+        return submit_sync(cfg, user, window=(start, end), retry=d.get("retry"))
     if action == "assign":
         items = sz.ListField(child=sz.DictField(), allow_empty=False, max_length=30).run_validation(d.get("items"))
         owner = number(d.get("owner"))

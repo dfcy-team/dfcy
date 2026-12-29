@@ -1,20 +1,25 @@
 <script setup>
 import { ref,onBeforeUnmount,nextTick } from 'vue'
 import { get,post,date,states,stamp } from './reviewWorkspace'
-const props=defineProps({ stores:Array, selected:Array })
+const props=defineProps({ stores:Array, selected:Array, failed:Object })
 const emit=defineEmits(['close','done','logs'])
 const selectedShops=props.stores.filter(s=>props.selected.includes(s.id))
 const excluded=selectedShops.filter(s=>!s.manage || s.platform==='tiktok')
 const shops=selectedShops.filter(s=>!excluded.includes(s))
 const ids=ref(shops.map(s=>s.id))
-const range=ref([date(6),date()]), history=ref(false), busy=ref(false), jobs=ref([])
+const dates=props.failed?.data?.window
+const localDay=(value,adjust=0)=>new Date(Date.parse(value)+28800000+adjust).toISOString().slice(0,10)
+const range=ref(dates?.length?[localDay(dates[0]),localDay(dates[1],-1)]:[date(6),date()])
+const history=ref(!!dates?.length), busy=ref(false), jobs=ref([])
 let active=true
 onBeforeUnmount(()=>active=false)
-async function sync(s,index,window){
+async function sync(s,index,window,retryId){
   jobs.value[index]={storeId:s.id,shop:s.name,status:'提交中',data:{},window}
   const job=jobs.value[index], start=performance.now()
   try{
-    const res=window ? await post(s.id,'history',window) : await post(s.id,'sync',{reuse_recent:true})
+    const data=window?{...window}:{reuse_recent:true}
+    if(retryId)data.retry=retryId
+    const res=await post(s.id,window?'history':'sync',data)
     job.task=res.task
     job.accepted=((performance.now()-start)/1000).toFixed(2)
     job.status=res.state
@@ -37,7 +42,7 @@ async function retry(job){
   if(busy.value || job.status!=='failed' || index<0 || !shop)return
   busy.value=true
   try{
-    await sync(shop,index,job.window)
+    await sync(shop,index,job.window,job.task)
     if(active)emit('done')
   }finally{busy.value=false}
 }
@@ -46,7 +51,7 @@ async function run(){
   jobs.value=[]
   busy.value=true
   const window=history.value?{start:range.value[0],end:range.value[1]}:null
-  await Promise.all(shops.filter(s=>ids.value.includes(s.id)).map((shop,index)=>sync(shop,index,window)))
+  await Promise.all(shops.filter(s=>ids.value.includes(s.id)).map((shop,index)=>sync(shop,index,window,props.failed?.id)))
   busy.value=false
   if(active)emit('done')
 }
@@ -57,8 +62,8 @@ async function run(){
   <p v-for="s in excluded" :key="s.id">{{s.code}} {{s.name}} · {{s.platform==='tiktok'?'平台评价接口未核实':'仅有查看权限'}}，已排除</p>
   <el-select v-model="ids" multiple filterable :disabled="busy"><el-option v-for="s in shops" :key="s.id" :label="s.name" :value="s.id"/></el-select>
   <p><el-button :disabled="busy" @click="ids=shops.map(s=>s.id)">选中范围内全部可同步店铺</el-button>
-  <el-switch v-model="history" :disabled="busy" active-text="历史补同步" inactive-text="增量"/></p>
-  <el-date-picker v-if="history" v-model="range" type="daterange" value-format="YYYY-MM-DD" :disabled="busy" :clearable="false"/>
+  <el-switch v-model="history" :disabled="busy || !!failed" active-text="历史补同步" inactive-text="增量"/></p>
+  <el-date-picker v-if="history" v-model="range" type="daterange" value-format="YYYY-MM-DD" :disabled="busy || !!failed" :clearable="false"/>
   <p>补同步限近七个北京时间自然日，受平台可查询范围限制。Lazada 增量五分钟内复用成功结果。</p>
   <article v-for="j in jobs" :key="j.storeId">
     <b>{{j.shop}} · {{states[j.status] || j.status}}</b> {{j.elapsed ? j.elapsed+' 秒' : ''}}

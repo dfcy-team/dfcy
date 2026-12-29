@@ -66,6 +66,7 @@ def evaluate(samples, now, policy):
 
 def cross_store_preview(scope, now):
     from .alerts import DEFAULT
+    scope = scope.filter(removed_at=None).exclude(imported_history=True)
     shops = set(scope.order_by().values_list("store_id", flat=True).distinct())
     if len(shops) < 2:
         return []
@@ -93,14 +94,16 @@ def refresh(store, changed, now, *, scheduled=False, from_sync=False):
     checked = policy.product_checked_at
     if scheduled or not checked or policy.updated > checked or checked.astimezone(BJ).date() != now.astimezone(BJ).date():
         # Revisit dormant products on window rollover or rule change, never import-only history.
-        changed.update(ProductReview.objects.filter(store=store, imported_history=False)
+        changed.update(ProductReview.objects.filter(store=store, imported_history=False, removed_at=None)
                        .values_list("product", flat=True).distinct())
     products = (changed | {key[0] for key in existing}) - {""}
     def batches():
         keys = sorted(products)
         for start in range(0, len(keys), 100):
             samples = defaultdict(list)
-            rows = ProductReview.objects.filter(store=store, product__in=keys[start:start + 100]).values_list(
+            rows = ProductReview.objects.filter(
+                store=store, product__in=keys[start:start + 100], removed_at=None
+            ).exclude(imported_history=True).values_list(
                 "product", "posted", "stars", "text", "corrected_topics")
             for product, *sample in rows.iterator():
                 samples[product].append(sample)
@@ -138,12 +141,26 @@ def refresh_cross(policy, settings, now):
     ids = peers | {policy.store_id}
     shops = stores(policy.editor, MANAGE).filter(tenant_id=policy.store.tenant_id, pk__in=ids).exclude(
         platform__platform_type="tiktok").in_bulk()
-    policies = {p.store_id: {**DEFAULT, **p.alerts} for p in ReviewPolicy.objects.filter(
-        store_id__in=ids, alerts__enabled=True)}
+    configs = ReviewPolicy.objects.filter(store_id__in=ids, alerts__enabled=True).select_related("editor")
+    policies = {p.store_id: {**DEFAULT, **p.alerts} for p in configs}
     if set(shops) != ids or set(policies) != ids:
         active.update(finished=now)
         return
-    scope = ProductReview.objects.filter(store_id__in=ids, imported_history=False)
+    # Equivalent reciprocal rules share the lowest authorized anchor, independent of scan order.
+    def signature(cfg):
+        return ({**LIMITS, **cfg.get("product_limits", {})}, cfg.get("event_rules", {}),
+                cfg.get("product_owners", {}), cfg["owner"], cfg["supervisor"], sorted(cfg["recipients"]))
+
+    for candidate in configs:
+        if candidate.store_id >= policy.store_id:
+            continue
+        other = policies[candidate.store_id]
+        if (set(other["cross_stores"]) == ids - {candidate.store_id}
+                and signature(other) == signature(settings)
+                and stores(candidate.editor, MANAGE).filter(pk__in=ids).distinct().count() == len(ids)):
+            active.update(finished=now)
+            return
+    scope = ProductReview.objects.filter(store_id__in=ids, removed_at=None).exclude(imported_history=True)
     mapping = mapped_products(scope)
     skus = dict(ProductSKU.objects.filter(pk__in=mapping.values(), tenant_id=policy.store.tenant_id)
                 .values_list("pk", "spu_id"))

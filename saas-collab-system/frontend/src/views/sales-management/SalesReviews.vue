@@ -20,6 +20,10 @@ const tab=ref('stats'), shops=ref([]), selected=ref([]), draft=ref([]), range=re
 const query=ref({}), page=ref(1), result=ref(), badge=ref(null), checked=ref([]), table=ref()
 const loading=ref(false), error=ref(''), detail=ref(), sync=ref(false), batch=ref(), previous=ref(), alerts=ref(false)
 const assigning=ref(), assignee=ref()
+function canRecover(row){
+  return row.kind==='sync' && row.status==='failed' && selected.value.includes(row.store_id)
+    && shops.value.some(s=>s.id===row.store_id && s.manage && s.platform!=='tiktok')
+}
 async function assignDialog(){
   const n=generation, rows=[...checked.value]
   const groups=await Promise.all([...new Set(rows.map(r=>r.store))].map(async id=>{
@@ -410,7 +414,9 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
             <small v-for="(route,i) in row.data.routes" :key="i">{{route.channel}} · {{route.role}} · {{route.name}} · {{route.reason}}</small>
             <span v-if="row.data.drop"> · 下降 {{row.data.drop.toFixed(2)}}</span>
           </template></template></el-table-column>
-        <el-table-column label="操作"><template #default="{row}"><el-button v-if="row.review" link @click="detail=row.review">原评价</el-button></template></el-table-column>
+        <el-table-column label="操作"><template #default="{row}"><el-button v-if="row.review" link @click="detail=row.review">原评价</el-button>
+          <el-button v-if="canRecover(row)" link @click="sync=row">恢复此店</el-button>
+        </template></el-table-column>
       </el-table>
     </template>
     <el-table v-else ref="table" :data="result?.rows || []" row-key="id" empty-text="当前范围没有评价" @selection-change="rows=>checked=rows">
@@ -451,7 +457,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
   <el-drawer v-model="reportOpen" size="min(960px,100%)" title="日报与周报 · 仅预览" destroy-on-close>
     <ReviewReport v-if="reportOpen" :shops="shops.filter(s=>selected.includes(s.id))" @product="(key,period)=>{reportOpen=false;showProduct(key,period)}"/>
   </el-drawer>
-  <ReviewSync v-if="sync" :stores="shops" :selected="selected" @close="sync=false" @done="load(false)" @logs="sync=false;change('logs');query.kind='sync';load()"/>
+  <ReviewSync v-if="sync" :stores="shops" :selected="sync===true?selected:[sync.store_id]" :failed="sync===true?undefined:sync" @close="sync=false" @done="load(false)" @logs="sync=false;change('logs');query.kind='sync';load()"/>
   <el-drawer v-model="alerts" title="差评预警设置" size="min(800px,100%)" destroy-on-close>
     <ReviewConfig v-if="alerts && store" :store="store" :stores="shops" tab="alerts"/>
   </el-drawer>

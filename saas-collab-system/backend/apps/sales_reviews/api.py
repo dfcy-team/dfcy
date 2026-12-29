@@ -103,7 +103,7 @@ class Reviews(APIView):
         filters = Filters(data=request.query_params)
         filters.is_valid(raise_exception=True)
         f = filters.validated_data
-        qs = ProductReview.objects.filter(store=store).select_related("attempt__operator")
+        qs = ProductReview.objects.filter(store=store, removed_at=None).select_related("attempt__operator")
         beijing = ZoneInfo("Asia/Shanghai")
         if "start" in f:
             qs = qs.filter(posted__gte=datetime.combine(f["start"], time.min, beijing))
@@ -164,7 +164,7 @@ class Reviews(APIView):
             return success_response()
         if action == "sync":
             config, _ = ReviewSettings.objects.get_or_create(store=store, defaults={"editor": request.user})
-            return success_response(submit_sync(config, request.user, reuse=request.data.get("reuse_recent") is True))
+            return success_response(submit_sync(config, request.user, reuse=request.data.get("reuse_recent") is True, retry=request.data.get("retry")))
         if action == "reply":
             pk = serializers.IntegerField(min_value=1).run_validation(request.data.get("id"))
             content = serializers.CharField(max_length=500).run_validation(request.data.get("content"))

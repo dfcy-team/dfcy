@@ -50,7 +50,7 @@ def mark_reports(now):
                     key = f"report:{target}:{kind}:{start.date()}"
                     if ReviewEvent.objects.filter(unique_key=key).exists():
                         continue
-                    qs = ProductReview.objects.filter(posted__gte=start, posted__lt=end).exclude(imported_history=True)
+                    qs = ProductReview.objects.filter(removed_at=None, posted__gte=start, posted__lt=end).exclude(imported_history=True)
                     if scope == "store":
                         qs = qs.filter(store_id=policy.store_id)
                     else:

@@ -134,10 +134,10 @@ def synchronize(config, window=None, metrics=None, *, event=None):
     policy = policy_for(store)
     count = added = scanned = updated = 0
     for external_id, values in timed_rows(rows, metrics):
-        if not external_id.isdecimal() or not 1 <= values["stars"] <= 5:
+        if not external_id.isdecimal() or (values.get("confirmed_removed") is not True and not 1 <= values.get("stars", 0) <= 5):
             raise ReviewUnavailable("平台评论格式异常")
         scanned += 1
-        if window and not window[0] <= values["posted"] < window[1]:
+        if window and ("posted" not in values or not window[0] <= values["posted"] < window[1]):
             continue
         # Only explicit adapter signals qualify. A missing page or field proves neither event.
         values = values.copy()
@@ -155,6 +155,7 @@ def synchronize(config, window=None, metrics=None, *, event=None):
                 prior = ProductReview.objects.select_for_update().filter(store=store, platform=auth.platform,
                     shop=auth.platform_store_id, external_id=external_id, removed_at=None).first()
                 if prior:
+                    changed_products.add(prior.product)
                     prior.removed_at = timezone.now()
                     prior.save(update_fields=["removed_at"])
                     ReviewEvent.objects.create(store=store, review=prior, kind="removed", action="平台确认删除",

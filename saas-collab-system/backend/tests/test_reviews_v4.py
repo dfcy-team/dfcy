@@ -1002,6 +1002,10 @@ def test_cross_spu_monitor_recovery_and_revoke(setup):
     assert any(x["name"] == "集中差评" for x in detail["cross_alerts"])
     assert any(x["action"] == "集中差评" for x in detail["cross_history"])
     assert not client.get(BASE, {**params, "stores":str(store.pk)}).data["data"]["cross_history"]
+    second.alerts = dict(policy.alerts, cross_stores=[store.pk])
+    second.save()
+    scan()
+    assert events.count() == 1
     second.alerts["enabled"] = False
     second.save()
     scan()
@@ -1717,3 +1721,52 @@ def test_single_review_trace_from_sync_to_reopen(setup):
     assert any(e["status"]=="preview" and e["data"]["channel"]=="feishu" for e in events)
     assert "example.invalid" not in str(events)
     assert not ReviewReply.objects.exists() and not detail["card"]["delivery"]
+
+
+def test_active_metrics_keep_history_but_alarms_ignore_history_and_deleted(setup):
+    from django.utils import timezone
+    from apps.sales_reviews.models import ProductReview, ReviewPolicy, ReviewEvent
+    from apps.sales_reviews.product_alerts import refresh
+    from tests.test_reviews_v3 import BASE
+    client, actor, store, row = setup
+    now = timezone.now()
+    row.product, row.stars, row.imported_history = "mix", 5, False
+    row.save()
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts=dict(DEFAULT, enabled=True))
+    for idx in range(3):
+        ProductReview.objects.create(store=store, platform=row.platform, shop=row.shop, product="mix",
+            external_id=f"archive-{idx}", posted=now, stars=1, imported_history=True)
+    events = ReviewEvent.objects.filter(kind="product_alert", finished=None)
+    refresh(store, {"mix"}, now, scheduled=True)
+    assert not events.exists()
+    row.stars = 1
+    row.save()
+    refresh(store, {"mix"}, now, scheduled=True)
+    assert events.get().data["samples"] == 1
+    row.removed_at = now
+    row.save()
+    refresh(store, {"mix"}, now, scheduled=True)
+    assert not events.exists()
+    assert client.get(BASE, {"view":"list"}).data["data"]["count"] == 3
+    assert client.get(BASE, {"view":"product", "product":"mix", "store_id":store.pk}).data["data"]["lifetime"]["avg"] == 1
+    assert client.get(BASE, {"view":"detail","review":row.pk}).data["data"]["removed_at"]
+
+
+def test_retry_only_latest_failed_sync_in_its_original_scope(setup):
+    from apps.sales_reviews.models import ReviewEvent, ReviewSettings
+    from apps.sales_reviews.tasks import submit_sync
+    from rest_framework.exceptions import ValidationError
+    _, actor, store, _ = setup
+    cfg = ReviewSettings.objects.create(store=store, editor=actor)
+    fail = ReviewEvent.objects.create(store=store, kind="sync", status="failed", data={"window":[]})
+    with pytest.raises(ValidationError):
+        submit_sync(cfg, actor, retry=fail.pk, window=(FRIDAY, FRIDAY + timedelta(days=1)))
+    from unittest.mock import patch
+    with patch("apps.sales_reviews.tasks.sync_reviews.apply_async") as enqueue:
+        result = submit_sync(cfg, actor, retry=fail.pk)
+        enqueue.assert_called_once()
+    assert result["task"] != fail.pk
+    ReviewEvent.objects.filter(pk=result["task"]).update(status="success")
+    with pytest.raises(ValidationError):
+        submit_sync(cfg, actor, retry=fail.pk)
+    assert ReviewEvent.objects.filter(kind="sync").count() == 2

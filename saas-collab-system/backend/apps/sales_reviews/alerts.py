@@ -177,7 +177,7 @@ def record_stage(issue, stage, number=0):
 
 def scan_due():
     now = timezone.now()
-    for pk in ReviewCase.objects.filter(next_check__lte=now).order_by("next_check").values_list("pk", flat=True)[:200]:
+    for pk in ReviewCase.objects.filter(next_check__lte=now, review__removed_at=None).order_by("next_check").values_list("pk", flat=True)[:200]:
         with transaction.atomic():
             issue = ReviewCase.objects.select_for_update().select_related("review__store").filter(
                 pk=pk, next_check__lte=now).first()

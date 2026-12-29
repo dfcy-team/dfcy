@@ -471,3 +471,25 @@ it('refreshes two views across timeout and remote resolution while retaining the
   w.unmount()
   d.unmount()
 })
+
+it('restores only a manageable failed shop and its Beijing history dates from logs',async()=>{
+  request.mockResolvedValueOnce(ok({stores})).mockResolvedValue(ok({rows:[],count:0}))
+  const w=shallowMount(SalesReviews,{global})
+  await flushPromises()
+  const failed={id:19,kind:'sync',store_id:3,status:'failed',data:{window:['2026-12-23T16:00:00Z','2026-12-26T16:00:00Z']}}
+  expect(w.vm.canRecover({...failed,store_id:7})).toBe(false)
+  expect(w.vm.canRecover({...failed,status:'unknown'})).toBe(false)
+  expect(w.vm.canRecover(failed)).toBe(true)
+  w.vm.sync=failed
+  await flushPromises()
+  const props=w.findComponent(ReviewSync).props()
+  expect(props.selected).toEqual([3])
+  const dialog=shallowMount(ReviewSync,{global,props})
+  expect(dialog.vm.range).toEqual(['2026-12-24','2026-12-26'])
+  expect(request.mock.calls.some(([o])=>o.method==='post')).toBe(false)
+  request.mockResolvedValueOnce(ok({task:20,state:'success'}))
+  await dialog.vm.run()
+  expect(request.mock.calls.at(-1)[0].data).toEqual({start:'2026-12-24',end:'2026-12-26',retry:19})
+  dialog.unmount()
+  w.unmount()
+})
