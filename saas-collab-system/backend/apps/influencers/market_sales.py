@@ -1,7 +1,9 @@
 """Read attributed SKU facts within the intersection of archive and BD scopes."""
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
+from django.db.models import F
 from django.db.models.functions import Lower, Trim
 from django.utils import timezone
 from rest_framework import serializers
@@ -10,13 +12,14 @@ from rest_framework.exceptions import ValidationError
 from apps.audit.services import write_operation_log
 from apps.masterdata.models import StoreMaster
 
-from .attribution import _bd_reporting_scope, _performance_bounds, rule_version_for
+from .attribution import _bd_reporting_scope, rule_version_for
 from .models import AffiliateOrderSnapshot, BdOrderAttributionSnapshot, CreatorProductStyle, SampleFulfillment
 from .scopes import filter_queryset
 from .settlement import NO_REFUND_MARKERS, SETTLED
 
 
 MARKETS = ("PH", "MY", "TH")
+BEIJING = ZoneInfo("Asia/Shanghai")
 
 
 def _orders(user, creator, *, editing=False):
@@ -28,6 +31,10 @@ def _orders(user, creator, *, editing=False):
     store_ids, samples = _bd_reporting_scope(user, tenant)
     links = BdOrderAttributionSnapshot.objects.filter(
         tenant=tenant, influencer=creator, rule="strict", rule_version=rule_version_for("strict"),
+        # Skip rows corrected by ingestion until the matching attribution is refreshed.
+        order_snapshot__order_id=F("order_id"), order_snapshot__sku_id=F("sku_id"),
+        order_snapshot__product_id=F("product_id"), order_snapshot__store_id=F("store_id"),
+        sample_attribution__store_id=F("store_id"), sample_attribution__fulfillment__store_id=F("store_id"),
         sample_attribution__tenant=tenant, sample_attribution__influencer=creator,
         sample_attribution__fulfillment__tenant=tenant, sample_attribution__fulfillment__influencer=creator,
         sample_attribution__fulfillment__is_deleted=False,
@@ -48,19 +55,20 @@ class Period(serializers.Serializer):
 
     def validate(self, attrs):
         start, end = attrs["start_date"], attrs["end_date"]
-        if end >= timezone.localdate() or not 0 <= (end - start).days <= 30:
+        if end >= timezone.localdate(timezone=BEIJING) or not 0 <= (end - start).days <= 30:
             raise ValidationError("请选择截至昨日的 1 至 31 天。")
         return attrs
 
 
 def market_sales(user, creator, params):
-    yesterday = timezone.localdate() - timedelta(days=1)
+    yesterday = timezone.localdate(timezone=BEIJING) - timedelta(days=1)
     period = Period(data={
         "start_date": params.get("start_date", (yesterday - timedelta(days=6)).isoformat()),
         "end_date": params.get("end_date", yesterday.isoformat()),
     })
     period.is_valid(raise_exception=True)
-    start, end = _performance_bounds(**period.validated_data)
+    start = datetime.combine(period.validated_data["start_date"], time.min, tzinfo=BEIJING)
+    end = datetime.combine(period.validated_data["end_date"] + timedelta(days=1), time.min, tzinfo=BEIJING)
     facts = _orders(user, creator).filter(data_time__gte=start, data_time__lt=end).order_by(
         "source", "shop_abbr", "site", "order_id", "sku_id", "pk",
     ).values("store_id", "store__code", "store__country_code", "shop_abbr", "site", "order_id", "sku_id",

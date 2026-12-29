@@ -55,10 +55,17 @@ const error = ref('');
 const products = ref([]);
 let requestId = 0;
 
+// The API returns DECIMAL(20,4) strings. Add exact units and round only for display.
+function gmvUnits(value) {
+  const parts = /^(-?)(\d+)(?:\.(\d{1,4}))?$/.exec(String(value));
+  return parts ? BigInt(parts[1] + parts[2] + (parts[3] || '').padEnd(4, '0')) : null;
+}
+
 function accumulate(group, row) {
   group.quantity += row.quantity;
   const previous = group.totals[row.currency];
-  group.totals[row.currency] = row.gmv == null || previous === null ? null : (previous ?? 0) + Number(row.gmv);
+  const units = gmvUnits(row.gmv);
+  group.totals[row.currency] = units === null || previous === null ? null : (previous ?? 0n) + units;
 }
 const markets = computed(() => {
   const list = [['PH', '菲律宾'], ['MY', '马来西亚'], ['TH', '泰国']].map(([code, name]) => ({
@@ -79,8 +86,12 @@ const markets = computed(() => {
 });
 const firstMarket = computed(() => markets.value.find(m => m.stores.size)?.code);
 function money(value, currency) {
-  return value == null ? currency + ' 待补齐' : currency + ' ' +
-    Number(value).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const units = typeof value === 'bigint' ? value : gmvUnits(value);
+  if (units === null) return currency + ' 待补齐';
+  const cents = ((units < 0n ? -units : units) + 50n) / 100n;
+  const sign = units < 0n && cents !== 0n ? '-' : '';
+  return currency + ' ' + sign + (cents / 100n).toLocaleString('zh-CN') + '.' +
+    String(cents % 100n).padStart(2, '0');
 }
 const amount = group => Object.entries(group.totals).map(([currency, value]) => money(value, currency)).join(' / ') || '—';
 

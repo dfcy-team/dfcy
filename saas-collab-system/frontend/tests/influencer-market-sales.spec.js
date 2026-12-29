@@ -37,6 +37,13 @@ it('groups visible stores and products without adding different currencies', asy
   expect(view.find('td button').exists()).toBe(false);
 });
 
+it('sums four-decimal GMV before rounding to cents, without floating point loss', async () => {
+  const view = await renderSales([
+    { ...product, gmv: '1000000000000000.0000' }, { ...product, product_id: '2', gmv: '0.0160' }
+  ]);
+  expect(view.get('summary').text()).toContain('PHP 1,000,000,000,000,000.02');
+});
+
 it('saves style on the exact store and product using the displayed version', async () => {
   const view = await renderSales([product]);
   saveCreatorProductStyle.mockResolvedValueOnce({ success: true, data: { style: '开箱测评', version: 1 } });
@@ -70,6 +77,19 @@ it('uses one verified cohort and never fills unknown approvals from other window
   const cycle = { invited: 240, applications: 36, approved: null };
   expect(rates(metrics, null, cycle)).toEqual(['15.00%', '—', '—']);
   expect(rates(metrics, null, { ...cycle, approved: 18 })).toEqual(['15.00%', '50.00%', '7.50%']);
+});
+it('keeps verified application and approval counts when send evidence is missing', () => {
+  const metrics = { sent: 20, approved: 8, daily_applications: { complete: true, people: 10 } };
+  const cycle = { invited: null, applications: 36, approved: 18 };
+  expect(rates(metrics, null, cycle)).toEqual(['—', '50.00%', '—']);
+  expect(rates(metrics, { invite_source: 'TikTok', invite_captured: '2026-12-29',
+    invited_people: 240, message: 0 }, { ...cycle, approved: null })).toEqual(['—', '—', '—']);
+});
+it('does not use a partial or awaiting-final applicant count for conversion rates', () => {
+  const metrics = { sent: 20, approved: 8, daily_applications: {
+    complete: false, awaiting_final: true, combined: { complete: true, people: 10 }
+  } };
+  expect(rates(metrics)).toEqual(['—', '—', '40.00%']);
 });
 it('labels invitation-only estimates and never uses a pending send batch', () => {
   const metrics = { approved: 18, daily_applications: { complete: true, people: 36 } };

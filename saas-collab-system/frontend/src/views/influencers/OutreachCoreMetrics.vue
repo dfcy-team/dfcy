@@ -56,7 +56,7 @@
         </div>
       </div>
       <p v-if="verifiedCycle">同周期核验：{{ cycle.start_date }} 至 {{ cycle.end_date || '最近采集' }}，
-        发送 {{ cycle.invited }} 人、申请 {{ cycle.applications }} 人、通过 {{ cycle.approved ?? '待核验' }}。
+        发送 {{ cycle.invited == null ? '待核验' : cycle.invited + ' 人' }}、申请 {{ cycle.applications }} 人、通过 {{ cycle.approved == null ? '待核验' : cycle.approved + ' 人' }}。
         按任务期申请统计，与上方待审核和送样合并人数可能不同。</p>
       <p v-else-if="metrics.sent != null">已发送建联人数：{{ metrics.sent }} 人，按成功收件人去重，不使用发送次数。</p>
       <p v-else-if="inviteOnly">本期仅有邀请函，按 TikTok 去重邀请 {{ sends.invited_people }} 人计算。</p>
@@ -72,7 +72,7 @@ import { computed } from 'vue';
 const props = defineProps({ sends: Object, cycle: Object, metrics: { type: Object, required: true } });
 const combinedMode = computed(() => Object.hasOwn(props.metrics.daily_applications ?? {}, 'combined'));
 const combined = computed(() => props.metrics.daily_applications?.combined);
-const verifiedCycle = computed(() => props.cycle?.invited != null && props.cycle.applications != null);
+const verifiedCycle = computed(() => props.cycle?.applications != null);
 const hasInvites = computed(() => props.sends?.invite_source === 'TikTok' && props.sends.invite_captured &&
   !props.sends.pending && !props.sends.running && props.sends.invited_people != null);
 const inviteOnly = computed(() => hasInvites.value && props.sends.message === 0);
@@ -81,9 +81,12 @@ const inviteReference = computed(() => hasInvites.value && props.sends.message =
 const rates = computed(() => {
   const report = props.metrics.daily_applications;
   const cycle = verifiedCycle.value ? props.cycle : null;
-  const sent = cycle?.invited ?? props.metrics.sent ?? (inviteOnly.value || inviteReference.value ? props.sends.invited_people : null);
-  const applied = cycle ? cycle.applications : combinedMode.value ? (combined.value?.complete ? combined.value.people : null)
-    : (report?.complete && !report.awaiting_final ? report.people : null);
+  // Once the task cohort is known, never fill a missing count from another window.
+  const sent = cycle ? cycle.invited : props.metrics.sent ??
+    (inviteOnly.value || inviteReference.value ? props.sends.invited_people : null);
+  const applicants = combinedMode.value ? combined.value : report;
+  const applied = cycle ? cycle.applications :
+    (applicants?.complete && !report?.awaiting_final ? applicants.people : null);
   const approved = cycle ? cycle.approved : props.metrics.approved;
   function rate(name, formula, numerator, denominator) {
     const valid = Number.isInteger(numerator) && numerator >= 0 && Number.isInteger(denominator) && denominator > 0;
