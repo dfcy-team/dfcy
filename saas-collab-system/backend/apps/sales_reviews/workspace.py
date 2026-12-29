@@ -922,8 +922,18 @@ def write(request, store, action):
         for row in rows:
             trace = {}
             mode, content = decision(row, cfg, trace)
-            reason = ("平台已删除" if row.removed_at else "已回复或状态未知" if row.replied is not False else "已有发送记录" if hasattr(row, "attempt")
-                      else trace.get("reason") or "需人工处理" if mode in ("skip", "manual") else "")
+            reason = ""
+            attempt = getattr(row, "attempt", None)
+            if row.removed_at:
+                reason = "平台已删除"
+            elif row.replied or (attempt and attempt.status == "sent"):
+                reason = "已回复"
+            elif attempt:
+                reason = "平台已拒绝，须人工核对" if attempt.status == "rejected" else "已有回执待核实，不可重发"
+            elif row.replied is None:
+                reason = "平台回复状态未知"
+            elif mode in ("skip", "manual"):
+                reason = trace.get("reason") or "需人工处理"
             if not reason and (not auth or auth.platform_store_id != row.shop or auth.platform != row.platform
                                or (auth.expires_at and auth.expires_at <= timezone.now())):
                 reason = "授权无效或店铺绑定已变更"

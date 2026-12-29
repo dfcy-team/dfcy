@@ -59,7 +59,7 @@ def decision(review, config, trace=None):
         template = candidates[int.from_bytes(sha256(seed.encode()).digest()[:8], "big") % len(candidates)]
         rules.append(ReplyRule(review.store_id, review.platform, template["content"], rule["stars"],
                                rule["include"], rule["exclude"], rule["priority"], template["name"],
-                               language or "", rule.get("delay_minutes", 0)))
+                               language or "", rule.get("delay_minutes", 0), rule.get("content_mode", "legacy")))
     return decide_reply(store_id=review.store_id, platform=review.platform, stars=review.stars,
                         text=review.text, replied=review.replied, rules=rules, trace=trace,
                         auto_enabled=bool(config.auto_enabled and config.enabled_since and review.posted >= config.enabled_since))

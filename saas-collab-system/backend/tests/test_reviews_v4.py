@@ -1584,3 +1584,100 @@ def test_cursor_task_history_recovery_and_no_outbound(setup):
         notice.assert_not_called()
     assert not ReviewReply.objects.exists() and not FeishuDelivery.objects.exists()
     assert not ReviewEvent.objects.filter(status__in=["queued","running","unknown"]).exists()
+
+
+def test_rule_content_modes_and_manual_fallback(setup):
+    from apps.sales_reviews.models import ReviewSettings, ReviewReply
+    from apps.sales_reviews.service import decision
+    _, actor, store, row = setup
+    row.stars = 5
+    rules = [dict(template="low", enabled=True, stars=[4,5],priority=10, include=[],exclude=[], content_mode="text"),
+             dict(template="exact", enabled=True, stars=[4,5],priority=1, include=["good day"],exclude=["late parcel"],content_mode="text"),
+             dict(template="empty", enabled=True, language="en", stars=[5], priority=2,include=[],exclude=[],content_mode="empty")]
+    settings = ReviewSettings(store=store,editor=actor,auto_enabled=True,enabled_since=row.posted,
+        templates=[dict(name=k,language="en",content=k) for k in ("low","exact","empty")],rules=rules)
+    for stars, text, expected in [(5,"   ",("auto","empty")),(5,"Ｇｏｏｄ    DAY",("auto","exact")),
+                                  (4,"GOOD day",("confirm","exact")),(5,"GOOD DAY late   PARCEL",("manual","")),
+                                  (5,"OK",("auto","low")),(5,"REFUND",("manual",""))]:
+        row.stars, row.text = stars,text
+        trace = {}
+        assert decision(row,settings,trace) == expected
+        if expected[0]=="manual":
+            assert trace["reason"]
+        else:
+            assert trace["template"] == expected[1] and trace["priority"] in (1,2,10)
+    assert not ReviewReply.objects.exists()
+
+
+def test_batch_reasons_and_unknown_receipt_recheck(setup):
+    from unittest.mock import patch
+    from tests.test_reviews_v3 import BASE
+    from apps.sales_reviews.models import ReviewSettings, ReviewReply, ProductReview
+    client, actor, store, row = setup
+    cfg = ReviewSettings.objects.create(store=store, editor=actor,templates=[dict(name="en",language="en",content="Thanks")],
+        rules=[dict(template="en",stars=[5],enabled=True,priority=1,include=[],exclude=[])])
+    items = [ProductReview.objects.create(store=store,platform=row.platform,shop=row.shop,posted=row.posted,stars=5,
+        text=text,external_id=str(700+n),replied=n==2) for n,text in enumerate(("Great","Refund","Ok","Great"))]
+    ReviewReply.objects.create(review=items[-1],operator=actor,automatic=False,content="snapshot",status="unknown")
+    with patch("apps.sales_reviews.workspace.client_for") as factory, patch("apps.sales_reviews.service.post_reply") as send:
+        auth = factory.return_value.authorization
+        auth.platform, auth.platform_store_id, auth.expires_at = row.platform,row.shop,None
+        def read():
+            result = client.post(f"{BASE}{store.pk}/preview/",{"ids":[o.pk for o in items]},format="json")
+            return {o["id"]:o for o in result.data["data"]["rows"]}
+        data = read()
+        assert data[items[0].pk]["content"]=="Thanks"
+        assert "风险" in data[items[1].pk]["reason"] and data[items[2].pk]["reason"]=="已回复"
+        for _ in range(2):
+            receipt = read()[items[3].pk]
+            assert "不可重发" in receipt["reason"] and not receipt["content"]
+        cfg.templates = []
+        cfg.save()
+        assert "模板" in read()[items[0].pk]["reason"]
+        send.assert_not_called()
+    assert ReviewReply.objects.count()==1
+
+
+def test_template_conflict_readonly_target_and_store_isolation(setup):
+    from apps.masterdata.models import StoreMaster
+    from apps.sales_reviews.models import ReviewSettings, ReviewReply, ReviewPolicy
+    from apps.permissions.models import DataScope
+    from tests.test_reviews_v3 import BASE, grant, READ, MANAGE, user_for, client_for
+    _, actor, store, row = setup
+    def shop(code):
+        return StoreMaster.objects.create(tenant=store.tenant, platform=store.platform, code=code, name=code,
+            country_code="PH",currency="PHP",timezone="Asia/Manila")
+    target, readonly, valid = shop("conflict"),shop("read-only"),shop("valid")
+    operator = user_for(store.tenant, "partial")
+    grant(operator, READ)
+    grant(operator, MANAGE, DataScope.ScopeType.CUSTOM, {"store_ids":[str(s.pk) for s in (store,target,valid)]})
+    client = client_for(operator)
+    template = dict(name="EN",language="en",content="Thanks",enabled=True)
+    rule = dict(template="EN",enabled=True,stars=[5],priority=1,include=[],exclude=[])
+    source = ReviewSettings.objects.create(store=store,editor=actor,scheduled=True,templates=[template],rules=[rule])
+    existing = ReviewSettings.objects.create(store=target,editor=actor,templates=[dict(template,content="Original")])
+    ReviewReply.objects.create(review=row,operator=actor,automatic=False,status="sent",content="snapshot")
+    policy = ReviewPolicy.objects.create(store=store,editor=actor,alerts=dict(DEFAULT,owner=actor.pk))
+    issue = detect(row,policy.alerts)
+    due = issue.due
+    url = f"{BASE}{store.pk}/"
+    config = client.get(BASE,{"view":"config","store":store.pk}).data["data"]
+    assert client.post(url+"configure/",dict(config,templates=[]),format="json").status_code==400
+    config["alerts"]["hours"][0]=6
+    assert client.post(url+"configure/",config,format="json").status_code==200
+    source.refresh_from_db()
+    issue.refresh_from_db()
+    assert source.scheduled and source.templates == [template] and issue.due==due
+    assert not ReviewPolicy.objects.filter(store=target).exists()
+    payload = dict(version=1,sections=["reply"],targets=[target.pk,readonly.pk,valid.pk])
+    result = client.post(url+"copy/",payload,format="json").data["data"]["rows"]
+    assert "同名" in result[0]["reason"] and "只读" in result[1]["reason"] and not result[2]["reason"]
+    payload.update(confirm=True,versions={str(r["id"]):r["version"] for r in result if "version" in r})
+    actual = client.post(url+"copy/",payload,format="json").data["data"]["rows"]
+    assert [r["saved"] for r in actual] == [False,False,True]
+    copied = ReviewSettings.objects.get(store=valid)
+    assert not copied.auto_enabled and not copied.scheduled and not copied.rules[0]["enabled"]
+    assert not ReviewSettings.objects.filter(store=readonly).exists()
+    existing.refresh_from_db()
+    assert existing.templates[0]["content"] == "Original"
+    assert ReviewReply.objects.get().content == "snapshot"

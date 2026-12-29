@@ -25,6 +25,7 @@ class ReplyRule:
     name: str = ""
     language: str = ""
     delay_minutes: int = 0
+    content_mode: str = "legacy"
 
 
 def _normalize(value):
@@ -51,12 +52,19 @@ def decide_reply(*, store_id, platform, stars, text, replied, rules, auto_enable
             trace["reason"] = "命中风险词或排除词"
         return "manual", ""
     for rule in sorted(candidates, key=lambda item: item.priority):
+        if (rule.content_mode == "text" and not content) or (rule.content_mode == "empty" and content):
+            continue
         if rule.include and not matches(rule.include):
             continue
         if not rule.template.strip():
+            if trace is not None:
+                trace["reason"] = "缺少匹配站点及语言的有效模板"
             return "manual", ""
-        action = "auto" if (stars == 5 or rule.language) and auto_enabled and content else "confirm"
+        accepts_empty = rule.content_mode in ("empty", "all") and rule.language
+        action = "auto" if (stars == 5 or rule.language) and auto_enabled and (content or accepts_empty) else "confirm"
         if trace is not None:
             trace.update(template=rule.name, priority=rule.priority, delay_minutes=rule.delay_minutes)
         return action, rule.template
+    if trace is not None:
+        trace["reason"] = "无匹配的启用规则或模板"
     return "manual", ""

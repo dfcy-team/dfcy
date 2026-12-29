@@ -24,6 +24,7 @@ class Template(serializers.Serializer):
 
 
 class Rule(serializers.Serializer):
+    content_mode = serializers.ChoiceField(choices=["text", "empty", "all"], required=False)
     template = serializers.CharField(max_length=60)
     alternatives = serializers.ListField(child=serializers.CharField(max_length=60), max_length=99, required=False)
     language = serializers.CharField(max_length=30, required=False, allow_blank=True)

@@ -37,7 +37,7 @@ async function load(){
 }
 watch(()=>props.store.id,load,{immediate:true})
 function addTemplate(){cfg.value.templates.push({name:'',language:'en',content:'',enabled:true})}
-function addRule(){cfg.value.rules.push({template:'',alternatives:[],language:'',delay_minutes:0,stars:[5],enabled:false,include:[],exclude:[],priority:100})}
+function addRule(){cfg.value.rules.push({template:'',alternatives:[],language:'',content_mode:'text',delay_minutes:0,stars:[5],enabled:false,include:[],exclude:[],priority:100})}
 function setIntervalMinutes(minutes){
   cfg.value.sync_minutes=minutes<60?minutes:null
   if(minutes>=60)cfg.value.interval=minutes/60
@@ -137,6 +137,9 @@ async function applyCopy(){
       <article v-for="(r,i) in cfg.rules" :key="i">
         <div class="line"><el-switch v-model="r.enabled" active-text="启用"/>
           <el-checkbox-group v-model="r.stars"><el-checkbox v-for="n in [4,5]" :key="n" :value="n">{{n}} 星</el-checkbox></el-checkbox-group>
+          <el-select v-model="r.content_mode" placeholder="旧规则 · 仅评分需确认">
+            <el-option label="有文字" value="text"/><el-option label="无文字" value="empty"/><el-option label="全部内容" value="all"/>
+          </el-select>
           <el-select v-model="r.template" placeholder="选择模板"><el-option v-for="t in valid" :key="t.name" :value="t.name" :label="t.name+' · '+t.language"/></el-select>
           <el-select v-model="r.language" placeholder="目标语言"><el-option v-for="lang in [...new Set(valid.map(t=>t.language))]" :key="lang" :value="lang"/></el-select>
           <el-select v-model="r.alternatives" multiple placeholder="其他候选模板"><el-option v-for="t in valid.filter(t=>t.name!==r.template)" :key="t.name" :value="t.name" :label="t.name+' · '+t.language"/></el-select>
@@ -150,7 +153,7 @@ async function applyCopy(){
       <el-button @click="addRule">新增规则</el-button>
     </template>
     <template v-else>
-      <p>从平台评价时间起算，按首次发现时的配置跟进。历史回补不触发通知。关闭通知仍保留低星跟进。</p>
+      <p>新案从首次同步入库起按店铺工作日历计时，存量案件保留原截止时间。历史回补不触发通知。关闭通知仍保留低星跟进。</p>
       <div class="line"><el-switch v-model="cfg.alerts.enabled" active-text="预警预览"/>
         <el-switch v-model="cfg.alerts.auto_assign" active-text="自动分配"/>
         <el-checkbox-group v-model="cfg.alerts.channels"><el-checkbox value="internal">站内</el-checkbox><el-checkbox value="feishu">飞书</el-checkbox></el-checkbox-group>
