@@ -1218,6 +1218,36 @@ def test_high_star_complaint_and_private_note(setup):
     assert not ReviewReply.objects.exists()
 
 
+def test_shopee_video_cdn_rotation_is_not_a_review_edit(setup):
+    from unittest.mock import patch
+    from apps.sales_reviews.models import ReviewEvent, ReviewSettings
+    from apps.sales_reviews.service import synchronize
+    _, actor, store, row = setup
+    cfg = ReviewSettings.objects.create(store=store, editor=actor, last_sync=row.posted)
+    first = "https://down-bs-ph.vod.susercontent.com/video/a.mp4"
+    rotated = first.replace("down-bs-", "down-zl-")
+    row.videos = [first]
+    row.save(update_fields=["videos"])
+    comment = dict(comment_id=int(row.external_id), item_id=51, model_sku="s", rating_star=row.stars,
+                   comment=row.text, create_time=int(row.posted.timestamp()), video_url_list=[rotated])
+    history = ReviewEvent.objects.filter(review=row, kind="revision")
+    with patch("apps.sales_reviews.service.client_for") as factory:
+        api = factory.return_value
+        api.authorization.platform = "shopee"
+        api.authorization.platform_store_id = row.shop
+        api._request.return_value = {"response":{"item_comment_list":[comment],"more":False}}
+        synchronize(cfg)
+        assert not history.exists()
+        row.refresh_from_db()
+        assert row.videos == [rotated]
+        for i, videos in enumerate(([rotated.replace("a.mp4", "b.mp4")],
+                                    [first.replace("-ph.", "-sg.").replace("a.mp4", "b.mp4")], []), 1):
+            comment["video_url_list"] = videos
+            synchronize(cfg)
+            assert history.count() == i
+        assert history.order_by("pk").first().data["videos"] == [rotated]
+
+
 def test_revised_review_loses_translation_preserves_evidence(setup):
     from hashlib import sha256
     from unittest.mock import patch

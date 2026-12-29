@@ -1,3 +1,4 @@
+import re
 from hashlib import sha256
 from time import perf_counter
 
@@ -99,6 +100,12 @@ def send(review_id, store, user, content=None):
     return status
 
 
+def video_identity(urls):
+    # Shopee rotates delivery hosts for the same video. Keep the region, path and query.
+    return [re.sub(r"^https://down-(?:aka|bs|tx|ws|zl)-(?=[a-z]{2}\.vod\.susercontent\.com/)",
+                   "https://down-", url) if isinstance(url, str) else url for url in urls or []]
+
+
 def timed_rows(rows, metrics):
     iterator = iter(rows)
     metrics.update(read_ms=0, save_ms=0)
@@ -173,7 +180,10 @@ def synchronize(config, window=None, metrics=None, *, event=None):
                 continue
             changed = created or review.stars != values["stars"] or review.text != values.get("text", "")
             if not created:
-                if changed or any(name in values and values[name] != getattr(review, name) for name in ("images", "videos")):
+                videos_changed = "videos" in values and values["videos"] != review.videos
+                if videos_changed and auth.platform == "shopee":
+                    videos_changed = video_identity(values["videos"]) != video_identity(review.videos)
+                if changed or videos_changed or values.get("images", review.images) != review.images:
                     ReviewEvent.objects.create(store=store, review=review, kind="revision", action="原评变更",
                         status="saved", data=dict(text=review.text, stars=review.stars,
                                                   chinese=translation(review)[0], images=review.images, videos=review.videos))
