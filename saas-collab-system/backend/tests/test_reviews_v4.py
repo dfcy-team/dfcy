@@ -1014,3 +1014,101 @@ def test_cross_spu_monitor_recovery_and_revoke(setup):
     actor.save()
     scan()
     assert not events.filter(finished__isnull=True).exists()
+
+
+def test_mark_after_required_and_exchange_completion(setup):
+    from apps.sales_management.registration_models import OrderRegistration
+    from apps.sales_reviews.alerts import transition
+    from tests.test_sales_management import create_order, grant
+    from tests.test_reviews_v3 import BASE
+    from rest_framework.exceptions import ValidationError
+    client, actor, store, row = setup
+    order = create_order(store.tenant, store, "replacement")
+    row.order_ref = order.external_order_id
+    row.save()
+    issue = detect(row, dict(DEFAULT, owner=actor.pk, auto_assign=True))
+    issue = transition(row, actor, "require_after", issue.version)
+    issue.refresh_from_db()
+    assert issue.needs_after
+    with pytest.raises(ValidationError, match="关联"):
+        transition(row, actor, "resolve", issue.version, note="done")
+    registration = OrderRegistration.objects.create(tenant=store.tenant, store=store, order=order, kind="exchange",
+        requested_by=actor, status="pending_update", idempotency_key="exchange-test")
+    with pytest.raises(ValidationError, match="换货登记不可用"):
+        transition(row, actor, "link_exchange", issue.version, after_id=registration.pk)
+    grant(actor, "sales_management.exchange.view")
+    issue = transition(row, actor, "link_exchange", issue.version, after_id=registration.pk)
+    assert client.get(BASE, {"view":"detail","review":row.pk}).data["data"]["after_blocked"]
+    with pytest.raises(ValidationError, match="换货尚未完成"):
+        transition(row, actor, "resolve", issue.version, note="result")
+    registration.status = "completed"
+    registration.save()
+    issue.refresh_from_db()
+    assert issue.state == "working"
+    assert not client.get(BASE, {"view":"detail","review":row.pk}).data["data"]["after_blocked"]
+    with pytest.raises(ValidationError):
+        transition(row, actor, "resolve", issue.version, note=" ")
+    assert transition(row, actor, "resolve", issue.version, note="confirmed").state == "resolved"
+
+
+def test_tiktok_api_and_legacy_scheduler_are_inert(setup):
+    from unittest.mock import patch
+    from tests.test_reviews_v3 import BASE
+    from apps.sales_reviews.models import ReviewEvent, ReviewSettings, ReviewReply
+    from apps.sales_reviews.tasks import dispatch_review_sync, submit_sync
+    from rest_framework.exceptions import ValidationError
+    client, actor, store, row = setup
+    store.platform.platform_type = "tiktok"
+    store.platform.save()
+    cfg = ReviewSettings.objects.create(store=store, editor=actor, scheduled=True)
+    with patch("apps.sales_reviews.service.client_for") as read, patch("apps.sales_reviews.service.post_reply") as send, \
+            patch("apps.sales_reviews.tasks.sync_reviews.apply_async") as enqueue:
+        for action in ("sync", "reply"):
+            res = client.post(f"{BASE}{store.pk}/{action}/", {"id":row.pk,"content":"sample"}, format="json")
+            assert res.status_code == 400 and "尚未核实" in str(res.data)
+        dispatch_review_sync()
+        with pytest.raises(ValidationError, match="尚未核实"):
+            submit_sync(cfg, actor)
+        read.assert_not_called()
+        send.assert_not_called()
+        enqueue.assert_not_called()
+    assert not ReviewReply.objects.exists() and not ReviewEvent.objects.exists()
+
+
+def test_first_seen_to_preview_latency(setup):
+    from unittest.mock import patch
+    from django.utils import timezone as clock
+    from apps.sales_reviews.service import synchronize
+    from apps.sales_reviews.models import ReviewPolicy, ReviewEvent, ReviewSettings, ProductReview, ReviewReply
+    _, actor, store, _ = setup
+    now = clock.now()
+    cfg = ReviewSettings.objects.create(store=store, editor=actor, last_sync=now-timedelta(minutes=8))
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts=dict(DEFAULT, enabled=True, owner=actor.pk,
+        auto_assign=True, channels=["internal","feishu"]))
+    comment = dict(comment_id=782, item_id=53, model_sku="s", rating_star=1, create_time=int(now.timestamp()))
+    with patch("apps.sales_reviews.service.client_for") as factory:
+        api = factory.return_value
+        api.authorization.platform = "shopee"
+        api.authorization.platform_store_id = "9"
+        api._request.return_value = {"response":{"item_comment_list":[comment],"more":False}}
+        synchronize(cfg)
+    row = ProductReview.objects.get(external_id="782")
+    events = ReviewEvent.objects.filter(review=row, kind="alert")
+    assert set(events.values_list("status", flat=True)) == {"preview"}
+    assert {e.data["channel"] for e in events} == {"internal","feishu"}
+    seconds = max((e.created-row.first_seen_at).total_seconds() for e in events)
+    print(f"preview_seconds={seconds:.4f}")
+    assert 0 <= seconds <= 60
+    assert not ReviewReply.objects.exists()
+
+
+def test_lazada_throttle_slows_remaining_reads():
+    from unittest.mock import Mock, patch
+    from apps.sales_reviews.platforms import _LazadaReviewReads
+    gate = _LazadaReviewReads(Mock())
+    with patch("time.monotonic", return_value=100) as clock, patch("time.sleep") as pause:
+        gate.defer(2)
+        clock.return_value = 102
+        gate.request("GET", "https://example.invalid")
+        gate.request("GET", "https://example.invalid")
+        assert 0.25 < pause.call_args.args[0] <= 1

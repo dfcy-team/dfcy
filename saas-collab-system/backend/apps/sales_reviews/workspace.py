@@ -19,7 +19,7 @@ from apps.masterdata.models import StoreMaster
 from apps.products.models import ProductSKU
 from apps.permissions.services import check_user_permission
 from .alerts import (DEFAULT, limit_hours, default_owner, eligible, policy_for, preview_card, preview_routes, phase, redact, risk,
-                     related_cases, routes, transition, translation, warning_at)
+                     related_cases, exchanges, check_after, routes, transition, translation, warning_at)
 from .api import SettingsInput
 from .worktime import elapsed
 from .exports import export_xlsx
@@ -663,7 +663,17 @@ def read(request):
             result["topic_options"] = list(policy["topic_rules"])
             result["topics"] = sorted(topics(row.text, policy, row.corrected_topics))
             result["after_cases"] = list(related_cases(row, user).values("id", "return_status", "source_key"))
-            result["after_id"] = row.issue.aftersales_id if hasattr(row, "issue") else None
+            result["exchanges"] = list(exchanges(row, user).values("id", "status"))
+            if hasattr(row, "issue"):
+                issue = row.issue
+                result["after_id"] = issue.aftersales_id
+                result["exchange_id"] = issue.exchange_id
+                result["needs_after"] = bool(issue.needs_after or issue.aftersales_id or issue.exchange_id)
+                try:
+                    check_after(issue, row, user)
+                    result["after_blocked"] = ""
+                except ValidationError as error:
+                    result["after_blocked"] = str(error.detail[0])
         if row.store_id in managed and hasattr(row, "attempt"):
             a = row.attempt
             result["receipt"] = dict(content=a.content, operator=a.operator.full_name or a.operator.username,

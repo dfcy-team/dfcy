@@ -109,6 +109,7 @@ class _LazadaReviewReads:
         self._lock = Lock()
         self._gate = Lock()
         self._next_start = 0
+        self._spacing = 0.25
 
     def _resolve(self, kind, key, loader):
         with self._lock:
@@ -126,6 +127,7 @@ class _LazadaReviewReads:
 
     def defer(self, delay):
         with self._gate:
+            self._spacing = min(1.0, self._spacing * 1.5)
             self._next_start = max(self._next_start, time.monotonic() + delay)
 
     def request(self, *args, **kwargs):
@@ -133,7 +135,7 @@ class _LazadaReviewReads:
             pause = self._next_start - time.monotonic()
             if pause > 0:
                 time.sleep(pause)
-            self._next_start = time.monotonic() + 0.25
+            self._next_start = time.monotonic() + self._spacing
         return self._http.request(*args, **kwargs)
 
 

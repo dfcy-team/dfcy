@@ -82,6 +82,8 @@ class ReviewCase(models.Model):
     started = models.DateTimeField()
     due = models.DateTimeField()
     warning = models.DateTimeField(null=True)
+    needs_after = models.BooleanField(null=True, editable=False)
+    exchange = models.ForeignKey("sales_management.OrderRegistration", null=True, on_delete=models.PROTECT)
     aftersales = models.ForeignKey("sales_management.AftersalesCase", null=True, on_delete=models.PROTECT)
     escalation_at = models.DateTimeField(null=True, editable=False)
 

@@ -19,6 +19,8 @@ def finish(event, status, **data):
 
 
 def submit_sync(config, actor, *, window=None, reuse=False, slot=None):
+    if config.store.platform.platform_type not in ("shopee", "lazada"):
+        raise ValidationError("TikTok Shop 卖家评论接口尚未核实")
     with transaction.atomic():
         cfg = ReviewSettings.objects.select_for_update().get(pk=config.pk)
         events = ReviewEvent.objects.filter(store_id=cfg.store_id, kind="sync")

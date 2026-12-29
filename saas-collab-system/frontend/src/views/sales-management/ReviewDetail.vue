@@ -97,7 +97,7 @@ async function follow(operation,afterId){
       await load()
       if(props.id===r.id){
         text.value=draft
-        if(['link_after','classify'].includes(operation))note.value=memo
+        if(['link_after','link_exchange','require_after','classify'].includes(operation))note.value=memo
       }
     }
   }finally{busy.value=false}
@@ -137,16 +137,24 @@ async function follow(operation,afterId){
             <el-button v-if="row.issue.state!=='resolved'" :disabled="busy || changed || !categories.length" @click="follow('classify')">保存分类</el-button>
           </div>
           <b>订单售后</b>
+          <el-tag v-if="row.needs_after">涉及售后</el-tag>
+          <el-button v-else-if="['working','checking'].includes(row.issue.state)" :disabled="busy || changed" @click="follow('require_after')">标记涉及售后</el-button>
+          <p v-for="item in row.exchanges" :key="'exchange'+item.id">
+            换货登记 #{{item.id}} · {{item.status==='completed'?'已完成':'未完成'}}
+            <el-tag v-if="row.exchange_id===item.id">已关联</el-tag>
+            <el-button v-else-if="!row.exchange_id && ['working','checking'].includes(row.issue.state)" :disabled="busy || changed" @click="follow('link_exchange',item.id)">关联换货</el-button>
+          </p>
+          <p v-if="row.after_blocked" role="status">{{row.after_blocked}}</p>
           <p v-if="!row.after_cases?.length">未找到有权查看的同店同订单售后单</p>
           <p v-for="item in row.after_cases" :key="item.id">
             {{item.source_key}} · {{({pending:'待回仓',partial:'部分回仓',received:'已回仓',not_required:'无需回仓',unknown:'待确认',cancelled:'已取消',failed:'失败'})[item.return_status]}}
             <el-tag v-if="row.after_id===item.id">已关联</el-tag>
             <el-button v-else-if="!row.after_id && ['working','checking'].includes(row.issue.state)" :disabled="busy || changed" @click="follow('link_after',item.id)">关联售后</el-button>
           </p>
-          <small v-if="row.after_id">售后完成后仍需填写处理结果并手动结案。</small>
+          <small v-if="row.needs_after">售后完成后仍需填写处理结果并手动结案。</small>
         </section>
         <el-input v-model="note" type="textarea" maxlength="2000" placeholder="内部备注、退回理由或解决说明"/>
-        <el-button v-for="key in allowed[row.issue.state]" :key="key" :disabled="busy || changed || (key==='assign' && !owner) || (['return','note','resolve'].includes(key) && !note.trim())" @click="follow(key)">{{actions[key]}}</el-button>
+        <el-button v-for="key in allowed[row.issue.state]" :key="key" :disabled="busy || changed || (key==='assign' && !owner) || (key==='resolve' && !!row.after_blocked) || (['return','note','resolve'].includes(key) && !note.trim())" @click="follow(key)">{{actions[key]}}</el-button>
       </template>
     </article>
     <article v-if="row.card">
