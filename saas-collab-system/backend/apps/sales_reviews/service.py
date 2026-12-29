@@ -117,7 +117,7 @@ def timed_rows(rows, metrics):
             metrics["save_ms"] += (perf_counter() - started) * 1000
 
 
-def synchronize(config, window=None, metrics=None):
+def synchronize(config, window=None, metrics=None, *, event=None):
     metrics = metrics if metrics is not None else {}
     store = config.store
     changed_products = set()
@@ -184,6 +184,10 @@ def synchronize(config, window=None, metrics=None):
                     updated += 1
                 for name, value in values.items():
                     setattr(review, name, value)
+            if event and changed and not review.imported_history:
+                ReviewEvent.objects.create(store=store, actor=event.actor, review=review, kind="source",
+                    action="首次同步" if created else "同步更新", status="saved",
+                    data=dict(task=event.pk, source=event.data.get("source", "manual")))
             if changed and not window and config.last_sync and not review.imported_history:
                 changed_products.add(review.product)
             if changed:

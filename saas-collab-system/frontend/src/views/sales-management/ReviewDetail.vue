@@ -6,7 +6,7 @@ import { ref, watch, onBeforeUnmount, nextTick } from 'vue'
 import { get, post, stamp, stages, actions, allowed, levels, states } from './reviewWorkspace'
 const props=defineProps({ id:Number, nextId:Number, hasNextPage:Boolean })
 const emit=defineEmits(['close','next','changed'])
-const categories=ref([])
+const categories=ref([]), brokenVideos=ref([])
 const row=ref(), text=ref(''), note=ref(''), owner=ref(null), busy=ref(false), preview=ref(false)
 const restored=ref(false)
 function keepDraft(){
@@ -31,7 +31,7 @@ function mayLeave(){
 const changed=ref(false), unavailable=ref(false)
 let generation=0
 async function load(){
-  if(row.value?.id!==props.id)keepDraft()
+  if(row.value?.id!==props.id){keepDraft();brokenVideos.value=[]}
   const n=++generation
   changed.value=unavailable.value=false
   row.value=null
@@ -116,8 +116,11 @@ async function follow(operation,afterId){
     </p>
     <blockquote id="review-detail">{{row.text || '仅评分'}}</blockquote>
     <p>{{row.chinese || row.translation}}</p>
-    <video v-for="src in row.videos" :key="src" :src="src" controls preload="none" style="max-width:100%;max-height:320px"/>
-    <el-image v-for="(src,i) in row.images" :key="src" :src="src" :preview-src-list="row.images" :initial-index="i" preview-teleported style="width:74px;height:74px"/>
+    <template v-for="src in row.videos" :key="src">
+      <p v-if="brokenVideos.includes(src)">视频暂不可用 <el-button link @click="brokenVideos=brokenVideos.filter(url=>url!==src)">重试</el-button></p>
+      <video v-else :src="src" controls preload="none" style="max-width:100%;max-height:320px" @error="brokenVideos.push(src)"/>
+    </template>
+    <el-image v-for="(src,i) in row.images" :key="src" :src="src" :preview-src-list="row.images" :initial-index="i" preview-teleported style="width:74px;height:74px"><template #error>图片失效</template></el-image>
     <p>{{row.reply_state}} · {{row.response || '无历史回复'}}</p>
     <p v-if="row.receipt">{{row.receipt.automatic?'自动':'人工'}} · {{row.receipt.operator}} · {{stamp(row.receipt.created)}} · {{row.receipt.status}} · {{row.receipt.content}}</p>
     <article id="review-follow" v-if="row.issue">
@@ -181,7 +184,7 @@ async function follow(operation,afterId){
     </article>
     <el-button :disabled="!nextId && !hasNextPage" @click="mayLeave() && emit('next',nextId)">下一条</el-button>
     <h3>操作与通知轨迹</h3>
-    <p v-for="e in row.events" :key="e.id">{{stamp(e.created)}} · {{e.actor}} · {{e.action}} · {{states[e.status]}} {{e.data.note}} <span v-if="e.action==='修正问题分类'">{{e.data.previous?.join('、')}} → {{e.data.topics?.join('、')}}</span> <span v-if="e.kind==='revision'">{{e.data.stars}} 星 · {{e.data.text}} {{e.data.chinese}} · {{e.data.image_count}} 图 {{e.data.video_count}} 视频</span> {{e.data.channel}} {{e.data.role}} {{e.data.name}} {{e.data.reason}}</p>
+    <p v-for="e in row.events" :key="e.id">{{stamp(e.created)}} · {{e.actor}} · {{e.action}} · {{states[e.status]}} <span v-if="e.data.task">同步记录 #{{e.data.task}}</span> {{e.data.note}} <span v-if="e.action==='修正问题分类'">{{e.data.previous?.join('、')}} → {{e.data.topics?.join('、')}}</span> <span v-if="e.kind==='revision'">{{e.data.stars}} 星 · {{e.data.text}} {{e.data.chinese}} · {{e.data.image_count}} 图 {{e.data.video_count}} 视频</span> {{e.data.channel}} {{e.data.role}} {{e.data.name}} {{e.data.reason}}</p>
   </section>
 </el-drawer>
 </template>

@@ -412,3 +412,62 @@ it('retries only the failed store, preserving successful and unknown jobs',async
   expect(attempts).toBe(2)
   w.unmount()
 })
+
+it('drops checked rows and late A responses after three seconds across scopes',async()=>{
+  vi.useFakeTimers({toFake:['setTimeout','clearTimeout']})
+  request.mockImplementation(async({params:p})=>{
+    if(!p.view)return ok({stores})
+    if(p.stores==='3' || p.review===3)await new Promise(done=>setTimeout(done,3000))
+    const store=Number(p.review || p.stores)
+    return ok({id:store,store,rows:[{id:store,store}],count:store,badge:store,total:store})
+  })
+  const w=shallowMount(SalesReviews,{global})
+  await flushPromises()
+  w.vm.draft=[3]
+  w.vm.apply()
+  w.vm.change('list')
+  w.vm.checked=[{id:3,store:3}]
+  w.vm.detail=3
+  w.vm.draft=[7]
+  w.vm.apply()
+  const d=shallowMount(ReviewDetail,{global,props:{id:3}})
+  await d.setProps({id:7})
+  await vi.advanceTimersByTimeAsync(3100)
+  expect(w.vm.checked).toEqual([])
+  expect(w.vm.detail).toBeNull()
+  expect([w.vm.count,w.vm.badge,w.vm.result.rows[0].store,d.vm.row.id]).toEqual([7,7,7,7])
+  expect(request.mock.calls.every(([o])=>o.method==='get')).toBe(true)
+  w.unmount()
+  d.unmount()
+})
+
+it('refreshes two views across timeout and remote resolution while retaining the draft',async()=>{
+  vi.useFakeTimers({toFake:['setInterval','clearInterval','Date']})
+  vi.setSystemTime(new Date('2026-12-28T01:00:00Z'))
+  const due=new Date(Date.now()+5000).toISOString()
+  let resolved=false
+  request.mockImplementation(async({params:p})=>{
+    if(!p.view)return ok({stores})
+    const issue={state:resolved?'resolved':'working',version:resolved?2:1,due}
+    const row={id:8,store:3,issue,manage:true,events:[],templates:[],draft_key:'temp'}
+    if(p.view==='detail')return ok(row)
+    const show=!resolved && Date.now()<Date.parse(due)
+    return ok({count:+show,badge:resolved?0:1,now:new Date().toISOString(),rows:show?[row]:[]})
+  })
+  const w=shallowMount(SalesReviews,{global}), d=shallowMount(ReviewDetail,{global,props:{id:8}})
+  await flushPromises()
+  w.vm.change('issues')
+  w.vm.query={stage:'soon'}
+  w.vm.apply()
+  await flushPromises()
+  d.vm.note='unsaved'
+  expect(w.vm.count).toBe(1)
+  await vi.advanceTimersByTimeAsync(15100)
+  expect(w.vm.count).toBe(0)
+  expect(w.vm.remaining(d.vm.row.issue)).toContain('超时')
+  resolved=true
+  await vi.advanceTimersByTimeAsync(15100)
+  expect([w.vm.badge,d.vm.row.issue.state,d.vm.note,d.vm.changed]).toEqual([0,'resolved','unsaved',true])
+  w.unmount()
+  d.unmount()
+})

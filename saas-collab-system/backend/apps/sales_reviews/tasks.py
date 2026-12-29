@@ -122,7 +122,7 @@ def sync_reviews(pk, actor_id=None, event_id=None):
     metrics = {}
     try:
         window = [datetime.fromisoformat(v) for v in event.data.get("window", [])]
-        result = synchronize(config, window=window or None, metrics=metrics)
+        result = synchronize(config, window=window or None, metrics=metrics, event=event)
         finish(event, "success", **result)
         return
     except ReviewUnavailable as error:

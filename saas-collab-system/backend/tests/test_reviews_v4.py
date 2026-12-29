@@ -1681,3 +1681,39 @@ def test_template_conflict_readonly_target_and_store_isolation(setup):
     existing.refresh_from_db()
     assert existing.templates[0]["content"] == "Original"
     assert ReviewReply.objects.get().content == "snapshot"
+
+
+def test_single_review_trace_from_sync_to_reopen(setup):
+    from unittest.mock import patch
+    from django.utils import timezone as clock
+    from tests.test_reviews_v3 import BASE, user_for, grant, READ, MANAGE
+    from apps.sales_reviews.alerts import transition
+    from apps.sales_reviews.models import ReviewPolicy, ReviewSettings, ProductReview, ReviewReply
+    from apps.sales_reviews.tasks import sync_reviews
+    client, actor, store, _ = setup
+    other = user_for(store.tenant,"next")
+    grant(other,READ)
+    grant(other,MANAGE)
+    now = clock.now()
+    cfg = ReviewSettings.objects.create(store=store,editor=actor,last_sync=now-timedelta(minutes=10))
+    ReviewPolicy.objects.create(store=store,editor=actor,alerts=dict(DEFAULT,enabled=True,auto_assign=True,
+        owner=actor.pk,channels=["feishu"]))
+    with patch("apps.sales_reviews.tasks.sync_reviews.apply_async") as enqueue,patch("apps.sales_reviews.service.client_for") as factory:
+        api = factory.return_value
+        api.authorization.platform,api.authorization.platform_store_id="shopee","9"
+        comment = dict(comment_id=937,item_id=3,model_sku="s",rating_star=1,comment="damaged",create_time=int(now.timestamp()))
+        api._request.return_value={"response":{"item_comment_list":[comment],"more":False}}
+        result=client.post(f"{BASE}{store.pk}/sync/",{},format="json").data["data"]
+        sync_reviews(*enqueue.call_args.kwargs["args"])
+    review=ProductReview.objects.get(external_id="937")
+    issue=transition(review,actor,"assign",review.issue.version,other.pk)
+    for action in ("submit","resolve","reopen"):
+        issue=transition(review,other,action,issue.version,note="contact user@example.invalid")
+    detail=client.get(BASE,{"view":"detail","review":review.pk}).data["data"]
+    events=detail["events"]
+    assert {"首次同步","转交","提交复核","解决","重开"} <= {e["action"] for e in events}
+    assert all(e["actor"] and e["created"] for e in events)
+    assert next(e["data"]["task"] for e in events if e["kind"]=="source") == result["task"]
+    assert any(e["status"]=="preview" and e["data"]["channel"]=="feishu" for e in events)
+    assert "example.invalid" not in str(events)
+    assert not ReviewReply.objects.exists() and not detail["card"]["delivery"]
