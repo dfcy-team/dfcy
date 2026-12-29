@@ -917,3 +917,42 @@ def test_receipt_is_not_resubmitted(setup,status,label):
         send.assert_not_called()
     assert ReviewReply.objects.count()==1
     assert ReviewReply.objects.filter(pk=receipt.pk, created=receipt.created, operator=actor, content="snapshot",status=status).exists()
+
+
+def test_offline_product_scan_no_platform_and_rule_recovery(setup):
+    from unittest.mock import patch
+    from django.utils import timezone as clock
+    from apps.sales_reviews.models import ReviewPolicy, ReviewSettings, ReviewEvent, ProductReview
+    from apps.sales_reviews.tasks import scan_product_alerts
+    _, actor, store, row = setup
+    now = clock.now()
+    row.product, row.stars, row.imported_history, row.posted = "live", 2, False, now
+    row.save()
+    ProductReview.objects.create(store=store, product="history", shop="9", platform="shopee",
+        posted=now, stars=1, external_id="archive", imported_history=True)
+    cfg = ReviewSettings.objects.create(store=store, editor=actor, scheduled=False, status="平台限流")
+    policy = ReviewPolicy.objects.create(store=store, editor=actor, alerts=dict(DEFAULT, enabled=True))
+    events = ReviewEvent.objects.filter(kind="product_alert")
+    with patch("apps.sales_reviews.service.client_for") as client, patch("apps.sales_reviews.tasks.sync_reviews.apply_async") as queue:
+        scan_product_alerts()
+        scan_product_alerts()
+        assert events.get().data["product"] == "live"
+        assert events.get().status == "preview"
+        policy.refresh_from_db()
+        policy.alerts["product_limits"]["score"] = 1
+        policy.save()
+        scan_product_alerts()
+        assert events.get().finished
+        policy.alerts["product_limits"]["score"] = 4
+        policy.alerts["enabled"] = False
+        policy.save()
+        scan_product_alerts()
+        assert events.count() == 1
+        policy.alerts["enabled"] = True
+        policy.save()
+        scan_product_alerts()
+        assert events.count() == 2 and events.filter(finished__isnull=True).count() == 1
+        client.assert_not_called()
+        queue.assert_not_called()
+    cfg.refresh_from_db()
+    assert cfg.status == "平台限流" and cfg.last_sync is None

@@ -77,7 +77,7 @@ def cross_store_preview(scope, now):
 
 
 @transaction.atomic
-def refresh(store, changed, now):
+def refresh(store, changed, now, *, scheduled=False, from_sync=False):
     from .alerts import DEFAULT, routes
     policy = ReviewPolicy.objects.select_for_update().filter(store=store).first()
     if not policy or not policy.alerts.get("enabled"):
@@ -87,18 +87,23 @@ def refresh(store, changed, now):
     existing = {(e.data["product"], e.action, e.data["topic"]): e for e in active}
     changed = set(changed)
     checked = policy.product_checked_at
-    if not checked or policy.updated > checked or checked.astimezone(BJ).date() != now.astimezone(BJ).date():
+    if scheduled or not checked or policy.updated > checked or checked.astimezone(BJ).date() != now.astimezone(BJ).date():
         # Revisit dormant products on window rollover or rule change, never import-only history.
         changed.update(ProductReview.objects.filter(store=store, imported_history=False)
                        .values_list("product", flat=True).distinct())
     products = (changed | {key[0] for key in existing}) - {""}
-    samples = defaultdict(list)
-    rows = ProductReview.objects.filter(store=store, product__in=products).values_list(
-        "product", "posted", "stars", "text", "corrected_topics")
-    for product, *sample in rows.iterator():
-        samples[product].append(sample)
+    def batches():
+        keys = sorted(products)
+        for start in range(0, len(keys), 100):
+            samples = defaultdict(list)
+            rows = ProductReview.objects.filter(store=store, product__in=keys[start:start + 100]).values_list(
+                "product", "posted", "stars", "text", "corrected_topics")
+            for product, *sample in rows.iterator():
+                samples[product].append(sample)
+            yield from samples.items()
+
     routing = {}
-    for product, reviews in samples.items():
+    for product, reviews in batches():
         for (name, topic), evidence in evaluate(reviews, now, settings).items():
             if existing.pop((product, name, topic), None) or product not in changed:
                 continue
@@ -111,4 +116,5 @@ def refresh(store, changed, now):
                 data=dict(product=product, topic=topic, version=policy.version, routes=routing[owner, name], **evidence))
     if existing:
         active.filter(pk__in=[event.pk for event in existing.values()]).update(finished=now)
-    ReviewPolicy.objects.filter(pk=policy.pk).update(product_checked_at=now)
+    if not from_sync:
+        ReviewPolicy.objects.filter(pk=policy.pk).update(product_checked_at=max(checked, now) if checked else now)

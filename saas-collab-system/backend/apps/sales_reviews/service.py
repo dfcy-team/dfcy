@@ -147,7 +147,7 @@ def synchronize(config, window=None, metrics=None):
         count += 1
     if not window and config.last_sync and policy["enabled"]:
         from .product_alerts import refresh
-        refresh(store, changed_products, timezone.now())
+        refresh(store, changed_products, timezone.now(), from_sync=True)
     result = dict(read=scanned, added=added, updated=updated, **metrics)
     if window:
         ReviewSettings.objects.filter(pk=config.pk).update(status=f"历史同步 {count} 条")

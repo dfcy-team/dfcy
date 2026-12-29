@@ -45,11 +45,25 @@ def submit_sync(config, actor, *, window=None, reuse=False, slot=None):
 
 
 @shared_task
+def scan_product_alerts():
+    from django.db.models import F, Q
+    from .models import ReviewPolicy
+    from .product_alerts import refresh
+    now = timezone.now()
+    midnight = now.astimezone(BJ).replace(hour=0, minute=0, second=0, microsecond=0)
+    due = ReviewPolicy.objects.filter(alerts__enabled=True, store__status="active").filter(
+        Q(product_checked_at__isnull=True) | Q(product_checked_at__lt=F("updated")) |
+        Q(product_checked_at__lt=max(midnight, now - timedelta(minutes=5))))
+    for policy in due.select_related("store").order_by(F("product_checked_at").asc(nulls_first=True), "pk")[:20]:
+        refresh(policy.store, (), now, scheduled=True)
+
+
+@shared_task
 def dispatch_review_sync():
     from .alerts import scan_due
     from .service import may_manage
     now = timezone.now().astimezone(BJ)
-    for cfg in ReviewSettings.objects.filter(scheduled=True).select_related("store__reviewpolicy", "editor"):
+    for cfg in ReviewSettings.objects.filter(scheduled=True, store__platform__platform_type__in=("shopee", "lazada")).select_related("store__reviewpolicy", "editor"):
         policy = getattr(cfg.store, "reviewpolicy", None)
         if policy and policy.sync_minutes:
             minutes = policy.sync_minutes
