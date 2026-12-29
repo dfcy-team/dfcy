@@ -147,6 +147,12 @@ function apply(){
   previous.value=null
   load()
 }
+function quickFilter(key){
+  query.value=key==='unanswered'?{state:key}:key==='low'?{metric:key}:key?{quick:key}:{}
+  if(['open','late'].includes(key))range.value=[]
+  else if(!range.value?.length)range.value=[date(29),date()]
+  apply()
+}
 function dates(n){range.value=n?[date(n-1),date()]:[];apply()}
 function drill(params){
   previous.value={from:tab.value,range:range.value,page:page.value,q:query.value,y:window.scrollY}
@@ -293,7 +299,21 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       <el-button :disabled="pending || selected.length!==1" @click="alerts=true">单店预警设置</el-button>
       <small>角标为所有授权店铺全部未结案数</small>
     </div>
+    <div v-if="tab==='list'" class="scope-row">
+      <span>快捷</span>
+      <button v-for="[key,label] in [['','全部'],['unanswered','待回复'],['low','新增差评'],['risk','风险评论'],['open','待处理'],['late','已超时']]"
+        :key="key" :aria-pressed="(query.quick || query.state || query.metric || '')===key" @click="quickFilter(key)">{{label}}</button>
+    </div>
     <div v-if="['list','issues'].includes(tab)" class="bar">
+      <el-select v-model="query.date_field" placeholder="买家发表时间">
+        <el-option label="买家发表时间" value="posted"/><el-option label="首次同步时间" value="first_seen"/>
+      </el-select>
+      <el-select v-model="query.metric" clearable placeholder="评价分类">
+        <el-option label="好评" value="good"/><el-option label="中评" value="neutral"/><el-option label="差评" value="low"/>
+      </el-select>
+      <el-select v-model="query.content" clearable placeholder="评价内容">
+        <el-option label="有文字" value="text"/><el-option label="无文字" value="empty"/><el-option label="有图片" value="images"/>
+      </el-select>
       <el-input v-model="query.q" clearable placeholder="商品、SKU、原文或译文"  @keyup.enter="apply"/>
       <el-select v-model="query.stars" clearable placeholder="星级"><el-option v-for="n in 5" :key="n" :value="n" :label="n+' 星'"/></el-select>
       <el-select v-model="query.state" clearable placeholder="回复状态"><el-option v-for="(label,key) in replies" :key="key" :value="key" :label="label"/></el-select>
@@ -340,6 +360,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       <el-table-column label="评价" min-width="280">
         <template #default="{row:r}">
           <b class="stars">{{'★'.repeat(r.stars)}}</b> · {{stamp(r.posted)}}
+          <small v-if="r.first_seen_at"> · 首次同步 {{stamp(r.first_seen_at)}} {{r.imported_history?'历史导入':''}}</small>
           <el-tag v-if="tab==='list' && r.issue" type="warning">{{levels[r.issue.level]}}</el-tag>
           <p :class="{clamp:r.text.length>80 && !expanded.includes(r.id)}">{{r.text || '仅评分'}}</p>
           <el-button v-if="r.text.length>80" link @click="expanded=expanded.includes(r.id)?expanded.filter(i=>i!==r.id):[...expanded,r.id]">{{expanded.includes(r.id)?'收起':'展开'}}</el-button>

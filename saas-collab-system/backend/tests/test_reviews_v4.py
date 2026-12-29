@@ -113,3 +113,25 @@ def test_workday_escalation(setup):
     events = ReviewEvent.objects.filter(kind="alert").exclude(action="首次预警")
     assert list(events.values_list("action", "status")) == [("超时24小时升级", "preview")]
     assert not ReviewReply.objects.exists()
+
+
+def test_date_source_and_quick_filters(setup):
+    from tests.test_reviews_v3 import BASE
+    client, _, _, row = setup
+    row.first_seen_at = FRIDAY.replace(hour=0, minute=0)
+    row.posted = row.first_seen_at - timedelta(seconds=1)
+    row.text = "urgent"
+    row.stars = 5
+    row.images = ["https://example.invalid/photo.jpg"]
+    row.save()
+    detect(row, dict(DEFAULT, severe=["urgent"]))
+
+    def count(**params):
+        return client.get(BASE, dict(view="list", **params)).data["data"]["count"]
+
+    assert count(start="2026-12-25") == 0
+    assert count(start="2026-12-25", date_field="first_seen") == 1
+    assert count(end="2026-12-24", date_field="first_seen") == 0
+    assert count(metric="good", quick="risk", content="images") == 1
+    assert count(quick="open", content="text") == 1
+    assert count(content="empty") == count(metric="low") == 0

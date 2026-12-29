@@ -148,7 +148,19 @@ def unavailable_owners(qs):
 
 
 def filter_reviews(qs, p, now):
-    qs = dated(qs, "posted", p)
+    qs = dated(qs, "first_seen_at" if p.get("date_field") == "first_seen" else "posted", p)
+    if p.get("content") == "images":
+        qs = qs.exclude(images=[])
+    elif p.get("content") == "text":
+        qs = qs.exclude(text="")
+    elif p.get("content") == "empty":
+        qs = qs.filter(text="")
+    if p.get("view") == "list" and p.get("quick") in ("risk", "open", "late"):
+        qs = priority(qs)
+        if p["quick"] != "risk":
+            qs = qs.exclude(stage="resolved")
+        if p["quick"] == "late":
+            qs = qs.filter(deadline__lte=now)
     if p.get("mapped"):
         target = number(p["mapped"])
         scope = Q(pk__in=[])
@@ -317,7 +329,7 @@ def serialize_rows(rows, managed, detail=False):
         state = ("已回复" if r.replied or (attempt and attempt.status == "sent") else
                  "平台拒绝" if attempt and attempt.status == "rejected" else "待核实" if attempt else
                  "平台不可回复或状态未知" if r.replied is None else "待回复")
-        result = dict(id=r.pk, store=r.store_id, name=r.store.name, site=r.store.country_code,
+        result = dict(id=r.pk, first_seen_at=r.first_seen_at, imported_history=r.imported_history, store=r.store_id, name=r.store.name, site=r.store.country_code,
             platform=r.platform, title=title, picture=picture, product=r.product, sku=r.sku, posted=r.posted,
             stars=r.stars, text=r.text, chinese=chinese, translation=note, manage=can,
             images=[safe for src in (r.images or []) if (safe := image(src))], response=r.response,
