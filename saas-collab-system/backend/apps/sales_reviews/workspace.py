@@ -266,6 +266,7 @@ def stats(qs, params, now):
         raise ValidationError("趋势图请选择 1–366 天")
     active = priority(qs).exclude(stage="resolved").aggregate(
         open=Count("pk"), overdue=Count("pk", filter=Q(deadline__lte=now)))
+    lifetime = qs
     prior = dict(qs.filter(posted__gte=start-(end-start), posted__lt=start).values(
         "store_id").annotate(score=Avg("stars")).values_list("store_id", "score"))
     qs = qs.filter(posted__gte=start, posted__lt=end)
@@ -281,6 +282,17 @@ def stats(qs, params, now):
         item = abnormal.setdefault((store, data["product"]), dict(store_id=store, product=data["product"], labels=[]))
         if action not in item["labels"]:
             item["labels"].append(action)
+    if abnormal:
+        keys = {product for _, product in abnormal}
+        details = PlatformProductDetail.objects.filter(tenant_id=F("store__tenant_id"),
+            store_id__in={s for s, _ in abnormal}, platform_product_id__in=keys)
+        for s, product, title, url in details.values_list("store_id", "platform_product_id", "title", "platform_image_url"):
+            if (s, product) in abnormal:
+                abnormal[s, product].update(title=title, picture=image(url))
+        for sample in qs.filter(product__in=keys).values("store_id", "product").annotate(**totals()):
+            key = sample["store_id"], sample["product"]
+            if key in abnormal:
+                abnormal[key].update(sample)
     daily = {d["date"]: d for d in qs.annotate(date=Cast(F("posted")+timedelta(hours=8), DateField())).values("date").annotate(**totals())}
     trend = [daily.get(d, dict(date=d, good=0, low=0, total=0))
              for d in (start.date()+timedelta(days=i) for i in range((end-start).days))]
@@ -289,7 +301,7 @@ def stats(qs, params, now):
     if params.get("overview") == "1":
         return summary
     distribution = dict(qs.values_list("stars").annotate(n=Count("pk")))
-    mapping = mapped_products(qs)
+    mapping = mapped_products(lifetime)
     catalog = ProductSKU.objects.select_related("spu").in_bulk(set(mapping.values()))
     dimension = params.get("group", "spu")
     groups = {}
@@ -319,6 +331,34 @@ def stats(qs, params, now):
     offset = (number(params.get("page", 1))-1)*30
     products = sorted(groups.values(), key=sort_key)
     shown = products[offset:offset+30]
+    selected = {id(g) for g in shown}
+    cutoff = datetime.combine(now.astimezone(BJ).date()+timedelta(days=1), time.min, BJ)
+    periods = {"all": Q(), "week": Q(posted__gte=cutoff-timedelta(days=7)),
+               "month": Q(posted__gte=cutoff-timedelta(days=30)),
+               "prior": Q(posted__gte=cutoff-timedelta(days=14), posted__lt=cutoff-timedelta(days=7))}
+    annotations = {}
+    for key, test in periods.items():
+        annotations[key+"_points"] = Sum("stars", filter=test)
+        annotations[key+"_n"] = Count("pk", filter=test)
+    samples = lifetime.filter(posted__lt=cutoff, stars__range=(1, 5)).values(
+        "store_id", "product", "sku").annotate(**annotations)
+    for sample in samples:
+        key = sample["store_id"], sample["product"], sample["sku"]
+        mapped = mapping.get(key)
+        identity = key[:2] if dimension == "platform" else (
+            catalog[mapped].spu_id if mapped and dimension == "spu" else mapped or key)
+        group = groups.get(identity)
+        if id(group) not in selected:
+            continue
+        for field in annotations:
+            group[field] = group.get(field, 0) + (sample[field] or 0)
+    for group in shown:
+        for key in periods:
+            n = group.get(key+"_n")
+            group[key+"_avg"] = group.get(key+"_points", 0)/n if n else None
+        group["change"] = group["week_avg"]-group["prior_avg"] if group["week_avg"] and group["prior_avg"] else None
+        group["labels"] = sorted({label for variant in group["variants"]
+            for label in abnormal.get((variant["store_id"], variant["product"]), {}).get("labels", [])})
     catalog_rows = PlatformProductDetail.objects.filter(
         store_id__in={g["shop_key"] for g in shown}, tenant_id=F("store__tenant_id"),
         platform_product_id__in={g["product_key"] for g in shown}).order_by("pk")
@@ -330,7 +370,7 @@ def stats(qs, params, now):
         for variant in g["variants"]:
             variant["shop"] = shop_codes.get(variant["store_id"], "")
         g["title"], g["picture"] = names.get((g["shop_key"], g["product_key"]), ("", ""))
-    return dict(**summary, distribution=distribution,
+    return dict(**summary, distribution=distribution, as_of=now,
                 products=dict(count=len(products), rows=shown))
 
 
@@ -401,6 +441,9 @@ def serialize_rows(rows, managed, detail=False):
 
 def log_data(event):
     data = event.data.copy()
+    if event.kind == "revision":
+        return dict(stars=data["stars"], text=redact(data["text"]), chinese=redact(data["chinese"]),
+                    image_count=len(data["images"] or []), video_count=len(data["videos"] or []))
     for key in ("note", "reason", "name", "content"):
         if data.get(key):
             data[key] = redact(data[key])

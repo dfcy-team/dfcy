@@ -242,3 +242,21 @@ it('retains three selected stores on collapse, excludes read-only sync and appli
   dialog.unmount()
   w.unmount()
 })
+
+
+it('drills each overview card and each trend with no invented empty-day score',async()=>{
+  const {default:ReviewStats}=await import('../src/views/sales-management/ReviewStats.vue')
+  const day={date:'2026-12-25',total:2,good:1,valid:2,low:1,avg:4}
+  const data={...day,open:4,overdue:2,trend:[day,{date:'2026-12-26',total:0,low:0}]}
+  const w=mount(ReviewStats,{props:{data},global})
+  for(const card of w.findAll('.metrics button'))await card.trigger('click')
+  expect(w.emitted('drill').map(e=>e[0])).toEqual([{}, {metric:'valid'}, {metric:'good'}, {metric:'low'}, {stage:'open'}, {stage:'late'}])
+  for(const mode of ['total','rate','avg']){
+    w.vm.mode=mode
+    await w.vm.$nextTick()
+    expect(w.findAll('circle')).toHaveLength(mode==='total'?2:1)
+    await w.get('circle').trigger('click')
+    expect(w.emitted('drill').at(-1)[0]).toEqual({start:day.date,end:day.date,metric:mode==='total'?undefined:'valid'})
+  }
+  w.unmount()
+})

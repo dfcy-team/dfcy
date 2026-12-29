@@ -466,3 +466,129 @@ def test_delay_preview_revalidates_without_queue(setup):
         with patch("apps.sales_reviews.api.stores",return_value=type(store).objects.none()):
             assert client.post(url, data, format="json").status_code in (403,404)
     assert not ReviewReply.objects.exists() and not ReviewEvent.objects.exists()
+
+
+def test_followup_lifecycle_owner_version_and_boundaries(setup):
+    from unittest.mock import patch
+    from apps.sales_reviews.alerts import transition, scan_due
+    from apps.sales_reviews.models import ReviewEvent, ReviewPolicy
+    from tests.test_reviews_v3 import user_for, grant, READ, MANAGE
+    from rest_framework.exceptions import ValidationError
+    _, actor, store, row = setup
+    peer = user_for(store.tenant, "peer")
+    for permission in (READ, MANAGE):
+        grant(peer, permission)
+    policy = dict(DEFAULT, enabled=True, auto_assign=True, owner=actor.pk)
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts=policy)
+    row.replied = True
+    row.first_seen_at = FRIDAY
+    row.save()
+    with patch("apps.sales_reviews.alerts.timezone.now", return_value=FRIDAY):
+        issue = detect(row, policy)
+        a = transition(row, actor, "note", issue.version, note="internal marker")
+        b = transition(row, actor, "assign", a.version, peer.pk)
+        with pytest.raises(ValidationError, match="记录已变化"):
+            transition(row, peer, "assign", a.version, actor.pk)
+        b.refresh_from_db()
+        assert b.owner_id == peer.pk
+        c = transition(row, peer, "submit", b.version)
+        d = transition(row, actor, "return", c.version, note="inspect")
+        assert d.state == "working" and d.due == issue.due and d.started == FRIDAY
+        row.refresh_from_db()
+        assert row.replied
+        with pytest.raises(ValidationError):
+            transition(row, peer, "resolve", d.version, note=" ")
+        done = transition(row, peer, "resolve", d.version, note="verified")
+    with patch("apps.sales_reviews.alerts.timezone.now", return_value=FRIDAY+timedelta(days=2)):
+        scan_due()
+        new = transition(row, actor, "reopen", done.version)
+        assert new.started == FRIDAY + timedelta(days=2)
+        assert new.cycle == 2 and new.next_check > new.started
+    assert not ReviewEvent.objects.filter(cycle=1, action="超时24小时升级").exists()
+    assert ReviewEvent.objects.filter(action="退回", actor=actor, data__note="inspect").exists()
+    assert ReviewEvent.objects.filter(action="转交", data__previous_owner=actor.pk).exists()
+
+
+def test_translation_risk_and_freshness(setup):
+    from hashlib import sha256
+    from apps.sales_reviews.models import ReviewPolicy, ReviewEvent, ReviewTranslation, ReviewSettings
+    from apps.sales_reviews.alerts import translation
+    from apps.sales_reviews.service import decision
+    from django.utils import timezone
+    _, actor, store, row = setup
+    row.stars = 5
+    row.first_seen_at = timezone.now()
+    row.text = "great"
+    row.save()
+    policy = dict(DEFAULT, enabled=True, auto_assign=True, owner=actor.pk, severe=["严重投诉"])
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts=policy)
+    cached = ReviewTranslation.objects.create(review=row, source_digest=sha256(row.text.encode()).hexdigest(),
+                                               chinese="严重投诉")
+    assert translation(row) == translation(row) == ("严重投诉", "中文译文")
+    issue = detect(row, policy)
+    assert issue.level == 1 and row.stars == 5
+    assert ReviewEvent.objects.filter(kind="alert", status="preview").exists()
+    assert decision(row, ReviewSettings(store=store))[0] == "manual"
+    cached.failed = True
+    cached.save()
+    assert translation(row) == ("", "翻译失败")
+    row.text = "updated"
+    assert translation(row)[0] == ""
+    row.text = ""
+    assert translation(row) == ("", "仅评分")
+
+
+def test_new_case_severe_upgrade_and_dedup(setup):
+    from apps.sales_reviews.alerts import transition
+    from apps.sales_reviews.models import ReviewPolicy, ReviewEvent, ReviewCase
+    from django.utils import timezone
+    _, actor, store, row = setup
+    policy = dict(DEFAULT, enabled=True, auto_assign=True, owner=actor.pk, severe=["fire"])
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts=policy)
+    row.stars = 3
+    row.first_seen_at = timezone.now()
+    row.save()
+    issue = detect(row, policy)
+    transition(row, actor, "note", issue.version, note="preserved")
+    row.text = "fire"
+    row.save()
+    for _ in range(2):
+        updated = detect(row, policy)
+    assert updated.due == issue.started + timedelta(hours=1)
+    assert set(updated.reasons) == {"3 星", "fire"}
+    assert ReviewCase.objects.count() == 1
+    assert ReviewEvent.objects.filter(action="严重投诉升级").count() == 1
+    assert ReviewEvent.objects.filter(data__note="preserved").exists()
+
+
+def test_beijing_period_drills_and_old_issues(setup):
+    from django.utils import timezone as clock
+    from apps.sales_reviews.models import ProductReview
+    from tests.test_reviews_v3 import BASE
+    client, _, store, row = setup
+    start = clock.now().astimezone(BJ).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
+    row.posted = start - timedelta(days=8)
+    row.product = "item"
+    row.save()
+    for i, seconds in enumerate([0, 86399, 86400]):
+        ProductReview.objects.create(store=store, shop="9", platform="shopee", product="item", stars=[5, 3, 4][i],
+            external_id=str(i), posted=start + timedelta(seconds=seconds))
+    def read(view, **kwargs):
+        return client.get(BASE, dict(view=view, **kwargs)).data["data"]
+    dates = dict(start=start.date().isoformat(), end=start.date().isoformat())
+    summary = read("stats", **dates)
+    assert summary["total"] == 2 and summary["avg"] == 4 and summary["good"] == summary["low"] == 1
+    assert summary["trend"][0]["total"] == 2 and summary["trend"][0]["low"] == 1
+    for key, metric in (("total", ""), ("valid", "valid"), ("good", "good"), ("low", "low")):
+        rows = read("list", metric=metric, **dates)
+        assert rows["count"] == summary[key] == len({r["id"] for r in rows["rows"]})
+    for key, stage in (("open", "open"), ("overdue", "late")):
+        rows = read("issues", stage=stage)
+        assert rows["count"] == summary[key] and row.pk in [r["id"] for r in rows["rows"]]
+    result = read("product", product="item", store_id=store.pk, **dates)
+    assert result["week"]["avg"] == 4 and result["week"]["previous"] == 1
+    assert result["products"]["rows"][0]["change"] == 3
+    row.posted -= timedelta(days=20)
+    row.save()
+    result = read("product", product="item", store_id=store.pk, **dates)
+    assert result["week"]["previous"] is None and result["products"]["rows"][0]["change"] is None

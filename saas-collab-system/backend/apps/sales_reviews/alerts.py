@@ -190,7 +190,7 @@ def limit_hours(policy, level, reasons):
 
 
 def detect(review, policy, historical=False):
-    level, reasons = risk(review.stars, review.text, policy)
+    level, reasons = risk(review.stars, review.text + "\n" + translation(review)[0], policy)
     if not level:
         return
     issue = ReviewCase.objects.select_for_update().filter(review=review).first()
@@ -314,7 +314,7 @@ def translation(review):
     if not review.text.strip():
         return "", "仅评分"
     if cached and cached.source_digest == sha256(review.text.encode()).hexdigest():
-        return cached.chinese, "翻译失败" if cached.failed else "中文译文"
+        return ("", "翻译失败") if cached.failed else (cached.chinese, "中文译文")
     return "", "未翻译 · 暂无获准的翻译服务"
 
 

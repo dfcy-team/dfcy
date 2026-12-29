@@ -7,7 +7,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from apps.masterdata.models import StoreMaster
 from apps.permissions.services import check_user_permission
 from .models import ProductReview, ReviewReply, ReviewSettings
-from .alerts import policy_for, risk, detect
+from .alerts import policy_for, risk, detect, translation
 from . import rules
 from .platforms import client_for, post_reply, lazada_rows, shopee_rows, ReviewUnavailable
 from .rules import ReplyRule, decide_reply
@@ -36,7 +36,7 @@ def decision(review, config, trace=None):
     if review.replied is not False or hasattr(review, "attempt"):
         return "skip", ""
     policy = policy_for(config.store)
-    if review.stars not in policy["good"] or risk(review.stars, review.text, policy)[0]:
+    if review.stars not in policy["good"] or risk(review.stars, review.text + "\n" + translation(review)[0], policy)[0]:
         return "manual", ""
     templates = {t["name"]: t for t in config.templates if t.get("enabled", True)}
     rules = []
@@ -122,6 +122,11 @@ def synchronize(config, window=None, metrics=None):
                     **values, "first_seen_at": timezone.now(), "imported_history": bool(window) or not config.last_sync})
             changed = created or review.stars != values["stars"] or review.text != values.get("text", "")
             if not created:
+                if changed or any(name in values and values[name] != getattr(review, name) for name in ("images", "videos")):
+                    from .models import ReviewEvent
+                    ReviewEvent.objects.create(store=store, review=review, kind="revision", action="原评变更",
+                        status="saved", data=dict(text=review.text, stars=review.stars,
+                                                  chinese=translation(review)[0], images=review.images, videos=review.videos))
                 if review.order_ref:
                     values.pop("order_ref", None)
                 if review.replied is True:

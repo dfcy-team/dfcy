@@ -136,7 +136,7 @@ async function follow(operation,afterId){
     </article>
     <el-button :disabled="!nextId && !hasNextPage" @click="mayLeave() && emit('next',nextId)">下一条</el-button>
     <h3>操作与通知轨迹</h3>
-    <p v-for="e in row.events" :key="e.id">{{stamp(e.created)}} · {{e.actor}} · {{e.action}} · {{states[e.status]}} {{e.data.note}} {{e.data.channel}} {{e.data.role}} {{e.data.name}} {{e.data.reason}}</p>
+    <p v-for="e in row.events" :key="e.id">{{stamp(e.created)}} · {{e.actor}} · {{e.action}} · {{states[e.status]}} {{e.data.note}} <span v-if="e.kind==='revision'">{{e.data.stars}} 星 · {{e.data.text}} {{e.data.chinese}} · {{e.data.image_count}} 图 {{e.data.video_count}} 视频</span> {{e.data.channel}} {{e.data.role}} {{e.data.name}} {{e.data.reason}}</p>
   </section>
 </el-drawer>
 </template>

@@ -16,24 +16,29 @@ function productFilter(r){
   if(r.sku_key!=null)key.sku=r.sku_key
   return key
 }
+const subtitles=computed(()=>{
+  const d=props.data
+  return ['所选时段',d.valid+' 条有效评分',d.good+' 条好评','差评率 '+rate(d.low,d.valid),'不限发表日期','在办占比 '+rate(d.overdue,d.open)]
+})
 const mode=ref('total')
 const value=d=>mode.value==='rate' ? (d.valid ? 100*d.low/d.valid : null) : d[mode.value]
 const label=d=>value(d)==null?'—':mode.value==='total'?d.total:value(d).toFixed(2)+(mode.value==='rate'?'%':'')
 const peak = computed(() => Math.max(1,...props.data.trend.map(d => value(d) ?? 0)))
-const x=i=>props.data.trend.length===1?300:20+560*i/(props.data.trend.length-1)
+const x=i=>props.data.trend.length===1?300:50+530*i/(props.data.trend.length-1)
 const y=d=>150-130*value(d)/peak.value
 const drillDay=d=>emit('drill',{start:d.date,end:d.date,metric:mode.value==='total'?undefined:'valid'})
 </script>
 <template>
   <section v-if="!productsOnly" class="metrics">
-    <button v-for="[label,value,query] in cards" :key="label" @click="emit('drill',query)">{{label}}<strong>{{value}}</strong></button>
+    <button v-for="([label,value,query],i) in cards" :key="label" @click="emit('drill',query)">{{label}}<strong>{{value}}</strong><small>{{subtitles[i]}}</small></button>
   </section>
   <section v-if="!productsOnly" class="charts">
     <div><b class="trend-title">每日趋势</b>
       <el-radio-group v-model="mode" size="small"><el-radio-button value="total">评价数</el-radio-button><el-radio-button value="rate">差评率</el-radio-button><el-radio-button value="avg">平均分</el-radio-button></el-radio-group>
       <div class="trend">
         <svg viewBox="0 0 600 180" role="img" aria-label="每日评价趋势">
-          <path d="M20 20H580 M20 85H580 M20 150H580" stroke="#e4ebf5" fill="none"/>
+          <text v-for="n in [0,0.5,1]" :key="n" x="43" text-anchor="end" :y="154-130*n">{{+(n*peak).toFixed(1)}}{{mode==='rate'?'%':''}}</text>
+          <path d="M50 20H580 M50 85H580 M50 150H580" stroke="#e4ebf5" fill="none"/>
           <template v-for="(d,i) in data.trend" :key="d.date">
             <line v-if="i && value(d)!=null && value(data.trend[i-1])!=null" :x1="x(i-1)" :y1="y(data.trend[i-1])" :x2="x(i)" :y2="y(d)" stroke="#2867ce" stroke-width="2"/>
             <circle v-if="value(d)!=null" :cx="x(i)" :cy="y(d)" r="4" fill="#2867ce" tabindex="0" role="button"
@@ -49,18 +54,22 @@ const drillDay=d=>emit('drill',{start:d.date,end:d.date,metric:mode.value==='tot
       <p v-if="!data.abnormal?.length">暂无异常记录</p>
       <button class="rank" v-for="item in data.abnormal" :key="item.store_id+'-'+item.product"
         @click="emit('product',{store_id:item.store_id,product:item.product})">
-        {{data.shops.find(s=>s.store_id===item.store_id)?.store__code}} · {{item.product}} <span>{{item.labels.join(' · ')}}</span>
+        <img v-if="item.picture" :src="item.picture" width="40" height="40" alt=""/>
+        <div>{{item.title}}<small>{{data.shops.find(s=>s.store_id===item.store_id)?.store__code}} · {{item.product}}</small></div>
+        <div class="risk">{{item.labels.join(' · ')}}<small>{{item.avg?.toFixed(2) ?? '—'}} 分 · 差评 {{item.low ?? 0}} 条</small></div>
       </button>
     </div>
     <div><b>店铺表现 · 较前期</b>
       <p v-if="!data.shops?.length">当前范围暂无样本</p>
-      <button class="rank" v-for="s in data.shops" :key="s.store_id" @click="emit('drill',{store_id:s.store_id})">
-        {{s.store__code}} · {{s.total}} 条 <span>{{s.avg?.toFixed(2)}} 分 · 差评率 {{rate(s.low,s.valid)}} · {{s.change==null?'—':(s.change>0?'+':'')+s.change.toFixed(2)}}</span>
+      <div class="store-row" v-if="data.shops?.length"><small v-for="h in ['店铺','样本','均分','差评率','评分变化']" :key="h">{{h}}</small></div>
+      <button class="rank store-row" v-for="s in data.shops" :key="s.store_id" @click="emit('drill',{store_id:s.store_id})">
+        <b>{{s.store__code}}</b><span>{{s.total}}</span><span>{{s.avg?.toFixed(2)}}</span><span>{{rate(s.low,s.valid)}}</span>
+        <span :class="{risk:s.change<0}">{{s.change==null?'—':(s.change>0?'+':'')+s.change.toFixed(2)}}</span>
       </button>
     </div>
     <div><b>商品问题</b>
       <p v-if="!Object.keys(data.topics || {}).length">暂无已识别问题</p>
-      <button class="rank" v-for="(n,topic) in data.topics" :key="topic" @click="emit('drill',{topic})">{{topic}} <span>{{n}} 条</span></button>
+      <button class="rank" v-for="(n,topic) in data.topics" :key="topic" @click="emit('drill',{topic})">{{topic}} <progress :value="n" :max="Math.max(1,...Object.values(data.topics))"/><span>{{n}} 条</span></button>
     </div>
   </section>
   <el-table v-if="productsOnly" :data="data.products.rows" empty-text="当前范围暂无商品评价">
@@ -83,6 +92,10 @@ const drillDay=d=>emit('drill',{start:d.date,end:d.date,metric:mode.value==='tot
         {{r.title}} {{r.code || [r.variants?.[0]?.shop,r.product_key,r.sku_key].filter(Boolean).join(' / ') || '未关联'}}
       </el-button></template></el-table-column>
     <el-table-column prop="total" label="评价数"/>
+    <el-table-column label="累计评分" min-width="130"><template #default="{row}">{{row.all_avg?.toFixed(2) ?? '—'}}<small>已同步评价加权</small></template></el-table-column>
+    <el-table-column label="近7天 / 30天" min-width="130"><template #default="{row}">{{row.week_avg?.toFixed(2) ?? '—'}} / {{row.month_avg?.toFixed(2) ?? '—'}}</template></el-table-column>
+    <el-table-column label="较前7天"><template #default="{row}">{{row.change?.toFixed(2) ?? '—'}}</template></el-table-column>
+    <el-table-column label="异常"><template #default="{row}">{{row.labels?.join(' · ') || '—'}}</template></el-table-column>
     <el-table-column label="评分"><template #default="{row}">{{row.avg?.toFixed(2) ?? '—'}}</template></el-table-column>
     <el-table-column label="好评率"><template #default="{row}">{{rate(row.good,row.valid)}}</template></el-table-column>
     <el-table-column label="差评率"><template #default="{row}">{{rate(row.low,row.valid)}}</template></el-table-column>
@@ -104,6 +117,13 @@ strong{display:block;font-size:24px;margin-top:10px}
 .trend circle:hover,.trend circle:focus{stroke:#96c2ff;stroke-width:5px}
 .charts>div{max-height:360px;overflow:auto}
 .rank{display:flex;width:100%;justify-content:space-between;text-align:left;padding:12px 0;border-bottom:1px solid #edf1f7}
-.rank span{color:#265fa7}
+.rank{align-items:center;gap:10px;overflow-wrap:anywhere}
+.rank img{object-fit:cover;border-radius:6px}
+.rank div:first-of-type{flex:1}
+small{display:block;color:#63738a;font-size:12px;margin-top:5px}
+.store-row{display:grid;grid-template-columns:minmax(90px,2fr) repeat(4,1fr);gap:8px;width:100%;align-items:center}
+.store-row span,.store-row small:not(:first-child){text-align:right}
+.risk{color:#b5412e}
+progress{width:50%;height:10px;accent-color:#3877cb}
 @media(max-width:780px){.charts{grid-template-columns:1fr}}
 </style>
