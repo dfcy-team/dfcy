@@ -546,23 +546,29 @@ def _candidate_sort_key(snapshot):
     return (-sampled_at.timestamp(), -fulfillment_id)
 
 
-def _sample_group_key(sample, *, product_required):
+STRICT_PRODUCT_MATCH_POLICY = "single_then_exact_bundle_v1"
+
+
+def _sample_group_keys(sample, *, product_required):
     key = (
         normalize_creator_handle(sample.creator_username),
         normalize_account(sample.shop_abbr),
     )
-    if product_required:
-        key += (normalize_account(sample.product_id),)
-    return key
+    if not product_required:
+        return (key,)
+    # A fulfillment snapshot can contain several comma-separated product IDs.
+    products = normalize_account(sample.product_id).replace("，", ",").split(",")
+    if len(products) == 1:
+        return (key + (products[0],),) if products[0] else ()
+    return tuple(key + (product, "multi") for product in dict.fromkeys(p.strip() for p in products) if product)
 
 
 def _group_sample_candidates(samples, *, product_required):
     grouped = defaultdict(list)
     for sample in samples:
-        key = _sample_group_key(sample, product_required=product_required)
-        if not key[0]:
-            continue
-        grouped[key].append(sample)
+        for key in _sample_group_keys(sample, product_required=product_required):
+            if key[0]:
+                grouped[key].append(sample)
     for key, candidates in grouped.items():
         # Ascending time enables O(log n) lookup; the last equal-time row is
         # the highest fulfillment id, matching sampled_at DESC, fulfillment_id DESC.
@@ -583,20 +589,22 @@ def _eligible_candidate(candidates, order, *, product_required):
     )
     if product_required:
         key += (normalize_account(order.product_id),)
+    # Fill gaps only: a newer bundle must not displace an eligible exact sample.
+    keys = (key, key + ("multi",)) if product_required else (key,)
     if isinstance(candidates, dict):
-        candidate_times, grouped_candidates = candidates.get(key, ((), ()))
-        position = bisect_right(candidate_times, order.data_time)
-        return grouped_candidates[position - 1] if position else None
+        for lookup in keys:
+            candidate_times, grouped_candidates = candidates.get(lookup, ((), ()))
+            position = bisect_right(candidate_times, order.data_time)
+            if position:
+                return grouped_candidates[position - 1]
     else:
-        candidates = [
-            sample for sample in candidates
-            if _sample_group_key(sample, product_required=product_required) == key
-        ]
-        candidates = sorted(candidates, key=_candidate_sort_key)
-    for sample in candidates:
-        if sample.sampled_at > order.data_time:
-            continue
-        return sample
+        ordered = sorted(candidates, key=_candidate_sort_key)
+        for lookup in keys:
+            for sample in ordered:
+                if sample.sampled_at <= order.data_time and lookup in _sample_group_keys(
+                    sample, product_required=product_required
+                ):
+                    return sample
     return None
 
 
