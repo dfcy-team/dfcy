@@ -738,6 +738,15 @@ def read(request):
         row = get_object_or_404(qs, pk=number(p.get("review")))
         result = serialize_rows([row], managed, True)[0]
         result["events"] = logs(events.filter(review=row))
+        result["linked_order"] = None
+        permission = "sales_management.orders.view"
+        if row.order_ref and check_user_permission(user, permission):
+            from apps.commerce.models import SalesOrder
+            from apps.sales_management.scopes import filter_sales_queryset
+            orders = SalesOrder.objects.filter(tenant=user.tenant, store_id=row.store_id,
+                                               external_order_id=row.order_ref)
+            if filter_sales_queryset(user, permission, orders).exists():
+                result["linked_order"] = row.order_ref
         if row.store_id in managed and result.get("issue"):
             policy = policy_for(row.store)
             result["topic_options"] = list(policy["topic_rules"])

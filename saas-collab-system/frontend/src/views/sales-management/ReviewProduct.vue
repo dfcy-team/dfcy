@@ -120,7 +120,7 @@ onBeforeUnmount(()=>revision++)
       <p>投诉关键词 <el-tag v-for="(count,word) in data.keywords" :key="word">{{word}} · {{count}}</el-tag></p>
       <el-table :data="data.comparison">
         <el-table-column prop="platform" label="平台"/><el-table-column prop="store__code" label="店铺"/>
-        <el-table-column prop="sku" label="规格"/><el-table-column label="评分"><template #default="{row}">{{score(row.avg)}}</template></el-table-column>
+        <el-table-column label="规格"><template #default="{row}">{{row.sku || '未知规格'}}</template></el-table-column><el-table-column label="评分"><template #default="{row}">{{score(row.avg)}}</template></el-table-column>
         <el-table-column label="评价数"><template #default="{row}"><el-button link @click="change('买家评价',{store_id:row.store_id,product:row.product,sku:row.sku})">{{row.total}}</el-button></template></el-table-column>
       </el-table>
       <ReviewStats :data="data" @drill="q=>change(q.stage?'差评与售后':'买家评价',q)" @product="q=>change('买家评价',q)"/>
@@ -134,7 +134,7 @@ onBeforeUnmount(()=>revision++)
       <el-input v-model="filter.q" clearable placeholder="原文或译文" @keyup.enter="page=1;load()"/>
       <el-button @click="page=1;load()">查询</el-button><el-button @click="change(tab)">重置</el-button>
       <el-table :data="rows?.rows || []">
-        <el-table-column prop="sku" label="规格"/>
+        <el-table-column label="规格"><template #default="{row}">{{row.sku || '未知规格'}}</template></el-table-column>
         <el-table-column label="评价"><template #default="{row}">{{row.stars}} 星 · {{row.text || '仅评分'}}<p>{{row.chinese || row.translation}}</p></template></el-table-column>
         <el-table-column label="负责人"><template #default="{row}">{{row.issue?.owner_name || '—'}}</template></el-table-column>
         <el-table-column label="详情"><template #default="{row}"><el-button link @click="detail=row.id">查看原评与记录</el-button></template></el-table-column>

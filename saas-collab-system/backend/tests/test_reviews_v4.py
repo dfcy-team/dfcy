@@ -1770,3 +1770,93 @@ def test_retry_only_latest_failed_sync_in_its_original_scope(setup):
     with pytest.raises(ValidationError):
         submit_sync(cfg, actor, retry=fail.pk)
     assert ReviewEvent.objects.filter(kind="sync").count() == 2
+
+
+def test_order_detail_requires_separate_order_scope(setup):
+    from tests.test_reviews_v3 import BASE, grant
+    from tests.test_sales_management import create_order
+    client, actor, store, row = setup
+    order = create_order(store.tenant, store, "linked")
+    row.order_ref = order.external_order_id
+    row.save()
+    def detail():
+        return client.get(BASE, {"view":"detail","review":row.pk}).data["data"]
+    assert detail()["linked_order"] is None
+    grant(actor,"sales_management.orders.view")
+    assert detail()["linked_order"] == order.external_order_id
+    row.order_ref = "unlinked"
+    row.save()
+    assert detail()["linked_order"] is None
+
+
+def test_two_platform_three_variants_drill_and_empty_days(setup):
+    from apps.products.models import ProductSKU, ProductSPU
+    from apps.listings.models import PlatformProductDetail
+    from apps.masterdata.models import StoreMaster, PlatformMaster
+    from apps.sales_reviews.models import ProductReview
+    from tests.test_reviews_v3 import BASE
+    client, _, store, row = setup
+    tenant = store.tenant
+    platform = PlatformMaster.objects.create(tenant=tenant, code="lz", name="Lazada", platform_type="lazada")
+    peer = StoreMaster.objects.create(tenant=tenant, platform=platform, code="lz", name="lz",
+                                        country_code="PH", currency="PHP", timezone="Asia/Manila")
+    spu = ProductSPU.objects.create(tenant=tenant, spu_code="RANGE", product_name="Test")
+    day = row.posted.astimezone(BJ).date()
+    ids = {}
+    for index in range(3):
+        code = f"size-{index}"
+        sku = ProductSKU.objects.create(tenant=tenant, spu=spu, sku_code=code, product_name="Test")
+        for shop in (store, peer):
+            PlatformProductDetail.objects.create(tenant=tenant, store=shop, platform=shop.platform,
+                platform_product_id="p", platform_variant_id=code, platform_sku=code, internal_sku=sku)
+            item = ProductReview.objects.create(store=shop, product="p", sku=code, posted=row.posted,
+                external_id=str(index), shop=shop.code, platform=shop.platform.platform_type, stars=index+1)
+            ids[shop.pk,code] = item.pk
+    params = dict(view="product", spu=spu.pk, start=day-timedelta(days=2), end=day)
+    data = client.get(BASE, params).data["data"]
+    assert [point["total"] for point in data["trend"]] == [0,0,6]
+    assert len(data["comparison"]) == 6
+    for shop in (store,peer):
+        scoped = client.get(BASE, dict(params, stores=shop.pk)).data["data"]
+        assert len(scoped["comparison"]) == 3
+        for variant in scoped["comparison"]:
+            assert variant["platform"] == shop.platform.platform_type
+            result = client.get(BASE, dict(params, view="list", store_id=shop.pk, product="p",
+                sku=variant["sku"], stars=int(variant["avg"]), start=day)).data["data"]
+            assert variant["total"] == result["count"] == 1
+            assert result["rows"][0]["id"] == ids[shop.pk, variant["sku"]]
+    empty = client.get(BASE, dict(view="stats", stores=peer.pk,
+        start=day-timedelta(days=2), end=day-timedelta(days=1))).data["data"]
+    assert empty["avg"] is None and empty["valid"] == 0
+    assert [point["total"] for point in empty["trend"]] == [0,0]
+
+
+def test_scanner_twenty_shop_budget_isolates_failure_and_drains(setup):
+    from unittest.mock import patch
+    from apps.masterdata.models import StoreMaster
+    from apps.sales_reviews.models import ReviewPolicy, ReviewEvent
+    from apps.sales_reviews.tasks import scan_product_alerts
+    from apps.sales_reviews.product_alerts import refresh
+    _, actor, store, _ = setup
+    shops = [store] + [StoreMaster.objects.create(tenant=store.tenant, platform=store.platform,
+        code=f"drain{i}", name=f"drain{i}", country_code="PH", currency="PHP", timezone="Asia/Manila")
+        for i in range(21)]
+    for shop in shops:
+        ReviewPolicy.objects.create(store=shop, editor=actor, alerts=dict(DEFAULT, enabled=True))
+    def run(shop,*args,**kwargs):
+        if shop == store:
+            raise ValueError("private store data")
+        refresh(shop,*args,**kwargs)
+    with patch("apps.sales_reviews.product_alerts.refresh",side_effect=run) as action:
+        scan_product_alerts()
+        assert action.call_count == 20
+        assert ReviewPolicy.objects.filter(product_checked_at=None).count() == 3
+        scan_product_alerts()
+        assert ReviewPolicy.objects.filter(product_checked_at=None).count() == 1
+    event = ReviewEvent.objects.get(kind="scan_error")
+    assert "private" not in str(event.data)
+    ReviewEvent.objects.filter(pk=event.pk).update(created=event.created-timedelta(minutes=2))
+    scan_product_alerts()
+    assert not ReviewPolicy.objects.filter(product_checked_at=None).exists()
+    event.refresh_from_db()
+    assert event.finished
