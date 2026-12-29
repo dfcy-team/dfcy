@@ -80,6 +80,7 @@ def send(review_id, store, user, content=None):
 def synchronize(config, window=None, metrics=None):
     metrics = metrics if metrics is not None else {}
     store = config.store
+    changed_products = set()
     started = timezone.now()
     client = client_for(store)
     auth = client.authorization
@@ -111,12 +112,17 @@ def synchronize(config, window=None, metrics=None):
                     updated += 1
                 for name, value in values.items():
                     setattr(review, name, value)
+            if changed and not window and config.last_sync and not review.imported_history:
+                changed_products.add(review.product)
             if changed:
                 detect(review, policy, historical=bool(window) or not config.last_sync)
             added += int(created)
         if created and not review.imported_history and config.auto_enabled and decision(review, config)[0] == "auto" and rules.OUTBOUND_ALLOWED:
             send(review.pk, store, config.editor)
         count += 1
+    if not window and config.last_sync and policy["enabled"]:
+        from .product_alerts import refresh
+        refresh(store, changed_products, timezone.now())
     result = dict(read=scanned, added=added, updated=updated, **metrics)
     if window:
         ReviewSettings.objects.filter(pk=config.pk).update(status=f"历史同步 {count} 条")

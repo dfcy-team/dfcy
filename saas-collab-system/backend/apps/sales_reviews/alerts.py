@@ -13,12 +13,13 @@ from apps.integrations.feishu_delivery import active_user, card, REVIEW_PREVIEW
 from apps.integrations.models import FeishuConfigRule, FeishuConnection, FeishuIdentity
 from .models import ReviewCase, ReviewEvent, ReviewPolicy
 from .rules import _normalize
+from .product_alerts import LIMITS
 from .worktime import advance, elapsed
 
 LEVELS = {1: "紧急", 2: "高优先", 3: "普通", 4: "关键词"}
 DEFAULT = dict(enabled=False, stars=[1, 2, 3], good=[4, 5], negative=[], severe=[], hours=[2, 4, 8, 8], severe_hours=1, calendar=None,
                auto_assign=False, owner=None, supervisor=None, recipients=[], channels=["internal"],
-               threshold=80, repeat=4, escalation_hours=24)
+               threshold=80, repeat=4, escalation_hours=24, product_limits=LIMITS)
 SCENE = REVIEW_PREVIEW
 
 

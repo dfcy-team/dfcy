@@ -350,7 +350,14 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
         <el-table-column type="expand"><template #default="{row}"><p>结束 {{stamp(row.finished)}} · 周期 {{row.cycle || '—'}}</p><p v-for="(v,k) in row.data" :key="k">{{k}} · {{v}}</p></template></el-table-column>
         <el-table-column label="开始时间" min-width="170"><template #default="{row}">{{stamp(row.created)}}</template></el-table-column>
         <el-table-column prop="store" label="店铺"/><el-table-column prop="actor" label="操作人"/><el-table-column prop="action" label="事件"/>
-        <el-table-column label="结果"><template #default="{row}">{{states[row.status] || row.status}} {{row.data.reason}}</template></el-table-column>
+        <el-table-column label="结果"><template #default="{row}">{{states[row.status] || row.status}} {{row.data.reason}}
+          <template v-if="row.kind==='product_alert' && row.data.product">
+            {{row.data.product}} {{row.data.topic}} · {{row.finished?'已恢复':'仍命中'}}
+            <span v-if="row.data.count"> · {{row.data.count}} 条</span>
+            <span v-if="row.data.samples"> · 样本 {{row.data.samples}}</span>
+            <span v-if="row.data.source"> · {{row.data.source}} {{(row.data.points/row.data.samples).toFixed(2)}}</span>
+            <span v-if="row.data.drop"> · 下降 {{row.data.drop.toFixed(2)}}</span>
+          </template></template></el-table-column>
         <el-table-column label="操作"><template #default="{row}"><el-button v-if="row.review" link @click="detail=row.review">原评价</el-button></template></el-table-column>
       </el-table>
     </template>

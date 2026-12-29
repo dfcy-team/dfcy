@@ -238,3 +238,43 @@ def test_video_filter_and_safe_origin(setup):
     row.videos = video_urls([trusted, {"video_url": trusted}, "https://example.invalid/a", "file:///x"])
     row.save()
     assert client.get(BASE, params).data["data"]["rows"][0]["videos"] == [trusted]
+
+
+@pytest.mark.parametrize("rule,before,after", [
+    ("集中差评", [1]*2, [1]*3), ("持续差评", [2]*4, [2]*5),
+    ("差评率异常", [1]+[5]*9, [1]*2+[5]*8),
+    ("低评分", [4]*50+[5]*50, [4]*51+[5]*49),
+    ("评分下降", [4]*29+[5]*71, [4]*30+[5]*70),
+    ("同类投诉", [1]*2, [1]*3)])
+def test_product_alert_boundaries(rule, before, after):
+    from apps.sales_reviews.product_alerts import evaluate
+
+    def hits(stars):
+        samples = [(FRIDAY, n, "broken broken") for n in stars]
+        if rule == "评分下降":
+            samples.append((FRIDAY - timedelta(days=8), 5, ""))
+        return {name for name, _ in evaluate(samples, FRIDAY, DEFAULT)}
+
+    assert rule not in hits(before)
+    assert rule in hits(after)
+    if rule == "差评率异常":
+        assert rule not in hits([1]*2+[5]*7)
+
+
+def test_reentry_preview_only(setup):
+    from apps.sales_reviews.models import ReviewEvent, ReviewPolicy, ReviewReply
+    from apps.sales_reviews.product_alerts import refresh
+    _, actor, store, row = setup
+    policy = dict(DEFAULT, enabled=True)
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts=policy)
+    row.product = "alpha"
+    row.posted = FRIDAY
+    row.save()
+    for rating in (1, 1, 5, 1):
+        row.stars = rating
+        row.save()
+        refresh(store, {"alpha"}, FRIDAY)
+    alerts = ReviewEvent.objects.filter(kind="product_alert", action="低评分", status="preview")
+    assert alerts.count() == 2
+    assert alerts.filter(finished__isnull=True).count() == 1
+    assert not ReviewReply.objects.exists()

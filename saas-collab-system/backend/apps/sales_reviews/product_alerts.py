@@ -1,0 +1,84 @@
+"""Local product anomaly previews, never a delivery queue."""
+from collections import Counter, defaultdict
+from datetime import timedelta
+from fractions import Fraction
+
+from django.db import transaction
+
+from .models import ProductReview, ReviewEvent, ReviewPolicy
+from .rules import _normalize
+from .worktime import BJ
+
+LIMITS = dict(burst=3, sustained=5, samples=10, percent=10, score=4.5, drop=0.3, topic=3)
+TOPICS = {"破损": ("破损", "broken", "damaged"), "包装": ("包装", "packaging"),
+          "质量": ("质量", "defective", "poor quality"), "错发": ("错发", "wrong item"),
+          "缺件": ("缺件", "missing parts"), "物流": ("物流", "late delivery")}
+
+
+def topics(text):
+    value = _normalize(text or "")
+    return {key for key, terms in TOPICS.items() if any(term in value for term in terms)}
+
+
+def evaluate(samples, now, policy):
+    limits = {**LIMITS, **policy.get("product_limits", {})}
+    start = now.astimezone(BJ).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=6)
+    total = points = recent = recent_points = previous = previous_points = low = burst = 0
+    counts = Counter()
+    for posted, stars, text in samples:
+        if posted > now or not 1 <= stars <= 5:
+            continue
+        total += 1
+        points += stars
+        if posted >= start:
+            recent += 1
+            recent_points += stars
+            counts.update(topics(text))
+            if stars in policy["stars"]:
+                low += 1
+                burst += posted > now - timedelta(hours=24)
+        elif posted >= start - timedelta(days=7):
+            previous += 1
+            previous_points += stars
+    hits = {}
+    if burst >= limits["burst"]:
+        hits["集中差评", ""] = dict(count=burst)
+    if low >= limits["sustained"]:
+        hits["持续差评", ""] = dict(count=low)
+    if recent >= limits["samples"] and 100 * low > limits["percent"] * recent:
+        hits["差评率异常", ""] = dict(count=low, samples=recent)
+    if total and Fraction(points, total) < Fraction(str(limits["score"])):
+        hits["低评分", ""] = dict(points=points, samples=total, source="有效评价加权")
+    if recent and previous:
+        delta = Fraction(previous_points, previous) - Fraction(recent_points, recent)
+        if delta >= Fraction(str(limits["drop"])):
+            hits["评分下降", ""] = dict(drop=float(delta), samples=recent, previous=previous)
+    for name, count in counts.items():
+        if count >= limits["topic"]:
+            hits["同类投诉", name] = dict(count=count)
+    return hits
+
+
+@transaction.atomic
+def refresh(store, changed, now):
+    from .alerts import DEFAULT
+    policy = ReviewPolicy.objects.select_for_update().filter(store=store).first()
+    if not policy or not policy.alerts.get("enabled"):
+        return
+    settings = {**DEFAULT, **policy.alerts}
+    active = ReviewEvent.objects.filter(store=store, kind="product_alert", finished__isnull=True)
+    existing = {(e.data["product"], e.action, e.data["topic"]): e for e in active}
+    products = (set(changed) | {key[0] for key in existing}) - {""}
+    samples = defaultdict(list)
+    rows = ProductReview.objects.filter(store=store, product__in=products).values_list(
+        "product", "posted", "stars", "text")
+    for product, posted, stars, text in rows.iterator():
+        samples[product].append((posted, stars, text))
+    for product, reviews in samples.items():
+        for (name, topic), evidence in evaluate(reviews, now, settings).items():
+            if existing.pop((product, name, topic), None) or product not in changed:
+                continue
+            ReviewEvent.objects.create(store=store, kind="product_alert", action=name, status="preview",
+                data=dict(product=product, topic=topic, version=policy.version, **evidence))
+    if existing:
+        active.filter(pk__in=[event.pk for event in existing.values()]).update(finished=now)

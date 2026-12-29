@@ -515,7 +515,18 @@ class CalendarInput(sz.Serializer):
         return data
 
 
+class ProductThresholds(sz.Serializer):
+    burst = sz.IntegerField(min_value=1, max_value=100000)
+    sustained = sz.IntegerField(min_value=1, max_value=100000)
+    samples = sz.IntegerField(min_value=1, max_value=100000)
+    percent = sz.IntegerField(min_value=0, max_value=100)
+    score = sz.FloatField(min_value=0.01, max_value=5)
+    drop = sz.FloatField(min_value=0.01, max_value=4)
+    topic = sz.IntegerField(min_value=1, max_value=100000)
+
+
 class PolicyInput(sz.Serializer):
+    product_limits = ProductThresholds(required=False)
     good = sz.ListField(child=sz.IntegerField(min_value=1, max_value=5), max_length=5, required=False)
 
     def validate(self, data):

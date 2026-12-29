@@ -106,6 +106,17 @@ async function applyCopy(){
       <el-form-item v-for="key in ['negative','severe']" :key="key" :label="key==='negative'?'普通风险词':'严重投诉词'">
         <el-input type="textarea" :model-value="cfg.alerts[key].join(', ')" @change="v=>cfg.alerts[key]=words(v)" placeholder="用逗号或换行分隔"/>
       </el-form-item>
+      <fieldset v-if="cfg.alerts.product_limits">
+        <legend>商品异常预览 · 按店铺和平台商品分别计算</legend>
+        <div class="line">
+          <el-form-item v-for="[key,label,max] in [['burst','24 小时差评数',100000],['sustained','7 天差评数',100000],
+            ['samples','7 天最低样本量',100000],['percent','差评率高于 %',100],['score','累计评分低于',5],
+            ['drop','较前 7 天下降至少',4],['topic','7 天同类投诉数',100000]]" :key="key" :label="label">
+            <el-input-number v-model="cfg.alerts.product_limits[key]" :max="max" :min="max<=5?0.01:key==='percent'?0:1"
+              :precision="max<=5?2:0" :step="max<=5?0.1:1"/>
+          </el-form-item>
+        </div>
+      </fieldset>
       <el-form-item label="北京时间工作日历">
         <el-switch :model-value="!!cfg.alerts.calendar" active-text="按工作时段" inactive-text="连续计时"
           @change="on=>cfg.alerts.calendar=on?{days:[1,2,3,4,5],slots:[['09:00','18:00']],holidays:[],extra:[]}:null"/>
