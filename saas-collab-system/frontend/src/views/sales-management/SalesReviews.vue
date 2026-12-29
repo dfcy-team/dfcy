@@ -1,6 +1,8 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { get,post,date,stamp,levels,stages,states,kinds } from './reviewWorkspace'
+import { ElMessageBox, ElMessage } from 'element-plus'
+import { downloadApiFile } from '../../api/request'
 import ReviewConfig from './ReviewConfig.vue'
 import ReviewProduct from './ReviewProduct.vue'
 import ReviewStats from './ReviewStats.vue'
@@ -204,6 +206,22 @@ function progress(i){
   const start=Date.parse(i.started)
   return Math.min(100,Math.max(0,Math.floor(100*(now.value-start)/(Date.parse(i.due)-start))))
 }
+async function exportCurrent(){
+  const n=generation
+  const params=new URLSearchParams({view:tab.value==='products'?'stats':tab.value,stores:selected.value.join(','),export:'xlsx'})
+  for(const [key,value] of Object.entries(query.value))if(value!=null)params.set(key,value)
+  if(range.value?.length){params.set('start',range.value[0]);params.set('end',range.value[1])}
+  const name=tabs[tab.value]
+  try{
+    await ElMessageBox.confirm(name+' · '+selected.value.length+' 家店铺 · '+(range.value?.join(' 至 ') || '不限日期')+' · 当前筛选共 '+count.value+' 条，下载时重新核验权限。','导出 Excel')
+  }catch{return}
+  if(n!==generation || pending.value)return
+  busy.value=true
+  try{
+    const response=await downloadApiFile('/api/internal/sales-management/reviews/?'+params.toString(),name+'.xlsx')
+    if(!response.success)ElMessage.error(response.message || '导出失败')
+  }finally{busy.value=false}
+}
 async function preview(recheck=false){
   const n=generation, rows=[...checked.value]
   busy.value=true
@@ -247,6 +265,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
 <ReviewProduct v-if="productPage" :scope="productPage" @back="closeProduct"/>
 <main v-show="!productPage" class="reviews">
   <header><h2>评论管理</h2><span>外发关闭 · 买家回复与飞书通知仅可预览</span>
+    <el-button v-if="['list','products','issues'].includes(tab)" :disabled="pending || busy || loading || !count" @click="exportCurrent">导出 Excel</el-button>
     <el-button @click="change('logs');query.kind='product_alert';load()">商品预警记录</el-button>
     <el-button v-if="tab==='list'" type="primary" :disabled="pending || !shops.some(s=>selected.includes(s.id) && s.manage && s.platform!=='tiktok')" @click="sync=true">同步评论</el-button>
   </header>

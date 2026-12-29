@@ -22,6 +22,7 @@ from .alerts import (DEFAULT, limit_hours, default_owner, eligible, policy_for, 
                      related_cases, routes, transition, translation, warning_at)
 from .api import SettingsInput
 from .worktime import elapsed
+from .exports import export_xlsx
 from .product_alerts import EVENTS, TOPICS, topics, cross_store_preview
 from .models import ProductReview, ReviewCase, ReviewEvent, ReviewPolicy, ReviewReply, ReviewSettings
 from .service import READ, MANAGE, stores, decision
@@ -348,7 +349,7 @@ def stats(qs, params, now):
 
     offset = (number(params.get("page", 1))-1)*30
     products = sorted(groups.values(), key=sort_key)
-    shown = products[offset:offset+30]
+    shown = products if params.get("export") == "xlsx" else products[offset:offset+30]
     selected = {id(g) for g in shown}
     cutoff = datetime.combine(now.astimezone(BJ).date()+timedelta(days=1), time.min, BJ)
     periods = {"all": Q(), "week": Q(posted__gte=cutoff-timedelta(days=7)),
@@ -593,6 +594,8 @@ def read(request):
         qs = classified(qs, selected)
     if view == "stats":
         summary = stats(qs, p, now)
+        if p.get("export") == "xlsx" and "products" in summary:
+            return export_xlsx(view, summary["products"]["rows"], user, selected)
         summary["badge"] = (summary["open"] if selected == scopes else
                             priority(all_reviews).exclude(stage="resolved").count())
         return summary
@@ -625,6 +628,8 @@ def read(request):
         qs = qs.filter(pk__in=missing)
     qs = qs.annotate(notes=Count("events", filter=Q(events__action="内部备注")),
                      notifications=Count("events", filter=Q(events__kind="alert")))
+    if view in ("list", "issues") and p.get("export") == "xlsx":
+        return export_xlsx(view, qs, user, selected)
     if view == "detail":
         row = get_object_or_404(qs, pk=number(p.get("review")))
         result = serialize_rows([row], managed, True)[0]

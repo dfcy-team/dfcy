@@ -69,7 +69,9 @@ class Reviews(APIView):
     def get(self, request, store_id=None):
         if "view" in request.query_params:
             from .workspace import read
-            return success_response(read(request))
+            from django.http import HttpResponse
+            result = read(request)
+            return result if isinstance(result, HttpResponse) else success_response(result)
         visible = stores(request.user, READ)
         if store_id is None:
             managed = set(stores(request.user, MANAGE).values_list("pk", flat=True))

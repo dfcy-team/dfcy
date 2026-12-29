@@ -686,3 +686,29 @@ def test_product_preview_owner_and_subscriber_separation(setup):
     refresh(store, {"p"}, FRIDAY)
     assert not ReviewEvent.objects.filter(kind="product_alert", finished__isnull=True).exists()
     assert not FeishuDelivery.objects.exists() and not ReviewReply.objects.exists()
+
+
+def test_three_exports_and_formula_safety(setup):
+    from io import BytesIO
+    from openpyxl import load_workbook
+    from tests.test_reviews_v3 import BASE, create_scope
+    from apps.sales_reviews.models import ReviewEvent
+    client, _, store, row = setup
+    row.product = "=1+1"
+    row.text = "=HYPERLINK(1)"
+    row.save()
+    other = create_scope("blocked")[2]
+    for view in ("list", "issues", "stats"):
+        params = dict(view=view, export="xlsx", stores=str(store.pk))
+        response = client.get(BASE, params)
+        assert response.status_code == 200
+        workbook = load_workbook(BytesIO(response.content))
+        sheet = workbook.active
+        assert sheet.max_row == 2
+        assert not any(c.data_type == "f" for c in sheet[2])
+        assert any(c.value == row.product for c in sheet[2])
+        if view != "stats":
+            assert sheet["A2"].value == str(row.pk)
+        params["stores"] = str(other.pk)
+        assert client.get(BASE, params).status_code == 403
+    assert ReviewEvent.objects.filter(kind="export").count() == 3
