@@ -1180,3 +1180,53 @@ def test_review_mapping_scoped_unlink_and_relink(setup):
     assert ReviewEvent.objects.filter(kind="mapping").count() == 2
     original.refresh_from_db()
     assert original.internal_sku_id == sku.pk
+
+
+def test_high_star_complaint_and_private_note(setup):
+    from tests.test_reviews_v3 import BASE
+    from apps.sales_reviews.alerts import preview_card, transition
+    from apps.sales_reviews.models import ReviewSettings, ReviewPolicy, ReviewCase, ReviewReply, ReviewEvent
+    client, actor, store, row = setup
+    row.stars, row.text = 5, "Great, but one piece is missing."
+    row.save()
+    cfg = dict(DEFAULT, enabled=True, negative=["missing"], owner=actor.pk, auto_assign=True)
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts=cfg)
+    ReviewSettings.objects.create(store=store, editor=actor, enabled_since=row.posted, auto_enabled=True,
+        templates=[dict(name="en", language="en", content="Thank you")],
+        rules=[dict(template="en", language="en", stars=[5], include=["Great"], exclude=[], priority=1,
+                    enabled=True, delay_minutes=15)])
+    issue = detect(row, cfg)
+    issue = transition(row, actor, "note", issue.version, note="private-marker")
+    detect(row, cfg)
+    assert ReviewCase.objects.count() == 1 and "missing" in issue.reasons
+    data = client.post(f"{BASE}{store.pk}/preview/", {"ids":[row.pk]}, format="json").data["data"]["rows"][0]
+    assert data["mode"] == "manual" and not data["content"] and "风险" in data["reason"]
+    assert ReviewEvent.objects.filter(review=row, data__note="private-marker").exists()
+    assert "private-marker" not in str([preview_card(row, issue, "首次预警"),data,row.text,row.response])
+    stats = client.get(BASE, {"view":"stats"}).data["data"]
+    assert stats["avg"] == 5 and stats["total"] == stats["good"] == 1
+    assert not ReviewReply.objects.exists()
+
+
+def test_revised_review_loses_translation_preserves_evidence(setup):
+    from hashlib import sha256
+    from unittest.mock import patch
+    from apps.sales_reviews.models import ReviewTranslation, ReviewEvent, ReviewSettings
+    from apps.sales_reviews.service import synchronize
+    from apps.sales_reviews.alerts import translation
+    _, actor, store, row = setup
+    ReviewTranslation.objects.create(review=row, source_digest=sha256(row.text.encode()).hexdigest(), chinese="旧译文")
+    cfg = ReviewSettings.objects.create(store=store, editor=actor, last_sync=row.posted)
+    comment = dict(comment_id=int(row.external_id), item_id=51, model_sku="s", rating_star=2,
+                   comment="Updated", create_time=int(row.posted.timestamp()))
+    with patch("apps.sales_reviews.service.client_for") as factory:
+        api = factory.return_value
+        api.authorization.platform = "shopee"
+        api.authorization.platform_store_id = row.shop
+        api._request.return_value = {"response":{"item_comment_list":[comment],"more":False}}
+        synchronize(cfg)
+        synchronize(cfg)
+    revision = ReviewEvent.objects.get(review=row, kind="revision")
+    assert revision.data["text"] == row.text and revision.data["chinese"] == "旧译文"
+    row.refresh_from_db()
+    assert row.text == "Updated" and not translation(row)[0]

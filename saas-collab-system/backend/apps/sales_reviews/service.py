@@ -36,7 +36,10 @@ def decision(review, config, trace=None):
     if review.replied is not False or hasattr(review, "attempt"):
         return "skip", ""
     policy = policy_for(config.store)
-    if review.stars not in policy["good"] or risk(review.stars, review.text + "\n" + translation(review)[0], policy)[0]:
+    level, reasons = risk(review.stars, review.text + "\n" + translation(review)[0], policy)
+    if review.stars not in policy["good"] or level:
+        if trace is not None:
+            trace["reason"] = ("命中风险，转人工：" + "、".join(reasons)) if level else "不属于好评，转人工"
         return "manual", ""
     templates = {t["name"]: t for t in config.templates if t.get("enabled", True)}
     rules = []

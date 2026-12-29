@@ -898,7 +898,7 @@ def write(request, store, action):
             trace = {}
             mode, content = decision(row, cfg, trace)
             reason = ("已回复或状态未知" if row.replied is not False else "已有发送记录" if hasattr(row, "attempt")
-                      else "需人工处理" if mode in ("skip", "manual") else "")
+                      else trace.get("reason") or "需人工处理" if mode in ("skip", "manual") else "")
             if not reason and (not auth or auth.platform_store_id != row.shop or auth.platform != row.platform
                                or (auth.expires_at and auth.expires_at <= timezone.now())):
                 reason = "授权无效或店铺绑定已变更"

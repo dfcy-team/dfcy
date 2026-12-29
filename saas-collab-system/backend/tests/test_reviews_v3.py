@@ -193,10 +193,17 @@ def test_catalog_mapping_and_drill_are_consistent(setup):
 ])
 def test_card_deadline(setup, seconds, label):
     from apps.sales_reviews.alerts import DEFAULT, detect, preview_card
-    _, _, _, row = setup
+    client, _, _, row = setup
     issue = detect(row, DEFAULT)
-    with patch("apps.sales_reviews.alerts.timezone.now", return_value=issue.due + timedelta(seconds=seconds)):
+    now = issue.due + timedelta(seconds=seconds)
+    with patch("apps.sales_reviews.alerts.timezone.now", return_value=now):
         result = preview_card(row, issue, "demo")
+        detail = client.get(BASE, {"view":"detail","review":row.pk}).data["data"]
+        late = client.get(BASE, {"view":"issues","stage":"late"}).data["data"]
+        rows = client.get(BASE, {"view":"list"}).data["data"]["rows"]
+    assert detail["card"]["countdown"] == label
+    assert rows[0]["issue"]["due"] == detail["issue"]["due"] == issue.due
+    assert len(late["rows"]) == late["handoff"]["late"] == int(seconds >= 0)
     assert result["countdown"] == label
     assert result["receivable"] == 0 and not result["delivery"]
 
@@ -242,11 +249,16 @@ def test_transfer_excludes_old_recipient_then_revocation(setup):
 
 
 def test_reference_totals(setup):
-    client, _, store, row = setup
+    client, actor, store, row = setup
     row.delete()
     for n, stars in enumerate([5, 5, 5, 5, 4, 4, 3, 2, 1, 1]):
         ProductReview.objects.create(store=store, shop="9", platform="shopee", stars=stars, external_id=str(n),
                                      posted=timezone.now(), replied=None if n == 9 else n < 4)
+    from apps.sales_reviews.alerts import DEFAULT, detect, transition
+    low = ProductReview.objects.get(store=store, external_id="9")
+    issue = detect(low, dict(DEFAULT, auto_assign=True, owner=actor.pk))
+    for note in ("first", "second"):
+        issue = transition(low, actor, "note", issue.version, note=note)
     data = client.get(BASE, {"view": "stats", "sort": "rate"}).data["data"]
     assert [data[k] for k in ("total", "avg", "good", "low", "unanswered", "unknown")] == [10, 3.5, 6, 4, 5, 1]
 
