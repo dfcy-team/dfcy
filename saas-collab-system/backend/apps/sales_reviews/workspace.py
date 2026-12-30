@@ -5,7 +5,7 @@ from django.utils.crypto import salted_hmac
 
 from django.db import transaction
 from django.db.models import Avg, Case, Count, F, IntegerField, Q, Value, When, DateTimeField
-from django.db.models import DateField, Min, Sum
+from django.db.models import DateField, Max, Min, Sum
 from django.db.models.functions import Cast, Coalesce
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -214,6 +214,15 @@ def topic_groups(qs):
     return groups
 
 
+def keyword_stores(qs):
+    assignments = {}
+    for groups in topic_groups(qs).values():
+        for terms, stores_for_rule in groups.items():
+            for term in terms:
+                assignments.setdefault(term, set()).update(stores_for_rule)
+    return assignments
+
+
 def topic_filter(name, groups):
     condition = Q(corrected_topics__contains=f"\n{name}\n")
     for terms, stores_for_rule in groups.get(name, {}).items():
@@ -248,6 +257,11 @@ def next_reply(qs, current, managed):
 
 
 def filter_reviews(qs, p, now):
+    if p.get("product_platform"):
+        qs = qs.filter(platform=p["product_platform"])
+    if p.get("keyword"):
+        term = p["keyword"]
+        qs = qs.filter(text__icontains=term, store_id__in=keyword_stores(qs).get(term, set()))
     if p.get("topic"):
         qs = qs.filter(topic_filter(p["topic"], topic_groups(qs)))
     field = "first_seen_at" if p.get("date_field") == "first_seen" else "posted"
@@ -588,7 +602,7 @@ def serialize_rows(rows, managed, detail=False):
                 warning=warning_at(issue), found=issue.found, resolved=issue.resolved, notes=r.notes,
                 owner=None if revoked else issue.owner_id,
                 owner_name="需重新指派" if revoked else (owner.full_name or owner.username) if owner else "",
-                bound=issue.owner_id in bound, notifications=r.notifications)
+                last_follow=getattr(r, "last_follow", None), bound=issue.owner_id in bound, notifications=r.notifications)
             if detail and can:
                 result["card"] = preview_card(r, issue, title or r.product)
         results.append(result)
@@ -691,11 +705,10 @@ def product_summary(qs, params, now, user):
     period = dated(scope, "posted", params)
     result["comparison"] = list(period.values("platform", "store_id", "store__code", "product", "sku").annotate(
         **totals()).order_by("-total", "store__code", "sku"))
-    assignments = {}
-    for groups in topic_groups(period).values():
-        for terms, stores_for_rule in groups.items():
-            for term in terms:
-                assignments.setdefault(term, set()).update(stores_for_rule)
+    result["by_platform"] = list(period.values("platform").annotate(**totals()).order_by("platform"))
+    result["by_store"] = list(period.values("platform", "store_id", "store__code").annotate(
+        **totals()).order_by("platform", "store__code", "store_id"))
+    assignments = keyword_stores(period)
     words = {}
     keys = list(assignments)
     for start in range(0, len(keys), 100):
@@ -886,6 +899,8 @@ def read(request):
             open=Count("pk", filter=OPENABLE), restricted=Count("pk", filter=RESTRICTED),
             unknown=Count("pk", filter=UNKNOWN_REPLY))
         reply_counts["denominator"] = reply_counts["sent"] + reply_counts["open"]
+    if view == "issues":
+        qs = qs.annotate(last_follow=Max("events__created", filter=Q(events__kind="issue", events__actor__isnull=False)))
     qs = qs.annotate(notes=Count("events", filter=Q(events__action="内部备注")),
                      notifications=Count("events", filter=Q(events__kind="alert")))
     if view in ("list", "issues") and p.get("export") == "xlsx":

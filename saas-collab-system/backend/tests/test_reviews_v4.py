@@ -1904,7 +1904,7 @@ def test_two_platform_three_variants_drill_and_empty_days(setup):
     from apps.masterdata.models import StoreMaster, PlatformMaster
     from apps.sales_reviews.models import ProductReview
     from tests.test_reviews_v3 import BASE
-    client, _, store, row = setup
+    client, actor, store, row = setup
     tenant = store.tenant
     platform = PlatformMaster.objects.create(tenant=tenant, code="lz", name="Lazada", platform_type="lazada")
     peer = StoreMaster.objects.create(tenant=tenant, platform=platform, code="lz", name="lz",
@@ -1925,6 +1925,19 @@ def test_two_platform_three_variants_drill_and_empty_days(setup):
     data = client.get(BASE, params).data["data"]
     assert [point["total"] for point in data["trend"]] == [0,0,6]
     assert len(data["comparison"]) == 6
+    assert {g["platform"]: (g["valid"],g["avg"]) for g in data["by_platform"]} == {
+        "shopee":(3,2), "lazada":(3,2)}
+    assert {g["store_id"]:g["total"] for g in data["by_store"]} == {store.pk:3,peer.pk:3}
+    for group in data["by_platform"]:
+        rows = client.get(BASE,dict(params,view="list",product_platform=group["platform"])).data["data"]["rows"]
+        assert len(rows)==3 and all(r["platform"]==group["platform"] for r in rows)
+    from apps.sales_reviews.models import ReviewPolicy
+    ProductReview.objects.filter(pk__in=ids.values()).update(text="broken broken")
+    ReviewPolicy.objects.create(store=peer, alerts={"topic_rules":{"质量":["defective"]}}, editor=actor)
+    result = client.get(BASE, params).data["data"]
+    assert result["keywords"]["broken"] == 3
+    hits = client.get(BASE,dict(params,view="list",keyword="broken")).data["data"]["rows"]
+    assert {r["id"] for r in hits} == {pk for (s,k),pk in ids.items() if s==store.pk}
     for shop in (store,peer):
         scoped = client.get(BASE, dict(params, stores=shop.pk)).data["data"]
         assert len(scoped["comparison"]) == 3

@@ -1,7 +1,7 @@
 <script setup>
 import {ref,onMounted,onBeforeUnmount,computed} from 'vue'
 import {ElMessageBox,ElMessage} from 'element-plus'
-import {get,post,stamp} from './reviewWorkspace'
+import {get,post,stamp,stages} from './reviewWorkspace'
 import ReviewStats from './ReviewStats.vue'
 import ReviewEvidence from './ReviewEvidence.vue'
 import ReviewDetail from './ReviewDetail.vue'
@@ -36,6 +36,7 @@ async function mapSku(row,unlink){
   finally{mapping.value=false}
 }
 const tab=ref('商品概览'),data=ref(),rows=ref(),error=ref(''),detail=ref(),page=ref(1),filter=ref({})
+const allHistory=ref(false)
 const cross=ref(false),evidence=ref(),historyPage=ref(1),crossPage=ref(1)
 function historyChanged(){
   data.value=null
@@ -58,7 +59,7 @@ async function load(){
     if(['买家评价','差评与售后'].includes(tab.value)){
       const issues=tab.value==='差评与售后'
       const params={...base,stage:'all',...filter.value,view:issues?'issues':'list',page:page.value}
-      if(issues && ['open','late'].includes(params.stage)){delete params.start;delete params.end}
+      if(issues && (allHistory.value || ['open','late'].includes(params.stage))){delete params.start;delete params.end}
       const result=await get(params)
       if(id===revision)rows.value=result
     }
@@ -66,6 +67,7 @@ async function load(){
 }
 function change(name,params={}){
   tab.value=name
+  allHistory.value=false
   filter.value={...params}
   page.value=1
   detail.value=null
@@ -130,7 +132,17 @@ onBeforeUnmount(()=>revision++)
           </template></el-table-column>
         </el-table>
       </details>
-      <p>投诉关键词 <el-tag v-for="(count,word) in data.keywords" :key="word">{{word}} · {{count}}</el-tag></p>
+      <p>投诉关键词 <el-button v-for="(count,word) in data.keywords" :key="word" link type="primary"
+        @click="change('买家评价',{keyword:word})">{{word}} · {{count}}</el-button></p>
+      <h3>平台与店铺小计</h3>
+      <section v-for="group in data.by_platform" :key="group.platform">
+        <el-button link type="primary" @click="change('买家评价',{product_platform:group.platform})">
+          {{group.platform}} · {{group.total}} 条 · 均分 {{score(group.avg)}}
+        </el-button>
+        <el-button v-for="shop in data.by_store.filter(s=>s.platform===group.platform)" :key="shop.store_id"
+          link @click="change('买家评价',{store_id:shop.store_id})">{{shop.store__code}} · {{shop.total}} 条 · 均分 {{score(shop.avg)}}</el-button>
+      </section>
+      <h3>规格比较</h3>
       <el-table :data="data.comparison">
         <el-table-column prop="platform" label="平台"/><el-table-column prop="store__code" label="店铺"/>
         <el-table-column label="规格"><template #default="{row}">{{row.sku || '未知规格'}}</template></el-table-column><el-table-column label="评分"><template #default="{row}">{{score(row.avg)}}</template></el-table-column>
@@ -148,6 +160,9 @@ onBeforeUnmount(()=>revision++)
         <div v-if="data.history_total>50">单店记录<el-pagination v-model:current-page="historyPage" :page-size="50" :total="data.history_total" layout="total,prev,pager,next" @current-change="historyChanged"/></div>
         <div v-if="data.cross_total>50">跨店记录<el-pagination v-model:current-page="crossPage" :page-size="50" :total="data.cross_total" layout="total,prev,pager,next" @current-change="historyChanged"/></div>
       </template>
+      <el-switch v-if="tab==='差评与售后'" v-model="allHistory" active-text="全部历史" inactive-text="所选期间"
+        @change="page=1;load()"/>
+      <p v-if="filter.keyword">命中关键词 · {{filter.keyword}}</p>
       <el-input v-model="filter.q" clearable placeholder="原文或译文" @keyup.enter="page=1;load()"/>
       <el-button v-if="tab==='买家评价'" @click="emit('filter',{...base,...filter})">在评论列表筛选这些评价</el-button>
       <el-button @click="page=1;load()">查询</el-button><el-button @click="change(tab)">重置</el-button>
@@ -157,6 +172,12 @@ onBeforeUnmount(()=>revision++)
         <el-table-column label="图片与视频"><template #default="{row}">
           <el-button v-if="row.images?.length || row.videos?.length" link @click="detail=row.id">{{row.images?.length || 0}} 张图片 · {{row.videos?.length || 0}} 段视频</el-button>
           <span v-else>—</span>
+        </template></el-table-column>
+        <el-table-column v-if="tab==='差评与售后'" label="跟进状态" min-width="180"><template #default="{row}">
+          <template v-if="row.issue">{{stages[row.issue.state]}} · 截止 {{stamp(row.issue.due)}}
+            <p>最近跟进 {{stamp(row.issue.last_follow)}}</p>
+          </template>
+          <span v-else>存量评价，暂无跟进记录</span>
         </template></el-table-column>
         <el-table-column label="负责人"><template #default="{row}">{{row.issue?.owner_name || '—'}}</template></el-table-column>
         <el-table-column label="详情"><template #default="{row}"><el-button link @click="detail=row.id">{{tab==='差评与售后'?'查看订单、售后与原评':'查看原评与记录'}}</el-button></template></el-table-column>

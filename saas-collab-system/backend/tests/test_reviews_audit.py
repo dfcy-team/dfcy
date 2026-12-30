@@ -238,3 +238,48 @@ def test_logs_separate_cache_activity_and_safe_config_changes(setup):
     assert settings["data"]["diff"]["alerts.escalation_hours"] == [24, 6]
     assert "test@example.invalid" not in str(settings)
     assert settings["data"]["diff"]["alerts.severe"][1] == ["＊＊＊"]
+
+
+def test_snapshot_reconciles_ingestion_reports_three_exports_and_previews(setup):
+    from io import BytesIO
+    from openpyxl import load_workbook
+    from django.utils import timezone
+    from apps.integrations.models import FeishuDelivery
+    from apps.sales_reviews.models import ReviewEvent, ReviewPolicy, ReviewSettings
+    from apps.sales_reviews.tasks import BJ, sync_reviews
+    client, actor, store, seed = setup
+    now = timezone.now().astimezone(BJ)
+    seed.posted = now - timedelta(days=10)
+    seed.first_seen_at = seed.posted
+    seed.save()
+    at = (now - timedelta(days=1)).replace(hour=12)
+    cfg = ReviewSettings.objects.create(store=store, editor=actor, last_sync=now-timedelta(days=2))
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts=dict(
+        DEFAULT, enabled=True, auto_assign=True, owner=actor.pk, channels=["internal"]))
+    comments = [dict(comment_id=200+i, item_id=50+i, model_sku="a", rating_star=i%5+1,
+                     create_time=int(at.timestamp()), comment="packaging") for i in range(35)]
+    with patch("apps.sales_reviews.service.client_for") as factory:
+        api = factory.return_value
+        api.authorization.platform, api.authorization.platform_store_id = "shopee", "9"
+        api._request.return_value = {"response": {"item_comment_list": comments, "more": False}}
+        sync_reviews(cfg.pk, actor.pk)
+    imported = ProductReview.objects.exclude(pk=seed.pk)
+    assert set(imported.values_list("external_id", flat=True)) == {str(c["comment_id"]) for c in comments}
+    all_ids = set(imported.values_list("pk", flat=True))
+    low = set(imported.filter(stars__lte=3).values_list("pk", flat=True))
+    assert len(all_ids) == 35 and len(low) == 21
+    def read(view, **extra):
+        return client.get(BASE, dict(view=view, stores=str(store.pk), start=at.date(), end=at.date(), **extra))
+    for view in ("stats", "report"):
+        summary = read(view).data["data"]
+        assert (summary["total"], summary["low"], summary["avg"], summary["good"]) == (35, 21, 3, 14)
+        assert summary["topics"]["包装"] == 35
+    for view, expected in [("list", all_ids), ("issues", low)]:
+        assert {r["id"] for p in [1,2] for r in read(view, page=p).data["data"]["rows"]} == expected
+        sheet = load_workbook(BytesIO(read(view, export="xlsx").content)).active
+        assert {int(r[0]) for r in list(sheet.values)[1:]} == expected
+    products = list(load_workbook(BytesIO(read("stats", export="xlsx").content)).active.values)[1:]
+    assert len(products) == 35 and sum(r[4] for r in products) == 35 and sum(r[6] for r in products) == 21
+    events = ReviewEvent.objects.filter(kind="alert", status="preview")
+    assert set(events.values_list("review_id", flat=True)) == low and events.count() == len(low)
+    assert not FeishuDelivery.objects.exists() and not ReviewReply.objects.exists()
