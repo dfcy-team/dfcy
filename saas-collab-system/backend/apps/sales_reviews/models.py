@@ -25,7 +25,14 @@ class ProductReview(models.Model):
     stars = models.PositiveSmallIntegerField()
     text = models.TextField(blank=True)
     images = models.JSONField(default=list)
+    videos = models.JSONField(null=True, editable=False)
     posted = models.DateTimeField()
+    # Delimit whole labels so each corrected topic is filterable on SQLite and MySQL.
+    corrected_topics = models.TextField(null=True, editable=False)
+    order_ref = models.CharField(max_length=191, null=True, editable=False)
+    first_seen_at = models.DateTimeField(null=True, editable=False)
+    removed_at = models.DateTimeField(null=True, editable=False)
+    imported_history = models.BooleanField(null=True, editable=False)
     replied = models.BooleanField(null=True)
     response = models.TextField(blank=True)
 
@@ -34,6 +41,16 @@ class ProductReview(models.Model):
             fields=("store", "platform", "shop", "external_id"), name="sales_review_identity"
         )]
         indexes = [models.Index(fields=("store", "posted"), name="sales_review_date")]
+
+
+class ReviewMapping(models.Model):
+    store = models.ForeignKey("masterdata.StoreMaster", on_delete=models.PROTECT)
+    product = models.CharField(max_length=240)
+    sku = models.CharField(max_length=191)
+    internal = models.ForeignKey("products.ProductSKU", null=True, on_delete=models.SET_NULL)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("store", "product", "sku"), name="review_mapping_scope")]
 
 
 class ReviewReply(models.Model):
@@ -45,10 +62,20 @@ class ReviewReply(models.Model):
     created = models.DateTimeField(auto_now_add=True)
 
 
+class ReviewDefaults(models.Model):
+    tenant = models.OneToOneField("tenants.Tenant", on_delete=models.PROTECT)
+    sections = models.JSONField(default=dict)
+    version = models.PositiveIntegerField(default=0)
+    editor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+
+
 class ReviewPolicy(models.Model):
+    overrides = models.JSONField(null=True, editable=False)
     store = models.OneToOneField("masterdata.StoreMaster", on_delete=models.PROTECT)
     alerts = models.JSONField(default=dict)
     interval = models.PositiveSmallIntegerField(default=1)
+    sync_minutes = models.PositiveSmallIntegerField(null=True)
+    product_checked_at = models.DateTimeField(null=True, editable=False)
     hour = models.PositiveSmallIntegerField(default=0)
     editor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
     version = models.PositiveIntegerField(default=0)
@@ -66,10 +93,17 @@ class ReviewCase(models.Model):
     started = models.DateTimeField()
     due = models.DateTimeField()
     warning = models.DateTimeField(null=True)
+    needs_after = models.BooleanField(null=True, editable=False)
+    exchange = models.ForeignKey("sales_management.OrderRegistration", null=True, on_delete=models.PROTECT)
+    aftersales = models.ForeignKey("sales_management.AftersalesCase", null=True, on_delete=models.PROTECT)
+    escalation_at = models.DateTimeField(null=True, editable=False)
 
     def save(self, *args, **kwargs):
         from .alerts import warning_at
+        from datetime import timedelta
+        from .worktime import advance
         self.warning = warning_at(self)
+        self.escalation_at = advance(self.due, timedelta(hours=self.snapshot.get("escalation_hours", 24)), self.snapshot.get("calendar"))
         super().save(*args, **kwargs)
 
     next_check = models.DateTimeField(null=True, db_index=True)
