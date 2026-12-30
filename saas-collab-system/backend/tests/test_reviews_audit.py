@@ -181,6 +181,29 @@ def test_two_incidents_one_product_and_distinct_evidence(setup):
         assert [r["id"] for r in data["rows"]] == [row.pk]
 
 
+def test_daily_report_weights_stores_and_keeps_decline_windows_and_sample_ids(setup):
+    from apps.masterdata.models import StoreMaster
+    client, _, store, row = setup
+    second = StoreMaster.objects.get(pk=store.pk)
+    second.pk, second.code, second.name = None, "other-test", "other-test"
+    second.save()
+    row.product, row.posted, row.stars, row.text = "same", FRIDAY, 1, "packaging"
+    row.save()
+    for n, (shop, age, stars) in enumerate([(store, 1, 5), (second, 0, 5), (second, 0, 5)]):
+        ProductReview.objects.create(store=shop, shop=str(shop.pk), platform="shopee", external_id=f"rank-{n}",
+                                     product="same", posted=FRIDAY-timedelta(days=age), stars=stars)
+    def read(**params):
+        with patch("apps.sales_reviews.workspace.timezone.now", return_value=FRIDAY+timedelta(days=1)):
+            return client.get(BASE, dict(view="report", **params)).data["data"]
+    data = read()
+    assert data["total"] == 3 and data["avg"] == pytest.approx(11/3)
+    assert len(data["top_low"]) == len(data["declines"]) == 1
+    assert data["declines"][0]["drop"] == 4 and data["declines"][0]["store_id"] == store.pk
+    assert read(scope="store", stores=second.pk)["previous"]["valid"] == 0
+    assert read(drill="product", store_id=second.pk, product="same")["count"] == 2
+    assert [r["id"] for r in read(drill="topic", topic="包装")["rows"]] == [row.pk]
+
+
 def test_calendar_preview_matches_draft_not_saved_settings(setup):
     from apps.sales_reviews.models import ReviewPolicy, ReviewEvent
     client, actor, store, row = setup

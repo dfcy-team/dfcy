@@ -170,6 +170,25 @@ it('applies authorized scope, discards stale results and never sends while brows
   w.unmount()
 })
 
+it('keeps a read-only shop in scope across offline retry and keyboard focus',async()=>{
+  request.mockResolvedValueOnce(ok({stores:[stores[1]]})).mockRejectedValueOnce(new Error('网络中断'))
+    .mockResolvedValue(ok({rows:[],count:0,badge:0}))
+  const w=mount(SalesReviews,{global,attachTo:document.body})
+  try{
+    await flushPromises()
+    expect(w.text()).toContain('只读')
+    expect(w.text()).toContain('网络中断')
+    const retry=w.findAll('button').find(b=>b.text()==='重试')
+    retry.element.focus()
+    expect(document.activeElement).toBe(retry.element)
+    await retry.trigger('click')
+    await flushPromises()
+    expect(w.text()).not.toContain('网络中断')
+    expect(request.mock.calls.slice(1).map(([c])=>c.params.stores)).toEqual(['7','7'])
+    expect(request.mock.calls.every(([c])=>c.method==='get')).toBe(true)
+  }finally{w.unmount()}
+})
+
 it('renders a suggestion without a send action',async()=>{
   request.mockResolvedValue(ok({id:1,manage:true,suggestion:'Thanks',events:[],templates:[],images:[]}))
   const w=shallowMount(ReviewDetail,{global,props:{id:1}})
