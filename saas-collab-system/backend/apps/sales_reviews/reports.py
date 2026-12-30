@@ -2,7 +2,7 @@
 from datetime import timedelta
 
 from django.db.models import Avg, Count, Min, Q
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from .models import ProductReview, ReviewEvent, ReviewPolicy
 from .worktime import BJ, elapsed
@@ -65,19 +65,65 @@ def mark_reports(now):
 
 
 def report(qs, params, now, user, selected, managed):
-    from .workspace import classified, stats, totals, priority
+    from .workspace import classified, stats, totals, priority, number, page, topic_groups, topic_filter
     scope = params.get("scope", "company")
     if scope == "store" and len(selected) != 1:
         raise ValidationError("店铺报告请选择一家店铺")
+    employees = []
     if scope == "owner":
-        qs = qs.filter(issue__owner=user, store_id__in=managed)
+        from .alerts import eligible
+        from apps.masterdata.models import StoreMaster
+        shops = StoreMaster.objects.filter(pk__in=managed, tenant_id=user.tenant_id).select_related("reviewpolicy")
+        supervised = {}
+        for shop in shops:
+            policy = getattr(shop, "reviewpolicy", None)
+            supervisor = policy and policy.alerts.get("supervisor")
+            if (supervisor or shop.leader_id) == user.pk:
+                supervised[shop.pk] = shop
+        members = {}
+        for shop_id, pk in qs.filter(store_id__in=supervised, issue__owner__isnull=False).order_by().values_list(
+                "store_id", "issue__owner_id").distinct():
+            if pk == user.pk:
+                continue
+            person = eligible(supervised[shop_id], pk)
+            if person:
+                if pk not in members:
+                    employees.append(dict(id=pk, name=person.full_name or person.username))
+                members.setdefault(pk, set()).add(shop_id)
+        employee = number(params.get("employee") or user.pk)
+        if employee != user.pk and employee not in members:
+            raise PermissionDenied()
+        qs = qs.filter(issue__owner_id=employee, store_id__in=managed if employee == user.pk else members[employee])
     elif scope not in ("company", "store"):
         raise ValidationError("无效报告范围")
     start, end = bounds(now, params.get("period", "daily"))
     span = dict(start=start.date().isoformat(), end=(end.date()-timedelta(days=1)).isoformat())
     qs = classified(qs, selected).order_by()
-    summary = stats(qs, dict(**span, overview="1"), now)
     current = qs.filter(posted__gte=start, posted__lt=end)
+    drill = params.get("drill")
+    if drill:
+        if params.get("report_start") and params["report_start"] != span["start"]:
+            raise ValidationError("报告周期已变化，请重新计算")
+        if drill in ("open", "late"):
+            sample = priority(qs).exclude(stage="resolved")
+            if drill == "late":
+                sample = sample.filter(deadline__lte=now)
+        elif drill == "topic":
+            sample = current.filter(topic_filter(params.get("topic"), topic_groups(current)))
+        elif drill in ("stars", "store_id", "platform", "total"):
+            value = number(params.get(drill)) if drill in ("store_id", "stars") else params.get(drill)
+            sample = current if drill == "total" else current.filter(**{drill: value})
+        else:
+            raise ValidationError("无效报告明细")
+        return page(sample.order_by("-posted", "-pk").values("id", "store__code", "stars", "posted", "product"),
+                    params, lambda rows: rows)
+    summary = stats(qs, dict(**span, overview="1"), now)
+    summary["employees"] = employees
+    summary["platforms"] = list(current.values("platform").annotate(total=Count("pk")).order_by("platform"))
+    active = priority(qs).exclude(stage="resolved")
+    pending = {(r["store_id"], r["product"]):r["n"] for r in active.values("store_id", "product").annotate(n=Count("pk"))}
+    for item in summary["abnormal"]:
+        item["pending"] = pending.get((item["store_id"], item["product"]), 0)
     previous = qs.filter(posted__gte=start-(end-start), posted__lt=start)
     summary.update(**span, as_of=now, silent=not summary["total"], previous=previous.aggregate(**totals()),
                    distribution={str(n): count for n, count in current.values_list("stars").annotate(n=Count("pk"))})

@@ -112,3 +112,28 @@ def test_alert_evidence_keeps_trigger_sample_and_paginates_old_history(setup):
     assert data["rows"][0]["id"] == row.pk and data["rows"][0]["stars"] == 5
     assert data["rows"][0]["trigger_stars"] == 1
     assert not client.get(BASE, dict(view="evidence", event=event.pk+1)).data["data"]["rows"]
+
+
+def test_supervisor_report_employee_scope_and_drills(setup):
+    from apps.sales_reviews.models import ReviewPolicy
+    from tests.test_reviews_v3 import user_for, grant, READ, MANAGE
+    client, actor, store, row = setup
+    employee = user_for(store.tenant, "staff")
+    grant(employee, READ)
+    grant(employee, MANAGE)
+    cfg = dict(DEFAULT, enabled=True, auto_assign=True, owner=employee.pk, supervisor=actor.pk)
+    policy = ReviewPolicy.objects.create(store=store, alerts=cfg, editor=actor)
+    row.posted = FRIDAY
+    row.save()
+    detect(row, cfg)
+    def read(**params):
+        with patch("apps.sales_reviews.workspace.timezone.now",return_value=FRIDAY+timedelta(days=1)):
+            return client.get(BASE, dict(view="report", scope="owner", employee=employee.pk, **params))
+    summary = read().data["data"]
+    assert summary["total"] == 1 and summary["employees"][0]["id"] == employee.pk
+    assert summary["platforms"][0]["total"] == 1
+    assert read(drill="stars", stars=row.stars).data["data"]["rows"][0]["id"] == row.pk
+    assert read(drill="open").data["data"]["count"] == 1
+    policy.alerts["supervisor"] = None
+    policy.save()
+    assert read().status_code == 403
