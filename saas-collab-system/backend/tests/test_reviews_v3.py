@@ -261,6 +261,19 @@ def test_reference_totals(setup):
         issue = transition(low, actor, "note", issue.version, note=note)
     data = client.get(BASE, {"view": "stats", "sort": "rate"}).data["data"]
     assert [data[k] for k in ("total", "avg", "good", "low", "unanswered", "unknown")] == [10, 3.5, 6, 4, 5, 1]
+    for state, expected in {"reply_base":range(9), "sent":range(4), "open":range(4,9), "unknown":[9]}.items():
+        result = client.get(BASE, dict(view="list", state=state, quick_counts="1")).data["data"]
+        assert result["reply_counts"] == dict(sent=4, open=5, unknown=1, restricted=0, denominator=9)
+        assert {item["id"] for item in result["rows"]} == set(ProductReview.objects.filter(
+            store=store, external_id__in=list(map(str, expected))).values_list("pk", flat=True))
+    date = timezone.localdate(issue.found).isoformat()
+    params = dict(view="issues", date_field="found", start=date, end=date, stage="all")
+    cohort = client.get(BASE, params).data["data"]["cohort"]
+    assert cohort["total"] == 1 and cohort["done"] == 0
+    transition(low, actor, "resolve", issue.version, note="done")
+    closed = client.get(BASE, dict(params, stage="resolved")).data["data"]
+    assert closed["cohort"]["total"] == closed["cohort"]["done"] == 1
+    assert [r["id"] for r in closed["rows"]] == [low.pk]
 
 
 def test_severe_escalation_previews_once_and_preserves_history(setup):

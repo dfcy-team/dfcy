@@ -14,6 +14,7 @@ const success = data => ({ success: true, data });
 beforeEach(() => {
   vi.clearAllMocks(); auth.hasPermission.mockReturnValue(true);
   request.mockImplementation(async config => {
+    if (config.url.endsWith('cases/refund%3A42/')) return success({ store:{name:'test'}, history:[], expected_skus:{} });
     if (config.url.endsWith('settings/')) return success({ version: 0, interval_minutes: 60, is_enabled: false, warehouse_bound: false });
     if (config.url.endsWith('options/')) return success({ stores: [] });
     if (config.url.endsWith('import/')) return success({ warehouses: [] });
@@ -31,6 +32,15 @@ async function mount() {
 }
 
 describe('order aftersales workspace', () => {
+  it('opens only the requested review case through the existing detail endpoint', async () => {
+    const prior = location.href;
+    try {
+      history.replaceState({}, '', '?review_case=refund%3A42');
+      await mount();
+      expect(request.mock.calls.filter(([r])=>r.url.includes('/cases/')).map(([r])=>r.url)).toEqual([BASE+'cases/refund%3A42/']);
+      expect(request.mock.calls.every(([r])=>!r.method || r.method==='get')).toBe(true);
+    } finally { history.replaceState({}, '', prior); }
+  });
   it('renames the workspace and performs only reads on entry', async () => {
     await mount(); expect(wrapper.find('h1').text()).toBe('订单售后');
     expect(request.mock.calls.every(([config]) => !config.method && config.noMockFallback)).toBe(true);

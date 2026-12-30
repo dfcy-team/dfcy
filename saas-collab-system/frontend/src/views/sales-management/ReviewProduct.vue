@@ -1,33 +1,47 @@
 <script setup>
 import {ref,onMounted,onBeforeUnmount,computed} from 'vue'
 import {ElMessageBox,ElMessage} from 'element-plus'
-import {get,post,stamp} from './reviewWorkspace'
+import {get,post,stamp,stages} from './reviewWorkspace'
 import ReviewStats from './ReviewStats.vue'
+import ReviewEvidence from './ReviewEvidence.vue'
 import ReviewDetail from './ReviewDetail.vue'
 const props=defineProps({scope:Object})
-const emit=defineEmits(['back','mapped'])
+const emit=defineEmits(['back','mapped','filter'])
 const mapping=ref(false)
 async function mapSku(row,unlink){
   if(mapping.value)return
   const label=row.shop+' · '+row.product+' · '+row.sku
   let code=''
   try{
-    if(unlink)await ElMessageBox.confirm(label+' 将从 '+row.internal+' 解除关联，保留全部原评。','解除评论归集')
-    else code=(await ElMessageBox.prompt(label+' 的全部原评将按此内部 SKU 及所属 SPU 统计。','关联评论规格',{
+    if(!unlink)code=(await ElMessageBox.prompt(label+' 的全部原评将按此内部 SKU 及所属 SPU 统计。','关联评论规格',{
       inputPattern:/\S/,inputErrorMessage:'请输入完整内部 SKU 编码',inputPlaceholder:'内部 SKU 编码'
     })).value.trim()
   }catch{return}
   mapping.value=true
   try{
-    const result=await post(row.store_id,'mapping',{product:row.product,sku:row.sku,previous:row.internal || '',code})
+    const change={product:row.product,sku:row.sku,previous:row.internal || '',code}
+    const impact=await post(row.store_id,'mapping',{...change,preview:true})
+    const from=row.internal?'SPU '+impact.previous_spu+' / SKU '+row.internal:'未关联'
+    const to=unlink?'未关联':'SPU '+impact.spu+' / SKU '+impact.sku
+    try{
+      await ElMessageBox.confirm(label+'，仅此店铺规格。'+from+' → '+to+'。影响 '+impact.affected+
+        ' 条有效评价，跳过 '+impact.skipped+' 条已删除评价。原评保留。','预览关联影响',{confirmButtonText:'确认变更'})
+    }catch{return}
+    const result=await post(row.store_id,'mapping',{...change,proof:impact.proof})
     ElMessage.success('已重新归集 '+result.affected+' 条评价')
     emit('mapped')
     if(base.spu || base.mapped)emit('back')
     else {data.value=null;await load()}
-  }finally{mapping.value=false}
+  }catch(e){ElMessage.error(e.message)}
+  finally{mapping.value=false}
 }
 const tab=ref('商品概览'),data=ref(),rows=ref(),error=ref(''),detail=ref(),page=ref(1),filter=ref({})
-const cross=ref(false)
+const allHistory=ref(false)
+const cross=ref(false),evidence=ref(),historyPage=ref(1),crossPage=ref(1)
+function historyChanged(){
+  data.value=null
+  load()
+}
 const base={...props.scope.key,stores:props.scope.stores,start:props.scope.range[0],end:props.scope.range[1]}
 const title=computed(()=>data.value?.products.rows[0])
 const score=n=>n==null?'—':n.toFixed(2)
@@ -38,14 +52,14 @@ async function load(){
   error.value=''
   try{
     if(!data.value){
-      const result=await get({...base,view:'product',cross_store:cross.value?'1':'0'})
+      const result=await get({...base,view:'product',history_page:historyPage.value,cross_page:crossPage.value,cross_store:cross.value?'1':'0'})
       if(id!==revision)return
       data.value=result
     }
     if(['买家评价','差评与售后'].includes(tab.value)){
       const issues=tab.value==='差评与售后'
       const params={...base,stage:'all',...filter.value,view:issues?'issues':'list',page:page.value}
-      if(issues && ['open','late'].includes(params.stage)){delete params.start;delete params.end}
+      if(issues && (allHistory.value || ['open','late'].includes(params.stage))){delete params.start;delete params.end}
       const result=await get(params)
       if(id===revision)rows.value=result
     }
@@ -53,6 +67,7 @@ async function load(){
 }
 function change(name,params={}){
   tab.value=name
+  allHistory.value=false
   filter.value={...params}
   page.value=1
   detail.value=null
@@ -66,6 +81,7 @@ onBeforeUnmount(()=>revision++)
   <el-button @click="$emit('back')">返回原页面</el-button>
   <h2>商品评价详情 · {{title?.title || base.product || title?.code}}</h2>
   <p>{{scope.range.join(' 至 ')}} · 北京时间 · 仅在当前授权范围内统计</p>
+  <p v-if="base.topic">问题分类 · {{base.topic}} · 评价样本限此分类，平台官方累计评分按商品展示。</p>
   <el-alert v-if="error" type="error" :title="error" :closable="false"/>
   <el-button v-if="error" @click="load">重试</el-button>
   <template v-if="data">
@@ -82,7 +98,7 @@ onBeforeUnmount(()=>revision++)
         <p v-if="cross && !data.cross_alerts?.length">未命中或有效店铺不足两家</p>
       </section>
       <p v-if="data.master">关联仅用于评论统计，不改动刊登档案。未知平台规格不自动归集。</p>
-      <p>累计评分来源 · {{data.rating?.source || '已同步评价加权'}} · {{stamp(data.rating?.at || data.as_of)}} · 期间评分按有效原评加权</p>
+      <p>累计评分来源 · {{data.rating?.source || '已同步评价加权'}} · {{data.rating?.at?'采集于 '+stamp(data.rating.at):'计算于 '+stamp(data.as_of)}} · 期间评分按有效原评加权</p>
       <details v-if="data.rating_history?.length"><summary>平台评分快照</summary>
         <p v-for="point in data.rating_history" :key="point.at">{{stamp(point.at)}} · {{point.source}} · {{point.value ?? '官方值不可用'}}</p>
       </details>
@@ -117,7 +133,17 @@ onBeforeUnmount(()=>revision++)
           </template></el-table-column>
         </el-table>
       </details>
-      <p>投诉关键词 <el-tag v-for="(count,word) in data.keywords" :key="word">{{word}} · {{count}}</el-tag></p>
+      <p>投诉关键词 <el-button v-for="(count,word) in data.keywords" :key="word" link type="primary"
+        @click="change('买家评价',{keyword:word})">{{word}} · {{count}}</el-button></p>
+      <h3>平台与店铺小计</h3>
+      <section v-for="group in data.by_platform" :key="group.platform">
+        <el-button link type="primary" @click="change('买家评价',{product_platform:group.platform})">
+          {{group.platform}} · {{group.total}} 条 · 均分 {{score(group.avg)}}
+        </el-button>
+        <el-button v-for="shop in data.by_store.filter(s=>s.platform===group.platform)" :key="shop.store_id"
+          link @click="change('买家评价',{store_id:shop.store_id})">{{shop.store__code}} · {{shop.total}} 条 · 均分 {{score(shop.avg)}}</el-button>
+      </section>
+      <h3>规格比较</h3>
       <el-table :data="data.comparison">
         <el-table-column prop="platform" label="平台"/><el-table-column prop="store__code" label="店铺"/>
         <el-table-column label="规格"><template #default="{row}">{{row.sku || '未知规格'}}</template></el-table-column><el-table-column label="评分"><template #default="{row}">{{score(row.avg)}}</template></el-table-column>
@@ -127,26 +153,45 @@ onBeforeUnmount(()=>revision++)
     </template>
     <template v-else>
       <template v-if="tab==='差评与售后'">
-        <h3>最近 50 条商品预警预览</h3>
-        <p v-for="(e,i) in data.cross_history" :key="'cross'+i">{{stamp(e.created)}} · 跨店 SPU · {{e.action}} {{e.topic}} · {{e.finished?'已恢复':'仍命中'}} · 仅预览</p>
-        <p v-for="(e,i) in data.history" :key="i">{{stamp(e.created)}} · {{e.product}} · {{e.action}} {{e.topic}} · {{e.finished?'已恢复':'仍命中'}}</p>
+        <h3>商品预警历史 · 仅预览</h3>
+        <p v-for="e in [...(data.cross_history || []),...(data.history || [])]" :key="e.id">
+          {{stamp(e.created)}} · {{e.product || '跨店 SPU'}} · {{e.action}} {{e.topic}} · {{e.finished?'已结束':'仍命中'}}
+          <el-button link type="primary" @click="evidence=e.id">命中依据与原评</el-button>
+        </p>
+        <div v-if="data.history_total>50">单店记录<el-pagination v-model:current-page="historyPage" :page-size="50" :total="data.history_total" layout="total,prev,pager,next" @current-change="historyChanged"/></div>
+        <div v-if="data.cross_total>50">跨店记录<el-pagination v-model:current-page="crossPage" :page-size="50" :total="data.cross_total" layout="total,prev,pager,next" @current-change="historyChanged"/></div>
       </template>
+      <el-switch v-if="tab==='差评与售后'" v-model="allHistory" active-text="全部历史" inactive-text="所选期间"
+        @change="page=1;load()"/>
+      <p v-if="filter.keyword">命中关键词 · {{filter.keyword}}</p>
       <el-input v-model="filter.q" clearable placeholder="原文或译文" @keyup.enter="page=1;load()"/>
+      <el-button v-if="tab==='买家评价'" @click="emit('filter',{...base,...filter})">在评论列表筛选这些评价</el-button>
       <el-button @click="page=1;load()">查询</el-button><el-button @click="change(tab)">重置</el-button>
       <el-table :data="rows?.rows || []">
         <el-table-column label="规格"><template #default="{row}">{{row.sku || '未知规格'}}</template></el-table-column>
         <el-table-column label="评价"><template #default="{row}">{{row.stars}} 星 · {{row.text || '仅评分'}}<p>{{row.chinese || row.translation}}</p></template></el-table-column>
+        <el-table-column label="图片与视频"><template #default="{row}">
+          <el-button v-if="row.images?.length || row.videos?.length" link @click="detail=row.id">{{row.images?.length || 0}} 张图片 · {{row.videos?.length || 0}} 段视频</el-button>
+          <span v-else>—</span>
+        </template></el-table-column>
+        <el-table-column v-if="tab==='差评与售后'" label="跟进状态" min-width="180"><template #default="{row}">
+          <template v-if="row.issue">{{stages[row.issue.state]}} · 截止 {{stamp(row.issue.due)}}
+            <p>最近跟进 {{stamp(row.issue.last_follow)}}</p>
+          </template>
+          <span v-else>存量评价，暂无跟进记录</span>
+        </template></el-table-column>
         <el-table-column label="负责人"><template #default="{row}">{{row.issue?.owner_name || '—'}}</template></el-table-column>
-        <el-table-column label="详情"><template #default="{row}"><el-button link @click="detail=row.id">查看原评与记录</el-button></template></el-table-column>
+        <el-table-column label="详情"><template #default="{row}"><el-button link @click="detail=row.id">{{tab==='差评与售后'?'查看订单、售后与原评':'查看原评与记录'}}</el-button></template></el-table-column>
       </el-table>
       <el-pagination v-if="rows" v-model:current-page="page" :page-size="30" :total="rows.count" @current-change="load"/>
     </template>
   </template>
+  <ReviewEvidence v-if="evidence" :event="evidence" :stores="base.stores" @close="evidence=null"/>
   <ReviewDetail v-if="detail" :id="detail" @close="detail=null" @changed="load"/>
 </main>
 </template>
 <style scoped>
-.product-review{padding:20px;color:#20334a}
+.product-review{padding:20px;color:#20334a;overflow-wrap:anywhere}
 .scores{display:flex;gap:12px;flex-wrap:wrap}
 article{flex:1;padding:18px;background:#f5f8fd;border-radius:8px}
 strong{font-size:24px;margin:0 10px}

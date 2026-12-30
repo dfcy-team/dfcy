@@ -11,16 +11,19 @@ from .service import MANAGE, stores
 FIELDS = {
     "base": ("stars", "good", "interval", "sync_minutes", "hour", "recheck_hours"),
     "reply": ("templates", "rules"),
-    "topics": ("topic_rules", "negative", "severe"),
+    "topics": ("topic_levels", "topic_rules", "negative", "severe"),
     "alerts": ("product_limits", "event_rules"),
     "clock": ("hours", "severe_hours", "calendar", "threshold", "repeat", "escalation_hours"),
-    "notice": ("reports_enabled", "report_time", "weekly_day", "weekly_time", "report_scopes", "channels", "recipients", "owner", "supervisor", "auto_assign"),
+    "notice": ("reports_enabled", "report_time", "weekly_day", "weekly_time", "report_scopes", "channel_rules", "channels", "recipients", "owner", "supervisor", "auto_assign"),
 }
 ROOT = {"templates", "rules", "interval", "sync_minutes", "hour"}
 
 
 def snapshot(data, section):
     values = {key: deepcopy((data if key in ROOT else data["alerts"]).get(key)) for key in FIELDS[section]}
+    for optional in ("topic_levels", "channel_rules"):
+        if optional in values and values[optional] is None:
+            values[optional] = {}
     # The form round-trips tuple defaults as JSON lists and absent event rules as {}.
     if section == "topics" and values["topic_rules"] is not None:
         values["topic_rules"] = {name: list(terms) for name, terms in values["topic_rules"].items()}
@@ -127,6 +130,12 @@ def copy_sections(source, user, data):
         raise ValidationError("来源配置已变化，请重新加载")
     allowed = stores(user, MANAGE).exclude(platform__platform_type="tiktok").in_bulk(targets)
     rows = []
+    from .alerts import default_owner, routes
+
+    def receivers(shop, alerts):
+        owner = default_owner(shop, alerts)
+        return routes(shop, alerts, owner and owner.pk, "首次预警")
+
     for pk in targets:
         row = dict(id=pk, reason="", saved=False, changed=[])
         rows.append(row)
@@ -135,6 +144,8 @@ def copy_sections(source, user, data):
             continue
         target = allowed[pk]
         proposed = config_data(target)
+        original = deepcopy(proposed["alerts"])
+        differences = []
         row["version"] = proposed["version"]
         if confirm and versions.get(str(pk)) != proposed["version"]:
             row["reason"] = "未预览或目标配置已变化"
@@ -150,7 +161,10 @@ def copy_sections(source, user, data):
                     rule["enabled"] = False
                 values["templates"] = proposed["templates"] + values["templates"]
                 values["rules"] = proposed["rules"] + values["rules"]
-            if values != snapshot(proposed, key):
+            before = snapshot(proposed, key)
+            if values != before:
+                differences.extend(dict(section=key, field=k, before=before[k], after=v)
+                                   for k, v in values.items() if v != before[k])
                 row["changed"].append(key)
                 merge(proposed, values)
         if row["reason"]:
@@ -163,6 +177,9 @@ def copy_sections(source, user, data):
             row["reason"] = "人员无目标店铺权限或已停用"
         elif not row["changed"]:
             row["reason"] = "无需变更"
+        elif not confirm:
+            row["differences"] = differences
+            row["receivers"] = dict(before=receivers(target, original), after=receivers(target, alerts))
         elif confirm:
             try:
                 with transaction.atomic():

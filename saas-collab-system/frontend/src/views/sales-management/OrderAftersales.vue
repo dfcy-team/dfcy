@@ -207,7 +207,11 @@ async function unlink(row, item) {
   try { reason = (await ElMessageBox.prompt('仅解除本地关联，保留实收记录及历史。请填写纠错原因。', '解除实收关联', { inputValidator: value => Boolean(value?.trim()) || '请填写原因' })).value; } catch { return; }
   return action(async () => { await api({ method: 'post', url: BASE + `allocations/${item.id}/unlink/`, data: { expected_version: row.version, reason } }); feedback.value = '关联已解除，实收记录和操作历史均保留。'; await load(); });
 }
-onMounted(() => { load(); loadSettings(); loadOptions(); });
+onMounted(() => {
+  load(); loadSettings(); loadOptions();
+  const key = new URLSearchParams(window.location.search).get('review_case');
+  if (key && /^(refund|order|cancelled):[1-9]\d*$/.test(key)) openCase(key);
+});
 onUnmounted(() => { disposed = true; ++sequence; ++detailSequence; ++matchingSequence; });
 </script>
 
