@@ -327,7 +327,14 @@ async function load() {
     ? await searchInfluencersByContact(params, appliedContact.value)
     : await fetchInfluencers(params);
   if (requestId !== listRequestId) return; loading.value = false;
-  if (!response?.success) { rows.value = []; total.value = null; listError.value = response?.message || '达人档案加载失败，请稍后重试'; return; }
+  if (!response?.success) {
+    rows.value = [];
+    total.value = null;
+    listError.value = /timeout/i.test(response?.message || '')
+      ? '达人档案查询超时，请重试或缩小筛选范围'
+      : response?.message || '达人档案加载失败，请稍后重试';
+    return;
+  }
   rows.value = collectionRows(response.data); total.value = collectionTotal(response.data);
 }
 async function applyContactSearch() {
