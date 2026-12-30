@@ -1177,6 +1177,24 @@ def test_review_mapping_scoped_unlink_and_relink(setup):
     for code in ("products.master.view", "menu.products.products_master.view"):
         grant(actor, code)
     assert variant()["master_id"] == spu.pk
+    assert client.post(url, change, format="json").status_code == 400
+
+    def preview():
+        return client.post(url, dict(change, preview=True), format="json").data["data"]
+
+    impact = preview()
+    assert impact["affected"] == 1 and impact["skipped"] == 0
+    assert impact["previous_spu"] == "ABC" and not impact["spu"]
+    assert not ReviewEvent.objects.filter(kind="mapping").exists()
+    assert variant()["master_id"] == spu.pk
+    change["proof"] = impact["proof"]
+    extra = type(row).objects.create(store=store, product=row.product, sku=row.sku, external_id="second",
+        shop=row.shop, platform=row.platform, stars=3, posted=row.posted)
+    assert client.post(url, change, format="json").status_code == 400
+    extra.removed_at = row.posted
+    extra.save()
+    assert preview()["skipped"] == 1
+    change["proof"] = preview()["proof"]
     assert client.post(url, change, format="json").status_code == 200
     assert variant()["internal"] is None
     assert client.get(BASE, dict(view="stats", group="unmapped")).data["data"]["total"] == 1
@@ -1184,6 +1202,10 @@ def test_review_mapping_scoped_unlink_and_relink(setup):
     change.update(previous="", code="unknown")
     assert client.post(url, change, format="json").status_code == 400
     change["code"] = sku.sku_code
+    assert client.post(url, change, format="json").status_code == 400
+    impact = preview()
+    assert (impact["spu"], impact["sku"]) == ("ABC", "ABC-S")
+    change["proof"] = impact["proof"]
     assert client.post(url, change, format="json").status_code == 200
     assert variant()["internal"] == sku.sku_code
     assert client.get(BASE, dict(view="product", spu=spu.pk)).data["data"]["lifetime"]["total"] == 1

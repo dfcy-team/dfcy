@@ -156,7 +156,10 @@ def map_variant(store, user, data):
     sku = sz.CharField(max_length=191).run_validation(data.get("sku"))
     code = sz.CharField(max_length=80, allow_blank=True).run_validation(data.get("code"))
     scope = ProductReview.objects.filter(store=store, product=product, sku=sku)
-    if not scope.select_for_update().order_by("pk").first():
+    preview = data.get("preview") is True
+    rows = scope if preview else scope.select_for_update()
+    samples = list(rows.order_by("pk").values_list("pk", "removed_at"))
+    if not samples:
         raise ValidationError("未找到该店铺规格")
     before = mapped_products(scope).get((store.pk, product, sku))
     current = targets.filter(pk=before).first() if before else None
@@ -169,10 +172,23 @@ def map_variant(store, user, data):
         raise ValidationError("未找到有权查看的内部 SKU")
     if before == (target.pk if target else None):
         raise ValidationError("关联未变化")
+    skipped = sum(removed is not None for _, removed in samples)
+    affected = len(samples) - skipped
+    if not affected:
+        raise ValidationError("该规格没有有效评价")
+    impact = dict(affected=affected, skipped=skipped, previous_spu=current.spu.spu_code if current else "",
+                  spu=target.spu.spu_code if target else "", sku=code)
+    inputs = (user.pk, store.pk, product, sku, before, data.get("previous"), target.pk if target else None,
+              target.spu_id if target else None, samples, impact)
+    proof = salted_hmac("review.mapping", repr(inputs), algorithm="sha256").hexdigest()
+    if preview:
+        return dict(impact, proof=proof)
+    if data.get("proof") != proof:
+        raise ValidationError("请重新预览关联影响并确认")
     ReviewMapping.objects.update_or_create(store=store, product=product, sku=sku, defaults={"internal":target})
     ReviewEvent.objects.create(store=store, actor=user, kind="mapping", action="关联规格" if target else "解除关联",
         status="saved", data=dict(product=product, sku=sku, previous=before, current=target.pk if target else None))
-    return dict(affected=scope.count())
+    return dict(affected=affected)
 
 
 def unavailable_owners(qs):

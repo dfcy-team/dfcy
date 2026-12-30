@@ -12,19 +12,27 @@ async function mapSku(row,unlink){
   const label=row.shop+' · '+row.product+' · '+row.sku
   let code=''
   try{
-    if(unlink)await ElMessageBox.confirm(label+' 将从 '+row.internal+' 解除关联，保留全部原评。','解除评论归集')
-    else code=(await ElMessageBox.prompt(label+' 的全部原评将按此内部 SKU 及所属 SPU 统计。','关联评论规格',{
+    if(!unlink)code=(await ElMessageBox.prompt(label+' 的全部原评将按此内部 SKU 及所属 SPU 统计。','关联评论规格',{
       inputPattern:/\S/,inputErrorMessage:'请输入完整内部 SKU 编码',inputPlaceholder:'内部 SKU 编码'
     })).value.trim()
   }catch{return}
   mapping.value=true
   try{
-    const result=await post(row.store_id,'mapping',{product:row.product,sku:row.sku,previous:row.internal || '',code})
+    const change={product:row.product,sku:row.sku,previous:row.internal || '',code}
+    const impact=await post(row.store_id,'mapping',{...change,preview:true})
+    const from=row.internal?'SPU '+impact.previous_spu+' / SKU '+row.internal:'未关联'
+    const to=unlink?'未关联':'SPU '+impact.spu+' / SKU '+impact.sku
+    try{
+      await ElMessageBox.confirm(label+'，仅此店铺规格。'+from+' → '+to+'。影响 '+impact.affected+
+        ' 条有效评价，跳过 '+impact.skipped+' 条已删除评价。原评保留。','预览关联影响',{confirmButtonText:'确认变更'})
+    }catch{return}
+    const result=await post(row.store_id,'mapping',{...change,proof:impact.proof})
     ElMessage.success('已重新归集 '+result.affected+' 条评价')
     emit('mapped')
     if(base.spu || base.mapped)emit('back')
     else {data.value=null;await load()}
-  }finally{mapping.value=false}
+  }catch(e){ElMessage.error(e.message)}
+  finally{mapping.value=false}
 }
 const tab=ref('商品概览'),data=ref(),rows=ref(),error=ref(''),detail=ref(),page=ref(1),filter=ref({})
 const cross=ref(false)
