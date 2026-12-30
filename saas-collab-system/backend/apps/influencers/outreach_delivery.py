@@ -132,10 +132,13 @@ def send(client, task, person, channel, plan):
     if channel == "im":
         return post(client, plan["approval"], f"/affiliate_seller/202412/conversations/{plan['conversation']}/messages",
                     {"msg_type": "TEXT", "content": json.dumps({"content": plan["message"]}, ensure_ascii=False)})
+    product = {"id": task.external_product_id, "target_commission_rate": plan["rate"]}
+    if plan.get("ads_rate") is not None:
+        product["shop_ads_commission_rate"] = plan["ads_rate"]
     return post(client, plan["approval"], "/affiliate_seller/202508/target_collaborations", {
         "name": task.task_no + "-" + plan["approval"][:8],
         "creator_user_open_ids": [person["uid"]], "message": plan["invite_message"] or plan["message"],
-        "products": [{"id": task.external_product_id, "target_commission_rate": plan["rate"]}],
+        "products": [product],
         "seller_contact_info": {"email": plan["email"]}, "end_time": str(plan["expires"]),
         "free_sample_rule": {"has_free_sample": plan["free_sample"], "is_sample_approval_exempt": False},
     })
@@ -180,6 +183,8 @@ def deliver(task, user, token):
     channels = ["im", "invite"] if plan["channel"] == "both" else [plan["channel"]]
     if plan.get("product2") or plan.get("image"):
         raise ValidationError("单人试发只支持主商品和纯文字")
+    if "invite" in channels and (plan.get("rate") or 0) < 1000:
+        raise ValidationError("定向佣金低于创建接口的 10% 下限，已保留草稿，未发送")
     if "invite" in channels and (not plan.get("rate") or not plan.get("email")
             or (plan.get("expires") or 0) <= timezone.now().timestamp()
             or len(plan.get("invite_message") or plan["message"]) > 500):

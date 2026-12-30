@@ -69,6 +69,10 @@ def test_invitation_channel_and_rates(crm):
     assert len(data["columns"]) == 27
     record = data["items"][0]
     assert record["success"] == 150
+    query = {"channel":"invite", "store":store.pk, "product":raw["商品ID"]}
+    assert client.get(URL, query).data["data"]["items"] == [record]
+    assert client.get(URL, dict(query, product="99")).data["data"]["items"] == []
+    assert client.get(URL, dict(query, store=store.pk+1)).data["data"]["items"] == []
     fields = {c["name"]:record["fields"][c["name"]] for c in data["columns"]
               if not c["readonly"] and record["fields"].get(c["name"])}
     assert fields["佣金百分百"] == "7" and fields["广告佣金百分百"] == "3"
