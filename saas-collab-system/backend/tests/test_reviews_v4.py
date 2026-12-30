@@ -427,7 +427,7 @@ def test_after_sales_manual_close_and_store_boundary(setup):
 def test_multilingual_rule_preview_only(setup):
     from apps.sales_reviews.models import ReviewSettings, ReviewReply
     from apps.sales_reviews.service import decision
-    _, actor, store, row = setup
+    client, actor, store, row = setup
     row.stars, row.text = 4, "great"
     cfg = ReviewSettings(store=store, editor=actor, enabled_since=row.posted, auto_enabled=True,
         templates=[dict(name=name, language=lang, site=site, content=name)
@@ -438,6 +438,12 @@ def test_multilingual_rule_preview_only(setup):
     first = decision(row, cfg, trace)
     assert first[0] == "auto" and first[1] in ("one","two")
     assert first == decision(row, cfg) and trace["delay_minutes"] == 15
+    row.save()
+    cfg.save()
+    from tests.test_reviews_v3 import BASE
+    detail = client.get(BASE, dict(view="detail", review=row.pk)).data["data"]
+    assert detail["suggestion_trace"] == trace
+    assert {item["name"] for item in detail["templates"]} == {"one","two"}
     row.text = "great but late"
     assert decision(row, cfg, trace)[0] == "manual" and "排除" in trace["reason"]
     row.text = "great"

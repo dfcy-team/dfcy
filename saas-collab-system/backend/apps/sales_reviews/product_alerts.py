@@ -127,7 +127,7 @@ def anomalies(samples, policy, official=None):
 
 def signature(cfg):
     return ({**LIMITS, **cfg.get("product_limits", {})}, cfg.get("event_rules", {}),
-            cfg.get("product_owners", {}), cfg["owner"], cfg["supervisor"], sorted(cfg["recipients"]))
+            cfg.get("product_owners", {}), cfg.get("channel_rules", {}), sorted(cfg["channels"]), cfg["owner"], cfg["supervisor"], sorted(cfg["recipients"]))
 
 
 def cross_store_preview(scope, now):

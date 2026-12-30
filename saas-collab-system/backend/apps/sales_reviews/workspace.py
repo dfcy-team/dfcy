@@ -18,7 +18,7 @@ from apps.listings.models import PlatformProductDetail
 from apps.masterdata.models import StoreMaster
 from apps.products.models import ProductSKU
 from apps.permissions.services import check_user_permission
-from .alerts import (DEFAULT, limit_hours, default_owner, eligible, policy_for, preview_card, preview_routes, phase, redact, risk,
+from .alerts import (CHANNEL_EVENTS, DEFAULT, severe_reasons, limit_hours, default_owner, eligible, policy_for, preview_card, preview_routes, phase, redact, risk,
                      related_cases, exchanges, check_after, routes, transition, translation, warning_at)
 from .api import SettingsInput, require_trial, trial_proof
 from .worktime import advance, elapsed
@@ -833,6 +833,7 @@ def read(request):
             data["alerts"]["cross_stores"] = []
             data["cross_restricted"] = True
         data["events"] = EVENTS
+        data["channel_events"] = CHANNEL_EVENTS
         defaults = ReviewDefaults.objects.filter(tenant=user.tenant).first()
         data["defaults_version"] = defaults.version if defaults else 0
         data["default_sections"] = list(defaults.sections) if defaults else []
@@ -948,9 +949,9 @@ def read(request):
         if row.order_ref and check_user_permission(user, after_read):
             result["after_cases"] = list(related_cases(row, user).values("id", "return_status", "source_key"))
             result["after_reason"] = "" if result["after_cases"] else "未关联可见售后单"
+        if row.store_id in managed and not row.removed_at:
+            result["topic_options"] = list(policy_for(row.store)["topic_rules"])
         if row.store_id in managed and result.get("issue"):
-            policy = policy_for(row.store)
-            result["topic_options"] = list(policy["topic_rules"])
             result["exchanges"] = list(exchanges(row, user).values("id", "status"))
             if hasattr(row, "issue"):
                 issue = row.issue
@@ -972,7 +973,8 @@ def read(request):
                                               algorithm="sha256").hexdigest()
             result["templates"] = [t for t in cfg.templates if t.get("enabled", True)
                                    and (not t.get("site") or t["site"].upper() == row.store.country_code.upper())]
-            result["mode"], result["suggestion"] = decision(row, cfg)
+            result["suggestion_trace"] = {}
+            result["mode"], result["suggestion"] = decision(row, cfg, result["suggestion_trace"])
             result["staff"] = staff(row.store)
             result["manage_feishu"] = may_configure_feishu(user)
         return result
@@ -1031,6 +1033,9 @@ class PolicyInput(sz.Serializer):
     report_scopes = sz.ListField(child=sz.ChoiceField(choices=["company", "store", "owner"]),
                                  min_length=1, max_length=3, default=["store"])
     report_time = sz.RegexField(r"^(?:[01]\d|2[0-3]):[0-5]\d$", default="09:00")
+    channel_rules = sz.DictField(child=sz.ListField(
+        child=sz.ChoiceField(choices=["internal", "feishu"]), max_length=2), required=False)
+    topic_levels = sz.DictField(child=sz.ChoiceField(choices=["normal", "severe"]), required=False)
     event_rules = sz.DictField(child=EventRuleInput(), required=False)
     product_owners = sz.DictField(child=sz.IntegerField(min_value=1), required=False)
 
@@ -1057,6 +1062,10 @@ class PolicyInput(sz.Serializer):
     good = sz.ListField(child=sz.IntegerField(min_value=1, max_value=5), max_length=5, required=False)
 
     def validate(self, data):
+        if set(data.get("channel_rules", {})) - set(CHANNEL_EVENTS):
+            raise sz.ValidationError("未知渠道事件")
+        if set(data.get("topic_levels", {})) - set(data.get("topic_rules", TOPICS)):
+            raise sz.ValidationError("风险等级须对应有效分类")
         data.setdefault("good", sorted(set(DEFAULT["good"]) - set(data["stars"])))
         if set(data["good"]) & set(data["stars"]):
             raise sz.ValidationError("好评与差评星级不能重叠")
@@ -1181,9 +1190,10 @@ def write(request, store, action):
             owner = number(d["owner"]) if d.get("owner") else None
             issue = transition(row, user, d.get("operation"), version.run_validation(d.get("version")), owner, note,
                                after_id=number(d["after_id"]) if d.get("after_id") else None,
+                               previous_topics=d.get("previous_topics"),
                                labels=sz.ListField(child=sz.CharField(max_length=30), max_length=30).run_validation(
                                    d.get("topics", [])))
-            return dict(version=issue.version, state=issue.state)
+            return dict(version=issue.version, state=issue.state) if issue else dict(version=0, state="saved")
     if action == "preview":
         selected = ids(d.get("ids"))
         if len(selected) > 30:
@@ -1279,7 +1289,7 @@ def write(request, store, action):
                     hours=limit_hours(alerts, level, reasons) if level else None,
                     owner=(owner.full_name or owner.username) if owner else "",
                     routes=routes(store, alerts, owner and owner.pk, "首次预警",
-                                  bool(set(alerts["severe"]).intersection(reasons))) if level else [])
+                                  bool(severe_reasons(alerts, reasons))) if level else [])
     with transaction.atomic():
         cfg, _ = ReviewSettings.objects.select_for_update().get_or_create(store=store, defaults={"editor": user})
         policy, created = ReviewPolicy.objects.select_for_update().get_or_create(store=store, defaults={"editor": user})

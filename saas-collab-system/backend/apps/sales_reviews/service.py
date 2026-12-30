@@ -38,7 +38,7 @@ def decision(review, config, trace=None):
     if review.removed_at or review.replied is not False or hasattr(review, "attempt"):
         return "skip", ""
     policy = policy_for(config.store)
-    level, reasons = risk(review.stars, review.text + "\n" + translation(review)[0], policy)
+    level, reasons = risk(review.stars, review.text + "\n" + translation(review)[0], policy, review.corrected_topics)
     if review.stars not in policy["good"] or level:
         if trace is not None:
             trace["reason"] = ("命中风险，转人工：" + "、".join(reasons)) if level else "不属于好评，转人工"

@@ -98,6 +98,8 @@ async function load(next=globalMode.value){
   destinations.value=[]
   planned.value=null
   cfg.value=copy.value=trial.value=target.value=null
+  data.alerts.channel_rules ||= {}
+  data.alerts.topic_levels ||= {}
   data.alerts.event_rules ||= {}
   data.alerts.product_owners ||= {}
   saved.value=JSON.stringify(data)
@@ -180,6 +182,14 @@ async function applyCopy(){
     <el-button v-if="!globalMode" link @click="emit('history','reply')">历史回复记录</el-button>
   </nav>
   <ReviewFormula/>
+  <details>
+    <summary>官方接口与限制 · {{store.platform}} · {{store.site || '站点未提供'}}</summary>
+    <p v-if="store.platform==='lazada'">按已知订单商品查询评价历史和详情。增量五分钟内可复用成功结果，缺失商品无法据此证明没有评价。回复资格以平台明确返回的状态为准。</p>
+    <p v-else-if="store.platform==='shopee'">按官方评价列表分页读取。覆盖范围以本次成功读取的分页为准；未返回更早记录时，不能断言历史已完整。</p>
+    <p v-else>尚未核实商品评价读取与回复权限，此平台不可同步或回复。</p>
+    <p>历史补录限近七个北京时间自然日。图片、视频与订单仅在接口返回且有权访问时展示。当前禁发，只能预览。</p>
+    <p>2026-12-30 核对接入状态。未核实官方累计评分与主动删除信号，评分回退至已同步评价加权平均。缺少评价不视作删除。</p>
+  </details>
   <el-form :disabled="!editable || busy" label-position="top">
     <fieldset v-if="editable && cfg.overrides && !globalMode">
       <legend>生效来源 · 选择需要更新的区域</legend>
@@ -292,6 +302,19 @@ async function applyCopy(){
       </fieldset>
       <fieldset v-if="editable" data-area="alerts" tabindex="-1">
         <legend>逐事件预警 · 仅预览</legend>
+        <details>
+          <summary>分事件设置渠道 · 未指定时沿用店铺渠道</summary>
+          <p>仅核对站内与飞书预览，不生成投递任务。群通知未授权。</p>
+          <div class="line" v-for="event in cfg.channel_events" :key="event">
+            <b>{{event}}</b>
+            <el-checkbox-group :model-value="cfg.alerts.channel_rules[event] ?? cfg.alerts.channels"
+              @update:model-value="channels=>cfg.alerts.channel_rules[event]=channels">
+              <el-checkbox value="internal">站内</el-checkbox><el-checkbox value="feishu">飞书</el-checkbox>
+            </el-checkbox-group>
+            <el-button v-if="cfg.alerts.channel_rules[event]" link @click="delete cfg.alerts.channel_rules[event]">恢复继承</el-button>
+            <small v-if="!cfg.alerts.channel_rules[event]?.length && cfg.alerts.channel_rules[event]">不选渠道</small>
+          </div>
+        </details>
         <div class="line" v-for="event in cfg.events" :key="event">
           <b>{{event}}</b>
           <el-switch :model-value="cfg.alerts.event_rules[event]?.enabled ?? true"
@@ -316,10 +339,15 @@ async function applyCopy(){
       </fieldset>
       <fieldset v-if="cfg.alerts.topic_rules" data-area="topics" tabindex="-1">
         <legend>问题分类与关键词 · 同一条评价可命中多类</legend>
+        <p>默认仅分类。严重投诉优先，其次按星级、普通风险处理。命中风险转人工，保留买家原评分。</p>
         <div class="line" v-for="(terms,label) in cfg.alerts.topic_rules" :key="label">
           <b>{{label}}</b>
+          <el-select :model-value="cfg.alerts.topic_levels[label] || ''" aria-label="分类风险"
+            @update:model-value="value=>value?cfg.alerts.topic_levels[label]=value:delete cfg.alerts.topic_levels[label]">
+            <el-option label="仅分类" value=""/><el-option label="普通风险" value="normal"/><el-option label="严重投诉" value="severe"/>
+          </el-select>
           <el-input :model-value="terms.join(', ')" placeholder="关键词用逗号分隔" @change="v=>cfg.alerts.topic_rules[label]=words(v)"/>
-          <el-button @click="delete cfg.alerts.topic_rules[label]">移除</el-button>
+          <el-button @click="delete cfg.alerts.topic_rules[label];delete cfg.alerts.topic_levels[label]">移除</el-button>
         </div>
         <div class="line">
           <el-input v-model.trim="newTopic" maxlength="30" placeholder="新分类名称"/>

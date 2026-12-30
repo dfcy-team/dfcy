@@ -11,16 +11,19 @@ from .service import MANAGE, stores
 FIELDS = {
     "base": ("stars", "good", "interval", "sync_minutes", "hour", "recheck_hours"),
     "reply": ("templates", "rules"),
-    "topics": ("topic_rules", "negative", "severe"),
+    "topics": ("topic_levels", "topic_rules", "negative", "severe"),
     "alerts": ("product_limits", "event_rules"),
     "clock": ("hours", "severe_hours", "calendar", "threshold", "repeat", "escalation_hours"),
-    "notice": ("reports_enabled", "report_time", "weekly_day", "weekly_time", "report_scopes", "channels", "recipients", "owner", "supervisor", "auto_assign"),
+    "notice": ("reports_enabled", "report_time", "weekly_day", "weekly_time", "report_scopes", "channel_rules", "channels", "recipients", "owner", "supervisor", "auto_assign"),
 }
 ROOT = {"templates", "rules", "interval", "sync_minutes", "hour"}
 
 
 def snapshot(data, section):
     values = {key: deepcopy((data if key in ROOT else data["alerts"]).get(key)) for key in FIELDS[section]}
+    for optional in ("topic_levels", "channel_rules"):
+        if optional in values and values[optional] is None:
+            values[optional] = {}
     # The form round-trips tuple defaults as JSON lists and absent event rules as {}.
     if section == "topics" and values["topic_rules"] is not None:
         values["topic_rules"] = {name: list(terms) for name, terms in values["topic_rules"].items()}

@@ -114,7 +114,7 @@ async function follow(operation,afterId){
   if(busy.value || changed.value)return
   busy.value=true
   try{
-    await post(r.store,'follow',{id:r.id,version:r.issue.version,operation,topics:operation==='classify'?categories.value:undefined,after_id:afterId,note:note.value,owner:owner.value})
+    await post(r.store,'follow',{id:r.id,version:r.issue?.version ?? 0,operation,previous_topics:operation==='classify'?r.topics:undefined,topics:operation==='classify'?categories.value:undefined,after_id:afterId,note:note.value,owner:owner.value})
     emit('changed')
     if(props.id===r.id){
       drafts.delete(r.draft_key)
@@ -165,6 +165,13 @@ async function follow(operation,afterId){
     <small>原平台商品和原平台订单均未提供可核实的跳转链接。</small>
     <p>{{row.reply_state}} · {{row.response || '无历史回复'}}</p>
     <p v-if="row.receipt">{{row.receipt.automatic?'自动':'人工'}} · {{row.receipt.operator}} · {{stamp(row.receipt.created)}} · {{row.receipt.status}} · {{row.receipt.content}}</p>
+          <div v-if="row.manage && row.topic_options?.length">
+            <b>商品问题</b>
+            <el-select v-model="categories" multiple filterable :disabled="row.issue?.state==='resolved'" placeholder="可选多个问题">
+              <el-option v-for="name in row.topic_options" :key="name" :label="name" :value="name"/>
+            </el-select>
+            <el-button v-if="row.issue?.state!=='resolved'" :disabled="busy || changed || !categories.length" @click="follow('classify')">保存分类</el-button>
+          </div>
     <article id="review-follow" v-if="row.issue">
       <h3>{{levels[row.issue.level]}} · {{row.issue.reasons.join('、')}} · {{stages[row.issue.state]}}</h3>
       <p>{{row.issue.owner_name || '待分配'}} · 周期 {{row.issue.cycle}} · 截止 {{stamp(row.issue.due)}}</p>
@@ -174,13 +181,6 @@ async function follow(operation,afterId){
           <el-option v-for="u in row.staff" :key="u.id" :value="u.id" :label="u.name+(u.bound?' · 已绑定':' · 未绑定飞书')"/>
         </el-select>
         <section>
-          <div v-if="row.topic_options?.length">
-            <b>商品问题</b>
-            <el-select v-model="categories" multiple filterable :disabled="row.issue.state==='resolved'" placeholder="可选多个问题">
-              <el-option v-for="name in row.topic_options" :key="name" :label="name" :value="name"/>
-            </el-select>
-            <el-button v-if="row.issue.state!=='resolved'" :disabled="busy || changed || !categories.length" @click="follow('classify')">保存分类</el-button>
-          </div>
           <b>订单售后</b>
           <el-tag v-if="row.needs_after">涉及售后</el-tag>
           <el-button v-else-if="['working','checking'].includes(row.issue.state)" :disabled="busy || changed" @click="follow('require_after')">标记涉及售后</el-button>
@@ -205,10 +205,15 @@ async function follow(operation,afterId){
     <ReviewCard v-if="row.card" :row="row"/>
     <article v-if="row.manage && row.platform!=='tiktok' && !row.removed_at && row.replied===false && !row.attempt && row.issue?.state!=='resolved'">
       <h3>人工回复预览</h3>
+      <p>适用站点 {{row.site || '未提供'}} ·
+        <template v-if="row.suggestion_trace?.template">建议模板 {{row.suggestion_trace.template}} · 优先级 {{row.suggestion_trace.priority}}</template>
+        <template v-else>{{row.suggestion_trace?.reason || '暂无匹配建议'}}</template>
+      </p>
+      <p v-if="!templates.length">当前站点和语言下没有可用模板。</p>
       <el-select v-model="language" clearable placeholder="买家语言 · 全部模板" @change="preview=false">
         <el-option v-for="code in languages" :key="code" :value="code" :label="({en:'英语',fil:'菲律宾语',ms:'马来语',id:'印尼语',vi:'越南语',th:'泰语'})[code] || code"/>
       </el-select>
-      <el-button v-for="t in templates" :key="t.name" @click="text=t.content;preview=false">{{t.name}} · {{t.language}}</el-button>
+      <el-button v-for="t in templates" :key="t.name" @click="text=t.content;preview=false">{{t.name}} · {{t.language}} · {{t.site || '通用站点'}}</el-button>
       <el-input v-model="sourceDraft" type="textarea" placeholder="中文草稿，仅供内部校对" maxlength="500"/>
       <small>机器翻译尚未授权。请手工填写并核对下方买家可见文本，中文草稿不会自动带入。</small>
       <el-input v-model="text" type="textarea" :rows="4" maxlength="500" show-word-limit @input="preview=false"/>

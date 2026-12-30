@@ -325,3 +325,60 @@ def test_initial_scope_and_overview_share_one_authorized_snapshot(setup):
     assert data["overview"]["total"] == 1
     assert data["overview"]["badge"] == data["overview"]["open"]
     assert "overview" not in client.get(BASE).data["data"]
+
+
+def test_event_channel_overrides_do_not_change_other_stages_or_deliver(setup):
+    from apps.integrations.models import FeishuDelivery
+    from apps.sales_reviews.alerts import stage_routes
+    from apps.sales_reviews.models import ReviewEvent
+    client, actor, store, row = setup
+    cfg = client.get(BASE, dict(view="config", store=store.pk)).data["data"]
+    cfg["alerts"].update(enabled=True, owner=actor.pk, auto_assign=True, channels=["internal"],
+                         channel_rules={"即将超时":["feishu"],"持续超时":["internal","feishu"],
+                                        "转交":["feishu"],"日报":["feishu"]})
+    url = f"{BASE}{store.pk}/configure/"
+    cfg["alerts"]["channel_rules"]["未知"] = ["internal"]
+    assert client.post(url,cfg,format="json").status_code == 400
+    del cfg["alerts"]["channel_rules"]["未知"]
+    assert client.post(url,cfg,format="json").status_code == 200
+    policy = client.get(BASE, dict(view="config", store=store.pk)).data["data"]["alerts"]
+    assert policy["channel_rules"]["日报"] == ["feishu"]
+    issue = detect(row, policy)
+    for stage, expected in [("首次预警",{"internal"}),("即将超时",{"feishu"}),("到期升级",{"internal"}),
+                            ("转交",{"feishu"}),("超时提醒 3",{"internal","feishu"})]:
+        assert {r["channel"] for r in stage_routes(issue, stage)} == expected
+    assert not ReviewEvent.objects.filter(kind="alert").exclude(status="preview").exists()
+    assert not FeishuDelivery.objects.exists()
+
+
+def test_topic_severity_preserves_rating_and_strongest_reason(setup):
+    from apps.sales_reviews.alerts import risk, limit_hours
+    cfg = dict(DEFAULT, topic_levels={"包装":"normal","破损":"severe"})
+    assert risk(5,"Great",cfg) == (None,[])
+    level, reasons = risk(5,"broken packaging",cfg)
+    assert level == 1 and limit_hours(cfg,level,reasons) == 1
+    assert "严重投诉 · 破损" in reasons and "风险 · 包装" in reasons
+    assert risk(5,"packaging",cfg)[0] == 4
+    assert risk(5,"broken packaging",DEFAULT) == (None,[])
+
+
+def test_ordinary_review_manual_topics_check_stale_edits_and_no_queue(setup):
+    from apps.sales_reviews.models import ReviewPolicy, ReviewCase, ReviewEvent
+    client, actor, store, row = setup
+    row.stars, row.text, row.first_seen_at = 5, "fine", row.posted
+    row.save()
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts=dict(
+        DEFAULT, enabled=True, auto_assign=True, owner=actor.pk, topic_levels={"破损":"severe"}))
+    url = f"{BASE}{store.pk}/follow/"
+    data = dict(id=row.pk, version=0, operation="classify", previous_topics=[], topics=["包装"])
+    assert client.post(url, data, format="json").status_code == 200
+    assert not ReviewCase.objects.exists()
+    data["topics"] = ["破损"]
+    assert client.post(url, data, format="json").status_code == 400
+    data["previous_topics"] = ["包装"]
+    assert client.post(url, data, format="json").status_code == 200
+    row.refresh_from_db()
+    assert row.stars == 5 and row.issue.due == row.first_seen_at + timedelta(hours=1)
+    assert ReviewEvent.objects.filter(action="修正问题分类").count() == 2
+    assert not ReviewEvent.objects.filter(kind="alert").exclude(status="preview").exists()
+    assert not ReviewReply.objects.exists()

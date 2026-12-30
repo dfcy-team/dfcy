@@ -33,6 +33,7 @@ def mark_reports(now):
         if not periods or not eligible(policy.store, policy.editor_id):
             continue
         for kind in periods:
+            channels = cfg.get("channel_rules", {}).get("日报" if kind=="daily" else "周报", cfg.get("channels", []))
             start, end = bounds(now, kind)
             for scope in cfg.get("report_scopes", ["store"]):
                 if scope == "store":
@@ -60,7 +61,7 @@ def mark_reports(now):
                     total = qs.count()
                     ReviewEvent.objects.get_or_create(unique_key=key, defaults=dict(
                         store_id=policy.store_id, actor=actor, kind="report", action="日报" if kind=="daily" else "周报",
-                        status="preview" if total else "skipped", data=dict(scope=scope, total=total,
+                        status="preview" if total else "skipped", data=dict(scope=scope, total=total, channels=channels,
                             start=start.date().isoformat(), end=(end.date()-timedelta(days=1)).isoformat())))
 
 

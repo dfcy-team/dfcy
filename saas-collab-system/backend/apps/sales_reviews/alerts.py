@@ -17,6 +17,7 @@ from .rules import _normalize
 from .product_alerts import EVENTS, LIMITS, TOPICS, topics
 from .worktime import advance, elapsed
 
+CHANNEL_EVENTS = (*EVENTS, "指派", "转交", "重开", "即将超时", "到期升级", "持续超时", "超时升级", "日报", "周报")
 LEVELS = {1: "紧急", 2: "高优先", 3: "普通", 4: "关键词"}
 DEFAULT = dict(recheck_hours=24, enabled=False, stars=[1, 2, 3], good=[4, 5], negative=[], severe=[], hours=[2, 4, 8, 8], severe_hours=1, calendar=None,
                auto_assign=False, owner=None, supervisor=None, recipients=[], channels=["internal"],
@@ -33,7 +34,11 @@ def policy_for(store):
         return deepcopy(DEFAULT)
 
 
-def risk(stars, text, policy):
+def severe_reasons(policy, reasons):
+    return {r for r in reasons if r in policy["severe"] or r.startswith("严重投诉 · ")}
+
+
+def risk(stars, text, policy, corrected=None):
     value = _normalize(text or "")
     hits = []
     if stars in policy["stars"]:
@@ -42,6 +47,13 @@ def risk(stars, text, policy):
         for term in policy[group]:
             if _normalize(term) and _normalize(term) in value:
                 hits.append((rank, term))
+    if policy.get("topic_levels"):
+        for label in sorted(topics(text, policy, corrected)):
+            level = policy["topic_levels"].get(label)
+            if level == "severe":
+                hits.append((1, "严重投诉 · " + label))
+            elif level == "normal":
+                hits.append((4, "风险 · " + label))
     return min((n for n, _ in hits), default=None), list(dict.fromkeys(t for _, t in hits))
 
 
@@ -92,6 +104,14 @@ def phase(issue, now):
 
 
 def routes(store, policy, owner_id, stage, severe=False, *, fallback_leader=True):
+    event = stage
+    if stage in ("首次预警", "严重投诉升级"):
+        event = "严重投诉" if severe or stage == "严重投诉升级" else "新增差评"
+    elif stage.startswith("超时提醒"):
+        event = "持续超时"
+    elif stage.endswith("小时升级"):
+        event = "超时升级"
+    channels = policy.get("channel_rules", {}).get(event, policy["channels"])
     ids = [owner_id, *policy["recipients"]] if stage not in ("转交", "指派") else [owner_id]
     escalation = ""
     if not eligible(store, owner_id):
@@ -116,7 +136,7 @@ def routes(store, policy, owner_id, stage, severe=False, *, fallback_leader=True
     result = []
     for pk in dict.fromkeys(i for i in ids if i):
         user = eligible(store, pk)
-        for channel in policy["channels"]:
+        for channel in channels:
             reason = "仅预览，禁止投递"
             if not user:
                 reason = "员工停用或无店铺权限"
@@ -145,7 +165,7 @@ def routes(store, policy, owner_id, stage, severe=False, *, fallback_leader=True
 def stage_routes(issue, stage):
     store = issue.review.store
     policy = policy_for(store)
-    severe = bool(set(issue.snapshot["severe"]).intersection(issue.reasons))
+    severe = bool(severe_reasons(issue.snapshot, issue.reasons))
     if stage in ("首次预警", "严重投诉升级"):
         event = "严重投诉" if severe or stage == "严重投诉升级" else "新增差评"
         rule = policy.get("event_rules", {}).get(event, {})
@@ -208,13 +228,13 @@ def scan_due():
 
 
 def limit_hours(policy, level, reasons):
-    if set(policy["severe"]).intersection(reasons):
+    if severe_reasons(policy, reasons):
         return policy.get("severe_hours", 1)
     return policy["hours"][level - 1]
 
 
 def detect(review, policy, historical=False):
-    level, reasons = risk(review.stars, review.text + "\n" + translation(review)[0], policy)
+    level, reasons = risk(review.stars, review.text + "\n" + translation(review)[0], policy, review.corrected_topics)
     if not level:
         return
     issue = ReviewCase.objects.select_for_update().filter(review=review).first()
@@ -227,7 +247,7 @@ def detect(review, policy, historical=False):
     due = advance(start, timedelta(hours=hours), snapshot.get("calendar"))
     if issue:
         if issue.level > level or set(reasons) - set(issue.reasons):
-            urgent = bool(set(policy["severe"]).intersection(reasons) - set(issue.reasons))
+            urgent = bool(severe_reasons(policy, reasons) - set(issue.reasons))
             issue.level = min(level, issue.level)
             issue.reasons = list(dict.fromkeys(issue.reasons + reasons))
             issue.due = min(issue.due, due)
@@ -297,8 +317,29 @@ def check_after(issue, review, actor, *, lock=False):
                 raise ValidationError("关联退款尚未完成")
 
 
-def transition(review, actor, action, version, owner_id=None, note="", after_id=None, labels=None):
+def transition(review, actor, action, version, owner_id=None, note="", after_id=None, labels=None, previous_topics=None):
     issue = ReviewCase.objects.select_for_update().filter(review=review).first()
+    if action == "classify":
+        if review.removed_at or (issue and issue.state == "resolved"):
+            raise ValidationError("已删除或已解决的评价不可修改分类")
+        policy = policy_for(review.store)
+        previous = sorted(topics(review.text, policy, review.corrected_topics))
+        if (issue and issue.version != version) or (not issue and (version or previous_topics != previous)):
+            raise ValidationError("记录已变化，请刷新后重试")
+        if not labels or not set(labels) <= set(policy["topic_rules"]):
+            raise ValidationError("请选择本店已配置的问题分类")
+        selected = sorted(set(labels))
+        review.corrected_topics = "\n" + "\n".join(selected) + "\n"
+        review.save(update_fields=["corrected_topics"])
+        if issue:
+            issue.version += 1
+            issue.save(update_fields=["version"])
+        if policy.get("topic_levels"):
+            issue = detect(review, policy, historical=not review.first_seen_at) or issue
+        ReviewEvent.objects.create(store=review.store, review=review, actor=actor, kind="issue",
+            action="修正问题分类", cycle=issue.cycle if issue else 0, status=issue.state if issue else "saved",
+            data=dict(previous=previous, topics=selected))
+        return issue
     if not issue and version == 0:
         issue = detect(review, policy_for(review.store), historical=True)
     elif not issue or issue.version != version:
@@ -308,18 +349,6 @@ def transition(review, actor, action, version, owner_id=None, note="", after_id=
     before = issue.state
     allowed = {"unassigned": ("assign", "note"), "working": ("assign", "note", "submit", "resolve"),
                "checking": ("return", "resolve", "note", "assign"), "resolved": ("reopen",)}
-    if action == "classify" and before != "resolved":
-        policy = policy_for(review.store)
-        if not labels or not set(labels) <= set(policy["topic_rules"]):
-            raise ValidationError("请选择本店已配置的问题分类")
-        previous = sorted(topics(review.text, policy, review.corrected_topics))
-        selected = sorted(set(labels))
-        review.corrected_topics = "\n" + "\n".join(selected) + "\n"
-        review.save(update_fields=["corrected_topics"])
-        issue.version += 1
-        issue.save()
-        track(issue, "修正问题分类", actor, previous=previous, topics=selected)
-        return issue
     if action in ("require_after", "link_exchange") and before in ("working", "checking"):
         if action == "link_exchange":
             exchange = exchanges(review, actor).select_for_update().filter(pk=after_id).first()
