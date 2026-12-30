@@ -127,6 +127,12 @@ def copy_sections(source, user, data):
         raise ValidationError("来源配置已变化，请重新加载")
     allowed = stores(user, MANAGE).exclude(platform__platform_type="tiktok").in_bulk(targets)
     rows = []
+    from .alerts import default_owner, routes
+
+    def receivers(shop, alerts):
+        owner = default_owner(shop, alerts)
+        return routes(shop, alerts, owner and owner.pk, "首次预警")
+
     for pk in targets:
         row = dict(id=pk, reason="", saved=False, changed=[])
         rows.append(row)
@@ -135,6 +141,8 @@ def copy_sections(source, user, data):
             continue
         target = allowed[pk]
         proposed = config_data(target)
+        original = deepcopy(proposed["alerts"])
+        differences = []
         row["version"] = proposed["version"]
         if confirm and versions.get(str(pk)) != proposed["version"]:
             row["reason"] = "未预览或目标配置已变化"
@@ -150,7 +158,10 @@ def copy_sections(source, user, data):
                     rule["enabled"] = False
                 values["templates"] = proposed["templates"] + values["templates"]
                 values["rules"] = proposed["rules"] + values["rules"]
-            if values != snapshot(proposed, key):
+            before = snapshot(proposed, key)
+            if values != before:
+                differences.extend(dict(section=key, field=k, before=before[k], after=v)
+                                   for k, v in values.items() if v != before[k])
                 row["changed"].append(key)
                 merge(proposed, values)
         if row["reason"]:
@@ -163,6 +174,9 @@ def copy_sections(source, user, data):
             row["reason"] = "人员无目标店铺权限或已停用"
         elif not row["changed"]:
             row["reason"] = "无需变更"
+        elif not confirm:
+            row["differences"] = differences
+            row["receivers"] = dict(before=receivers(target, original), after=receivers(target, alerts))
         elif confirm:
             try:
                 with transaction.atomic():

@@ -161,3 +161,14 @@ def test_two_incidents_one_product_and_distinct_evidence(setup):
         data = client.get(BASE, dict(view="evidence", event=entry["id"])).data["data"]
         assert data["rule"] and data["action"] == entry["action"]
         assert [r["id"] for r in data["rows"]] == [row.pk]
+
+
+def test_calendar_preview_matches_draft_not_saved_settings(setup):
+    from apps.sales_reviews.models import ReviewPolicy, ReviewEvent
+    client, actor, store, row = setup
+    data = client.get(BASE, dict(view="config", store=store.pk)).data["data"]
+    data["alerts"]["calendar"] = WORK
+    data.update(stars=1, text="", trial_start=FRIDAY.isoformat())
+    result = client.post(f"{BASE}{store.pk}/trial/",data,format="json").data["data"]
+    assert result["clock"]["due"] == FRIDAY.replace(day=28,hour=10,minute=30).isoformat()
+    assert not ReviewPolicy.objects.exists() and not ReviewEvent.objects.exists()

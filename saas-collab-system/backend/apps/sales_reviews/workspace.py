@@ -21,7 +21,7 @@ from apps.permissions.services import check_user_permission
 from .alerts import (DEFAULT, limit_hours, default_owner, eligible, policy_for, preview_card, preview_routes, phase, redact, risk,
                      related_cases, exchanges, check_after, routes, transition, translation, warning_at)
 from .api import SettingsInput, require_trial, trial_proof
-from .worktime import elapsed
+from .worktime import advance, elapsed
 from .exports import export_xlsx
 from .configuration import FIELDS, apply_sections, can_set_defaults, snapshot
 from .models import ReviewDefaults, ReviewMapping
@@ -1178,9 +1178,19 @@ def write(request, store, action):
         if mode == "manual":
             trace.setdefault("reason", "命中风险预警" if level else "无适用的启用模板或规则")
         owner = default_owner(store, alerts)
+        clock = None
+        if level:
+            start = (sz.DateTimeField(default_timezone=BJ).run_validation(d["trial_start"]) if d.get("trial_start")
+                     else row.posted.astimezone(BJ))
+            duration = timedelta(hours=limit_hours(alerts, level, reasons))
+            calendar = alerts.get("calendar")
+            due = advance(start, duration, calendar)
+            clock = dict(start=start.isoformat(), due=due.isoformat(),
+                         warning=advance(start, duration * (alerts["threshold"]/100), calendar).isoformat(),
+                         escalation=advance(due, timedelta(hours=alerts["escalation_hours"]), calendar).isoformat())
         batch = trial_batch(store, settings)
         return dict(level=level, reasons=reasons, mode=mode, suggestion=suggestion, trace=trace, outbound=False,
-                    batch=batch,
+                    batch=batch, clock=clock,
                     trial_proof=trial_proof(user, store, d.get("version"), settings, alerts) if mode == "auto" or batch["hits"] else None,
                     hours=limit_hours(alerts, level, reasons) if level else None,
                     owner=(owner.full_name or owner.username) if owner else "",

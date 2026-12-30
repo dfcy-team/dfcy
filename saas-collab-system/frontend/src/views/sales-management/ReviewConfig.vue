@@ -22,6 +22,15 @@ const words = s => [...new Set(s.normalize('NFKC').toLowerCase().split(/[,，\n]
 const editable = computed(()=>props.store.manage && props.store.platform !== 'tiktok')
 const references = t => cfg.value.rules.filter(r=>r.template===t.name || r.alternatives?.includes(t.name)).length
 const valid = computed(()=>cfg.value.templates.filter(t=>t.enabled !== false))
+const trialStart=ref('')
+watch([trialStart,sample,stars],()=>{trial.value=null})
+const fields={stars:'差评星级',good:'好评星级',interval:'同步间隔（小时）',sync_minutes:'同步间隔（分钟）',hour:'同步小时',
+  recheck_hours:'复查周期',templates:'模板',rules:'回复规则',topic_rules:'问题分类',negative:'风险词',severe:'严重投诉词',
+  product_limits:'商品阈值',event_rules:'预警事件',hours:'处理时限',severe_hours:'严重投诉时限',calendar:'工作日历',
+  threshold:'临期阈值',repeat:'重复间隔',escalation_hours:'升级时限',reports_enabled:'报告开关',report_time:'日报时间',
+  weekly_day:'周报星期',weekly_time:'周报时间',report_scopes:'报告范围',channels:'通知渠道',recipients:'订阅人',
+  owner:'负责人',supervisor:'主管',auto_assign:'自动分配'}
+const showValue=v=>v==null?'未设置':typeof v==='boolean'?(v?'启用':'停用'):typeof v==='object'?JSON.stringify(v):v
 const saved=ref('')
 const dirty=computed(()=>!!cfg.value && JSON.stringify(cfg.value)!==saved.value)
 watch(cfg,()=>{trial.value=null;planned.value=null;copy.value=null},{deep:true,flush:'sync'})
@@ -93,7 +102,7 @@ async function submit(test){
   busy.value=true
   try{
     const {templates,rules,auto_enabled,scheduled,alerts,interval,sync_minutes,hour,version}=cfg.value
-    const data=await post(props.store.id,test?'trial':'configure',{templates,rules,auto_enabled,scheduled,alerts,interval,sync_minutes,hour,version,stars:stars.value,text:sample.value,trial_proof:trial.value?.trial_proof})
+    const data=await post(props.store.id,test?'trial':'configure',{templates,rules,auto_enabled,scheduled,alerts,interval,sync_minutes,hour,version,stars:stars.value,text:sample.value,trial_start:trialStart.value,trial_proof:trial.value?.trial_proof})
     if(test)trial.value=data
     else {ElMessage.success('配置已保存');await load()}
   }finally{busy.value=false}
@@ -142,7 +151,18 @@ async function applyCopy(){
         <el-button :disabled="!sections.length || !destinations.length" @click="copySections(false)">预览已保存配置的差异</el-button>
         <el-button v-if="planned?.some(r=>!r.reason && !r.saved)" @click="copySections(true)">确认复制有效店铺</el-button>
       </div>
-      <p v-for="r in planned" :key="r.id">{{stores.find(s=>s.id===r.id)?.code}} · {{r.reason || (r.saved?'已保存':'待确认')}} · {{r.changed.map(k=>areas[k]).join('、')}}</p>
+      <details v-for="r in planned" :key="r.id" :open="!!r.differences">
+        <summary>{{stores.find(s=>s.id===r.id)?.code}} · {{r.reason || (r.saved?'已保存':'待确认')}} · {{r.changed.map(k=>areas[k]).join('、')}}</summary>
+        <p v-for="d in r.differences" :key="d.field" style="overflow-wrap:anywhere">
+          {{fields[d.field] || d.field}} · {{showValue(d.before)}} → {{showValue(d.after)}}
+        </p>
+        <template v-if="r.receivers">
+          <div v-for="[key,title] in [['before','复制前'],['after','复制后']]" :key="key">
+            <b>{{title}} · 首次预警接收检查</b>
+            <p v-for="(p,i) in r.receivers[key]" :key="i">{{p.name}} {{p.id?'#'+p.id:''}} · {{p.role}} · {{p.channel}} · {{p.reason || '可接收，仅预览'}}</p>
+          </div>
+        </template>
+      </details>
     </fieldset>
     <template v-if="tab==='templates'">
       <article v-for="(t,i) in cfg.templates" :key="i">
@@ -299,6 +319,8 @@ async function applyCopy(){
       <p>群通知待核实机器人授权与成员范围，暂不可用。未取得已发消息标识，原卡片更新不可用，处理状态以本页为准。</p>
     </template>
     <article v-if="tab!=='templates'">
+      <p>首次同步时间（北京时间）<el-date-picker v-model="trialStart" type="datetime" value-format="YYYY-MM-DD HH:mm:ss" placeholder="留空使用当前时间"/></p>
+      <p v-if="trial?.clock">首次同步 {{stamp(trial.clock.start)}} · 临期 {{stamp(trial.clock.warning)}} · 截止 {{stamp(trial.clock.due)}} · 超时升级 {{stamp(trial.clock.escalation)}}</p>
       <div class="line"><el-input-number v-model="stars" :min="1" :max="5"/> 星
         <el-input v-model="sample" placeholder="输入试算评价"/><el-button @click="submit(true)">规则试算与最近 120 条预览</el-button></div>
       <details v-if="trial?.batch" open>

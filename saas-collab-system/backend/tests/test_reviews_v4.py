@@ -816,10 +816,15 @@ def test_bulk_copy_rechecks_permissions_and_disables_rules(setup):
     assert response.status_code == 200
     assert all(r["reason"] for r in response.data["data"]["rows"])
     assert not ReviewSettings.objects.filter(store=target).exists()
-    config.alerts["owner"] = actor.pk
+    config.alerts.update(owner=actor.pk, auto_assign=True)
     config.save()
     planned=client.post(url,payload,format="json").data["data"]["rows"]
     assert not planned[0]["reason"] and planned[1]["reason"]
+    changes = {d["field"]:d for d in planned[0]["differences"]}
+    assert changes["owner"]["before"] is None and changes["owner"]["after"] == actor.pk
+    assert changes["rules"]["after"][0]["enabled"] is False
+    assert planned[0]["receivers"]["after"][0]["id"] == actor.pk
+    assert "differences" not in planned[1] and "receivers" not in planned[1]
     payload.update(confirm=True, versions={str(target.pk):planned[0]["version"]})
     result=client.post(url,payload,format="json").data["data"]["rows"]
     assert result[0]["saved"] and result[1]["reason"]
