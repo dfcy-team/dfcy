@@ -1,0 +1,11 @@
+{
+  "backend/apps/integrations/readonly_clients.py": [
+    "e5ebab798e1797ff78f8e62e29de09696dd932bcc7499a986bf766757879a4d7",
+    "2690f4c0d7bd00325dfa60656e1422fbcf8a3c2438e8609f1bb99721242ea64f"
+  ],
+  "backend/apps/sales_management/return_lookup.py": [
+    "b10355a39cbd5b9004826776726af6e90771d605417f9c5425a3962cd64cd2bc",
+    "be52ad7356c6f96a7161cacd5c1a44688aa166b172b8532b17e034e4e44afac3"
+  ],
+  "r22.patch": "cd38042e54a5c14d1583f2f19ad19903163b35f190588b1d375fc4f811a9698b"
+}

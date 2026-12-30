@@ -1,0 +1,794 @@
+--- a/backend/apps/sales_management/aftersales.py
++++ b/backend/apps/sales_management/aftersales.py
+@@ -43,37 +43,62 @@
+     return value + timedelta(days=14)
+
+
+-@transaction.atomic
+-def reconcile_legacy_case(pk, tenant_id):
++def legacy_deadline(case):
+     from calendar import monthrange
+     from zoneinfo import ZoneInfo
+-    case = AftersalesCase.objects.select_for_update().filter(
+-        pk=pk, tenant_id=tenant_id, requires_return=True, return_status__in=('pending','partial'),
+-        resolution='', timed_out_at__isnull=True, pending_since__isnull=False, due_at__isnull=False).first()
+-    if not case:
++    if (case.refund_id or not case.pending_since or not case.due_at or case.resolution or case.timed_out_at
++            or case.due_at == calendar_deadline(case.pending_since)):
+         return False
+     start = case.pending_since.astimezone(ZoneInfo('Asia/Shanghai'))
+     year, month = divmod(start.month + 1, 12)
+     year += start.year
+     month += 1
+     legacy = start.replace(year=year, month=month, day=min(start.day, monthrange(year, month)[1]))
+-    if case.due_at != legacy:
+-        return False
+-    case.due_at = calendar_deadline(case.pending_since)
+-    case.version += 1
+-    if not case.last_checked_at or case.last_checked_at < case.due_at:
+-        if case.lookup_state in ('', 'not_found', 'matched') and timezone.now() >= case.due_at:
+-            case.lookup_state = 'unverified'
+-    case.save(update_fields=['due_at', 'version', 'lookup_state'])
++    return case.due_at == legacy and not OperationLog.objects.filter(
++        tenant_id=case.tenant_id, module='sales_management', object_type='AftersalesCase',
++        object_id=str(case.pk), action='return_timeout_reviewed').exists()
++
++
++@transaction.atomic
++def reconcile_legacy_case(pk, tenant_id):
++    case = AftersalesCase.objects.select_for_update().filter(
++        pk=pk, tenant_id=tenant_id, requires_return=True, return_status__in=('pending','partial','review'),
++        resolution='', timed_out_at__isnull=True, pending_since__isnull=False, due_at__isnull=False).first()
++    if not case:
++        return False
++    previous_due = case.due_at
++    if not legacy_deadline(case):
++        return False
+     refresh_case(case)
+-    audit(None, case, 'return_deadline_rebased', {'due_at': legacy.isoformat()},
+-          {'due_at': case.due_at.isoformat(), 'state': case.return_status})
+-    return True
++    return case.due_at != previous_due
+
+
+ def visible_cases(user, permission=READ):
+     return filter_sales_queryset(user, permission, AftersalesCase.objects.filter(tenant=user.tenant),
+         {'store_ids': 'store_id', 'platforms': 'store__platform__platform_type', 'regions': 'store__country_code'})
++
++
++def lock_visible_case(user, source_key):
++    # Resolve scope without locking joined tables or a secondary index before the primary key.
++    allowed = visible_cases(user, MANAGE).filter(source_key=source_key)
++    pk = allowed.values_list('pk', flat=True).first()
++    if pk is None:
++        return None
++    case = AftersalesCase.objects.select_for_update().filter(pk=pk).first()
++    if (case is None or case.tenant_id != user.tenant_id or case.source_key != source_key
++            or not allowed.filter(pk=pk, store_id=case.store_id).exists()):
++        return None
++    return case
++
++
++def lock_receipts(tenant_id, warehouse_id, results):
++    numbers = {str(r['return_no']).strip() for r in results if r and
++               any(line['received_quantity'] > 0 for line in r['lines'])}
++    if numbers:
++        # Same order as allocation, unlink and recovery. No locks during remote I/O.
++        list(WarehouseReturnReceipt.objects.select_for_update().filter(
++            tenant_id=tenant_id, warehouse_id=warehouse_id, return_no__in=numbers
++        ).order_by('pk').values_list('pk', flat=True))
+
+
+ def require_full_scope(user):
+@@ -117,7 +142,7 @@
+     return None
+
+
+-def return_tracking_number(source):
++def return_tracking_number(source, *, reverse=None):
+     """Only explicit reverse logistics; outbound numbers are not return numbers."""
+     refund = isinstance(source, RefundReturn)
+     order = source.sales_order if refund else source
+@@ -125,7 +150,7 @@
+         return ''
+     details = order.source_details or {}
+     if refund:
+-        snapshot = (details.get('platform_return_logistics') or {}).get(source.external_return_id) or {}
++        snapshot = reverse if reverse is not None else (details.get('platform_return_logistics') or {}).get(source.external_return_id) or {}
+         if snapshot.get('return_sn') != source.external_return_id:
+             return ''
+         if snapshot.get('return_destination') in {'platform', 'unknown'}:
+@@ -189,13 +214,13 @@
+     elif required is None and not refund and source.shipment_records.filter(shipped_at_utc__isnull=False).exists():
+         required = True
+     # Unknown incoming evidence must not erase a reviewed local decision.
+-    if required is not None and not case.expectation_reviewed:
++    if required is not None and not case.expectation_reviewed and not case.resolution and not case.timed_out_at:
+         case.requires_return = required
+     if restricted_return(source):
+         case.requires_return = None
+         case.pending_since = case.due_at = None
+     case.order_id = source.sales_order_id if refund else source.pk
+-    if not case.expectation_reviewed:
++    if not case.expectation_reviewed and not case.resolution:
+         case.expected_skus = expected_skus(source)
+         if not case.tracking_no:
+             case.tracking_no = return_tracking_number(source)
+@@ -219,9 +244,11 @@
+     return {row['case_sku']: row['quantity'] for row in case.allocations.values('case_sku').annotate(quantity=Sum('quantity'))}
+
+
++@transaction.atomic
+ def refresh_case(case, *, now=None):
+     now = now or timezone.now()
+     previous = case.return_status
++    legacy = None
+     received = quantities(case)
+     complete = bool(case.expected_skus) and all(received.get(sku, 0) >= count for sku, count in case.expected_skus.items())
+     if case.refund_id and case.refund.normalized_status in {'cancelled', 'canceled'}:
+@@ -236,28 +263,38 @@
+         if not case.pending_since and not case.refund_id:
+             case.pending_since = now
+             case.due_at = calendar_deadline(case.pending_since)
+-        if complete and case.allocations.filter(line__receipt__received_at__isnull=True).exists():
+-            state = 'arrived'
+-        elif complete:
+-            state = 'received'
++        elif not complete and legacy_deadline(case):
++            legacy = case.due_at
++            case.due_at = calendar_deadline(case.pending_since)
++            case.version += 1
++            if ((not case.last_checked_at or case.last_checked_at < case.due_at)
++                    and case.lookup_state in ('', 'not_found', 'matched') and now >= case.due_at):
++                case.lookup_state = 'unverified'
++            case.save(update_fields=['version', 'lookup_state'])
++        needs_approval = case.refund_id and not case.expectation_reviewed and not case.platform_approved_at
++        overdue = not needs_approval and case.due_at is not None and now >= case.due_at
++        if not complete and overdue:
++            case.timed_out_at = case.timed_out_at or now
++        if case.lookup_state == 'conflict':
++            state = 'review'
+         elif case.resolution == 'waived':
+             state = 'waived'
+         elif case.resolution == 'lost':
+             state = 'failed'
+-        elif case.lookup_state in {'incomplete', 'no_authorization', 'ambiguous', 'conflict', 'evidence', 'unsupported', 'unverified'}:
++        elif complete and case.allocations.filter(line__receipt__received_at__isnull=True).exists():
++            state = 'arrived'
++        elif complete:
++            state = 'received'
++        elif (needs_approval or not case.pending_since or not case.due_at or overdue
++              or case.lookup_state in {'incomplete', 'no_authorization', 'ambiguous', 'evidence', 'unsupported', 'unverified'}):
+             state = 'review'
+-        elif case.refund_id and not case.pending_since:
+-            state = 'review'
+-        elif case.due_at and now >= case.due_at and not received and not (
+-                case.last_checked_at and case.last_checked_at >= case.due_at and case.lookup_state in ('matched','not_found')):
+-            state = 'review'
+-        elif case.due_at and now >= case.due_at:
+-            state = 'failed'
+-            case.timed_out_at = case.timed_out_at or now
+         else:
+             state = 'partial' if any(received.values()) else 'pending'
+     case.return_status = state
+     case.save(update_fields=['return_status', 'pending_since', 'due_at', 'timed_out_at', 'updated_at'])
++    if legacy:
++        audit(None, case, 'return_deadline_rebased', {'due_at': legacy.isoformat()},
++              {'due_at': case.due_at.isoformat(), 'state': state})
+     if previous != state:
+         audit(None, case, 'return_state_changed', {'state': previous}, {'state': state})
+     return case
+@@ -422,6 +459,12 @@
+     case = candidates.get(pk=next(iter(common)))
+     if not destination_allowed(case, receipt):
+         return
++    outbound = outbound_warehouse(case.order)
++    if outbound and outbound.pk != receipt.warehouse_id:
++        confirmed = (case.warehouse_return_no and case.warehouse_return_no == receipt.return_no)
++        tracked = (case.tracking_no and case.tracking_no == receipt.tracking_no)
++        if not (confirmed or tracked):
++            return
+     if case.refund_id and restricted_return(case.refund):
+         return
+     if ((case.tracking_no and receipt.tracking_no and case.tracking_no != receipt.tracking_no)
+@@ -435,6 +478,9 @@
+                 source_sku=sku, seller_sku='', snapshot_at_utc=receipt.received_at)
+             sku = ProductSKU.objects.filter(tenant=receipt.tenant, pk=sku_id).values_list(
+                 'sku_code', flat=True).first() if sku_id else None
++        if sku not in case.expected_skus and line.received_quantity > 0:
++            record_lookup(case.pk, 'conflict')
++            continue
+         if sku not in case.expected_skus or line.allocations.filter(Q(manual=True) | ~Q(case=case, case_sku=sku)).exists():
+             continue
+         assigned = line.allocations.aggregate(count=Sum('quantity'))['count'] or 0
+@@ -490,8 +536,10 @@
+     receipt.version += 1
+     receipt.save(update_fields=['version', 'updated_at'])
+     case.version += 1
+-    case.resolution = ''
+-    case.save(update_fields=['version', 'resolution'])
++    if case.resolution:
++        # Later receipts require reconciliation, not reversal of the original decision.
++        case.lookup_state = 'conflict'
++    case.save(update_fields=['version', 'lookup_state'])
+     refresh_case(case)
+     audit(user, case, 'return_allocated', after={'allocation_id': allocation.pk, 'line_id': line.pk,
+                                                'sku': sku, 'quantity': count, 'manual': manual, 'reason': reason})
+@@ -534,3 +582,52 @@
+     case.last_checked_at = timezone.now()
+     case.save(update_fields=['lookup_state', 'last_checked_at'])
+     refresh_case(case)
++
++
++def tiktok_approval(data, requested):
++    from datetime import datetime, timezone as tz
++    if not requested or not isinstance(data, dict) or data.get('next_page_token') or data.get('has_more'):
++        return None
++    rows = data.get('records')
++    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
++        return None
++    times = [r.get('create_time') for r in rows if r.get('event') in ('SELLER_AGREE_RETURN', 'SELLER_AGGREE_RETURN')]
++    if times and all(type(t) is int and requested.timestamp() <= t <= timezone.now().timestamp()
++                     for t in times) and len(set(times)) == 1:
++        return datetime.fromtimestamp(times[0], tz.utc)
++
++
++@transaction.atomic
++def restore_return(user, snapshot, approved, tracking):
++    case = visible_cases(user, MANAGE).select_for_update().filter(
++        pk=snapshot.pk, version=snapshot.version, updated_at=snapshot.updated_at,
++        refund_id=snapshot.refund_id, requires_return=True, expectation_reviewed=False,
++        resolution='', timed_out_at__isnull=True, return_status__in=['pending', 'partial', 'review']).first()
++    if not case:
++        return False
++    source = case.refund
++    if (source.tenant_id != user.tenant_id or source.store_id != case.store_id or restricted_return(source)
++            or source.updated_at != snapshot.refund.updated_at or source.requires_physical_return is False
++            or source.normalized_status in ('cancelled', 'canceled')):
++        return False
++    if tracking and (case.tracking_no not in ('', tracking) or len(tracking) > 191
++                     or any(ord(c) < 32 for c in tracking)):
++        return False
++    changes = []
++    if approved and not case.platform_approved_at:
++        if not source.requested_at_utc or not source.requested_at_utc <= approved <= timezone.now():
++            return False
++        case.platform_approved_at = case.pending_since = approved
++        case.due_at = calendar_deadline(approved)
++        changes.append('approval')
++    if tracking and not case.tracking_no:
++        case.tracking_no = tracking
++        changes.append('tracking')
++    if not changes:
++        return False
++    before = {'pending_since': str(snapshot.pending_since), 'due_at': str(snapshot.due_at)}
++    case.version += 1
++    case.save()
++    refresh_case(case)
++    audit(user, case, 'return_evidence_restored', before, {'fields': changes, 'approved': str(approved)})
++    return True
+--- a/backend/apps/sales_management/aftersales_api.py
++++ b/backend/apps/sales_management/aftersales_api.py
+@@ -12,7 +12,7 @@
+ from apps.masterdata.models import StoreMaster, WarehouseMaster
+ from apps.permissions.services import check_user_permission
+ from apps.permissions.api_permissions import DeclaredApplicationPermission
+-from .aftersales import check_merchant_return, restricted_return
++from .aftersales import check_merchant_return, restricted_return, lock_visible_case
+ from .aftersales import READ, MANAGE, RETURN_STATES, visible_cases, require_full_scope, track_source, refresh_case, quantities, audit
+ from .aftersales_models import AftersalesCase, WarehouseReturnLine, AftersalesSyncSettings
+ from .scopes import filter_sales_queryset
+@@ -89,15 +89,35 @@
+     return source
+
+
++def timeout_block(case, state, received):
++    if state != 'review' or case.requires_return is not True or case.resolution:
++        return '当前状态不可重复处置'
++    if case.refund_id and not case.expectation_reviewed and not case.platform_approved_at:
++        return '请先核实平台退货批准时间'
++    if not case.pending_since or not case.due_at or case.due_at > timezone.now():
++        return '尚未到期或缺少退货起算依据'
++    if (case.lookup_state not in {'matched', 'not_found'} or not case.last_checked_at
++            or case.last_checked_at < case.due_at):
++        return '请先核对到期后的查仓结果和商品差异'
++    if not any(count > received.get(sku, 0) for sku, count in case.expected_skus.items()):
++        return '无可处理的未收商品'
++    return ''
++
++
+ def case_data(case):
+     received = quantities(case)
+     state = case.return_status
+-    if (case.requires_return is True and state in {'pending', 'partial'} and case.due_at and timezone.now() >= case.due_at):
+-        verified = case.last_checked_at and case.last_checked_at >= case.due_at and case.lookup_state in ('matched','not_found')
+-        state = 'failed' if verified or any(received.values()) else 'review'
+-    return {'id': case.pk, 'version': case.version, 'requires_return': case.requires_return,
++    needs_approval = bool(case.refund_id and not case.expectation_reviewed and not case.platform_approved_at and case.requires_return)
++    if (case.requires_return is True and state in {'pending', 'partial'} and (
++            needs_approval or (case.due_at and timezone.now() >= case.due_at))):
++        state = 'review'
++    block = timeout_block(case, state, received)
++    return {'can_review_timeout': not block, 'timeout_block': block,
++            'id': case.pk, 'version': case.version, 'requires_return': case.requires_return,
+             'resolution': case.resolution, 'lookup_state': case.lookup_state, 'last_checked_at': case.last_checked_at,
+-            'return_status': state, 'pending_since': case.pending_since, 'due_at': case.due_at,
++            'return_status': state, 'approval_pending': needs_approval,
++            'pending_since': None if needs_approval else case.pending_since,
++            'due_at': None if needs_approval else case.due_at,
+             'timed_out_at': case.timed_out_at, 'tracking_no': case.tracking_no,
+             'warehouse_return_no': case.warehouse_return_no,
+             'warehouse_id': case.warehouse_id,
+@@ -133,17 +153,16 @@
+     if kind == 'refund':
+         base = Case(When(requires_physical_return=False, then=Value('not_required')), default=base)
+     state = Coalesce(Subquery(matched.annotate(current=Case(
+-        When(requires_return=True, return_status='pending', due_at__lte=now, last_checked_at__gte=F('due_at'),
+-             lookup_state__in=['matched','not_found'], then=Value('failed')),
+-        When(requires_return=True, return_status='pending', due_at__lte=now, then=Value('review')),
+-        When(requires_return=True, return_status='partial', due_at__lte=now, then=Value('failed')),
++        When(requires_return=True, refund_id__isnull=False, platform_approved_at__isnull=True, expectation_reviewed=False,
++             return_status__in=['pending', 'partial'], then=Value('review')),
++        When(requires_return=True, return_status__in=['pending', 'partial'], due_at__lte=now, then=Value('review')),
+         default=F('return_status'))).values('current')[:1]), base)
+     if kind == 'refund':
+         state = Case(When(normalized_status__in=['cancelled', 'canceled'], then=Value('cancelled')), default=state)
+     else:
+         queryset = queryset.annotate(case_type=Value(kind, output_field=CharField()))
+     return queryset.annotate(stock_state=state, warehouse_pk=Subquery(matched.values('warehouse_id')[:1]),
+-        deadline=Subquery(matched.values('due_at')[:1]),
++        deadline=Subquery(matched.exclude(refund_id__isnull=False, platform_approved_at__isnull=True, expectation_reviewed=False).values('due_at')[:1]),
+         receipt_time=Subquery(matched.values('pk').annotate(last=Max('allocations__line__receipt__received_at',
+             filter=Q(allocations__line__receipt__tenant_id=F('tenant_id')))).values('last')[:1]),
+         tracking_ref=Subquery(matched.values('tracking_no')[:1]))
+@@ -477,6 +496,12 @@
+         if isinstance(source, RefundReturn):
+             from .serializers import SalesReturnSerializer
+             result['platform_record'] = SalesReturnSerializer(source).data
++            if source.platform.code == 'lazada' and source.source_run_id:
++                job = source.source_run.sync_job
++                if job and job.tenant_id == source.tenant_id and source.source_run.tenant_id == source.tenant_id:
++                    result['return_events'] = lazada_return_history(source, job.store_authorization)
++        if case and check_user_permission(request.user, MANAGE):
++            result['receipt_candidate'] = receipt_candidate(request.user, case)
+         result['receipts'] = []
+         if case:
+             rows = case.allocations.filter(line__receipt__tenant=request.user.tenant).order_by('-pk')
+@@ -502,7 +527,7 @@
+         check_merchant_return(source)
+         if isinstance(source, RefundReturn) and source.normalized_status in {'cancelled', 'canceled'}:
+             raise ValidationError('已取消售后不能重新生成应退任务；既有回仓凭据保留。')
+-        existing = visible_cases(request.user, MANAGE).select_for_update().filter(source_key=source_key).first()
++        existing = lock_visible_case(request.user, source_key)
+         if (existing.version if existing else 0) != value['expected_version']:
+             raise ValidationError('售后记录已变化，请刷新后核对。')
+         case = existing or track_source(source, from_warehouse=True)
+@@ -520,8 +545,12 @@
+                     or approved < source.requested_at_utc or approved > timezone.now()):
+                 raise ValidationError('须使用申请后、当前时间之前的实物退货批准时间。')
+             from .aftersales import calendar_deadline
+-            case.pending_since, case.due_at = approved, calendar_deadline(approved)
+-        elif isinstance(source, RefundReturn) and value['requires_return'] and not case.pending_since:
++            if case.timed_out_at or case.resolution:
++                if approved != case.pending_since:
++                    raise ValidationError('已超期或已处理的退货单不能重置起算时间。')
++            else:
++                case.pending_since, case.due_at = approved, calendar_deadline(approved)
++        elif isinstance(source, RefundReturn) and value['requires_return'] and (not case.pending_since or not (case.expectation_reviewed or case.platform_approved_at)):
+             raise ValidationError('请依据平台记录核对实物退货批准时间。')
+         case.requires_return = value['requires_return']
+         case.expectation_reviewed = True
+@@ -778,14 +807,13 @@
+     def post(self, request, source_key):
+         from datetime import timedelta
+         value = checked(TimeoutInput, request.data)
+-        case = visible_cases(request.user, MANAGE).select_for_update().filter(source_key=source_key).first()
++        case = lock_visible_case(request.user, source_key)
+         if not case:
+             raise NotFound('未找到授权范围内的售后单。')
+         if case.refund_id:
+             check_merchant_return(case.refund)
+         refresh_case(case)
+-        if (case.version != value['expected_version'] or case.return_status != 'failed' or case.resolution
+-                or case.lookup_state in {'incomplete', 'ambiguous', 'conflict', 'no_authorization', 'evidence', 'unsupported', 'unverified'}):
++        if case.version != value['expected_version'] or timeout_block(case, case.return_status, quantities(case)):
+             raise ValidationError('仅能处理已确认超期且未处理的剩余数量，请刷新核对。')
+         before = {r['sku']: r['remaining'] for r in case_data(case)['lines'] if r['remaining']}
+         if not before:
+@@ -801,3 +829,73 @@
+         refresh_case(case)
+         audit(request.user, case, 'return_timeout_reviewed', before={'remaining': before}, after=dict(value))
+         return success_response(case_data(case))
++
++
++def receipt_candidate(user, case):
++    # A suggestion only. Existing manual verification is required to change destination.
++    if (not case.order_id or not case.expected_skus or case.resolution
++            or case.requires_return is not True or case.return_status in ('received', 'cancelled')
++            or case.tenant_id != user.tenant_id or case.order.tenant_id != user.tenant_id
++            or case.order.store_id != case.store_id or not case.order.external_order_id
++            or (case.refund_id and restricted_return(case.refund))
++            or not visible_cases(user, MANAGE).filter(pk=case.pk).exists()):
++        return None
++    peers = AftersalesCase.objects.filter(tenant=user.tenant, order_id=case.order_id,
++                                          requires_return=True).exclude(pk=case.pk)
++    if case.tracking_no:
++        peers = peers.filter(tracking_no=case.tracking_no)
++    if peers.exists():
++        return None
++    if not case.tracking_no:
++        stores = list(StoreMaster.objects.filter(tenant=user.tenant, country_code=case.store.country_code)
++                      .order_by().values_list('platform_id', 'pk')[:101])
++        if len(stores) > 100:
++            return None
++        for platform in {p for p, _ in stores}:
++            if SalesOrder.objects.filter(tenant=user.tenant, platform_id=platform,
++                    store_id__in=[pk for p, pk in stores if p == platform],
++                    external_order_id=case.order.external_order_id).exclude(pk=case.order_id).exists():
++                return None
++    warehouses = {auth.warehouse_id for auth in return_authorizations(user).values()}
++    rows = WarehouseReturnLine.objects.filter(receipt__tenant=user.tenant,
++        receipt__warehouse_id__in=warehouses, receipt__warehouse__country_code=case.store.country_code,
++        receipt__platform_order_no=case.order.external_order_id,
++        receipt__received_at__isnull=False, received_quantity__gt=0, allocations__isnull=True,
++        sku__in=case.expected_skus.keys()).select_related('receipt__warehouse')
++    hits = {}
++    for index, row in enumerate(rows[:51]):
++        receipt = row.receipt
++        if index == 50:
++            return None
++        if ((not case.tracking_no or receipt.tracking_no == case.tracking_no) and receipt.platform_order_no == case.order.external_order_id
++                and row.sku in case.expected_skus and case.expected_skus[row.sku] >= row.received_quantity
++                and (not case.warehouse_return_no or case.warehouse_return_no == receipt.return_no)):
++            hits[receipt.pk] = receipt
++    if len(hits) == 1:
++        receipt = next(iter(hits.values()))
++        return {'warehouse': receipt.warehouse.name, 'number': receipt.return_no,
++                'tracking_verified': bool(case.tracking_no)}
++
++
++def lazada_return_history(refund, auth):
++    # Line-level logistics does not establish approval of a physical return.
++    from apps.integrations.models import WebhookEvent
++    from .order_event_scope import shop_identity
++    if (not auth or auth.platform != 'lazada' or auth.status != 'active' or auth.revoked_at
++            or not auth.platform_store_id or not auth.region or auth.tenant_id != refund.tenant_id
++            or auth.store_id != refund.store_id or not refund.external_return_id or not refund.sales_order_id
++            or refund.sales_order.tenant_id != refund.tenant_id or refund.sales_order.store_id != refund.store_id
++            or not refund.sales_order.external_order_id):
++        return []
++    shop = shop_identity('lazada', auth.region, auth.platform_store_id)
++    order = refund.sales_order.external_order_id
++    states = ('RTM_INIT', 'RTM_SHIPPING_BACK', 'RTM_RECEIVE_ITEM', 'RTM_CANCELED')
++    rows = WebhookEvent.objects.filter(tenant_id=refund.tenant_id, platform='lazada',
++        external_shop_id=shop, external_order_id=order, external_return_id=refund.external_return_id,
++        signature_status='valid', processing_status='processed', source_kind='webhook',
++        event_type='lazada.return_status', order_status__in=states, event_at__isnull=False
++    ).order_by('-event_at', '-pk').values_list('external_shop_id','external_order_id',
++        'external_return_id','order_status','event_at')[:50]
++    events = dict.fromkeys((status, at) for sh, oid, rid, status, at in rows
++                           if (sh, oid, rid) == (shop, order, refund.external_return_id) and status in states)
++    return [{'status': status, 'at': at} for status, at in events]
+--- a/backend/apps/sales_management/return_lookup.py
++++ b/backend/apps/sales_management/return_lookup.py
+@@ -8,7 +8,7 @@
+ from apps.integrations.models import WarehouseAuthorization
+ from apps.integrations.readonly_clients import JifengWmsReadonlyClient
+ from apps.permissions.services import check_user_permission
+-from .aftersales import MANAGE, audit, ingest_receipt, record_lookup, outbound_warehouse, require_full_scope, visible_cases
++from .aftersales import lock_receipts, MANAGE, audit, ingest_receipt, record_lookup, outbound_warehouse, require_full_scope, visible_cases
+
+
+ def query_return(user, case, *, authorization_id=None):
+@@ -100,6 +100,9 @@
+         if not user.is_active or not check_user_permission(user, MANAGE):
+             raise ValidationError('查询期间操作权限已变化。')
+         require_full_scope(user)
++        if status == 'matched':
++            auth, result = matches[0]
++            lock_receipts(user.tenant_id, auth.warehouse_id, [result])
+         current = visible_cases(user, MANAGE).select_for_update().get(pk=case.pk)
+         if (current.version, current.tracking_no, current.warehouse_id) != (case.version, case.tracking_no, case.warehouse_id):
+             raise ValidationError('查询期间售后信息已变化，请刷新后重试。')
+@@ -128,6 +131,14 @@
+             current.version += 1
+             current.save(update_fields=['warehouse', 'version', 'updated_at'])
+             if any(row['received_quantity'] > 0 for row in result['lines']):
++                if auth.provider == 'jifeng_wms' and result.get('provider_status') == '4' and not result.get('received_at'):
++                    # Positive receipt with no graded units yet. Leave quality pending.
++                    for line in result['lines']:
++                        grades = line.get('quality')
++                        if (line['received_quantity'] > 0 and isinstance(grades, dict)
++                                and set(grades) == {'good', 'bad', 'destroyed'}
++                                and all(type(v) is int and v == 0 for v in grades.values())):
++                            del line['quality']
+                 ingest_receipt(user, auth.warehouse, result, source='api')
+         record_lookup(current.pk, status)
+         report = {'status': status, 'checks': checks}
+@@ -175,10 +186,27 @@
+     return ids.pop() if len(ids) == 1 else ''
+
+
++def _read_asn(*, actor, authorization, name, payload):
++    from apps.integrations.warehouse_api_service import execute_operation
++    if name not in {'GLINK_QUERY_ASN_NOTIFY', 'GLINK_BATCH_QUERY_ASN_NOTIFY'}:
++        raise ValidationError('仅允许查询百世退货入库单。')
++    try:
++        return execute_operation(actor=actor, authorization=authorization, name=name, payload=payload)
++    except ValidationError as exc:
++        # GLINK and the service mask transport errors. Never infer a timeout from text.
++        cause = exc.__context__
++        for _ in range(2):
++            if getattr(cause, 'category', None) == 'timeout_uncertain':
++                break
++            cause = getattr(cause, '__context__', None)
++        else:
++            raise
++    return execute_operation(actor=actor, authorization=authorization, name=name, payload=payload)
++
++
+ def glink_returns(user, auth, cases):
+     """One bounded read of reviewed ASNs, or a single reverse-tracking lookup."""
+     from apps.integrations.best_glink_business import request_payload, return_receipt, list_value, count
+-    from apps.integrations.warehouse_api_service import execute_operation
+     from apps.permissions.ui_p6_scopes import integration_values_allowed
+     if not integration_values_allowed(user, 'integrations.warehouse.view', platform=auth.provider,
+             environment=auth.integration_config.environment, regions=[auth.external_warehouse_region],
+@@ -189,14 +217,14 @@
+     keys = {c.warehouse_return_no: c for c in cases if c.expectation_reviewed and c.warehouse_return_no}
+     if len(cases) == 1 and not keys and cases[0].tracking_no:
+         tracking = cases[0].tracking_no
+-        result = execute_operation(actor=user, authorization=auth, name='GLINK_QUERY_ASN_NOTIFY',
++        result = _read_asn(actor=user, authorization=auth, name='GLINK_QUERY_ASN_NOTIFY',
+             payload=request_payload(auth, trackingNumbers=[tracking]))
+         records = list_value(result['data'], 'asnInfoList')
+         # The tracking endpoint returns [] with a null total on a miss.
+         # Require an explicit zero from the return-only endpoint as well.
+         if not records and 'total' in result['data'] and (
+                 result['data']['total'] is None or count(result['data']['total']) == 0):
+-            confirmation = execute_operation(actor=user, authorization=auth, name='GLINK_BATCH_QUERY_ASN_NOTIFY',
++            confirmation = _read_asn(actor=user, authorization=auth, name='GLINK_BATCH_QUERY_ASN_NOTIFY',
+                 payload=request_payload(auth, trackingNumbers=[tracking], asnType='RETURN', page=1, pageSize=100))['data']
+             if confirmation.get('asnInfoList', False) in (None, []) and count(confirmation.get('total')) == 0:
+                 raise ValidationError('未查到退货单。', code='return_not_found')
+@@ -207,7 +235,7 @@
+         keys = {records[0]['asnNumber']: cases[0]}
+     if len(keys) != len(cases):
+         raise ValidationError('百世退货单号缺失或重复。')
+-    response = execute_operation(actor=user, authorization=auth, name='GLINK_BATCH_QUERY_ASN_NOTIFY',
++    response = _read_asn(actor=user, authorization=auth, name='GLINK_BATCH_QUERY_ASN_NOTIFY',
+         payload=request_payload(auth, asnNumbers=list(keys), asnType='RETURN', page=1, pageSize=100))['data']
+     records = list_value(response, 'asnInfoList')
+     if count(response.get('total')) != len(records) or len(records) > len(keys):
+@@ -221,7 +249,13 @@
+         result = return_receipt({'asnInfoList': [record], 'total': 1}, auth, number)
+         if case.tracking_no and record.get('trackingNumber') and case.tracking_no != record['trackingNumber']:
+             raise ValidationError('退货运单不一致。')
+-        if not case.expectation_reviewed or not case.warehouse_return_no:
++        tracking = record.get('trackingNumber')
++        if tracking:
++            if (not isinstance(tracking, str) or len(tracking) > 191 or tracking.strip() != tracking
++                    or '*' in tracking or any(ord(c) < 32 for c in tracking)):
++                raise ValidationError('Invalid return tracking number.')
++            result['tracking_no'] = tracking
++        elif not case.expectation_reviewed or not case.warehouse_return_no:
+             result['tracking_no'] = case.tracking_no
+         results[case.pk] = result
+     if len(cases) == 1 and not results:
+--- a/backend/apps/sales_management/tasks.py
++++ b/backend/apps/sales_management/tasks.py
+@@ -10,7 +10,7 @@
+ from rest_framework.exceptions import PermissionDenied
+
+ from apps.permissions.services import check_user_permission
+-from .aftersales import MANAGE, require_full_scope, visible_cases, refresh_case, ingest_receipt, record_lookup
++from .aftersales import lock_receipts, MANAGE, require_full_scope, visible_cases, refresh_case, ingest_receipt, record_lookup
+ from .aftersales_models import AftersalesCase, AftersalesSyncSettings
+
+
+@@ -96,7 +96,10 @@
+     # never uses a failed API request as evidence that stock was not received.
+     for pk in AftersalesCase.objects.filter(return_status__in=['pending', 'partial'], due_at__lte=now).order_by('pk').values_list('pk', flat=True)[:1000]:
+         with transaction.atomic():
+-            case = AftersalesCase.objects.select_for_update().get(pk=pk)
++            case = AftersalesCase.objects.select_for_update().filter(
++                pk=pk, return_status__in=['pending', 'partial'], due_at__lte=now).first()
++            if case is None:
++                continue
+             refresh_case(case, now=now)
+     rows = AftersalesSyncSettings.objects.filter(is_enabled=True, authorization__isnull=False).filter(
+         next_run_at__isnull=True) | AftersalesSyncSettings.objects.filter(is_enabled=True, authorization__isnull=False, next_run_at__lte=now)
+@@ -236,7 +239,8 @@
+                             blocked = True
+                             break
+                         require_full_scope(user)
+-                        for original in batch:
++                        lock_receipts(user.tenant_id, authorization.warehouse_id, results.values())
++                        for original in sorted(batch, key=lambda item: item.pk):
+                             current = visible_cases(user, MANAGE).select_for_update().get(pk=original.pk)
+                             if current.version != original.version or current.warehouse_id != authorization.warehouse_id:
+                                 raise ValueError('stale case')
+--- a/frontend/src/views/sales-management/OrderAftersales.vue
++++ b/frontend/src/views/sales-management/OrderAftersales.vue
+@@ -70,7 +70,7 @@
+       </section>
+       <div class="tools">
+         <b>{{ loading ? '查询中…' : error ? '读取失败' : '共 '+total+' 项' }}</b>
+-        <span class="hint">批准退货满 14 天，未查仓转人工核对，仅处理未收部分。<template v-if="settings.last_run_at">上次查仓 {{ time(settings.last_run_at) }}</template></span>
++        <span class="hint">满 14 天仍未收齐，转人工核对。退款单按平台批准时间起算。<template v-if="settings.last_run_at">上次查仓 {{ time(settings.last_run_at) }}</template></span>
+         <select v-model="query.sort" aria-label="排序" @change="search"><option value="">申请时间降序</option><option value="old">申请时间升序</option><option value="due">回仓期限优先</option><option disabled>平台截止优先（暂不支持排序）</option></select>
+         <el-button v-if="auth.hasPermission('sales_management.export')" :disabled="!total || loading || busy" @click="exportRows">导出 CSV</el-button>
+         <el-button v-if="canManage && fullAccess" :disabled="busy || !settings.warehouse_bound" @click="confirmLookup">批量查仓</el-button>
+@@ -185,11 +185,16 @@
+         </div>
+         <p v-if="feedback" role="status">{{ feedback }}</p>
+         <p>平台处理状态：{{ detail.platform_status }}；退款金额：{{ detail.refund_amount == null ? '不适用（不生成退款）' : `${detail.refund_amount} ${detail.currency}` }}</p>
+-        <p v-if="!detail.restriction">回仓跟踪起算：{{ time(detail.tracking?.pending_since) }}<br />14 天回仓期限：{{ time(detail.tracking?.due_at) }}<br />曾超时：{{ time(detail.tracking?.timed_out_at) }}</p>
++        <details v-if="detail.return_events?.length"><summary>Lazada 已验签退货记录（最近 50 条，不能作为批准时间）</summary>
++          <p v-for="event in detail.return_events" :key="event.status + event.at">{{ time(event.at) }} · {{ ({RTM_INIT:'申请退货',RTM_SHIPPING_BACK:'已揽收',RTM_RECEIVE_ITEM:'卖家已收货',RTM_CANCELED:'退货取消'})[event.status] }}</p>
++        </details>
++        <p v-if="detail.tracking?.approval_pending && !detail.restriction">平台退货批准时间待核实，暂不计时。</p>
++        <p v-else-if="!detail.restriction">回仓跟踪起算：{{ time(detail.tracking?.pending_since) }}<br />当前回仓期限：{{ time(detail.tracking?.due_at) }}<br />曾超时：{{ time(detail.tracking?.timed_out_at) }}</p>
+         <el-table :data="detail.tracking?.lines || []" aria-label="应退及实收商品"><el-table-column prop="sku" label="SKU" /><el-table-column prop="expected" label="应收" /><el-table-column prop="received" label="已收" /><el-table-column prop="remaining" label="未收" /></el-table>
+-        <p v-if="detail.return_status==='failed'">回仓超期，仅未收部分标记入库失败。迟到实收仍会继续核对。</p>
++        <p v-if="detail.return_status==='failed'">入库失败。迟到实收仍需核对，请查看处理记录。</p>
+         <p v-if="detail.tracking?.resolution==='lost'">未收部分已人工确认无法回收，迟到实收仍可关联。</p>
+-        <el-form v-if="canManage && detail.return_status==='failed' && !detail.tracking?.resolution && !detail.restriction" inline @submit.prevent="resolveTimeout">
++        <p v-if="detail.return_status==='review' && !detail.tracking?.approval_pending && detail.tracking?.timeout_block">{{ detail.tracking.timeout_block }}</p>
++        <el-form v-if="canManage && detail.return_status==='review' && detail.tracking?.can_review_timeout && !detail.restriction" inline @submit.prevent="resolveTimeout">
+           <el-form-item label="未收部分"><el-select v-model="timeoutReview.decision" placeholder="请选择处理方式" style="width:180px">
+             <el-option label="延期跟踪" value="extend"/><el-option label="丢失或无法回收" value="lost"/><el-option label="无需入库" value="waived"/>
+           </el-select></el-form-item>
+@@ -234,6 +239,7 @@
+           </template>
+         </details>
+         <details v-if="detail.platform_record"><summary>平台退款退货原始事实</summary><p>售后单号：{{ detail.platform_record.external_return_id }}<br />退款单号：{{ detail.platform_record.external_refund_id || '—' }}<br />原因：{{ detail.platform_record.reason_code || '—' }}<br />仲裁状态：{{ detail.platform_record.arbitration_status || '—' }}</p><el-table :data="detail.platform_record.items"><el-table-column prop="seller_sku" label="平台 SKU" /><el-table-column prop="quantity" label="售后数量" /><el-table-column prop="refund_amount" label="商品退款额" /></el-table></details>
++        <p v-if="canManage && detail.receipt_candidate">待核对回仓单：{{ detail.receipt_candidate.warehouse }} · {{ detail.receipt_candidate.number }}<span v-if="!detail.receipt_candidate.tracking_verified">（退货运单号缺失，仅按订单号和 SKU 提示）</span>。请核对收货仓及实收商品，尚未自动关联。</p>
+         <details v-if="canManage && !detail.restriction" :open="detail.return_status === 'unknown'" class="case-review"><summary>核对本地应退信息</summary>
+           <p>只修正本地跟踪依据，平台原始事实不变。请依据发货、退款或仓库凭证确认；无需回仓的记录不参与超时判定。</p>
+           <el-form label-position="top" @submit.prevent="saveCase">
+@@ -410,6 +416,7 @@
+ function manualSync() { return action(async () => { await api({ method: 'post', url: BASE + 'sync/', data: { authorization_id: selectedAuth.value } }); feedback.value = '只读查询任务已排队，尚不代表查询或入库成功。'; }); }
+ const timeoutReview = reactive({ decision: '', days: 7, reason: '' });
+ function resolveTimeout() {
++  if (!canManage.value || detail.value?.return_status !== 'review' || !detail.value.tracking?.can_review_timeout || detail.value.restriction) return;
+   return action(async () => {
+     const key = detail.value.source_key;
+     const {decision, days, reason} = timeoutReview;
+--- a/backend/apps/sales_management/aftersales_models.py
++++ b/backend/apps/sales_management/aftersales_models.py
+@@ -55,6 +55,7 @@
+     tracking_no = models.CharField(max_length=191, blank=True)
+     warehouse_return_no = models.CharField(max_length=191, blank=True)
+     warehouse = models.ForeignKey('masterdata.WarehouseMaster', null=True, on_delete=models.PROTECT)
++    platform_approved_at = models.DateTimeField(null=True)
+     pending_since = models.DateTimeField(null=True)
+     due_at = models.DateTimeField(null=True)
+     timed_out_at = models.DateTimeField(null=True)
+--- /dev/null
++++ b/backend/apps/sales_management/migrations/0024_return_approval.py
+@@ -0,0 +1,6 @@
++from django.db import migrations, models
++
++
++class Migration(migrations.Migration):
++    dependencies = [('sales_management', '0023_gcash_brand_scope')]
++    operations = [migrations.AddField('aftersalescase', 'platform_approved_at', models.DateTimeField(null=True))]
+--- /dev/null
++++ b/backend/apps/sales_management/management/commands/restore_return_evidence.py
+@@ -0,0 +1,115 @@
++"""Read a small page from existing store grants. No marketplace writes."""
++import re
++from collections import Counter
++from django.contrib.auth import get_user_model
++from django.core.management.base import BaseCommand, CommandError
++from apps.permissions.services import check_user_permission
++from apps.integrations.readonly_clients import TikTokReadonlyClient, LazadaReadonlyClient, ShopeeReadonlyClient
++from apps.integrations.shopee_logistics import collect_return_logistics
++from apps.integrations.return_logistics import lazada_return_logistics
++from apps.sales_management import aftersales as a
++
++
++def signed_approval(f, platform, shop):
++    from django.utils import timezone
++    from apps.integrations.models import WebhookEvent
++    from apps.integrations.aftersales_events import event_stage
++    if not shop or not f.sales_order_id or not f.sales_order.external_order_id or not f.requested_at_utc:
++        return None
++    if platform not in ('shopee', 'tiktok'):
++        return None
++    kind = platform + '.return_status'
++    events = WebhookEvent.objects.filter(tenant_id=f.tenant_id, platform=platform,
++        external_shop_id=shop, external_order_id=f.sales_order.external_order_id,
++        external_return_id=f.external_return_id, event_type=kind, source_kind='webhook',
++        signature_status='valid', processing_status='processed',
++        event_at__gte=f.requested_at_utc, event_at__lte=timezone.now()).order_by()
++    times = set()
++    for i, row in enumerate(events.only('external_shop_id','external_order_id','external_return_id',
++                                         'order_status','event_at')[:51]):
++        if i == 50:
++            return None
++        if (row.external_shop_id == shop and row.external_order_id == f.sales_order.external_order_id
++                and row.external_return_id == f.external_return_id
++                and event_stage(platform, row.order_status, kind) == 'approved'):
++            times.add(row.event_at)
++    return times.pop() if len(times) == 1 else None
++
++
++def fetch(case):
++    f = case.refund
++    auth = f.source_run.sync_job.store_authorization
++    platform = f.platform.code
++    if not (auth and auth.status == 'active' and not auth.revoked_at and auth.platform == platform
++            and auth.tenant_id == f.tenant_id == case.tenant_id == auth.integration_config.tenant_id
++            and case.store_id == f.store_id == auth.store_id and case.order_id == f.sales_order_id
++            and auth.integration_config.sync_read_enabled and not a.restricted_return(f)):
++        raise ValueError('scope')
++    cls = {'shopee': ShopeeReadonlyClient, 'lazada': LazadaReadonlyClient, 'tiktok': TikTokReadonlyClient}[platform]
++    client = cls(auth.integration_config, auth)
++    client.resource_type = 'refund_return'
++    client.preflight()
++    ref = f.external_return_id
++    if not ref or (platform == 'lazada' and not f.sales_order_id):
++        return None, ''
++    if f.sales_order_id and (f.sales_order.store_id != f.store_id or f.sales_order.tenant_id != f.tenant_id):
++        raise ValueError('order scope')
++    if platform == 'tiktok':
++        if not re.fullmatch('[0-9]{6,35}', ref) or not auth.shop_cipher:
++            raise ValueError('invalid return')
++        result = client._request('/return_refund/202610/returns/' + ref + '/records',
++                                 query={'shop_cipher': auth.shop_cipher})
++        if str(result.get('code')) != '0':
++            raise ValueError('records unavailable')
++        return a.tiktok_approval(result['data'], f.requested_at_utc), a.return_tracking_number(f)
++    if platform == 'shopee' and case.tracking_no:
++        return signed_approval(f, platform, auth.platform_store_id), ''
++    if platform == 'shopee':
++        facts, _ = collect_return_logistics(client, ref)
++    else:
++        facts, _ = lazada_return_logistics(client, {'reverse_order_id': ref,
++                                                   'trade_order_id': f.sales_order.external_order_id})
++    if facts.get('status') != 'ok':
++        raise ValueError('unavailable')
++    return signed_approval(f, platform, auth.platform_store_id), a.return_tracking_number(f, reverse=facts)
++
++
++class Command(BaseCommand):
++    def add_arguments(self, parser):
++        parser.add_argument('--tenant', type=int, required=True)
++        parser.add_argument('--actor', type=int, required=True)
++        parser.add_argument('--platform', choices=['shopee','lazada','tiktok'], required=True)
++        parser.add_argument('--after', type=int, default=0)
++        parser.add_argument('--apply', action='store_true')
++
++    def handle(self, **opts):
++        user = get_user_model().objects.get(pk=opts['actor'], tenant_id=opts['tenant'], is_active=True)
++        if not check_user_permission(user, a.MANAGE):
++            raise CommandError('Missing aftersales permission')
++        a.require_full_scope(user)
++        cases = a.visible_cases(user, a.MANAGE).filter(pk__gt=opts['after'], requires_return=True,
++            refund__platform__code=opts['platform'], expectation_reviewed=False, resolution='',
++            timed_out_at__isnull=True, return_status__in=['pending','partial','review']).exclude(
++            refund__normalized_status__in=['cancelled','canceled'])
++        if opts['platform'] == 'shopee':
++            from django.db.models import Q
++            cases = cases.filter(Q(platform_approved_at__isnull=True) | Q(tracking_no=''))
++        elif opts['platform'] == 'tiktok':
++            cases = cases.filter(platform_approved_at__isnull=True)
++        else:
++            cases = cases.filter(tracking_no='')
++        counts = Counter()
++        last = opts['after']
++        for case in cases.select_related('refund__platform', 'refund__sales_order',
++                'refund__source_run__sync_job__store_authorization__integration_config').order_by('pk')[:10]:
++            try:
++                approved, tracking = fetch(case)
++            except Exception as exc:
++                raise CommandError(f'Read stopped after={last} error={type(exc).__name__}') from None
++            counts['read'] += 1
++            counts['approved'] += bool(approved)
++            counts['tracking'] += bool(tracking)
++            if opts['apply'] and (approved or tracking):
++                counts['changed'] += a.restore_return(user, case, approved, tracking)
++            last = case.pk
++        return f'{dict(counts)} after={last} apply={opts["apply"]}'
