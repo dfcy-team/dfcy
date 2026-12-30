@@ -88,7 +88,7 @@ def evaluate(samples, now, policy):
     return anomalies(counts, policy)
 
 
-def anomalies(samples, policy):
+def anomalies(samples, policy, official=None):
     limits = {**LIMITS, **policy.get("product_limits", {})}
     total, points, low, burst = samples.total, samples.points, samples.low, samples.burst
     recent, recent_points = samples.recent, samples.recent_points
@@ -100,7 +100,11 @@ def anomalies(samples, policy):
         hits["持续差评", ""] = dict(count=low)
     if recent >= limits["samples"] and 100 * low > limits["percent"] * recent:
         hits["差评率异常", ""] = dict(count=low, samples=recent)
-    if total and Fraction(points, total) < Fraction(str(limits["score"])):
+    if official and official.data["value"] is not None:
+        if official.data["value"] < limits["score"]:
+            hits["低评分", ""] = dict(official=official.data["value"], source="平台官方累计",
+                                     collected=official.created.isoformat())
+    elif total and Fraction(points, total) < Fraction(str(limits["score"])):
         hits["低评分", ""] = dict(points=points, samples=total, source="有效评价加权")
     if recent and previous:
         delta = Fraction(previous_points, previous) - Fraction(recent_points, recent)
@@ -178,11 +182,18 @@ def refresh(store, changed, now, *, scheduled=False, from_sync=False):
                 "product", "posted", "stars", "text", "corrected_topics", "pk")
             for product, *sample in rows.iterator():
                 samples[product].add(now, week, settings, *sample)
-            yield from samples.items()
+            ratings = {}
+            for event in ReviewEvent.objects.filter(store=store, kind="rating",
+                    data__product__in=list(samples)).order_by("-pk").iterator():
+                ratings.setdefault(event.data["product"], event)
+                if len(ratings) == len(samples):
+                    break
+            for product, reviews in samples.items():
+                yield product, reviews, ratings.get(product)
 
     routing = {}
-    for product, reviews in batches():
-        for (name, topic), evidence in anomalies(reviews, settings).items():
+    for product, reviews, official in batches():
+        for (name, topic), evidence in anomalies(reviews, settings, official).items():
             if existing.pop((product, name, topic), None) or product not in changed:
                 continue
             rule = settings.get("event_rules", {}).get(name, {})
@@ -190,9 +201,14 @@ def refresh(store, changed, now, *, scheduled=False, from_sync=False):
             if (owner, name) not in routing:
                 targets = dict(settings, recipients=rule.get("recipients", settings["recipients"]))
                 routing[owner, name] = routes(store, targets, owner, name)
+            facts = snapshot(reviews, name, topic, settings, now)
+            if "official" in evidence:
+                facts["members"] = []
+                facts["rule"].update(source=evidence["source"], official=evidence["official"],
+                                     collected=evidence["collected"])
             ReviewEvent.objects.create(store=store, kind="product_alert", action=name, status="preview",
                 data=dict(product=product, topic=topic, version=policy.version, routes=routing[owner, name],
-                          **snapshot(reviews, name, topic, settings, now), **evidence))
+                          **facts, **evidence))
     if existing:
         for event in existing.values():
             event.finished = now

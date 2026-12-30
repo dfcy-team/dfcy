@@ -170,6 +170,7 @@ def synchronize(config, window=None, metrics=None, *, event=None):
                 ReviewEvent.objects.create(store=store, kind="rating", action="累计评分快照",
                     status="saved", data=dict(product=product, value=rating, platform=auth.platform))
                 scored.add(product)
+                changed_products.add(product)
             if removed:
                 prior = ProductReview.objects.select_for_update().filter(store=store, platform=auth.platform,
                     shop=auth.platform_store_id, external_id=external_id, removed_at=None).first()

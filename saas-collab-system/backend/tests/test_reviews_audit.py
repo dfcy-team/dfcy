@@ -172,3 +172,53 @@ def test_calendar_preview_matches_draft_not_saved_settings(setup):
     result = client.post(f"{BASE}{store.pk}/trial/",data,format="json").data["data"]
     assert result["clock"]["due"] == FRIDAY.replace(day=28,hour=10,minute=30).isoformat()
     assert not ReviewPolicy.objects.exists() and not ReviewEvent.objects.exists()
+
+
+def test_single_product_official_low_score_and_fallback(setup):
+    from apps.sales_reviews.models import ReviewEvent, ReviewPolicy
+    from apps.sales_reviews.product_alerts import refresh
+    client, actor, store, row = setup
+    row.product, row.stars, row.posted = "rated", 5, FRIDAY
+    row.save()
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts=dict(DEFAULT, enabled=True))
+    def rate(value):
+        ReviewEvent.objects.create(store=store, kind="rating", action="累计评分快照",
+            status="saved", data=dict(product="rated", value=value, platform="shopee"))
+        refresh(store, {"rated"}, FRIDAY)
+        return client.get(BASE,dict(view="product",store_id=store.pk,product="rated")).data["data"]
+    events = ReviewEvent.objects.filter(kind="product_alert", action="低评分", finished=None)
+    assert rate(4.50)["rating"]["value"] == 4.50 and not events.exists()
+    data = rate(4.49)
+    event = events.get()
+    assert event.data["source"] == "平台官方累计" and event.data["official"] == data["rating"]["value"] == 4.49
+    assert data["history"][0]["sample_count"] == 0
+    assert data["rating"]["at"] != data["as_of"]
+    assert rate(None)["rating"]["value"] == 5 and not events.exists()
+
+
+def test_historical_card_is_redacted_immutable_and_silent(setup):
+    from apps.integrations.models import FeishuDelivery
+    from apps.sales_reviews.models import ReviewEvent, ReviewPolicy
+    from apps.sales_reviews.alerts import transition
+    client, actor, store, row = setup
+    policy = dict(DEFAULT, enabled=True, severe=["broken"], owner=actor.pk, auto_assign=True,
+                  channels=["internal", "feishu"])
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts=policy)
+    row.stars, row.text = 5, "broken packaging a@example.invalid 12345678901"
+    row.save()
+    issue = detect(row, policy)
+    before = ReviewEvent.objects.filter(review=row, kind="alert").first()
+    snapshot = before.data["card"]
+    assert snapshot["stars"] == 5 and "broken" in snapshot["reasons"]
+    assert snapshot["site"] == store.country_code and "包装" in snapshot["topics"]
+    assert "12345678901" not in str(snapshot) and "example.invalid" not in str(snapshot)
+    row.text = "updated"
+    row.save()
+    transition(row, actor, "resolve", issue.version, note="internal-only")
+    logs = client.get(BASE, dict(view="logs", kind="alert")).data["data"]["rows"]
+    prior = next(r for r in logs if r["id"] == before.pk)
+    assert prior["data"]["card"] == snapshot and prior["status"] == "preview"
+    assert "internal-only" not in str(prior)
+    latest = client.get(BASE, dict(view="detail", review=row.pk)).data["data"]["card"]
+    assert latest["blocked"] == "已解决" and not latest["delivery"]
+    assert not FeishuDelivery.objects.exists() and not ReviewReply.objects.exists()

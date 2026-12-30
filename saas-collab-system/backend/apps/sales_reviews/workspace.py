@@ -693,7 +693,7 @@ def product_summary(qs, params, now, user):
         point["stars"] = by_day.get(point["date"], {})
     pairs = set(scope.values_list("store_id", "product").distinct())
     result["rating_history"] = []
-    result["rating"] = dict(value=result["lifetime"]["avg"], source="已同步评价加权", at=now)
+    result["rating"] = dict(value=result["lifetime"]["avg"], source="已同步评价加权", at=None)
     if options["group"] == "platform" and "sku" not in params and len(pairs) == 1:
         shop, product = next(iter(pairs))
         snapshots = ReviewEvent.objects.filter(store_id=shop, kind="rating", data__product=product).order_by("-pk")[:50]

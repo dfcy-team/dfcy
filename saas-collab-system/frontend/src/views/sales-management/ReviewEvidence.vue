@@ -39,7 +39,8 @@ onBeforeUnmount(()=>sequence++)
       <p>{{reason}}</p>
       <p v-if="data.rule">{{data.rule.source}} · {{data.rule.start?stamp(data.rule.start):'累计'}} 至 {{stamp(data.rule.end)}} · 北京时间</p>
       <p>{{stamp(data.created)}} 记录 · {{data.finished?stamp(data.finished)+' 结束 · '+data.recovery:'仍命中'}} · 仅预览</p>
-      <p v-if="!data.sample_count">未保存组成样本，无法反查。</p>
+      <p v-if="data.rule?.official">官方累计 {{data.rule.official}} 分，采集于 {{stamp(data.rule.collected)}}。平台未提供组成原评。</p>
+      <p v-else-if="!data.sample_count">未保存组成样本，无法反查。</p>
       <p v-else>命中时的组成样本共 {{data.sample_count}} 条。打开原评可查看当前内容及变更记录。</p>
       <p v-for="r in data.rows" :key="r.id">
         <el-button link type="primary" @click="detail=r.id">查看原评 #{{r.id}}</el-button>

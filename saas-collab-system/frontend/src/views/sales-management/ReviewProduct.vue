@@ -95,7 +95,7 @@ onBeforeUnmount(()=>revision++)
         <p v-if="cross && !data.cross_alerts?.length">未命中或有效店铺不足两家</p>
       </section>
       <p v-if="data.master">关联仅用于评论统计，不改动刊登档案。未知平台规格不自动归集。</p>
-      <p>累计评分来源 · {{data.rating?.source || '已同步评价加权'}} · {{stamp(data.rating?.at || data.as_of)}} · 期间评分按有效原评加权</p>
+      <p>累计评分来源 · {{data.rating?.source || '已同步评价加权'}} · {{data.rating?.at?'采集于 '+stamp(data.rating.at):'计算于 '+stamp(data.as_of)}} · 期间评分按有效原评加权</p>
       <details v-if="data.rating_history?.length"><summary>平台评分快照</summary>
         <p v-for="point in data.rating_history" :key="point.at">{{stamp(point.at)}} · {{point.source}} · {{point.value ?? '官方值不可用'}}</p>
       </details>

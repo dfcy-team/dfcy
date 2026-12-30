@@ -158,6 +158,11 @@ def stage_routes(issue, stage):
     return routes(store, policy, issue.owner_id, stage, severe)
 
 
+def card_evidence(review, issue):
+    return dict(site=review.store.country_code, reasons=[redact(str(r)) for r in issue.reasons],
+                topics=sorted(redact(t) for t in topics(review.text, issue.snapshot, review.corrected_topics)))
+
+
 def record_stage(issue, stage, number=0):
     if issue.historical or not issue.snapshot["enabled"] or issue.state == "resolved":
         return
@@ -168,11 +173,19 @@ def record_stage(issue, stage, number=0):
         return
     if issue.review.stars not in current["stars"] and issue.reasons == [f"{issue.review.stars} 星"]:
         return
-    for route in stage_routes(issue, stage):
+    routes = stage_routes(issue, stage)
+    if not routes:
+        return
+    review = issue.review
+    snapshot = dict(**card_evidence(review, issue), stars=review.stars, platform=review.platform,
+                    product=redact(review.product), sku=redact(review.sku), text=redact(review.text),
+                    chinese=redact(translation(review)[0]), posted=review.posted.isoformat(),
+                    due=issue.due.isoformat(), state=issue.state, stage=stage, generated=timezone.now().isoformat())
+    for route in routes:
         key = f"alert:{issue.pk}:{issue.cycle}:{stage}:{number}:{route['channel']}:{route['id']}"
         ReviewEvent.objects.get_or_create(unique_key=key, defaults=dict(
             store=issue.review.store, review=issue.review, kind="alert", action=stage,
-            cycle=issue.cycle, status="preview", data=route))
+            cycle=issue.cycle, status="preview", data=dict(route, card=snapshot)))
 
 
 def scan_due():
@@ -419,7 +432,9 @@ def preview_card(review, issue, product):
     owner_name = (owner.full_name or owner.username) if owner else ("需重新指派" if issue.owner_id else "待分配")
     state = {"unassigned": "待分配", "working": "跟进中", "checking": "待复核", "resolved": "已解决"}[issue.state]
     from .tasks import BJ
-    body = (f"{review.platform} · {review.stars} 星 · {redact(product)} · {redact(review.sku)}\n"
+    evidence = card_evidence(review, issue)
+    body = (f"{review.platform} · {evidence['site']} · {review.stars} 星 · {redact(product)} · {redact(review.sku)}\n"
+            f"命中 {'、'.join(evidence['reasons'])} · {'、'.join(evidence['topics']) or '未分类'}\n"
             f"{review.posted.astimezone(BJ):%Y-%m-%d %H:%M} · {snippet}\n{redact(translation(review)[0])}\n"
             f"{owner_name} · {state} · 截止 {issue.due.astimezone(BJ):%Y-%m-%d %H:%M} 北京时间 · 生成时{countdown}")
     message = NotificationMessage(tenant_id=store.tenant_id, title=title, message=snippet, message_type=SCENE)
@@ -433,7 +448,7 @@ def preview_card(review, issue, product):
                                 type="default", url=system_url(path+"&focus=product")))
     except ValidationError:
         payload = None
-    return dict(feishu=payload, countdown=countdown, title=message.title, text=message.message, chinese=redact(translation(review)[0]),
+    return dict(**evidence, feishu=payload, countdown=countdown, title=message.title, text=message.message, chinese=redact(translation(review)[0]),
                 product=redact(product), sku=redact(review.sku), platform=review.platform, stars=review.stars,
                 posted=review.posted, state=issue.state, due=issue.due, stage=stage, historical=issue.historical,
                 links={"处理这条评价": path, **({"商品详情": path+"&focus=product"} if review.product else {})}, generated=now, owner_name=owner_name,

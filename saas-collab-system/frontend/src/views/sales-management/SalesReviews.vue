@@ -1,5 +1,6 @@
 <script setup>
 import ReviewEvidence from './ReviewEvidence.vue'
+import ReviewCard from './ReviewCard.vue'
 import ReviewCoverage from './ReviewCoverage.vue'
 import { ref, computed, onMounted, onBeforeUnmount, nextTick, inject } from 'vue'
 import { routerKey } from 'vue-router'
@@ -550,7 +551,12 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
         <el-select v-model="query.status" clearable placeholder="状态"><el-option v-for="(label,key) in states" :key="key" :value="key" :label="label"/></el-select>
       </div>
       <el-table :data="result?.rows || []">
-        <el-table-column type="expand"><template #default="{row}"><ReviewCoverage v-if="row.kind==='sync'" :data="row.data"/><p>结束 {{stamp(row.finished)}} · 周期 {{row.cycle || '—'}}</p><p v-for="(v,k) in row.data" :key="k">{{k}} · {{v}}</p></template></el-table-column>
+        <el-table-column type="expand"><template #default="{row}"><ReviewCoverage v-if="row.kind==='sync'" :data="row.data"/><p>结束 {{stamp(row.finished)}} · 周期 {{row.cycle || '—'}}</p><template v-if="row.kind==='alert' && row.status==='preview'">
+          <p>{{row.data.channel}} · {{row.data.role}} {{row.data.name}} · {{row.data.reason}}</p>
+          <ReviewCard v-if="row.data.card" :history="row.data.card"/>
+          <p v-else>未提供历史快照，当前预览仅反映当前状态。</p>
+        </template>
+        <template v-else><p v-for="(v,k) in row.data" :key="k">{{k}} · {{v}}</p></template></template></el-table-column>
         <el-table-column label="开始时间" min-width="170"><template #default="{row}">{{stamp(row.created)}}</template></el-table-column>
         <el-table-column prop="store" label="店铺"/><el-table-column prop="actor" label="操作人"/><el-table-column prop="action" label="事件"/>
         <el-table-column label="结果"><template #default="{row}">{{states[row.status] || row.status}} {{row.data.reason}}
@@ -558,7 +564,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
             {{row.data.product}} {{row.data.topic}} · {{row.finished?'已恢复':'仍命中'}}
             <span v-if="row.data.count"> · {{row.data.count}} 条</span>
             <span v-if="row.data.samples"> · 样本 {{row.data.samples}}</span>
-            <span v-if="row.data.source"> · {{row.data.source}} {{(row.data.points/row.data.samples).toFixed(2)}}</span>
+            <span v-if="row.data.source"> · {{row.data.source}} {{(row.data.official ?? row.data.points/row.data.samples).toFixed(2)}}</span>
             <small v-for="(route,i) in row.data.routes" :key="i">{{route.channel}} · {{route.role}} · {{route.name}} · {{route.reason}}</small>
             <el-button link type="primary" :disabled="pending" @click="evidence=row.id">命中依据与原评</el-button>
             <span v-if="row.data.drop"> · 下降 {{row.data.drop.toFixed(2)}}</span>
