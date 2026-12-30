@@ -542,7 +542,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
         <el-radio-button value="platform">平台商品</el-radio-button><el-radio-button value="unmapped">未关联</el-radio-button>
       </el-radio-group>
       <el-radio-group v-if="tab==='products'" v-model="query.sort" @change="apply"><el-radio-button value="avg">低评分优先</el-radio-button><el-radio-button value="low">低星数优先</el-radio-button><el-radio-button value="rate">差评率优先</el-radio-button><el-radio-button value="volume">评价数优先</el-radio-button></el-radio-group>
-      <ReviewStats v-if="tab==='stats'?result?.trend:result?.products" :products-only="tab==='products'" :expanded-keys="expandedProducts" :dimension="dimension" @expand="keys=>expandedProducts=keys" @dimension="key=>dimension=key" :data="result" @drill="drill" @product="showProduct"/>
+      <ReviewStats v-if="tab==='stats'?result?.trend:result?.products" :products-only="tab==='products'" :expanded-keys="expandedProducts" :dimension="dimension" @expand="keys=>expandedProducts=keys" @dimension="key=>dimension=key" @history="logHistory('product_alert')" :data="result" @drill="drill" @product="showProduct"/>
     </template>
     <template v-else-if="tab==='logs'">
       <div class="bar">

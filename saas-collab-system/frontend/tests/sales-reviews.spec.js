@@ -368,6 +368,15 @@ it('drills each overview card and each trend with no invented empty-day score',a
     await w.get('circle').trigger('click')
     expect(w.emitted('drill').at(-1)[0]).toEqual({start:day.date,end:day.date,metric:mode==='total'?undefined:'valid'})
   }
+  await w.setProps({data:{...data,trend:[{...day,stars:{1:1}},{date:'2026-12-26',stars:{}}]}})
+  w.vm.mode='star1'
+  await w.vm.$nextTick()
+  expect(w.get('circle').attributes('aria-label')).toContain('1 星 · 1 条')
+  await w.get('circle').trigger('keydown.enter')
+  expect(w.emitted('drill').at(-1)[0]).toEqual({start:day.date,end:day.date,stars:1})
+  await w.get('[data-history]').trigger('click')
+  expect(w.emitted('history')).toHaveLength(1)
+  expect(w.text()).toContain('查看指标公式')
   w.unmount()
 })
 

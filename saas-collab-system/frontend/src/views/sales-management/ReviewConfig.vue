@@ -1,4 +1,5 @@
 <script setup>
+import ReviewFormula from './ReviewFormula.vue'
 import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { get, post, levels, stamp } from './reviewWorkspace'
@@ -136,6 +137,7 @@ async function applyCopy(){
 <template>
 <section v-if="cfg" class="rc">
   <header>{{store.name}} · {{editable?'可管理':'只读'}} · 版本 {{cfg.version}} <b v-if="dirty">未保存</b> · {{stamp(cfg.updated)}}</header>
+  <ReviewFormula/>
   <el-form :disabled="!editable || busy" label-position="top">
     <fieldset v-if="editable && cfg.overrides">
       <legend>生效来源 · 选择需要更新的区域</legend>

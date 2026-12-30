@@ -1,7 +1,8 @@
 <script setup>
+import ReviewFormula from './ReviewFormula.vue'
 import { computed, ref } from 'vue'
 const props = defineProps({ data: Object, productsOnly: Boolean, expandedKeys:Array, dimension:String })
-const emit = defineEmits(['drill','product','expand','dimension'])
+const emit = defineEmits(['drill','product','expand','dimension','history'])
 const identity=row=>JSON.stringify(productFilter(row))
 const anomaly=ref('')
 const labels=computed(()=>[...new Set((props.data.abnormal || []).flatMap(r=>r.labels))])
@@ -42,20 +43,24 @@ const subtitles=computed(()=>{
   return ['所选时段',d.valid+' 条有效评分',d.good+' 条好评','差评率 '+rate(d.low,d.valid),'不限发表日期','在办占比 '+rate(d.overdue,d.open)]
 })
 const mode=ref('total')
-const value=d=>mode.value==='rate' ? (d.valid ? 100*d.low/d.valid : null) : d[mode.value]
-const label=d=>value(d)==null?'—':mode.value==='total'?d.total:value(d).toFixed(2)+(mode.value==='rate'?'%':'')
+const star=computed(()=>mode.value.startsWith('star')?Number(mode.value.slice(4)):0)
+const value=d=>star.value ? d.stars?.[star.value] || 0 : mode.value==='rate' ? (d.valid ? 100*d.low/d.valid : null) : d[mode.value]
+const label=d=>star.value ? star.value+' 星 · '+value(d)+' 条' : value(d)==null?'—':mode.value==='total'?d.total:value(d).toFixed(2)+(mode.value==='rate'?'%':'')
 const peak = computed(() => Math.max(1,...props.data.trend.map(d => value(d) ?? 0)))
 const x=i=>props.data.trend.length===1?300:50+530*i/(props.data.trend.length-1)
 const y=d=>150-130*value(d)/peak.value
-const drillDay=d=>emit('drill',{start:d.date,end:d.date,metric:mode.value==='total'?undefined:'valid'})
+const drillDay=d=>emit('drill',{start:d.date,end:d.date,...(star.value?{stars:star.value}:{metric:mode.value==='total'?undefined:'valid'})})
 </script>
 <template>
+  <ReviewFormula v-if="!productsOnly"/>
   <section v-if="!productsOnly" class="metrics">
     <button v-for="([label,value,query],i) in cards" :key="label" @click="emit('drill',query)">{{label}}<strong>{{value}}</strong><small>{{subtitles[i]}}</small></button>
   </section>
   <section v-if="!productsOnly" class="charts">
     <div><b class="trend-title">每日趋势</b>
-      <el-radio-group v-model="mode" size="small"><el-radio-button value="total">评价数</el-radio-button><el-radio-button value="rate">差评率</el-radio-button><el-radio-button value="avg">平均分</el-radio-button></el-radio-group>
+      <el-radio-group v-model="mode" size="small"><el-radio-button value="total">评价数</el-radio-button><el-radio-button value="rate">差评率</el-radio-button><el-radio-button value="avg">平均分</el-radio-button>
+        <template v-if="data.trend.some(d=>d.stars)"><el-radio-button v-for="n in 5" :key="n" :value="'star'+n">{{n}} 星</el-radio-button></template>
+      </el-radio-group>
       <div class="trend">
         <svg viewBox="0 0 600 180" role="img" aria-label="每日评价趋势">
           <text v-for="n in [0,0.5,1]" :key="n" x="43" text-anchor="end" :y="154-130*n">{{+(n*peak).toFixed(1)}}{{mode==='rate'?'%':''}}</text>
@@ -72,6 +77,7 @@ const drillDay=d=>emit('drill',{start:d.date,end:d.date,metric:mode.value==='tot
       </div>
     </div>
     <div><b>异常商品 · 当前未恢复</b>
+      <el-button v-if="!data.comparison" data-history link type="primary" @click="emit('history')">查看所选期间触发记录（含已恢复）</el-button>
       <p v-if="!data.abnormal?.length">暂无异常记录</p>
       <div v-if="labels.length">
         <el-button link @click="anomaly=''">查看全部 {{data.abnormal.length}}</el-button>
