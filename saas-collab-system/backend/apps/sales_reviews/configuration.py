@@ -5,6 +5,7 @@ from django.db import transaction
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.masterdata.models import StoreMaster
+from . import delivery
 from .models import ReviewDefaults, ReviewPolicy, ReviewSettings, ReviewEvent
 from .service import MANAGE, stores
 
@@ -41,13 +42,13 @@ def merge(data, values):
 def can_set_defaults(user):
     supported = StoreMaster.objects.filter(tenant=user.tenant, status="active",
                                           platform__platform_type__in=["shopee", "lazada"])
-    return not supported.exclude(pk__in=stores(user, MANAGE).values("pk")).exists()
+    return supported.exists() and not supported.exclude(pk__in=stores(user, MANAGE).values("pk")).exists()
 
 
 @transaction.atomic
 def apply_sections(store, user, data, mode, names, expected):
     from .workspace import config_data
-    if not names or not set(names) <= FIELDS.keys():
+    if (not names and (mode != "defaults" or "delivery" not in data)) or not set(names) <= FIELDS.keys():
         raise ValidationError("请选择有效设置区域")
     if mode == "defaults" and not can_set_defaults(user):
         raise PermissionDenied()
@@ -59,6 +60,10 @@ def apply_sections(store, user, data, mode, names, expected):
         source = ReviewPolicy.objects.filter(store=store).values_list("version", flat=True).first() or 0
         if source != data["version"]:
             raise ValidationError("配置已更新，请重新加载")
+        if "delivery" in data:
+            changed = delivery.change(defaults, data["delivery"], store, user)
+            if not names and not changed:
+                raise ValidationError("没有配置变更")
         for name in names:
             values = snapshot(data, name)
             if name == "reply":
@@ -68,6 +73,8 @@ def apply_sections(store, user, data, mode, names, expected):
         defaults.version += 1
         defaults.editor = user
         defaults.save()
+        if not names:
+            return dict(updated=0, defaults_version=defaults.version)
         targets = stores(user, MANAGE).exclude(platform__platform_type="tiktok").order_by("pk")
     else:
         if set(names) - defaults.sections.keys():

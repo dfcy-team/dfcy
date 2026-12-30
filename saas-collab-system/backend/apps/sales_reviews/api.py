@@ -98,9 +98,21 @@ class Reviews(APIView):
         visible = stores(request.user, READ)
         if store_id is None:
             managed = set(stores(request.user, MANAGE).values_list("pk", flat=True))
-            result = {"outbound": False, "stores": [
-                dict(id=s.pk, code=s.code, name=s.name, platform=s.platform.platform_type, site=s.country_code, manage=s.pk in managed) for s in visible.order_by("name")
-            ]}
+            from . import delivery, rules
+            from .configuration import can_set_defaults
+            from .models import ReviewDefaults
+            from apps.permissions.services import check_user_permission
+            defaults = ReviewDefaults.objects.filter(tenant=request.user.tenant).first()
+            reason = ("非内部员工" if request.user.user_type != "internal" else
+                      "缺少管理商品评论权限" if not check_user_permission(request.user, MANAGE) else "店铺不在评论管理授权范围")
+            result = {"outbound": rules.OUTBOUND_ALLOWED, "can_set_defaults": bool(managed) and can_set_defaults(request.user),
+                      "stores": []}
+            for s in visible.select_related("reviewpolicy").order_by("name"):
+                supported = s.platform.platform_type != "tiktok"
+                result["stores"].append(dict(id=s.pk, code=s.code, name=s.name, platform=s.platform.platform_type,
+                    site=s.country_code, manage=s.pk in managed,
+                    readonly_reason=("" if s.pk in managed else reason) if supported else "平台接口未核实",
+                    delivery=delivery.effective(defaults, getattr(s, "reviewpolicy", None)) if supported else {}))
             if request.query_params.get("initial") == "1" and result["stores"]:
                 from .workspace import classified, stats
                 scope = [item["id"] for item in result["stores"]]

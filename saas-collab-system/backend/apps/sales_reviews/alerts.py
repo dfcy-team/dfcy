@@ -199,6 +199,9 @@ def record_stage(issue, stage, number=0):
     if not routes:
         return
     review = issue.review
+    from .delivery import eligible_since
+    channel = "timeout" if stage == "到期升级" or "超时" in stage else "alert"
+    in_window = eligible_since(review.store, channel, review)
     snapshot = dict(**card_evidence(review, issue), stars=review.stars, platform=review.platform,
                     product=redact(review.product), sku=redact(review.sku), text=redact(review.text),
                     chinese=redact(translation(review)[0]), posted=review.posted.isoformat(),
@@ -207,7 +210,7 @@ def record_stage(issue, stage, number=0):
         key = f"alert:{issue.pk}:{issue.cycle}:{stage}:{number}:{route['channel']}:{route['id']}"
         ReviewEvent.objects.get_or_create(unique_key=key, defaults=dict(
             store=issue.review.store, review=issue.review, kind="alert", action=stage,
-            cycle=issue.cycle, status="preview", data=dict(route, card=snapshot)))
+            cycle=issue.cycle, status="preview", data=dict(route, card=snapshot, delivery_channel=channel, in_window=in_window)))
 
 
 def scan_due():

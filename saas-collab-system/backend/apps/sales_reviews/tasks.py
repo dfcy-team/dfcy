@@ -37,6 +37,8 @@ def submit_sync(config, actor, *, window=None, reuse=False, slot=None, retry=Non
             return dict(state="duplicate")
         data = dict(source="scheduled" if slot else "history" if window else "manual",
                     window=[d.isoformat() for d in window] if window else [], last=cfg.last_sync and cfg.last_sync.isoformat())
+        if retry is not None:
+            data["retry_of"] = retry
         if slot:
             policy = getattr(config.store, "reviewpolicy", None)
             hours = policy.alerts.get("recheck_hours") if policy else None

@@ -262,9 +262,12 @@ def _lazada_rows(client, store, since, window, metrics):
 
 
 
-def post_reply(client, review, content):
+def post_reply(client, review, content, *, operator, automatic):
+    from .delivery import eligible_since
+    from .alerts import eligible
     from .rules import OUTBOUND_ALLOWED
-    if not OUTBOUND_ALLOWED:
+    if (not OUTBOUND_ALLOWED or not eligible(review.store, operator.pk)
+            or not eligible_since(review.store, "auto" if automatic else "manual", review)):
         raise ReviewUnavailable("评论外发关闭")
     auth, config = client.authorization, client.config
     client.preflight()

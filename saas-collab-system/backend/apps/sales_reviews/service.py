@@ -10,7 +10,7 @@ from apps.masterdata.models import StoreMaster
 from apps.permissions.services import check_user_permission
 from .models import ProductReview, ReviewEvent, ReviewReply, ReviewSettings
 from .alerts import policy_for, risk, detect, translation
-from . import rules
+from . import rules, delivery
 from .platforms import client_for, post_reply, lazada_rows, shopee_rows, ReviewUnavailable
 from .rules import ReplyRule, decide_reply
 from apps.sales_management.scopes import filter_sales_queryset
@@ -72,13 +72,17 @@ def send(review_id, store, user, content=None):
     automatic = content is None
     if not may_manage(user, store.pk):
         raise PermissionDenied()
-    client = client_for(store)
     with transaction.atomic():
         review = ProductReview.objects.select_for_update().get(pk=review_id, store=store)
-        if review.removed_at or review.replied is not False or hasattr(review, "attempt"):
+        if not delivery.eligible_since(store, "auto" if automatic else "manual", review):
+            if automatic:
+                return
+            raise PermissionDenied("外发未启用或为启用前的评价，仅可预览")
+        if review.reply_restricted or review.removed_at or review.replied is not False or hasattr(review, "attempt"):
             if automatic:
                 return
             raise ValidationError("已回复、不可回复或存在发送记录，请核对平台。")
+        client = client_for(store)
         if review.shop != client.authorization.platform_store_id or review.platform != client.authorization.platform:
             raise ValidationError("店铺绑定已变更。")
         if automatic:
@@ -89,7 +93,7 @@ def send(review_id, store, user, content=None):
                 return
         attempt = ReviewReply.objects.create(review=review, operator=user, content=content, automatic=automatic)
     try:
-        status = post_reply(client, review, content)
+        status = post_reply(client, review, content, operator=user, automatic=automatic)
     except Exception:
         # An interrupted request may already have taken effect. Never replay it.
         status = "unknown"
@@ -217,7 +221,10 @@ def synchronize(config, window=None, metrics=None, *, event=None):
             if changed:
                 detect(review, policy, historical=bool(window) or not config.last_sync)
             added += int(created)
-        if created and not review.imported_history and config.auto_enabled and decision(review, config)[0] == "auto" and rules.OUTBOUND_ALLOWED:
+        if (created and not review.imported_history and config.auto_enabled and rules.OUTBOUND_ALLOWED
+                and not (event and event.data.get("retry_of"))
+                and delivery.eligible_since(store, "auto", review, start=event.created if event else started)
+                and decision(review, config)[0] == "auto"):
             send(review.pk, store, config.editor)
         count += 1
     if not window and config.last_sync and policy["enabled"]:

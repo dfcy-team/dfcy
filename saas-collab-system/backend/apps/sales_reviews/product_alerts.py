@@ -5,7 +5,8 @@ from fractions import Fraction
 
 from django.db import transaction
 
-from .models import ProductReview, ReviewEvent, ReviewPolicy
+from .delivery import activation
+from .models import ProductReview, ReviewDefaults, ReviewEvent, ReviewPolicy
 from .rules import _normalize
 from .worktime import BJ
 
@@ -164,6 +165,15 @@ def cross_store_preview(scope, now):
             for anchor, cfg, _, counts in previews for (name, topic), evidence in anomalies(counts, cfg).items()]
 
 
+def after_activation(members, cutoffs):
+    if not members or not cutoffs or not all(cutoffs):
+        return False
+    # Require the whole sample to belong to the current activation window.
+    cutoff = max(cutoffs)
+    return ProductReview.objects.filter(pk__in=[pk for pk, _ in members], imported_history=False,
+        removed_at=None, posted__gt=cutoff, first_seen_at__gt=cutoff).count() == len(members)
+
+
 @transaction.atomic
 def refresh(store, changed, now, *, scheduled=False, from_sync=False):
     from .alerts import DEFAULT, routes
@@ -173,6 +183,8 @@ def refresh(store, changed, now, *, scheduled=False, from_sync=False):
     settings = {**DEFAULT, **policy.alerts}
     if scheduled:
         refresh_cross(policy, settings, now)
+    defaults = ReviewDefaults.objects.filter(tenant_id=store.tenant_id).first()
+    cutoff = activation(defaults, policy, "alert")
     active = ReviewEvent.objects.filter(store=store, kind="product_alert", finished__isnull=True)
     existing = {(e.data["product"], e.action, e.data["topic"]): e for e in active}
     changed = set(changed)
@@ -217,6 +229,7 @@ def refresh(store, changed, now, *, scheduled=False, from_sync=False):
                 facts["members"] = []
                 facts["rule"].update(source=evidence["source"], official=evidence["official"],
                                      collected=evidence["collected"])
+            facts["in_window"] = after_activation(facts["members"], [cutoff])
             ReviewEvent.objects.create(store=store, kind="product_alert", action=name, status="preview",
                 data=dict(product=product, topic=topic, version=policy.version, routes=routing[owner, name],
                           **facts, **evidence))
@@ -279,6 +292,8 @@ def refresh_cross(policy, settings, now):
         if spu:
             groups[spu].add(now, starts, policies[shop], *sample)
             members[spu].add(shop)
+    defaults = ReviewDefaults.objects.filter(tenant_id=policy.store.tenant_id).first()
+    cutoffs = [activation(defaults, p, "alert") for p in configs]
     existing = {(e.data["spu"], e.action, e.data["topic"]): e for e in active}
     allowed = {}
 
@@ -308,6 +323,7 @@ def refresh_cross(policy, settings, now):
                     previous.save(update_fields=["data"])
             else:
                 data.update(snapshot(samples, name, topic, settings, now))
+                data["in_window"] = after_activation(data["members"], cutoffs)
                 ReviewEvent.objects.create(store=policy.store, kind="cross_alert", action=name,
                                            status="preview", data=data)
     if existing:

@@ -861,3 +861,58 @@ it('restores the scrolling SaaS workspace after opening a product or drilling in
     expect(host.scrollTop).toBe(670)
   }finally{w.unmount();host.remove()}
 })
+
+it('opens all-store defaults only with the independent grant and shows mixed delivery',async()=>{
+  const shops=stores.map((s,i)=>({...s,manage:true,delivery:{manual:!i,weekly:true}}))
+  request.mockResolvedValueOnce(ok({stores:shops,can_set_defaults:true,overview:{}}))
+  const w=shallowMount(SalesReviews,{global})
+  await flushPromises()
+  w.vm.change('templates')
+  await flushPromises()
+  expect(w.getComponent(ReviewConfig).props('defaultsOnly')).toBe(true)
+  expect(w.text()).toContain('人工回复 1/2')
+  expect(w.text()).toContain('飞书周报 2/2')
+  expect(w.text()).toContain('仅预览')
+  w.vm.setScopeData({stores:shops,can_set_defaults:false})
+  await flushPromises()
+  expect(w.findComponent(ReviewConfig).exists()).toBe(false)
+  expect(w.get('el-empty-stub').attributes('description')).toContain('没有全局设置权限')
+  w.unmount()
+})
+
+it('saves delivery alone without propagating unrelated global sections',async()=>{
+  const cfg={templates:[],rules:[],alerts:{},delivery:{manual:false,auto:false,alert:false,timeout:false,daily:false,weekly:false},
+    defaults_version:2,version:1,can_set_defaults:true,section_fields:{clock:['hours']}}
+  request.mockResolvedValueOnce(ok(cfg))
+  const w=mount(ReviewConfig,{props:{store:stores[0],stores,tab:'templates',defaultsOnly:true},global})
+  await flushPromises()
+  const prompt=vi.spyOn(ElMessageBox,'confirm').mockResolvedValue('confirm')
+  try{
+    expect(request.mock.lastCall[0].params.mode).toBe('defaults')
+    const controls=w.findAll('.el-radio-group')
+    expect(controls).toHaveLength(6)
+    await controls[0].findAll('input')[1].setValue()
+    expect(w.vm.dirty).toBe(true)
+    request.mockResolvedValueOnce(ok({updated:0})).mockResolvedValueOnce(ok(cfg))
+    await w.vm.submit(false)
+    expect(request.mock.calls.at(-2)[0].data).toMatchObject({update_delivery:true,sections:[],delivery:{manual:true,auto:false}})
+    expect(w.vm.dirty).toBe(false)
+  }finally{prompt.mockRestore();w.unmount()}
+})
+
+it('refreshes a read-only scope after an authorized management grant',async()=>{
+  const initial=stores.map(s=>({...s,manage:false,readonly_reason:'缺少管理商品评论权限'}))
+  request.mockResolvedValueOnce(ok({stores:initial,overview:{}}))
+  const w=shallowMount(SalesReviews,{global})
+  await flushPromises()
+  w.vm.change('templates')
+  await flushPromises()
+  expect(w.text()).toContain('缺少管理商品评论权限')
+  expect(w.findComponent(ReviewConfig).exists()).toBe(false)
+  request.mockResolvedValueOnce(ok({stores:stores.map(s=>({...s,manage:true})),can_set_defaults:true}))
+  await w.vm.recheckAccess()
+  await flushPromises()
+  expect(w.getComponent(ReviewConfig).props('defaultsOnly')).toBe(true)
+  expect(w.text()).toContain('可管理 2 / 2')
+  w.unmount()
+})

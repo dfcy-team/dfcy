@@ -23,6 +23,7 @@ from .alerts import (CHANNEL_EVENTS, DEFAULT, severe_reasons, limit_hours, defau
 from .api import SettingsInput, require_trial, trial_proof
 from .worktime import advance, elapsed
 from .exports import export_xlsx
+from . import delivery
 from .configuration import FIELDS, apply_sections, can_set_defaults, merge, snapshot
 from .models import ReviewDefaults, ReviewMapping
 from .product_alerts import EVENTS, TOPICS, topics, cross_store_preview, finish_cross
@@ -846,6 +847,8 @@ def read(request):
         data["events"] = EVENTS
         data["channel_events"] = CHANNEL_EVENTS
         defaults = ReviewDefaults.objects.filter(tenant=user.tenant).first()
+        data["delivery_defaults"] = delivery.values(defaults, global_mode=True)
+        data["delivery"] = delivery.values(getattr(shop, "reviewpolicy", None))
         data["defaults_version"] = defaults.version if defaults else 0
         data["default_sections"] = list(defaults.sections) if defaults else []
         policy = getattr(shop, "reviewpolicy", None)
@@ -860,6 +863,7 @@ def read(request):
                 merge(initial, section)
             for key in ("scheduled", "auto_enabled", "templates", "rules", "alerts", "interval", "hour", "sync_minutes"):
                 data[key] = initial[key]
+            data["delivery"] = data["delivery_defaults"].copy()
             data["section_fields"] = FIELDS
             data["updated"] = None
         if shop.pk not in managed:
@@ -1224,6 +1228,7 @@ def write(request, store, action):
             auth = client_for(store).authorization
         except ReviewUnavailable:
             auth = None
+        defaults_version = ReviewDefaults.objects.filter(tenant=user.tenant).values_list("version", flat=True).first()
         previous = sz.DictField(child=sz.CharField(max_length=64)).run_validation(d.get("previous", {}))
         result = []
         for row in rows:
@@ -1246,7 +1251,7 @@ def write(request, store, action):
                 reason = "授权无效或店铺绑定已变更"
             language = next((t["language"] for t in cfg.templates if t["name"] == trace.get("template")), "")
             delay = trace.get("delay_minutes", 0) if mode == "auto" else 0
-            inputs = (user.pk, store.pk, row.pk, row.shop, row.stars, row.text, row.replied, cfg.updated,
+            inputs = (user.pk, store.pk, defaults_version, row.pk, row.shop, row.stars, row.text, row.replied, cfg.updated,
                       getattr(getattr(store, "reviewpolicy", None), "version", 0), mode, content, language, delay)
             fingerprint = salted_hmac("review.preview", repr(inputs), algorithm="sha256").hexdigest()
             if previous and previous.get(str(row.pk)) != fingerprint:
@@ -1275,7 +1280,8 @@ def write(request, store, action):
     hour = sz.IntegerField(min_value=0, max_value=23).run_validation(d.get("hour"))
     if action == "configure" and d.get("mode") in ("defaults", "restore"):
         return apply_sections(store, user, dict(**settings, alerts=alerts, interval=interval, hour=hour,
-            sync_minutes=sync_minutes, version=version.run_validation(d.get("version"))), d["mode"],
+            sync_minutes=sync_minutes, version=version.run_validation(d.get("version")),
+            **({"delivery": d.get("delivery")} if d.get("update_delivery") is True else {})), d["mode"],
             sz.ListField(child=sz.ChoiceField(choices=list(FIELDS))).run_validation(d.get("sections")),
             version.run_validation(d.get("defaults_version")))
     if action == "trial":
@@ -1322,6 +1328,11 @@ def write(request, store, action):
             raise PermissionDenied("跨店监控范围已变化，请由具备完整权限的管理员调整")
         if policy.version != version.run_validation(d.get("version")):
             raise ValidationError("配置已更新，请重新加载")
+        if "delivery" in d:
+            current = ReviewDefaults.objects.filter(tenant=user.tenant).values_list("version", flat=True).first() or 0
+            if current != version.run_validation(d.get("defaults_version")):
+                raise ValidationError("全局配置已更新，请重新加载")
+            delivery.change(policy, d["delivery"], store, user)
         require_trial(user, store, policy, cfg, settings, alerts, d.get("trial_proof"))
         if settings["auto_enabled"] and not cfg.auto_enabled:
             cfg.enabled_since = timezone.now()

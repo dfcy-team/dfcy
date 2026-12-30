@@ -3,12 +3,18 @@ from unittest.mock import patch, Mock
 import pytest
 from django.utils import timezone
 
-from apps.sales_reviews.models import ProductReview, ReviewSettings, ReviewReply
+from apps.sales_reviews.models import ProductReview, ReviewSettings, ReviewReply, ReviewPolicy
 from apps.sales_reviews.service import READ, MANAGE, decision
 from tests.test_sales_management import create_scope, user_for, grant, client_for
 
 pytestmark = pytest.mark.django_db
 BASE = "/api/internal/sales-management/reviews/"
+
+
+def enable_test_channel(user, store, key):
+    ReviewPolicy.objects.create(store=store, editor=user, overrides=[], delivery={
+        key: {"enabled": True, "since": "2020-01-01T00:00:00+00:00"}
+    })
 
 
 @pytest.fixture
@@ -56,7 +62,9 @@ def test_rules_and_backlog(shop):
 def test_single_attempt(shop, status):
     user, store, client, url = shop
     grant(user, MANAGE)
+    enable_test_channel(user, store, "manual")
     row = ProductReview.objects.create(store=store, platform="shopee", shop="1", external_id="12",
+                                       first_seen_at=timezone.now(), imported_history=False,
                                        stars=5, posted=timezone.now(), replied=False)
     payload = dict(id=row.pk, content="Thanks")
     with patch("apps.sales_reviews.service.client_for") as factory, patch("apps.sales_reviews.service.post_reply") as post:
@@ -116,17 +124,21 @@ def test_lazada_detail_and_sku(shop):
     ("lazada", {}, "unknown"),
 ])
 @patch("apps.sales_reviews.rules.OUTBOUND_ALLOWED", True)
-def test_reply_receipt(platform, payload, expected):
+def test_reply_receipt(shop, platform, payload, expected):
+    user, store, _, _ = shop
+    grant(user, MANAGE)
+    enable_test_channel(user, store, "manual")
     from apps.sales_reviews.platforms import post_reply
     client = Mock(platform_config={"partner_id": 10, "app_key": "example"})
-    client.authorization = Mock(platform=platform, platform_store_id="14", store_id=9, status="active",
+    client.authorization = Mock(platform=platform, platform_store_id="14", store_id=store.pk, status="active",
                                 expires_at=None, region="PH")
     client.custody.retrieve_secret.return_value = "example"
     client.custody.retrieve_access_token.return_value = "example"
     client.http.request.return_value.json.return_value = payload
-    row = ProductReview(platform=platform, shop="14", store_id=9, external_id="27")
+    row = ProductReview(platform=platform, shop="14", store=store, external_id="27",
+                        posted=timezone.now(), first_seen_at=timezone.now(), imported_history=False)
     with patch("apps.sales_reviews.platforms.get_runtime_platform_config", return_value={"api_host": "https://example.invalid"}):
-        assert post_reply(client, row, "Thanks") == expected
+        assert post_reply(client, row, "Thanks", operator=user, automatic=False) == expected
     assert client.http.request.call_count == 1
     assert client.http.request.call_args.kwargs["retry"] is False
 
@@ -137,6 +149,7 @@ def test_automatic_replies_only_for_new_eligible_reviews(shop):
     from apps.sales_reviews.service import synchronize
     user, store, _, _ = shop
     grant(user, MANAGE)
+    enable_test_channel(user, store, "auto")
     now = timezone.now()
     config = ReviewSettings.objects.create(
         store=store, editor=user, auto_enabled=True, last_sync=now, enabled_since=now-timedelta(minutes=1),
