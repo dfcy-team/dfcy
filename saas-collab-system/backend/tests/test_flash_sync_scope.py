@@ -64,7 +64,7 @@ def test_history_range_excludes_both_adjacent_days():
     assert len(calls) == 1
 
 
-def test_stock_checks_reuse_source_read_only_within_one_step(shop):
+def test_rejected_stock_does_not_reread_source(shop):
     user, store, _ = shop
     configured(shop)
     task = engine.claim(submit(user, request_id='stock-source-read', store_ids=[store.pk]).tasks.get().pk)
@@ -84,5 +84,5 @@ def test_stock_checks_reuse_source_read_only_within_one_step(shop):
         return original(pk)
     adapter.items = items
     engine.advance_create(task,intent,adapter)
-    assert reads == ['20','10']
+    assert reads == ['20']
     assert intent.status == 'succeeded'

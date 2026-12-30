@@ -74,12 +74,34 @@ def task_timing(task, now):
             "sync_progress": task.state.get("sync_progress", "") if task.status == "running" else ""}
 
 
+def add_rejection_messages(tasks):
+    # Old incomplete-page attempts saved the receipt but not the SKU summary.
+    pending = {i.pk: i for task in tasks for i in task.intents.all()
+               if i.result.get("failure_reason") == "活动商品分页结果不完整" and not i.result.get("specifications")}
+    if not pending:
+        return
+    from .engine import rejection_reason, rejection_summary
+    from .models import WriteOperation
+    receipts = WriteOperation.objects.filter(intent_id__in=pending, key__startswith="add:", status="returned")
+    for pk, response in receipts.order_by("pk").values_list("intent_id", "response").iterator(chunk_size=10):
+        result = pending[pk].result
+        message = result.get("message", "")
+        if len(message) >= 400:
+            continue
+        summary = rejection_summary({"state": "rejected", "reason": rejection_reason(row["reason"])}
+                                    for row in response.get("rejections", []) if row.get("reason"))
+        if summary:
+            result["message"] = (message + "；添加时平台拒绝：" + summary).lstrip("；")
+
+
 def batch_data(batch, store_ids, *, include_intents=True):
     now = timezone.now()
     tasks = batch.tasks.filter(store_id__in=store_ids).select_related("store")
     if include_intents:
         tasks = tasks.prefetch_related(Prefetch("intents", queryset=Intent.objects.defer("items")))
     tasks = list(tasks)
+    if include_intents:
+        add_rejection_messages(tasks)
     syncs = {row.id: row for row in StoreTask.objects.filter(tenant_id=batch.tenant_id, store_id__in=store_ids,
         pk__in=[task.state.get("post_sync_task_id") for task in tasks if task.state.get("post_sync_task_id")])}
     return {"id": str(batch.id), "source": batch.source, "operation": batch.operation, "server_now": now,

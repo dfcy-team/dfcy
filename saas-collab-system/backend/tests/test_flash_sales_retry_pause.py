@@ -57,11 +57,21 @@ def test_legacy_server_error_reads_partial_result_without_replaying(shop):
     assert not any(endpoint == "add_shop_flash_sale_items" for endpoint, _ in adapter.calls)
 
 
+class DisabledReadback(FakeShopee):
+    # Keep testing recovery when there was no explicit rejection receipt.
+    def call(self, endpoint, *, body):
+        result = super().call(endpoint, body=body)
+        if endpoint == "add_shop_flash_sale_items" and self.reject_all:
+            self.products[str(body["flash_sale_id"])] = self.source
+            return {}
+        return result
+
+
 def test_failed_attempt_is_deleted_before_each_of_three_retries(shop):
     user, store, _ = shop
     configured(shop)
     task = submit(user, request_id="three-clean-retries", store_ids=[store.id]).tasks.get()
-    adapter = FakeShopee(reject_all=True)
+    adapter = DisabledReadback(reject_all=True)
     drain(task, adapter, 25)
     assert task.status == "failed" and task.completed == 0
     assert task.intents.count() == 4
@@ -75,7 +85,7 @@ def test_failed_attempt_can_succeed_on_retry(shop):
     user, store, _ = shop
     configured(shop)
     task = submit(user, request_id="retry-success", store_ids=[store.id]).tasks.get()
-    class Recovering(FakeShopee):
+    class Recovering(DisabledReadback):
         def call(self, endpoint, *, body):
             result = super().call(endpoint, body=body)
             if endpoint == "delete_shop_flash_sale":
