@@ -122,7 +122,16 @@ async function follow(operation,afterId){
       <video v-else :src="src" controls preload="none" style="max-width:100%;max-height:320px" @error="brokenVideos.push(src)"/>
     </template>
     <el-image v-for="(src,i) in row.images" :key="src" :src="src" :preview-src-list="row.images" :initial-index="i" preview-teleported style="width:74px;height:74px"><template #error>图片失效</template></el-image>
-    <p>关联订单 · {{row.linked_order || '未关联可见订单'}}</p>
+    <p>关联订单 ·
+      <a v-if="row.order_id" :href="'/sales-management/orders?review_order='+row.order_id" target="_blank" rel="noopener">查看订单 {{row.linked_order}} · {{row.order_status}}</a>
+      <span v-else>{{row.order_reason || '未关联可见订单'}}</span>
+    </p>
+    <p>关联售后 · {{row.after_reason}}
+      <a v-for="item in row.after_cases" :key="item.id" :href="'/sales-management/returns?review_case='+encodeURIComponent(item.source_key)" target="_blank" rel="noopener">
+        查看售后 {{item.source_key}} · {{({pending:'待回仓',partial:'部分回仓',received:'已回仓',not_required:'无需回仓'})[item.return_status] || '待确认'}}
+      </a>
+    </p>
+    <small>原平台商品和原平台订单均未提供可核实的跳转链接。</small>
     <p>{{row.reply_state}} · {{row.response || '无历史回复'}}</p>
     <p v-if="row.receipt">{{row.receipt.automatic?'自动':'人工'}} · {{row.receipt.operator}} · {{stamp(row.receipt.created)}} · {{row.receipt.status}} · {{row.receipt.content}}</p>
     <article id="review-follow" v-if="row.issue">

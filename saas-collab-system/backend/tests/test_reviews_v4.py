@@ -384,6 +384,10 @@ def test_after_sales_manual_close_and_store_boundary(setup):
     from apps.masterdata.models import StoreMaster
     second = StoreMaster.objects.create(tenant=store.tenant, platform=store.platform, code="other", name="other",
                                         country_code="PH", currency="PHP", timezone="Asia/Manila")
+    other_order = create_order(store.tenant, store, "other-order")
+    mismatch = AftersalesCase.objects.create(store=store, tenant=store.tenant, order=other_order, source_key="mismatch")
+    with pytest.raises(ValidationError, match="售后单不可用"):
+        transition(row, actor, "link_after", issue.version, after_id=mismatch.pk)
     wrong = AftersalesCase.objects.create(store=second, tenant=store.tenant, order=order, source_key="wrong")
     with pytest.raises(ValidationError, match="售后单不可用"):
         transition(row, actor, "link_after", issue.version, after_id=wrong.pk)
@@ -396,6 +400,10 @@ def test_after_sales_manual_close_and_store_boundary(setup):
         source_run=create_run(store.tenant, "refund_return", "after"), external_return_id="return-after",
         case_type="return_refund", raw_status="PENDING", normalized_status="pending", requested_at_utc=NOW,
         updated_at_utc=NOW, currency="PHP", refund_amount="20.0000", payload_hash="a"*64)
+    case.return_status = "partial"
+    case.save()
+    with pytest.raises(ValidationError, match="尚未完成"):
+        transition(row, actor, "resolve", issue.version, note="partial")
     case.refund = refund
     case.return_status = "received"
     case.save()
@@ -409,6 +417,11 @@ def test_after_sales_manual_close_and_store_boundary(setup):
     refund.save()
     done = transition(row, actor, "resolve", issue.version, note="confirmed")
     assert done.state == "resolved" and done.next_check is None
+    reopened = transition(row, actor, "reopen", done.version)
+    refund.normalized_status = "cancelled"
+    refund.save()
+    with pytest.raises(ValidationError, match="关联退款尚未完成"):
+        transition(row, actor, "resolve", reopened.version, note="invalid")
 
 
 def test_multilingual_rule_preview_only(setup):
@@ -1852,8 +1865,18 @@ def test_order_detail_requires_separate_order_scope(setup):
     def detail():
         return client.get(BASE, {"view":"detail","review":row.pk}).data["data"]
     assert detail()["linked_order"] is None
+    assert detail()["order_reason"] == "无订单查看权限"
+    assert not detail()["order_id"] and not detail()["after_cases"]
     grant(actor,"sales_management.orders.view")
     assert detail()["linked_order"] == order.external_order_id
+    assert detail()["order_id"] == order.pk
+    assert detail()["order_status"] == order.normalized_status
+    from apps.sales_management.aftersales import AftersalesCase, READ
+    case = AftersalesCase.objects.create(store=store, tenant=store.tenant, order=order,
+                                         source_key="local", return_status="pending")
+    assert not detail()["after_cases"]
+    grant(actor, READ)
+    assert detail()["after_cases"][0]["id"] == case.pk
     row.order_ref = "unlinked"
     row.save()
     assert detail()["linked_order"] is None

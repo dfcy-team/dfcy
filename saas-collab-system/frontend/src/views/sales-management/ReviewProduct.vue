@@ -145,7 +145,7 @@ onBeforeUnmount(()=>revision++)
         <el-table-column label="规格"><template #default="{row}">{{row.sku || '未知规格'}}</template></el-table-column>
         <el-table-column label="评价"><template #default="{row}">{{row.stars}} 星 · {{row.text || '仅评分'}}<p>{{row.chinese || row.translation}}</p></template></el-table-column>
         <el-table-column label="负责人"><template #default="{row}">{{row.issue?.owner_name || '—'}}</template></el-table-column>
-        <el-table-column label="详情"><template #default="{row}"><el-button link @click="detail=row.id">查看原评与记录</el-button></template></el-table-column>
+        <el-table-column label="详情"><template #default="{row}"><el-button link @click="detail=row.id">{{tab==='差评与售后'?'查看订单、售后与原评':'查看原评与记录'}}</el-button></template></el-table-column>
       </el-table>
       <el-pagination v-if="rows" v-model:current-page="page" :page-size="30" :total="rows.count" @current-change="load"/>
     </template>

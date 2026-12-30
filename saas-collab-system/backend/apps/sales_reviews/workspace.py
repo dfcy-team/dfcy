@@ -808,25 +808,34 @@ def read(request):
         row = get_object_or_404(qs, pk=number(p.get("review")))
         result = serialize_rows([row], managed, True)[0]
         result["events"] = logs(events.filter(review=row))
-        result["linked_order"] = None
+        from apps.sales_management.aftersales import READ as after_read
+        result.update(linked_order=None, order_id=None, order_status=None, after_cases=[],
+                      order_reason="平台未提供关联单号" if not row.order_ref else "无订单查看权限",
+                      after_reason="平台未提供关联单号" if not row.order_ref else "无售后查看权限")
         permission = "sales_management.orders.view"
         if row.order_ref and check_user_permission(user, permission):
             from apps.commerce.models import SalesOrder
             from apps.sales_management.scopes import filter_sales_queryset
             orders = SalesOrder.objects.filter(tenant=user.tenant, store_id=row.store_id,
                                                external_order_id=row.order_ref)
-            if filter_sales_queryset(user, permission, orders).exists():
-                result["linked_order"] = row.order_ref
+            matches = list(filter_sales_queryset(user, permission, orders).values("pk", "normalized_status")[:2])
+            if len(matches) == 1:
+                result.update(linked_order=row.order_ref, order_id=matches[0]["pk"],
+                              order_status=matches[0]["normalized_status"], order_reason="")
+            else:
+                result["order_reason"] = "未关联可见订单" if not matches else "订单匹配不唯一"
+        if row.order_ref and check_user_permission(user, after_read):
+            result["after_cases"] = list(related_cases(row, user).values("id", "return_status", "source_key"))
+            result["after_reason"] = "" if result["after_cases"] else "未关联可见售后单"
         if row.store_id in managed and result.get("issue"):
             policy = policy_for(row.store)
             result["topic_options"] = list(policy["topic_rules"])
             result["topics"] = sorted(topics(row.text, policy, row.corrected_topics))
-            result["after_cases"] = list(related_cases(row, user).values("id", "return_status", "source_key"))
             result["exchanges"] = list(exchanges(row, user).values("id", "status"))
             if hasattr(row, "issue"):
                 issue = row.issue
-                result["after_id"] = issue.aftersales_id
-                result["exchange_id"] = issue.exchange_id
+                result["after_id"] = next((c["id"] for c in result["after_cases"] if c["id"] == issue.aftersales_id), None)
+                result["exchange_id"] = next((c["id"] for c in result["exchanges"] if c["id"] == issue.exchange_id), None)
                 result["needs_after"] = bool(issue.needs_after or issue.aftersales_id or issue.exchange_id)
                 try:
                     check_after(issue, row, user)
