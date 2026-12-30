@@ -222,7 +222,7 @@ function apply(){
 }
 function handoffFilter(key){
   const q={...query.value}
-  if(['mine','unassigned','no_receiver'].includes(key)){
+  if(['mine','unassigned','no_receiver','revoked'].includes(key)){
     if(q[key])delete q[key]
     else q[key]='1'
     if(['resolved','all','unassigned'].includes(q.stage))q.stage='open'
@@ -516,6 +516,8 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       <b>主管交班</b><small>当前店铺 · {{query.mine?'本人':'全部'}}未结案 · 不限日期</small>
       <el-button v-for="key in ['unassigned','soon','late','late24']" :key="key"
         @click="handoffFilter(key)" :type="query.stage===key || (key==='unassigned' && query.unassigned)?'primary':''">{{stages[key]}} {{result.handoff[key]}}</el-button>
+      <el-button @click="handoffFilter('revoked')" :type="query.revoked?'primary':''">失权需改派 {{result.handoff.revoked}}</el-button>
+      <small>最早在办截止 {{stamp(result.handoff.earliest)}} · 已解决事项归档后可按已解决筛选</small>
       <el-button @click="handoffFilter('no_receiver')" :type="query.no_receiver==='1'?'primary':''">无人可通知</el-button>
       <el-button v-if="result.handoff.backlog" @click="handoffFilter('backlog')">
         待扫描 {{result.handoff.backlog}} · 最早 {{stamp(result.handoff.waiting_since)}}
@@ -530,11 +532,14 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       <small>角标为所有授权店铺全部未结案数</small>
     </div>
     <div v-if="['list','issues'].includes(tab)" class="bar">
+      <template v-if="checked.length">本页已选 {{checked.length}} 条，翻页或切店清空
+        <el-button link @click="table.clearSelection()">取消选择</el-button>
+      </template>
       <el-button :disabled="pending" v-if="tab==='issues' && checked.length" @click="assignDialog">批量指派</el-button>
       <el-button v-if="tab==='list'" :disabled="pending" @click="result?.rows.filter(r=>r.manage && !r.removed_at && !r.issue && r.replied===false && !r.attempt && r.platform!=='tiktok').forEach(r=>table.toggleRowSelection(r,true))">选择可操作项</el-button>
       <el-button v-if="tab==='list' && checked.length" :disabled="pending" :loading="busy" @click="translateSelected()">批量补译（仅复用同店缓存）</el-button>
       <el-button v-if="tab==='list' && checked.some(r=>r.translation==='翻译失败')" :disabled="pending || busy" @click="translateSelected(true)">仅重试失败缓存</el-button>
-      <el-button :disabled="pending" v-if="checked.length" :loading="busy" @click="preview">批量预览（{{checked.length}}）</el-button>
+      <el-button :disabled="pending" v-if="checked.length" :loading="busy" @click="preview">批量回复预览（{{checked.length}}）</el-button>
     </div>
     <template v-if="['stats','products'].includes(tab)">
       <el-radio-group v-if="tab==='products'" :model-value="query.group || 'spu'" @change="value=>{query.group=value;apply()}">
@@ -597,6 +602,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
         <template #default="{row:r}">
           <b class="stars">{{'★'.repeat(r.stars)}}</b> · {{stamp(r.posted)}}
           <small v-if="r.first_seen_at"> · 首次同步 {{stamp(r.first_seen_at)}} {{r.imported_history?'历史导入':''}}</small>
+          <small>{{({good:'好评',neutral:'中评',low:'差评'})[r.sentiment]}} · {{r.topics?.join('、') || '未分类'}}</small>
           <el-tag v-if="tab==='list' && r.issue" type="warning">{{levels[r.issue.level]}}</el-tag>
           <p :class="{clamp:r.text.length>80 && !expanded.includes(r.id)}">{{r.text || '仅评分'}}</p>
           <el-button v-if="r.text.length>80" link @click="expanded=expanded.includes(r.id)?expanded.filter(i=>i!==r.id):[...expanded,r.id]">{{expanded.includes(r.id)?'收起':'展开'}}</el-button>

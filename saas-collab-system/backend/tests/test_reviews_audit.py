@@ -208,6 +208,9 @@ def test_historical_card_is_redacted_immutable_and_silent(setup):
     row.save()
     issue = detect(row, policy)
     before = ReviewEvent.objects.filter(review=row, kind="alert").first()
+    listed = client.get(BASE, dict(view="list")).data["data"]["rows"][0]
+    assert listed["sentiment"] == "good" and "包装" in listed["topics"]
+    assert listed["issue"]["reasons"] == issue.reasons
     snapshot = before.data["card"]
     assert snapshot["stars"] == 5 and "broken" in snapshot["reasons"]
     assert snapshot["site"] == store.country_code and "包装" in snapshot["topics"]

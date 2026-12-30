@@ -562,6 +562,7 @@ def issue_for(row):
 
 def serialize_rows(rows, managed, detail=False):
     products = catalog(rows)
+    policies = dict(ReviewPolicy.objects.filter(store_id__in={r.store_id for r in rows}).values_list("store_id", "alerts"))
     owners = {r.issue.owner_id for r in rows if getattr(r, "issue", None) and r.issue.owner_id}
     bound = set(FeishuIdentity.objects.filter(tenant_id=rows[0].store.tenant_id, user_id__in=owners, status="active")
                 .exclude(open_id="").values_list("user_id", flat=True)) if owners else set()
@@ -581,6 +582,10 @@ def serialize_rows(rows, managed, detail=False):
             videos=[safe for src in (r.videos or []) if (safe := image(src))],
             images=[safe for src in (r.images or []) if (safe := image(src))], response=r.response,
             replied=r.replied, reply_state=state, attempt=attempt.status if attempt else None)
+        rules = policies.get(r.store_id, {})
+        result["sentiment"] = ("low" if r.stars in rules.get("stars", DEFAULT["stars"]) else
+                               "good" if r.stars in rules.get("good", DEFAULT["good"]) else "neutral")
+        result["topics"] = sorted(topics(r.text, rules, r.corrected_topics))
         if attempt and attempt.status == "sent":
             result["reply_method"] = "自动回复" if attempt.automatic else "人工回复"
         elif r.replied:
@@ -862,14 +867,18 @@ def read(request):
     handoff = None
     if view == "issues":
         active = priority(qs).exclude(stage="resolved")
+        revoked = unavailable_owners(active)
         handoff = active.aggregate(
-            unassigned=Count("pk", filter=Q(stage="unassigned") | unavailable_owners(active)),
+            earliest=Min("deadline"), revoked=Count("pk", filter=revoked),
+            unassigned=Count("pk", filter=Q(stage="unassigned") | revoked),
             soon=Count("pk", filter=Q(warning__lte=now, deadline__gt=now)),
             late=Count("pk", filter=Q(deadline__lte=now)),
             late24=Count("pk", filter=Q(escalation_at__lte=now)),
             backlog=Count("pk", filter=Q(issue__next_check__lte=now)),
             waiting_since=Min("issue__next_check", filter=Q(issue__next_check__lte=now)),
             oldest=Min("deadline", filter=Q(deadline__lte=now)))
+        if p.get("revoked") == "1":
+            qs = qs.filter(revoked).exclude(issue__state="resolved")
         oldest = handoff["oldest"]
         handoff["oldest"] = int((now-oldest).total_seconds() // 60) if oldest else None
     cohort = None
@@ -931,7 +940,6 @@ def read(request):
         if row.store_id in managed and result.get("issue"):
             policy = policy_for(row.store)
             result["topic_options"] = list(policy["topic_rules"])
-            result["topics"] = sorted(topics(row.text, policy, row.corrected_topics))
             result["exchanges"] = list(exchanges(row, user).values("id", "status"))
             if hasattr(row, "issue"):
                 issue = row.issue

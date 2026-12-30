@@ -1585,10 +1585,14 @@ def test_missing_revoked_and_active_staff_assignment(setup):
     detail = client.get(BASE, {"view":"detail","review":row.pk}).data["data"]
     assert user.pk not in {p["id"] for p in detail["staff"]}
     assert detail["card"]["owner_name"] == "需重新指派"
+    lost = client.get(BASE, {"view":"issues","revoked":"1"}).data["data"]
+    assert lost["handoff"]["revoked"] == 1 and lost["handoff"]["earliest"] == deadline
+    assert [r["id"] for r in lost["rows"]] == [row.pk]
     for stage in ("unassigned","open"):
         assert client.get(BASE, {"view":"issues","stage":stage}).data["data"]["count"] == 1
     issue = transition(row,manager,"assign",issue.version,manager.pk)
     assert issue.due == deadline and issue.owner_id == manager.pk
+    assert client.get(BASE, {"view":"issues","revoked":"1"}).data["data"]["count"] == 0
     assert all(r["id"] != user.pk for r in stage_routes(issue,"到期升级"))
     assert ReviewEvent.objects.filter(review=row, action="转交",data__previous_owner=user.pk).exists()
 
