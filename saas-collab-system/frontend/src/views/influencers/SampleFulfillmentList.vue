@@ -18,7 +18,8 @@
     <el-card class="workspace-card" shadow="never">
       <div class="toolbar">
         <div class="toolbar-row toolbar-filters">
-        <el-input v-model="filters.search" :disabled="orderNumbers.length > 0" clearable placeholder="搜索达人/送样编号/建联编号/产品/订单" @keyup.enter="applyFilters" />
+        <el-input v-model="filters.search" :disabled="orderNumbers.length > 0 || creatorHandles.length > 0" clearable placeholder="搜索达人/送样编号/建联编号/产品/订单" @keyup.enter="applyFilters" />
+        <el-button :type="creatorHandles.length ? 'primary' : 'default'" plain @click="openCreatorSearch">批量达人账号</el-button>
         <el-button :type="orderNumbers.length ? 'primary' : 'default'" plain @click="openOrderSearch">批量订单号{{ orderNumbers.length ? '（' + orderNumbers.length + '）' : '' }}</el-button>
         <el-select v-model="filters.store" multiple collapse-tags collapse-tags-tooltip clearable filterable placeholder="全部店铺" :loading="filterOptionsLoading" @visible-change="retryFilterOptions" @change="applyFilters">
           <el-option v-for="store in filterStoreOptions" :key="store.id" :label="store.name" :value="store.id" />
@@ -85,6 +86,21 @@
         </div>
       </div>
 
+      <el-dialog v-model="creatorSearchVisible" title="批量查询达人账号" width="min(520px, 94vw)" append-to-body>
+        <p>按 TikTok 用户名精确查询，支持 @ 前缀、换行或逗号分隔。替换订单号列表，保留其他筛选条件。</p>
+        <el-input v-model="creatorDraft" type="textarea" :rows="7" placeholder="每行一个 TikTok 账号，最多 100 个" />
+        <template #footer>
+          <el-button @click="creatorSearchVisible = false">取消</el-button>
+          <el-button type="primary" @click="applyCreatorSearch">查询达人</el-button>
+        </template>
+      </el-dialog>
+      <div v-if="creatorHandles.length" class="order-summary">
+        <strong>已筛选 {{ creatorHandles.length }} 个达人账号</strong>
+        <el-button link type="primary" @click="creatorHandles = []; applyFilters()">清除达人筛选</el-button>
+        <details v-if="!loading && !listFailed && unmatchedCreators.length">
+          <summary>当前条件下未命中 {{ unmatchedCreators.length }} 个</summary>{{ unmatchedCreators.join('、') }}
+        </details>
+      </div>
       <el-dialog v-model="orderSearchVisible" title="批量查询样品订单号" width="min(520px, 94vw)" append-to-body>
         <p>仅精确匹配样品订单号。可从 Excel 粘贴，用换行、空格或逗号分隔。保留其他筛选条件。</p>
         <el-input v-model="orderDraft" type="textarea" :rows="7" placeholder="每行一个订单号，最多 100 个" />
@@ -460,6 +476,27 @@ const selectedSamples = ref([]);
 const batchCompleting = ref(false);
 const batchBlocking = ref(false);
 const orderSearchVisible = ref(false);
+const creatorSearchVisible = ref(false);
+const creatorDraft = ref('');
+const creatorHandles = ref([]);
+const unmatchedCreators = ref([]);
+function openCreatorSearch() {
+  creatorDraft.value = creatorHandles.value.join('\n');
+  creatorSearchVisible.value = true;
+}
+function applyCreatorSearch() {
+  const list = [...new Set(creatorDraft.value.normalize('NFKC').split(/[\s,，;；、]+/).filter(Boolean)
+    .map(handle => handle.replace(/^@/, '').toLowerCase()))];
+  if (!list.length || list.length > 100 || list.join(',').length > 3500 ||
+      list.some(handle => !/^[a-z0-9._-]{1,255}$/.test(handle))) {
+    return ElMessage.warning('请输入 1 至 100 个有效的 TikTok 用户名，总长度不超过 3500 字符');
+  }
+  filters.search = '';
+  orderNumbers.value = [];
+  creatorHandles.value = list;
+  creatorSearchVisible.value = false;
+  applyFilters();
+}
 const orderDraft = ref('');
 const orderNumbers = ref([]);
 const unmatchedOrders = ref([]);
@@ -478,6 +515,7 @@ function applyOrderSearch() {
   }
   filters.search = '';
   orderNumbers.value = numbers;
+  creatorHandles.value = [];
   orderSearchVisible.value = false;
   applyFilters();
 }
@@ -749,6 +787,7 @@ async function load() {
   selectedSamples.value = [];
   const params = { page: page.value, page_size: pageSize.value, search: filters.search, ordering: filters.ordering };
   if (orderNumbers.value.length) params.sample_order_nos = orderNumbers.value.join(',');
+  if (creatorHandles.value.length) params.creator_handles = creatorHandles.value.join(',');
   if (filters.owner.length) params.owner = filters.owner.join(',');
   if (filters.status.length) params.status = filters.status.join(',');
   if (filters.store.length) params.store = filters.store.join(',');
@@ -759,6 +798,13 @@ async function load() {
   if (request !== listRequest) return;
   loading.value = false;
   listFailed.value = !r.success;
+  if (creatorHandles.value.length && (!r.success || !Array.isArray(r.data?.unmatched_creator_handles))) {
+    rows.value = [];
+    total.value = 0;
+    listFailed.value = true;
+    return ElMessage.error('批量达人查询未成功，请刷新后重试');
+  }
+  unmatchedCreators.value = r.data?.unmatched_creator_handles || [];
   if (orderNumbers.value.length && (!r.success || !Array.isArray(r.data?.unmatched_order_nos))) {
     rows.value = [];
     total.value = 0;
@@ -880,6 +926,7 @@ function openImport() {
 
 function resetFilters() {
   orderNumbers.value = [];
+  creatorHandles.value = [];
   Object.assign(filters, { search: '', status: [], store: [], owner: [], createdDateFrom: '', createdDateTo: '', includeDeleted: false, ordering: '-created_at' });
   applyFilters();
 }
