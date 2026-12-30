@@ -1,4 +1,5 @@
 <script setup>
+import ReviewEvidence from './ReviewEvidence.vue'
 import ReviewCoverage from './ReviewCoverage.vue'
 import { ref, computed, onMounted, onBeforeUnmount, nextTick, inject } from 'vue'
 import { routerKey } from 'vue-router'
@@ -154,6 +155,7 @@ function listParams(){
 let generation=0, timer
 async function load(reset=true){
   const n=++generation
+  evidence.value=null
   appliedFilters.value=filters.value
   if(reset)page.value=1
   checked.value=[]
@@ -178,7 +180,7 @@ async function load(reset=true){
   finally{if(n===generation)loading.value=false}
 }
 let beforeConfig
-const center=ref(false)
+const center=ref(false), evidence=ref(null)
 function logHistory(kind){guard(()=>{
   // Keep the drawer's shop scope when leaving single-store settings.
   if(config.value)beforeConfig=null
@@ -518,6 +520,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
             <span v-if="row.data.samples"> · 样本 {{row.data.samples}}</span>
             <span v-if="row.data.source"> · {{row.data.source}} {{(row.data.points/row.data.samples).toFixed(2)}}</span>
             <small v-for="(route,i) in row.data.routes" :key="i">{{route.channel}} · {{route.role}} · {{route.name}} · {{route.reason}}</small>
+            <el-button link type="primary" :disabled="pending" @click="evidence=row.id">命中依据与原评</el-button>
             <span v-if="row.data.drop"> · 下降 {{row.data.drop.toFixed(2)}}</span>
           </template></template></el-table-column>
         <el-table-column label="操作"><template #default="{row}"><el-button v-if="row.review" link @click="detail=row.review">原评价</el-button>
@@ -560,6 +563,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
     <el-pagination v-if="tab!=='stats' && count" :disabled="pending" v-model:current-page="page" :total="count" :page-size="30" layout="total,prev,pager,next" @current-change="load(false)"/>
   </section>
   <ReviewAlerts v-if="center" :shops="shops.filter(s=>selected.includes(s.id))" :remaining="remaining" @close="center=false" @history="logHistory"/>
+  <ReviewEvidence v-if="evidence" :event="evidence" :stores="selected.join(',')" @close="evidence=null"/>
   <ReviewDetail v-if="detail" :id="detail" :next-id="nextId" :has-next-page="hasNextPage" :can-seek-reply="tab==='list' && !pending && !seeking" @seek="seekReply" @close="detail=null" @next="nextReview" @changed="load(false)"/>
   <el-drawer v-model="reportOpen" size="min(960px,100%)" title="日报与周报 · 仅预览" destroy-on-close>
     <ReviewReport v-if="reportOpen" :shops="shops.filter(s=>selected.includes(s.id))" @product="(key,period)=>{reportOpen=false;showProduct(key,period)}"/>

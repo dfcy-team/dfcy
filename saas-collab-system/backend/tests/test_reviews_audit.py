@@ -86,3 +86,29 @@ def test_completion_uses_issue_creation_cohort_and_owner_drills(setup):
     done.save()
     assert read()["cohort"]["done"] == 0
     assert read()["cohort"]["total"] == 2
+
+
+def test_alert_evidence_keeps_trigger_sample_and_paginates_old_history(setup):
+    from apps.sales_reviews.models import ReviewEvent, ReviewPolicy
+    from apps.sales_reviews.product_alerts import refresh
+    client, actor, store, row = setup
+    row.product, row.posted, row.stars = "sample", FRIDAY, 1
+    row.save()
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts=dict(DEFAULT, enabled=True,
+                                product_limits={"burst": 1, "score": 1}))
+    refresh(store, {"sample"}, FRIDAY)
+    event = ReviewEvent.objects.get(kind="product_alert", action="集中差评")
+    row.stars = 5
+    row.save()
+    refresh(store, {"sample"}, FRIDAY+timedelta(hours=1))
+    ReviewEvent.objects.bulk_create([ReviewEvent(store=store, kind="product_alert", action="低评分",
+        status="preview", data={"product":"sample","topic":""}) for _ in range(50)])
+    result = client.get(BASE, dict(view="product", store_id=store.pk, product=row.product, history_page=2)).data["data"]
+    assert result["history_total"] == 51
+    entry, = result["history"]
+    assert entry["id"] == event.pk and entry["recovery"]
+    assert entry["rule"]["limits"]["burst"] == 1 and entry["sample_count"] == 1
+    data = client.get(BASE, dict(view="evidence", event=event.pk)).data["data"]
+    assert data["rows"][0]["id"] == row.pk and data["rows"][0]["stars"] == 5
+    assert data["rows"][0]["trigger_stars"] == 1
+    assert not client.get(BASE, dict(view="evidence", event=event.pk+1)).data["data"]["rows"]

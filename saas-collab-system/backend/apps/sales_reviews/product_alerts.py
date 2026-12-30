@@ -30,22 +30,50 @@ class SampleCounts:
         self.total = self.points = self.recent = self.recent_points = 0
         self.previous = self.previous_points = self.low = self.burst = 0
         self.topics = Counter()
+        self.members = defaultdict(list)
 
-    def add(self, now, start, source, posted, stars, text, correction=None):
+    def add(self, now, start, source, posted, stars, text, correction=None, pk=None):
         if posted > now or not 1 <= stars <= 5:
             return
+        if pk:
+            item = (pk, stars)
+            self.members["低评分"].append(item)
+            if posted >= start - timedelta(days=7):
+                self.members["评分下降"].append(item)
+            if posted >= start:
+                self.members["差评率异常"].append(item)
+                if stars in source["stars"]:
+                    self.members["持续差评"].append(item)
+                    if posted > now - timedelta(hours=24):
+                        self.members["集中差评"].append(item)
         self.total += 1
         self.points += stars
         if posted >= start:
             self.recent += 1
             self.recent_points += stars
-            self.topics.update(topics(text, source, correction))
+            tags = topics(text, source, correction)
+            self.topics.update(tags)
+            if pk:
+                for tag in tags:
+                    self.members["同类投诉", tag].append(item)
             if stars in source["stars"]:
                 self.low += 1
                 self.burst += posted > now - timedelta(hours=24)
         elif posted >= start - timedelta(days=7):
             self.previous += 1
             self.previous_points += stars
+
+
+def snapshot(samples, name, topic, settings, now):
+    start = week_start(now)
+    if name == "集中差评":
+        start = now - timedelta(hours=24)
+    elif name == "评分下降":
+        start -= timedelta(days=7)
+    members = samples.members[(name, topic) if name == "同类投诉" else name]
+    return dict(members=members, rule=dict(limits={**LIMITS, **settings.get("product_limits", {})},
+                start=None if name == "低评分" else start.isoformat(), end=now.isoformat(),
+                source="有效评价加权" if name in ("低评分", "评分下降") else "有效评价，排除历史补录"))
 
 
 def week_start(now):
@@ -147,7 +175,7 @@ def refresh(store, changed, now, *, scheduled=False, from_sync=False):
             rows = ProductReview.objects.filter(
                 store=store, product__in=keys[start:start + 100], removed_at=None
             ).exclude(imported_history=True).values_list(
-                "product", "posted", "stars", "text", "corrected_topics")
+                "product", "posted", "stars", "text", "corrected_topics", "pk")
             for product, *sample in rows.iterator():
                 samples[product].add(now, week, settings, *sample)
             yield from samples.items()
@@ -163,9 +191,14 @@ def refresh(store, changed, now, *, scheduled=False, from_sync=False):
                 targets = dict(settings, recipients=rule.get("recipients", settings["recipients"]))
                 routing[owner, name] = routes(store, targets, owner, name)
             ReviewEvent.objects.create(store=store, kind="product_alert", action=name, status="preview",
-                data=dict(product=product, topic=topic, version=policy.version, routes=routing[owner, name], **evidence))
+                data=dict(product=product, topic=topic, version=policy.version, routes=routing[owner, name],
+                          **snapshot(reviews, name, topic, settings, now), **evidence))
     if existing:
-        active.filter(pk__in=[event.pk for event in existing.values()]).update(finished=now)
+        for event in existing.values():
+            event.finished = now
+            event.data["recovery"] = ("事件规则已关闭" if not settings.get("event_rules", {}).get(
+                event.action, {}).get("enabled", True) else "按当前窗口和阈值复算已不命中")
+        ReviewEvent.objects.bulk_update(list(existing.values()), ["finished", "data"], batch_size=50)
     if not from_sync:
         ReviewPolicy.objects.filter(pk=policy.pk).update(product_checked_at=max(checked, now) if checked else now)
 
@@ -206,7 +239,7 @@ def refresh_cross(policy, settings, now):
     groups = defaultdict(SampleCounts)
     week = week_start(now)
     members = defaultdict(set)
-    rows = scope.values_list("store_id", "product", "sku", "posted", "stars", "text", "corrected_topics")
+    rows = scope.values_list("store_id", "product", "sku", "posted", "stars", "text", "corrected_topics", "pk")
     for shop, product, sku, *sample in rows.iterator():
         spu = skus.get(mapping.get((shop, product, sku)))
         if spu:
@@ -236,10 +269,11 @@ def refresh_cross(policy, settings, now):
                         routes=routing[owner, name], **evidence)
             previous = existing.pop((spu, name, topic), None)
             if previous:
-                if previous.data != data:
-                    previous.data = data
+                if previous.data.get("routes") != data["routes"]:
+                    previous.data["routes"] = data["routes"]
                     previous.save(update_fields=["data"])
             else:
+                data.update(snapshot(samples, name, topic, settings, now))
                 ReviewEvent.objects.create(store=policy.store, kind="cross_alert", action=name,
                                            status="preview", data=data)
     if existing:

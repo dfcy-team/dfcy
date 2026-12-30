@@ -3,6 +3,7 @@ import {ref,onMounted,onBeforeUnmount,computed} from 'vue'
 import {ElMessageBox,ElMessage} from 'element-plus'
 import {get,post,stamp} from './reviewWorkspace'
 import ReviewStats from './ReviewStats.vue'
+import ReviewEvidence from './ReviewEvidence.vue'
 import ReviewDetail from './ReviewDetail.vue'
 const props=defineProps({scope:Object})
 const emit=defineEmits(['back','mapped'])
@@ -35,7 +36,11 @@ async function mapSku(row,unlink){
   finally{mapping.value=false}
 }
 const tab=ref('商品概览'),data=ref(),rows=ref(),error=ref(''),detail=ref(),page=ref(1),filter=ref({})
-const cross=ref(false)
+const cross=ref(false),evidence=ref(),historyPage=ref(1),crossPage=ref(1)
+function historyChanged(){
+  data.value=null
+  load()
+}
 const base={...props.scope.key,stores:props.scope.stores,start:props.scope.range[0],end:props.scope.range[1]}
 const title=computed(()=>data.value?.products.rows[0])
 const score=n=>n==null?'—':n.toFixed(2)
@@ -46,7 +51,7 @@ async function load(){
   error.value=''
   try{
     if(!data.value){
-      const result=await get({...base,view:'product',cross_store:cross.value?'1':'0'})
+      const result=await get({...base,view:'product',history_page:historyPage.value,cross_page:crossPage.value,cross_store:cross.value?'1':'0'})
       if(id!==revision)return
       data.value=result
     }
@@ -135,9 +140,13 @@ onBeforeUnmount(()=>revision++)
     </template>
     <template v-else>
       <template v-if="tab==='差评与售后'">
-        <h3>最近 50 条商品预警预览</h3>
-        <p v-for="(e,i) in data.cross_history" :key="'cross'+i">{{stamp(e.created)}} · 跨店 SPU · {{e.action}} {{e.topic}} · {{e.finished?'已恢复':'仍命中'}} · 仅预览</p>
-        <p v-for="(e,i) in data.history" :key="i">{{stamp(e.created)}} · {{e.product}} · {{e.action}} {{e.topic}} · {{e.finished?'已恢复':'仍命中'}}</p>
+        <h3>商品预警历史 · 仅预览</h3>
+        <p v-for="e in [...(data.cross_history || []),...(data.history || [])]" :key="e.id">
+          {{stamp(e.created)}} · {{e.product || '跨店 SPU'}} · {{e.action}} {{e.topic}} · {{e.finished?'已结束':'仍命中'}}
+          <el-button link type="primary" @click="evidence=e.id">命中依据与原评</el-button>
+        </p>
+        <div v-if="data.history_total>50">单店记录<el-pagination v-model:current-page="historyPage" :page-size="50" :total="data.history_total" layout="total,prev,pager,next" @current-change="historyChanged"/></div>
+        <div v-if="data.cross_total>50">跨店记录<el-pagination v-model:current-page="crossPage" :page-size="50" :total="data.cross_total" layout="total,prev,pager,next" @current-change="historyChanged"/></div>
       </template>
       <el-input v-model="filter.q" clearable placeholder="原文或译文" @keyup.enter="page=1;load()"/>
       <el-button @click="page=1;load()">查询</el-button><el-button @click="change(tab)">重置</el-button>
@@ -150,6 +159,7 @@ onBeforeUnmount(()=>revision++)
       <el-pagination v-if="rows" v-model:current-page="page" :page-size="30" :total="rows.count" @current-change="load"/>
     </template>
   </template>
+  <ReviewEvidence v-if="evidence" :event="evidence" :stores="base.stores" @close="evidence=null"/>
   <ReviewDetail v-if="detail" :id="detail" @close="detail=null" @changed="load"/>
 </main>
 </template>

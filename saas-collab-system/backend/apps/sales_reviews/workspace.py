@@ -558,6 +558,8 @@ def serialize_rows(rows, managed, detail=False):
 
 def log_data(event):
     data = event.data.copy()
+    if event.kind == "product_alert":
+        data.pop("members", None)
     if event.kind == "revision":
         return dict(stars=data["stars"], text=redact(data["text"]), chinese=redact(data["chinese"]),
                     image_count=len(data["images"] or []), video_count=len(data["videos"] or []))
@@ -565,6 +567,26 @@ def log_data(event):
         if data.get(key):
             data[key] = redact(data[key])
     return data
+
+
+def incident_entry(event):
+    data = event.data
+    return dict(id=event.pk, action=event.action, created=event.created, finished=event.finished,
+                product=data.get("product"), topic=data.get("topic"), rule=data.get("rule"),
+                version=data.get("version"), sample_count=len(data.get("members", [])),
+                store_count=len(data.get("stores", [event.store_id])),
+                recovery=data.get("recovery") or ("旧记录未保存原因" if event.finished else ""))
+
+
+def incident_history(events, allowed, page_number):
+    offset = 50*(number(page_number)-1)
+    result, count = [], 0
+    for event in events.iterator(chunk_size=50):
+        if allowed(event):
+            if offset <= count < offset+50:
+                result.append(incident_entry(event))
+            count += 1
+    return result, count
 
 
 def product_summary(qs, params, now, user):
@@ -587,12 +609,8 @@ def product_summary(qs, params, now, user):
         result["cross_history"] = []
         events = ReviewEvent.objects.filter(store_id__in=shops, kind="cross_alert",
             data__spu=number(params["spu"])).order_by("-pk")
-        for event in events.iterator():
-            if set(event.data["stores"]) <= shops:
-                result["cross_history"].append(dict(action=event.action, created=event.created,
-                    finished=event.finished, topic=event.data["topic"]))
-                if len(result["cross_history"]) == 50:
-                    break
+        result["cross_history"], result["cross_total"] = incident_history(
+            events, lambda e: set(e.data["stores"]) <= shops, params.get("cross_page", 1))
     for key, days in (("week", 7), ("month", 30)):
         start = end - timedelta(days=days)
         current = scope.filter(posted__gte=start, posted__lt=end).aggregate(**totals())
@@ -643,13 +661,8 @@ def product_summary(qs, params, now, user):
         if result["rating_history"] and result["rating_history"][0]["value"] is not None:
             result["rating"] = result["rating_history"][0]
     history = ReviewEvent.objects.filter(store_id__in={s for s, _ in pairs}, kind="product_alert").order_by("-pk")
-    result["history"] = []
-    for event in history.iterator():
-        if (event.store_id, event.data["product"]) in pairs:
-            result["history"].append(dict(action=event.action, created=event.created, finished=event.finished,
-                                          product=event.data["product"], topic=event.data["topic"]))
-            if len(result["history"]) == 50:
-                break
+    result["history"], result["history_total"] = incident_history(
+        history, lambda e: (e.store_id, e.data["product"]) in pairs, params.get("history_page", 1))
     result["abnormal"] = [item for item in result["abnormal"] if (item["store_id"], item["product"]) in pairs]
     result["as_of"] = now
     return result
@@ -664,6 +677,19 @@ def read(request):
     if selected - scopes:
         raise PermissionDenied()
     managed = set(stores(user, MANAGE).values_list("pk", flat=True)) & selected
+    if view == "evidence":
+        event = get_object_or_404(ReviewEvent, pk=number(p.get("event")), store_id__in=selected,
+                                  kind__in=("product_alert", "cross_alert"))
+        shops = set(event.data.get("stores", [event.store_id]))
+        if not shops <= selected:
+            raise PermissionDenied()
+        members = event.data.get("members", [])
+        offset = 30*(number(p.get("page", 1))-1)
+        sample = members[offset:offset+30]
+        current = ProductReview.objects.filter(store_id__in=shops).in_bulk(pk for pk, _ in sample)
+        rows = [dict(id=pk, trigger_stars=stars, stars=current[pk].stars, removed=bool(current[pk].removed_at),
+                     posted=current[pk].posted) for pk, stars in sample if pk in current]
+        return dict(**incident_entry(event), rows=rows)
     all_reviews = ProductReview.objects.filter(store_id__in=scopes)
     if view != "detail":
         all_reviews = all_reviews.filter(removed_at=None)
