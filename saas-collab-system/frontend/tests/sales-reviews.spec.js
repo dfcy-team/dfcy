@@ -329,6 +329,18 @@ it('rejects late detail and statistics responses after switching scope',async()=
   w.unmount()
 })
 
+it('renders the authorized initial overview without a second request',async()=>{
+  request.mockResolvedValueOnce(ok({stores,overview:{total:5,badge:2}}))
+  const w=shallowMount(SalesReviews,{global})
+  await flushPromises()
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(request.mock.lastCall[0].params.initial).toBe('1')
+  expect(w.vm.pending).toBe(false)
+  expect(w.vm.result.total).toBe(5)
+  expect(w.vm.badge).toBe(2)
+  w.unmount()
+})
+
 it('opens a 30-day overview and immediately scopes platform and shop clicks', async()=>{
   request.mockResolvedValueOnce(ok({stores})).mockResolvedValue(ok({rows:[],count:0}))
   const w=mount(SalesReviews,{global})

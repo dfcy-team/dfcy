@@ -98,9 +98,17 @@ class Reviews(APIView):
         visible = stores(request.user, READ)
         if store_id is None:
             managed = set(stores(request.user, MANAGE).values_list("pk", flat=True))
-            return success_response({"outbound": False, "stores": [
+            result = {"outbound": False, "stores": [
                 dict(id=s.pk, code=s.code, name=s.name, platform=s.platform.platform_type, site=s.country_code, manage=s.pk in managed) for s in visible.order_by("name")
-            ]})
+            ]}
+            if request.query_params.get("initial") == "1" and result["stores"]:
+                from .workspace import classified, stats
+                scope = [item["id"] for item in result["stores"]]
+                rows = ProductReview.objects.filter(store_id__in=scope, removed_at=None)
+                dates = {k: request.query_params[k] for k in ("start", "end") if k in request.query_params}
+                summary = stats(classified(rows, scope), dict(dates, overview="1"), timezone.now())
+                result["overview"] = dict(summary, badge=summary["open"])
+            return success_response(result)
         store = get_object_or_404(visible, pk=store_id)
         config = ReviewSettings.objects.filter(store=store).first() or ReviewSettings(store=store)
         filters = Filters(data=request.query_params)

@@ -311,3 +311,17 @@ def test_independent_product_windows_and_saved_limits(setup):
     assert hits["评分下降",""]["drop"] == 4
     hits = evaluate(samples + [(FRIDAY,1,"")], FRIDAY, saved)
     assert hits["集中差评",""]["count"] == 1 and hits["差评率异常",""]["samples"] == 2
+
+
+def test_initial_scope_and_overview_share_one_authorized_snapshot(setup):
+    from tests.test_reviews_v3 import create_scope
+    client, _, store, row = setup
+    hidden = create_scope("other")[2]
+    ProductReview.objects.create(store=hidden, platform="shopee", shop="9", stars=1,
+                                 external_id="not-visible", posted=row.posted)
+    params = {"initial":"1", "start":row.posted.date()-timedelta(days=1), "end":row.posted.date()+timedelta(days=1)}
+    data = client.get(BASE, params).data["data"]
+    assert {s["id"] for s in data["stores"]} == {store.pk}
+    assert data["overview"]["total"] == 1
+    assert data["overview"]["badge"] == data["overview"]["open"]
+    assert "overview" not in client.get(BASE).data["data"]

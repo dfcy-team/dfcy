@@ -116,7 +116,10 @@ async function inherit(mode){
   const chosen=mode==='defaults'?changedSections.value:sections.value
   if(!chosen.length)return
   const payload=JSON.parse(JSON.stringify({...cfg.value, mode, sections:chosen}))
-  try{await ElMessageBox.confirm(name+' · '+chosen.map(k=>areas[k]).join('、')+'。回复规则继承后停用。','确认配置范围')}catch{return}
+  const warning=chosen.includes('reply')?'。回复规则继承后停用。':'。'
+  try{await ElMessageBox.confirm(name+' · '+chosen.map(k=>areas[k]).join('、')+warning,'确认配置范围',{
+    confirmButtonText:mode==='defaults'?'更新继承店铺':'恢复本店继承',cancelButtonText:'取消'
+  })}catch{return}
   if(id!==props.store.id || busy.value)return
   busy.value=true
   try{

@@ -359,9 +359,18 @@ async function initialize(){
   shopsLoading.value=true
   error.value=''
   try{
-    shops.value=(await get({})).stores
-    selected.value=shops.value.map(s=>s.id)
     const p=new URLSearchParams(location.search)
+    const initial=tab.value==='stats' && !p.has('review') && !platform.value && !draft.value.length
+    const snapshot=filters.value
+    const response=await get(initial?{initial:'1',start:range.value[0],end:range.value[1]}:{})
+    shops.value=response.stores
+    selected.value=scope.value.slice()
+    if(initial && response.overview && tab.value==='stats' && !platform.value && !draft.value.length && filters.value===snapshot){
+      appliedFilters.value=snapshot
+      result.value=response.overview
+      badge.value=response.overview.badge
+      return
+    }
     if(p.has('review') && p.get('focus')==='product'){
       const source=await get({view:'detail',review:Number(p.get('review'))})
       if(!source.product || !selected.value.includes(source.store))throw Error('当前评价无可访问的商品')
@@ -396,8 +405,9 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
   </div>
   <div class="scope-row">
     <span>平台</span>
-    <button v-for="g in ['',...groups]" :key="g" :data-platform="g" :aria-pressed="platform===g" @click="guard(()=>{platform=g;platformChanged()})">
-      <i v-if="g" :class="g">{{g==='tiktok'?'♪':g[0].toUpperCase()}}</i>{{brands[g] || g || '全部'}}
+    <button v-for="g in ['',...groups]" :key="g" :data-platform="g" :aria-label="brands[g] || g || '全部平台'" :aria-pressed="platform===g" @click="guard(()=>{platform=g;platformChanged()})">
+      <span v-if="brands[g]" class="logo-frame" aria-hidden="true"><i :class="g"/></span>
+      <span v-else>{{g || '全部'}}</span>
     </button>
   </div>
     <div v-if="tab==='list'" class="scope-row">
@@ -672,9 +682,11 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
 .scope-row>span{position:absolute;top:6px;left:0;font-weight:600;width:72px}
 .scope-row button{display:inline-flex;align-items:center;gap:5px;padding:5px 8px;border:0;border-radius:4px;background:transparent;color:inherit;cursor:pointer}
 .scope-row button:hover,.scope-row [aria-pressed=true]{background:var(--el-color-primary-light-9);color:var(--el-color-primary)}
-.scope-row i{background:#171717;color:white;border-radius:4px;font:700 12px/18px sans-serif;width:18px}
-.scope-row .shopee{background:#ee4d2d}
-.scope-row .lazada{background:linear-gradient(135deg,#ff8c00,#ed0080 55%,#4822e4)}
+.logo-frame{display:block;position:relative;width:106px;height:30px;overflow:hidden}
+.logo-frame i{position:absolute;left:50%;top:50%;background:url('../../assets/integration-platforms.png') no-repeat;transform:translate(-50%,-50%) scale(var(--scale))}
+.logo-frame .shopee{width:140px;height:45px;background-position:-85px -112px;--scale:.65}
+.logo-frame .lazada{width:132px;height:35px;background-position:-89px -208px;--scale:.75}
+.logo-frame .tiktok{width:171px;height:32px;background-position:-68px -1019px;--scale:.6}
 
 .reviews{padding:20px;color:#25384d;background:white;font-size:14px;line-height:1.55}
 header,.bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:16px}

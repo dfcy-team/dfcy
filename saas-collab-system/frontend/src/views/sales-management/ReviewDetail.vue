@@ -139,6 +139,9 @@ async function follow(operation,afterId){
       {{restored?'已恢复本次会话的草稿':'离开后在本次页面会话保留草稿'}} · 刷新页面后清除
       <el-button link @click="discardDraft">丢弃草稿</el-button>
     </p>
+    <p>首次同步 {{stamp(row.first_seen_at)}} {{row.imported_history?'历史补录':''}} · {{row.reply_state}}</p>
+    <p v-if="row.removed_at">平台已确认删除 · {{stamp(row.removed_at)}} · 仅保留历史快照</p>
+    <p>{{row.topics?.join('、') || '未分类'}} · {{row.issue?.reasons?.join('、') || '无跟进风险'}}</p>
     <blockquote id="review-detail">{{row.text || '仅评分'}}</blockquote>
     <p>{{row.chinese?'中文译文 · '+row.chinese:row.translation}}</p>
     <p v-if="row.manage && row.platform!=='tiktok' && row.text?.trim() && !row.chinese && !row.removed_at">
