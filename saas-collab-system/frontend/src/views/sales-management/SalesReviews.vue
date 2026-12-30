@@ -334,8 +334,13 @@ async function preview(recheck=false){
       const group=rows.filter(r=>r.store===id)
       const reason=!group[0].manage?'只读':group[0].platform==='tiktok'?'接口未核实':''
       const prior=recheck===true?batch.value?.find(item=>item.id===id)?.list:null
-      const previous=prior?Object.fromEntries(prior.map(item=>[item.id,item.fingerprint])):undefined
-      const list=reason?group.map(r=>({id:r.id,reason})):(await post(id,'preview',{ids:group.map(r=>r.id),previous})).rows
+      const previous=prior?.some(item=>item.fingerprint)?Object.fromEntries(prior.map(item=>[item.id,item.fingerprint])):undefined
+      let list
+      try{
+        list=reason?group.map(r=>({id:r.id,reason})):(await post(id,'preview',{ids:group.map(r=>r.id),previous})).rows
+      }catch{
+        list=group.map(r=>({id:r.id,reason:'预览失败，请核对店铺权限或重试',fingerprint:previous?.[r.id]}))
+      }
       return {id,shop:group[0].name,list,eligible:list.filter(r=>!r.reason).length}
     }))
     if(n===generation && !pending.value)batch.value=items

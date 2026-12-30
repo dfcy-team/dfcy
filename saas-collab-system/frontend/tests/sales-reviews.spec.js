@@ -181,6 +181,26 @@ it('reuses recent Lazada success without polling',async()=>{
   w.unmount()
 })
 
+it('isolates preview failures by store and retries without treating errors as eligibility',async()=>{
+  request.mockResolvedValueOnce(ok({stores})).mockResolvedValueOnce(ok({rows:[],count:0}))
+    .mockResolvedValueOnce(ok({rows:[{id:1,fingerprint:'before'}]}))
+    .mockRejectedValueOnce(new Error('untrusted response'))
+  const w=shallowMount(SalesReviews,{global})
+  await flushPromises()
+  w.vm.checked=stores.map((s,i)=>({...s,manage:true,store:s.id,id:i+1}))
+  await w.vm.preview()
+  expect(w.vm.batch.map(g=>g.eligible)).toEqual([1,0])
+  expect(w.vm.batch[1].list[0].reason).toContain('预览失败')
+  request.mockResolvedValueOnce(ok({rows:[{id:1,reason:'已变更'}]}))
+    .mockResolvedValueOnce(ok({rows:[{id:2,fingerprint:'now'}]}))
+  await w.vm.preview(true)
+  expect(w.vm.batch.map(g=>g.eligible)).toEqual([0,1])
+  expect(request.mock.calls.at(-2)[0].data.previous).toEqual({'1':'before'})
+  expect(request.mock.lastCall[0].data.previous).toBeUndefined()
+  expect(request.mock.calls.slice(2).every(([o])=>o.url.endsWith('/preview/'))).toBe(true)
+  w.unmount()
+})
+
 it('separates read-only stores and requests only previews',async()=>{
   request.mockResolvedValueOnce(ok({stores})).mockResolvedValueOnce(ok({rows:[],count:0}))
     .mockResolvedValueOnce(ok({rows:[{id:1,content:'Thank you'}]}))
