@@ -490,7 +490,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
     <el-button v-if="!error && !shops.length" @click="initialize">重新加载店铺</el-button>
   </template>
   <template v-else-if="config">
-    <ReviewConfig v-if="selected.length===1 && !pending" ref="editor" :key="store.id" :store="store" :stores="shops" :tab="tab"/>
+    <ReviewConfig v-if="selected.length===1 && !pending" ref="editor" navigate @section="key=>change(key)" @history="logHistory" :key="store.id" :store="store" :stores="shops" :tab="tab"/>
     <el-empty v-else description="请选择一家店铺并查询，以查看和维护配置"/>
   </template>
   <section v-else v-loading="loading">

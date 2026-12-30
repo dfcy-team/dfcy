@@ -50,6 +50,32 @@ it('drills the reply base, handles zero and seeks in the same sorted scope',asyn
   w.unmount()
 })
 
+it('separates global edits from shop overrides and publishes only changed sections',async()=>{
+  const cfg=n=>({templates:[],rules:[],alerts:{hours:[n]},version:3,defaults_version:8,
+    can_set_defaults:true,section_fields:{clock:['hours'],reply:['templates','rules']}})
+  request.mockResolvedValueOnce(ok(cfg(5))).mockResolvedValueOnce(ok(cfg(7)))
+  const w=shallowMount(ReviewConfig,{props:{store:stores[0],stores,tab:'templates'},global})
+  await flushPromises()
+  const prompt=vi.spyOn(ElMessageBox,'confirm')
+  try{
+    await w.vm.changeScope(true)
+    expect(request.mock.lastCall[0].params.mode).toBe('defaults')
+    expect(w.vm.cfg.alerts.hours[0]).toBe(7)
+    w.vm.cfg.alerts.hours[0]=9
+    expect(w.vm.changedSections).toEqual(['clock'])
+    prompt.mockRejectedValueOnce('close')
+    await w.vm.changeScope(false)
+    expect(w.vm.cfg.alerts.hours[0]).toBe(9)
+    prompt.mockResolvedValueOnce('confirm')
+    request.mockResolvedValueOnce(ok({updated:1})).mockResolvedValueOnce(ok(cfg(9))).mockResolvedValueOnce(ok(cfg(5)))
+    await w.vm.submit(false)
+    expect(request.mock.calls.at(-2)[0].data).toMatchObject({sections:['clock'],mode:'defaults',defaults_version:8})
+    await w.vm.changeScope(false)
+    expect(w.vm.cfg.alerts.hours[0]).toBe(5)
+    expect(request.mock.calls.filter(([r])=>r.method==='post')).toHaveLength(1)
+  }finally{prompt.mockRestore();w.unmount()}
+})
+
 it('keeps edits between sections, invalidates trials and supports cancel, discard or save',async()=>{
   const config=()=>({templates:[],rules:[],version:1,alerts:{}})
   request.mockResolvedValueOnce(ok(config()))

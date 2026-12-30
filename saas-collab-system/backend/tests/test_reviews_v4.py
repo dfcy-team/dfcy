@@ -791,6 +791,15 @@ def test_defaults_override_restore_and_stale_save(setup):
     publish(7)
     assert config(store)["alerts"]["hours"][0] == 5
     assert config(other)["alerts"]["hours"][0] == 7
+    global_params = {"view":"config","store":store.pk,"mode":"defaults"}
+    global_config = client.get(BASE, global_params).data["data"]
+    assert global_config["alerts"]["hours"][0] == 7
+    assert global_config["auto_enabled"] is False and global_config["scheduled"] is False
+    assert "hours" in global_config["section_fields"]["clock"]
+    from tests.test_reviews_v3 import grant, user_for, client_for, READ
+    reader = user_for(store.tenant, "readonly-defaults")
+    grant(reader, READ)
+    assert client_for(reader).get(BASE, global_params).status_code == 403
     cfg = config(store)
     cfg.update(mode="restore", sections=["clock"])
     assert save(store,cfg).status_code == 200

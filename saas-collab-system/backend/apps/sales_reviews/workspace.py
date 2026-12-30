@@ -23,7 +23,7 @@ from .alerts import (DEFAULT, limit_hours, default_owner, eligible, policy_for, 
 from .api import SettingsInput, require_trial, trial_proof
 from .worktime import advance, elapsed
 from .exports import export_xlsx
-from .configuration import FIELDS, apply_sections, can_set_defaults, snapshot
+from .configuration import FIELDS, apply_sections, can_set_defaults, merge, snapshot
 from .models import ReviewDefaults, ReviewMapping
 from .product_alerts import EVENTS, TOPICS, topics, cross_store_preview, finish_cross
 from .models import ProductReview, ReviewCase, ReviewEvent, ReviewPolicy, ReviewReply, ReviewSettings
@@ -839,6 +839,17 @@ def read(request):
         policy = getattr(shop, "reviewpolicy", None)
         data["overrides"] = (policy.overrides if policy.overrides is not None else list(FIELDS)) if policy else []
         data["can_set_defaults"] = shop.pk in managed and can_set_defaults(user)
+        if p.get("mode") == "defaults":
+            if not data["can_set_defaults"]:
+                raise PermissionDenied()
+            # Never seed a tenant-wide draft from the selected shop's overrides.
+            initial = config_data(StoreMaster())
+            for section in defaults.sections.values() if defaults else ():
+                merge(initial, section)
+            for key in ("scheduled", "auto_enabled", "templates", "rules", "alerts", "interval", "hour", "sync_minutes"):
+                data[key] = initial[key]
+            data["section_fields"] = FIELDS
+            data["updated"] = None
         if shop.pk not in managed:
             for field in ("recipients", "owner", "supervisor", "event_rules", "product_owners", "cross_stores"):
                 data["alerts"].pop(field, None)
