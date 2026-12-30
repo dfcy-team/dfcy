@@ -33,6 +33,11 @@ class Criteria(serializers.Serializer):
 class Plan(serializers.Serializer):
     limit = serializers.IntegerField(min_value=1, max_value=500)
     channel = serializers.ChoiceField(choices=["im", "invite", "both"])
+    invite_message = serializers.CharField(max_length=500, allow_blank=True, default="")
+    rate = serializers.IntegerField(min_value=1000, max_value=10000, allow_null=True, default=None)
+    expires = serializers.IntegerField(min_value=0, allow_null=True, default=None)
+    email = serializers.EmailField(allow_blank=True, default="")
+    free_sample = serializers.BooleanField(default=False)
     message = serializers.CharField(max_length=2000)
     message2 = serializers.CharField(max_length=2000, allow_blank=True, default="")
     product2 = serializers.RegexField(r"^[0-9]{1,25}$", allow_blank=True, default="")
@@ -194,9 +199,15 @@ class MarketplaceView(ScopedInfluencerView):
         if not task.external_product_id or not task.external_product_id.isdigit():
             raise ValidationError("需要有效的 TikTok 商品 ID")
         if action == "load":
-            data = present(task, OutreachDraft.objects.filter(task=task).first())
+            from .outreach_delivery import delivery_info
+            draft = OutreachDraft.objects.filter(task=task).first()
+            data = present(task, draft)
+            data.update(delivery_info(task, draft, request.user))
             data["context_token"] = signed(task, {}, None, "context")
             return success_response(data)
+        if action == "deliver":
+            from .outreach_delivery import deliver
+            return success_response(deliver(task, request.user, request.data.get("approval")))
         if action == "categories":
             data = query(task, "/product/202309/categories", {"locale":"zh-CN"}, None)
             return success_response([{"id":str(c["id"]), "label":c["local_name"]}

@@ -586,6 +586,21 @@ class OutreachDraft(models.Model):
     updated_at = models.DateTimeField()
 
 
+class OutreachDelivery(models.Model):
+    task = models.ForeignKey(OutreachTask, on_delete=models.PROTECT)
+    key = models.CharField(max_length=64, unique=True)
+    approval = models.CharField(max_length=64)
+    channel = models.CharField(max_length=8)
+    username = models.CharField(max_length=160)
+    actor_id = models.PositiveBigIntegerField()
+    status = models.CharField(max_length=24)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    receipt = models.CharField(max_length=160, blank=True)
+    request_id = models.CharField(max_length=160, blank=True)
+    reason = models.CharField(max_length=96, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
 class OutreachCycleSnapshot(TenantValidatedModel):
     task = models.ForeignKey(OutreachTask, on_delete=models.PROTECT, related_name="cycle_snapshots")
     store = models.ForeignKey(StoreMaster, on_delete=models.PROTECT)

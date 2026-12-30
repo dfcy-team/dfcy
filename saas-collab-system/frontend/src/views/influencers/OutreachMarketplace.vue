@@ -56,6 +56,13 @@
             <label>商品 ID（随任务）<el-input :model-value="task.external_product_id" readonly /></label>
           </div>
           <label>建联话术<el-input v-model="plan.message" type="textarea" :rows="4" maxlength="2000" show-word-limit placeholder="填写本次建联话术" /></label>
+          <div v-if="plan.channel !== 'im'" class="filters">
+            <label>定向佣金率 (%)<el-input-number v-model="commissionRate" :min="10" :max="100" :precision="2" /></label>
+            <label>邀请到期时间（本机时区）<el-date-picker v-model="expiry" type="datetime" /></label>
+            <label>店铺联系邮箱<el-input v-model="plan.email" /></label>
+            <label>邀请话术（留空沿用建联话术）<el-input v-model="plan.invite_message" type="textarea" maxlength="500" /></label>
+            <el-checkbox v-model="plan.free_sample">提供免费样品，需人工审核</el-checkbox>
+          </div>
           <el-collapse>
             <el-collapse-item title="附加商品、话术与图片（可选）">
               <div class="filters">
@@ -80,12 +87,20 @@
           <div class="bar"><b>已选达人 · {{ selected.size }}</b>
             <el-button link :disabled="!selected.size" @click="selected.clear()">清空</el-button></div>
           <div class="people"><el-tag v-for="c in selected.values()" :key="c.uid" closable @close="selected.delete(c.uid)">@{{ c.username }}</el-tag></div>
+          <div v-if="approval" class="note" style="overflow-wrap:anywhere">单人试发审批编号：{{ approval }}（修改后需重新保存及审批）</div>
+          <div v-for="r in deliveries" :key="r.channel + r.updated_at" class="bar">
+            <b>@{{ r.username }} · {{ r.channel === 'im' ? '私信' : '邀请函' }}</b>
+            <span>{{ states[r.status] }} · 第 {{ r.attempts }} 次</span>
+            <span>{{ r.reason || r.receipt }}</span><small>{{ r.request_id }}</small>
+          </div>
+          <p v-if="deliveries.some(r => r.status === 'retry')" class="note">仅预检失败或明确限流可重试，首次等待 2 分钟，再次等待 4 分钟，最多共 3 次。</p>
+          <el-button v-if="allowed" type="danger" :disabled="busy || !unchanged" @click="deliver">单人试发 / 重试</el-button>
         </el-tab-pane>
       </el-tabs>
     </div>
     <template #footer>
       <div class="bar">
-        <span class="note">仅保存草稿，不会发送私信或邀请函，不计入建联成功次数。</span>
+        <span class="note">保存草稿不会发送。仅获专项批准的单人草稿可试发，平台受理不代表已读。</span>
         <el-button :disabled="busy" @click="close">关闭</el-button>
         <el-button v-if="tab === 'search'" type="primary" :disabled="!ready || busy" @click="tab = 'plan'">配置话术</el-button>
         <el-button v-else type="primary" :disabled="busy || !ready" @click="save">保存草稿</el-button>
@@ -95,13 +110,14 @@
 </template>
 
 <script setup>
-import { reactive, ref, watch } from 'vue';
-import { ElMessage } from 'element-plus';
+import { computed, reactive, ref, watch } from 'vue';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { outreachMarketplace } from '../../api/influencers';
 
 const props = defineProps({ task: { type: Object, required: true } });
 const defaults = () => ({ keyword: '', categories: [], followers: 1000, gmv: true, sales: true, views: 100, live: 0, gender: '', skip: 0 });
 const initial = () => ({ limit: 500, channel: 'im', message: '', message2: '', product2: '', days: 30, no_invite: false,
+  invite_message: '', email: '', rate: null, expires: null, free_sample: false,
   posting: '优秀', commission: null, engagement: null, content: 'all', brand: false, image: '' });
 const filters = reactive(defaults());
 const plan = reactive(initial());
@@ -109,6 +125,33 @@ const numbers = { followers: '粉丝数至少', views: '每条视频平均播放
 const visible = ref(false), busy = ref(false), ready = ref(false), tab = ref('search'), error = ref('');
 const categories = ref([]), rows = ref([]), cursor = ref(''), scanned = ref(0);
 const selected = reactive(new Map());
+const states = { checking: '核验中', sending: '发送中，请勿重复', accepted: '平台已受理', unknown: '待核验', skipped: '已跳过', retry: '可稍后重试', failed: '重试已停止' };
+const approval = ref(''), allowed = ref(false), deliveries = ref([]), snapshot = ref('');
+const commissionRate = computed({
+  get: () => plan.rate == null ? undefined : plan.rate / 100,
+  set: value => { plan.rate = value == null ? null : Math.round(value * 100); },
+});
+const expiry = computed({
+  get: () => plan.expires ? new Date(plan.expires * 1000) : null,
+  set: date => { plan.expires = date ? Math.floor(date.getTime() / 1000) : null; },
+});
+const fingerprint = () => JSON.stringify([filters, plan, [...selected.keys()]]);
+const unchanged = computed(() => snapshot.value === fingerprint());
+async function deliver() {
+  if (!allowed.value || !unchanged.value || selected.size !== 1) return;
+  const mode = { im: '私信', invite: '邀请函', both: '私信和邀请函' }[plan.channel];
+  try {
+    await ElMessageBox.confirm(`确认已核对发布率及历史条件，并通过 ${props.task.store_name} 向 @${[...selected.values()][0].username} 发送${mode}？`, '真实发送', { type: 'warning' });
+  } catch { return; }
+  if (!unchanged.value) return;
+  run(async () => {
+    allowed.value = false;
+    const data = await call('deliver', { approval: approval.value });
+    deliveries.value = data.deliveries;
+    allowed.value = data.can_deliver && deliveries.value.some(r => r.status === 'retry');
+    if (data.reports.some(r => r.includes('未发送'))) ElMessage.info('已有记录或未到重试时间，请核对回执');
+  });
+}
 let revision = 0, contextToken = '';
 
 function count(value) { return value == null ? '未提供' : Number(value).toLocaleString('zh-CN'); }
@@ -146,6 +189,10 @@ function open() {
     Object.assign(plan, initial(), draft.plan);
     for (const key of ['commission', 'engagement']) if (plan[key] != null) plan[key] = Number(plan[key]);
     for (const row of draft.selected || []) selected.set(row.uid, row);
+    snapshot.value = fingerprint();
+    approval.value = draft.approval;
+    allowed.value = draft.can_deliver;
+    deliveries.value = draft.deliveries || [];
     ready.value = true;
     categories.value = await call('categories');
   });

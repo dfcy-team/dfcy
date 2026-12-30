@@ -1,4 +1,6 @@
 import pytest
+from uuid import uuid4
+from django.core.cache.backends.locmem import LocMemCache
 from apps.tenants.models import Tenant
 from apps.influencers import marketplace as market
 from apps.influencers.services import create_outreach_task
@@ -9,6 +11,7 @@ pytestmark = pytest.mark.django_db
 
 @pytest.fixture
 def setup_market(monkeypatch):
+    monkeypatch.setattr(market.MarketplaceThrottle, "cache", LocMemCache(str(uuid4()), {}))
     tenant = Tenant.objects.create(name="Market", code="market")
     user, client = user_with_permissions(tenant, "bdmarket", "influencers.outreach.view", "influencers.outreach.manage")
     make_bd_owner(tenant, user)
