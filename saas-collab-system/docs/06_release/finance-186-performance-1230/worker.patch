@@ -56,6 +56,21 @@
      }};
     }else{${populateContext}}
     delete context.parents;
+@@ -257,6 +268,14 @@
+  return 'globalThis.__NATIVE_LINK_AMOUNTS=true;\n'+compact+optimized;
+ }
+ function warehouseProfitRules(code){
++ // Preserve the first sales record even when the first positive settlement is later.
++ const missingLoop='for(const [key,date] of first){if(latestCosts.has(key))continue;';
++ const lookup="const sale=input.find(f=>identity(f)===key&&f.kind==='sales');";
++ if(code.includes(missingLoop+lookup)){
++  code=code.replace(missingLoop+lookup,
++   "const missingSales=new Map();for(const row of input)if(row.kind==='sales'){const id=identity(row);if(first.has(id)&&!latestCosts.has(id)&&!missingSales.has(id))missingSales.set(id,row);}"+
++   missingLoop+"const sale=missingSales.get(key);");
++ }
+  if(code.includes('// SAAS_WAREHOUSE_SETTLEMENT'))return code;
+  return code.replace('if(date)f={...f,','f={...f,')
+   .replace("\n   else{const month=f.source_bill_month||f.warehouse_allocation?.month||f.date.slice(0,7);f={...f,source_date:f.source_date||f.date,source_bill_month:month,date:month,month,accounting_basis:'已登记关联订单仓库费用；无正向销售结算时按原账单月计入'};}",'')
 --- a/saas-collab-system/backend/apps/finance/summary_order_ledger.cjs
 +++ b/saas-collab-system/backend/apps/finance/summary_order_ledger.cjs
 @@ -286,30 +286,39 @@
@@ -110,7 +125,41 @@
    base.adjustments=adjustments.map(f=>dated(local(f)));
   }
   if(!s.lowHeap||type!=='month'){
-@@ -568,6 +577,33 @@
+@@ -467,9 +476,15 @@
+    pending:!item||!component.sku_id||!item.product_link_id||amount==null||f.status==='pending'||!!component.reasons?.length,hierarchy_basis:reason,
+    allocation_notes:{[f.kind]:reason}};
+  }
++ // Only the presence of gaps is reusable. Never cache an allocation or a cost.
++ const completeOrders=gapsOnly?new Map():null;
+  for(const f of facts){
+   if(!s.counted(f))continue;
+   if(gapsOnly&&!f.external_order_id)continue;
++  const check=gapsOnly&&!(f.kind==='product_cost'&&f.cost_calculation?.components?.length);
++  const basis=check&&(['warehouse_order','warehouse_other'].includes(f.kind)?'quantity':'sales');
++  const id=check&&orderKey(f);
++  if(check&&(completeOrders.get(id)?.[basis]||f.amount!=null&&micro(f.amount)===0n))continue;
+   const selected=f.external_order_id?items(f):[];
+   if(f.kind==='product_cost'&&f.cost_calculation?.components?.length){
+    const components=f.cost_calculation.components,values=components.map(component=>{
+@@ -485,13 +500,15 @@
+    if(target!=null&&target!==known)yield member(f,null,fixed(target-known),'成本折算尾差／原成本未细分部分，保留该订单待分摊');
+   }else{
+    if(gapsOnly){
+-    if(f.amount!=null&&micro(f.amount)===0n)continue;
+     let complete=gapChecks.get(selected);
+     if(!complete){
+      const mapped=field=>{const positive=selected.filter(item=>item[field]>0n);return positive.length>0&&!selected.some(item=>item[field]==null)&&positive.every(item=>item.component.sku_id&&item.product_link_id);};
+      complete={sales:mapped('sales_weight'),quantity:mapped('quantity_weight')};gapChecks.set(selected,complete);
+     }
+-    if(complete[['warehouse_order','warehouse_other'].includes(f.kind)?'quantity':'sales'])continue;
++    if(complete[basis]){
++     if(completeOrders.size<32768&&id.length<=160)completeOrders.set(id,complete);
++     continue;
++    }
+    }
+    for(const part of allocateItems(f,selected))yield member(f,part.item,part.amount,part.reason);
+   }
+@@ -568,6 +585,33 @@
   }
   return ranked.sort((a,b)=>a.key.localeCompare(b.key)).map(entry=>entry.g);
  }
@@ -144,7 +193,7 @@
  function groupLinks(s,sku,facts){
   const compact=!!(s.lowHeap&&s.c.__NATIVE_LINK_AMOUNTS);
   s.c.__NATIVE_LINK_COMPACT=compact;
-@@ -587,9 +623,10 @@
+@@ -587,9 +631,10 @@
   }
   const spill=compact&&facts.locate?spillSkuMembers(facts):null;
   if(spill)s.c.__NATIVE_LINK_STORE_MEMBER=(part,member)=>spill.append(part.members,member);
