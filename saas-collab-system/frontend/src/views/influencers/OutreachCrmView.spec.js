@@ -42,8 +42,40 @@ it('copies only editable inputs and preserves long product IDs', async () => {
     expect(fetchCrmPage).toHaveBeenLastCalledWith(1, 'invite');
     await click('新增邀请函');
     expect(document.body.textContent).toContain('有效期 15 天');
+    expect(document.body.textContent).toContain('邀请函预览');
+    const content = document.querySelector('.el-drawer textarea');
+    content.value = 'Hello creator';
+    content.dispatchEvent(new Event('input', {bubbles:true}));
+    await flushPromises();
+    expect(document.querySelector('.invite-preview').textContent).toContain('Hello creator');
     expect(document.body.textContent).toContain('邀约内容');
     expect(saveCrmRow).toHaveBeenCalledTimes(1);
+  } finally {
+    wrapper.unmount();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('retries only the timed out page and keeps partial results out of exports', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const first = {success:true,data:{columns:[],stores:[],more:true,items:[{id:1,fields:{}}]}};
+  fetchCrmPage.mockReset().mockResolvedValueOnce(first)
+    .mockResolvedValueOnce({success:false,message:'timeout of 15000ms exceeded'})
+    .mockRejectedValueOnce(new Error('读取超时'));
+  const wrapper = mount(OutreachCrm, {global:{plugins:[ElementPlus]}});
+  try {
+    await flushPromises();
+    expect(fetchCrmPage.mock.calls).toEqual([[1,'im'],[2,'im'],[2,'im',30000]]);
+    expect(wrapper.text()).toContain('第 2 页读取超时');
+    expect(wrapper.text()).toContain('1 条匹配');
+    const button = label => wrapper.findAll('button').find(b => b.text() === label);
+    expect(button('导出 CSV').element.disabled).toBe(true);
+    fetchCrmPage.mockResolvedValueOnce(first)
+      .mockResolvedValueOnce({success:true,data:{items:[{id:2,fields:{}}],more:false}});
+    await button('刷新').trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('2 条匹配');
+    expect(button('导出 CSV').element.disabled).toBe(false);
   } finally {
     wrapper.unmount();
     vi.unstubAllGlobals();
