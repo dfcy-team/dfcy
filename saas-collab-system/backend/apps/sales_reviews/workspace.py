@@ -227,7 +227,8 @@ def topic_filter(name, groups):
 
 ANSWERED = Q(replied=True) | Q(attempt__status="sent")
 OPENABLE = Q(replied=False, attempt__isnull=True, removed_at=None)
-UNKNOWN_REPLY = (Q(replied__isnull=True) | Q(attempt__status="unknown")) & ~ANSWERED
+UNKNOWN_REPLY = ((Q(replied__isnull=True) & ~Q(reply_restricted=True) & Q(attempt__isnull=True))
+                 | Q(attempt__status="unknown")) & ~ANSWERED
 RESTRICTED = ~ANSWERED & ~OPENABLE & ~UNKNOWN_REPLY
 
 
@@ -366,7 +367,7 @@ def totals():
                 good=Count("pk", filter=Q(sentiment="good")), low=Count("pk", filter=Q(sentiment="low")),
                 avg=Avg("stars", filter=Q(stars__range=(1, 5))),
                 unanswered=Count("pk", filter=Q(replied=False) & ~Q(attempt__status="sent")),
-                unknown=Count("pk", filter=Q(replied__isnull=True) & ~Q(attempt__status="sent")))
+                unknown=Count("pk", filter=UNKNOWN_REPLY))
 
 
 def stats(qs, params, now):
@@ -537,7 +538,7 @@ def serialize_rows(rows, managed, detail=False):
         can = r.store_id in managed
         state = ("平台已删除" if r.removed_at else "已回复" if r.replied or (attempt and attempt.status == "sent") else
                  "平台拒绝" if attempt and attempt.status == "rejected" else "待核实" if attempt else
-                 "平台不可回复或状态未知" if r.replied is None else "待回复")
+                 "平台限制回复" if r.reply_restricted else "平台不可回复或状态未知" if r.replied is None else "待回复")
         result = dict(id=r.pk, removed_at=r.removed_at, first_seen_at=r.first_seen_at, imported_history=r.imported_history, store=r.store_id, name=r.store.name, site=r.store.country_code,
             platform=r.platform, title=title, picture=picture, product=r.product, sku=r.sku, posted=r.posted,
             stars=r.stars, text=r.text, chinese=chinese, translation=note, manage=can,
@@ -550,7 +551,7 @@ def serialize_rows(rows, managed, detail=False):
             result["reply_method"] = "平台已回复，方式未知"
         else:
             result["reply_reason"] = ("只读" if not can else "平台接口未核实" if r.platform == "tiktok" else
-                "请先核对平台回执" if attempt else "平台状态未知" if r.replied is None else
+                "请先核对平台回执" if attempt else "平台限制" if r.reply_restricted else "平台状态未知" if r.replied is None else
                 "跟进已结案" if issue and issue.state == "resolved" else "外发关闭，仅预览")
         if issue:
             owner = issue.owner

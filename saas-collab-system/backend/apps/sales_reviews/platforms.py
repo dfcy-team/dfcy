@@ -91,6 +91,7 @@ def shopee_rows(client):
                 stars=int(row["rating_star"]), text=row.get("comment") or "",
                 videos=video_urls((row.get("media") or {}).get("video_url_list") or row.get("video_url_list")),
                 images=(row.get("media") or {}).get("image_url_list") or row.get("image_url_list") or [], posted=datetime.fromtimestamp(row["create_time"], UTC),
+                reply_restricted=bool(row.get("hidden") or row.get("editable") is False) if not reply else False,
                 replied=True if reply else None if row.get("hidden") or row.get("editable") is False else False, response=reply,
             )
         if data["more"] is False:
@@ -247,14 +248,16 @@ def _lazada_rows(client, store, since, window, metrics):
             if row["review_type"] != "PRODUCT_REVIEW":
                 continue
             reply = row.get("seller_reply") or ""
+            can_reply = {"true": True, "false": False}.get(str(row.get("can_reply")).lower())
             yield str(row["id"]), dict(
                 order_ref=str(row.get("order_id") or "") or None,
                 product=str(row["product_id"]), stars=int(row["ratings"]["product_rating"]),
                 sku=order_sku(store, row.get("order_id"), row["product_id"]),
                 videos=video_urls(row.get("review_videos")),
                 text=row.get("review_content") or "", images=row.get("review_images") or [],
-                posted=datetime.fromtimestamp(row["submit_time"]/1000, UTC),
-                replied=True if reply else False if row["can_reply"] is True else None, response=reply,
+                posted=datetime.fromtimestamp(int(row["submit_time"])/1000, UTC),
+                reply_restricted=not can_reply if can_reply is not None and not reply else None,
+                replied=True if reply else False if can_reply is True else None, response=reply,
             )
 
 

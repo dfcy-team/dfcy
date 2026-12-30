@@ -172,6 +172,23 @@ def test_shopee_media_and_non_editable(shop):
     assert data["replied"] is None
 
 
+@pytest.mark.parametrize("flag, replied, restricted", [
+    ("true", False, False), ("false", None, True), (None, None, None), ("unexpected", None, None),
+])
+def test_lazada_documented_string_fields(shop, flag, replied, restricted):
+    from apps.sales_reviews.platforms import lazada_rows
+    from tests.test_sales_management import create_order
+    _, store, _, _ = shop
+    create_order(store.tenant, store, "flags")
+    client = Mock()
+    row = dict(id="9", product_id="22", review_type="PRODUCT_REVIEW",
+               ratings={"product_rating":"5"}, submit_time="1700000000000", can_reply=flag)
+    client._request.side_effect = [{"data":{"id_list":["9"],"page_size":10,"total":1}},
+                                   {"data":{"review_list":[row]}}]
+    (_, data), = lazada_rows(client, store, None)
+    assert data["replied"] is replied and data["reply_restricted"] is restricted
+
+
 def test_lazada_rating_without_optional_fields(shop):
     from apps.sales_reviews.platforms import lazada_rows
     from tests.test_sales_management import create_order

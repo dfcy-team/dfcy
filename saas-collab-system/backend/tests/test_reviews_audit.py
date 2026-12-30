@@ -41,6 +41,10 @@ def test_reply_breakdown_and_filtered_ids(setup):
         assert [r["id"] for r in read(state=key)["rows"]] == [item.pk]
     assert read(state="sent")["reply_counts"] == read()["reply_counts"]
     assert read(stars=5)["reply_counts"]["denominator"] == 0
+    unknown.reply_restricted = True
+    unknown.save()
+    assert read()["reply_counts"] == dict(sent=1, open=1, restricted=2, unknown=0, denominator=2)
+    assert read(state="unknown")["count"] == 0
 
 
 def test_next_reply_skips_two_pages_and_stays_in_order(setup):
@@ -137,3 +141,23 @@ def test_supervisor_report_employee_scope_and_drills(setup):
     policy.alerts["supervisor"] = None
     policy.save()
     assert read().status_code == 403
+
+
+def test_two_incidents_one_product_and_distinct_evidence(setup):
+    from apps.sales_reviews.models import ReviewPolicy
+    from apps.sales_reviews.product_alerts import refresh
+    client, actor, store, row = setup
+    row.product, row.posted, row.stars = "joint", FRIDAY, 1
+    row.save()
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts=dict(DEFAULT, enabled=True,
+                                product_limits={"burst": 1}))
+    refresh(store, {"joint"}, FRIDAY)
+    with patch("apps.sales_reviews.workspace.timezone.now",return_value=FRIDAY+timedelta(minutes=2)):
+        result = client.get(BASE, dict(view="product", store_id=store.pk, product=row.product)).data["data"]
+    assert len(result["abnormal"]) == 1
+    assert set(result["abnormal"][0]["labels"]) == {"集中差评","低评分"}
+    assert result["history_total"] == 2
+    for entry in result["history"]:
+        data = client.get(BASE, dict(view="evidence", event=entry["id"])).data["data"]
+        assert data["rule"] and data["action"] == entry["action"]
+        assert [r["id"] for r in data["rows"]] == [row.pk]
