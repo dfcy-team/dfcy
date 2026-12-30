@@ -237,6 +237,12 @@ function quickFilter(key){
 }
 function dates(n){range.value=n?[date(n-1),date()]:[];apply()}
 const productPage=ref(null), reportOpen=ref(false)
+const expandedProducts=ref([]),dimension=ref('sku')
+function filterProduct(params){
+  const {stores,...criteria}=params
+  productPage.value=null
+  drill(criteria)
+}
 const reviewsRoot=ref(null)
 function scrollHost(){
   return reviewsRoot.value?.closest('#workspace-content') || document.scrollingElement || document.documentElement
@@ -253,7 +259,7 @@ async function closeProduct(){
   scrollHost().scrollTop=y
 }
 function drill(params){
-  previous.value={from:tab.value,range:range.value,page:page.value,q:query.value,y:scrollHost().scrollTop}
+  previous.value={from:tab.value,range:range.value,page:page.value,q:query.value,y:scrollHost().scrollTop,expanded:expandedProducts.value}
   query.value={...params}
   if(params.start){range.value=[params.start,params.end];delete query.value.start;delete query.value.end}
   tab.value=params.stage?'issues':'list'
@@ -266,6 +272,7 @@ async function back(){
   query.value=p.q
   range.value=p.range
   page.value=p.page
+  expandedProducts.value=p.expanded || []
   previous.value=null
   await load(false)
   await nextTick()
@@ -367,7 +374,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
 </script>
 
 <template>
-<ReviewProduct v-if="productPage" :scope="productPage" @mapped="load(false)" @back="closeProduct"/>
+<ReviewProduct v-if="productPage" :scope="productPage" @filter="filterProduct" @mapped="load(false)" @back="closeProduct"/>
 <main v-show="!productPage" ref="reviewsRoot" class="reviews">
   <header><h2>评论管理</h2><span>外发关闭 · 买家回复与飞书通知仅可预览</span>
     <el-button v-if="['list','products','issues'].includes(tab)" :disabled="pending || busy || loading || !count" @click="exportCurrent">导出 Excel</el-button>
@@ -451,6 +458,13 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
         <el-input v-model="query.owner" clearable placeholder="负责人姓名" @keyup.enter="apply"/>
       </template>
     </template>
+    <template v-if="tab==='products'">
+      <el-input v-model="query.product_search" placeholder="商品名称、内部编码、平台商品或 SKU" clearable @keyup.enter="apply"/>
+      <el-select :model-value="query.anomalies?.split(',').filter(Boolean) || []" multiple clearable placeholder="同时命中的异常" @change="v=>{query.anomalies=v.join(',');apply()}">
+        <el-option v-for="label in result?.anomaly_types" :key="label" :label="label" :value="label"/>
+      </el-select>
+      <span v-if="!pending">共 {{count}} 个商品分组</span>
+    </template>
     <el-button type="primary" @click="apply">查询</el-button><el-button @click="guard(reset)">重置</el-button>
   </div>
   <div v-if="tab==='list' && breakdown && !pending" class="scope-row">
@@ -527,7 +541,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
         <el-radio-button value="platform">平台商品</el-radio-button><el-radio-button value="unmapped">未关联</el-radio-button>
       </el-radio-group>
       <el-radio-group v-if="tab==='products'" v-model="query.sort" @change="apply"><el-radio-button value="avg">低评分优先</el-radio-button><el-radio-button value="low">低星数优先</el-radio-button><el-radio-button value="rate">差评率优先</el-radio-button><el-radio-button value="volume">评价数优先</el-radio-button></el-radio-group>
-      <ReviewStats v-if="tab==='stats'?result?.trend:result?.products" :products-only="tab==='products'" :data="result" @drill="drill" @product="showProduct"/>
+      <ReviewStats v-if="tab==='stats'?result?.trend:result?.products" :products-only="tab==='products'" :expanded-keys="expandedProducts" :dimension="dimension" @expand="keys=>expandedProducts=keys" @dimension="key=>dimension=key" :data="result" @drill="drill" @product="showProduct"/>
     </template>
     <template v-else-if="tab==='logs'">
       <div class="bar">

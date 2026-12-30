@@ -1,7 +1,28 @@
 <script setup>
 import { computed, ref } from 'vue'
-const props = defineProps({ data: Object, productsOnly: Boolean })
-const emit = defineEmits(['drill','product'])
+const props = defineProps({ data: Object, productsOnly: Boolean, expandedKeys:Array, dimension:String })
+const emit = defineEmits(['drill','product','expand','dimension'])
+const identity=row=>JSON.stringify(productFilter(row))
+const anomaly=ref('')
+const labels=computed(()=>[...new Set((props.data.abnormal || []).flatMap(r=>r.labels))])
+function grouped(row){
+  if(!props.dimension || props.dimension==='sku')return row.variants
+  const shops=props.dimension==='shop'
+  const groups=new Map()
+  for(const v of row.variants){
+    const key=JSON.stringify([v.store_id,shops?'':v.product])
+    const item=groups.get(key) || {store_id:v.store_id,shop:v.shop,product:shops?'':v.product,total:0}
+    item.total+=v.total
+    groups.set(key,item)
+  }
+  return [...groups.values()]
+}
+function variantFilter(row,v){
+  const q={...productFilter(row),store_id:v.store_id}
+  if(props.dimension!=='shop')q.product=v.product
+  if(!props.dimension || props.dimension==='sku')q.sku=v.sku
+  return q
+}
 const rate = (n, d) => d ? (100*n/d).toFixed(2)+'%' : '—'
 const cards = computed(() => {
   const d = props.data
@@ -52,7 +73,12 @@ const drillDay=d=>emit('drill',{start:d.date,end:d.date,metric:mode.value==='tot
     </div>
     <div><b>异常商品 · 当前未恢复</b>
       <p v-if="!data.abnormal?.length">暂无异常记录</p>
-      <button class="rank" v-for="item in data.abnormal" :key="item.store_id+'-'+item.product"
+      <div v-if="labels.length">
+        <el-button link @click="anomaly=''">查看全部 {{data.abnormal.length}}</el-button>
+        <el-button v-for="name in labels" :key="name" link :type="name===anomaly?'primary':''" @click="anomaly=name">{{name}} {{data.abnormal.filter(r=>r.labels.includes(name)).length}}</el-button>
+        <small>同一店铺商品在合计中只计一次，可命中多个规则。</small>
+      </div>
+      <button class="rank" v-for="item in data.abnormal?.filter(r=>!anomaly || r.labels.includes(anomaly))" :key="item.store_id+'-'+item.product"
         @click="emit('product',{store_id:item.store_id,product:item.product})">
         <img v-if="item.picture" :src="item.picture" width="40" height="40" alt=""/>
         <div>{{item.title}}<small>{{data.shops.find(s=>s.store_id===item.store_id)?.store__code}} · {{item.product}}</small></div>
@@ -72,17 +98,22 @@ const drillDay=d=>emit('drill',{start:d.date,end:d.date,metric:mode.value==='tot
       <button class="rank" v-for="(n,topic) in data.topics" :key="topic" @click="emit('drill',{topic})">{{topic}} <progress :value="n" :max="Math.max(1,...Object.values(data.topics))"/><span>{{n}} 条</span></button>
     </div>
   </section>
-  <el-table v-if="productsOnly" :data="data.products.rows" empty-text="当前范围暂无商品评价">
+  <div v-if="productsOnly">展开方式
+    <el-radio-group :model-value="dimension || 'sku'" @change="v=>emit('dimension',v)">
+      <el-radio-button value="sku">SKU</el-radio-button><el-radio-button value="product">平台商品</el-radio-button><el-radio-button value="shop">店铺</el-radio-button>
+    </el-radio-group>
+  </div>
+  <el-table v-if="productsOnly" :row-key="identity" :expand-row-keys="expandedKeys" @expand-change="(_,rows)=>emit('expand',rows.map(identity))" :data="data.products.rows" empty-text="当前范围暂无商品评价">
     <el-table-column type="expand">
       <template #default="{row}">
-        <el-table :data="row.variants">
+        <el-table :data="grouped(row)">
           <el-table-column prop="shop" label="店铺"/>
-          <el-table-column prop="product" label="平台商品"/>
-          <el-table-column prop="internal" label="内部 SKU"><template #default="{row:v}">{{v.internal || '未关联'}}</template></el-table-column>
-          <el-table-column prop="sku" label="平台 SKU"><template #default="{row:v}">{{v.sku || '规格未知'}}</template></el-table-column>
-          <el-table-column label="评分"><template #default="{row:v}">{{v.avg?.toFixed(2) ?? '—'}}</template></el-table-column>
+          <el-table-column v-if="dimension!=='shop'" prop="product" label="平台商品"/>
+          <el-table-column v-if="!dimension || dimension==='sku'" prop="internal" label="内部 SKU"><template #default="{row:v}">{{v.internal || '未关联'}}</template></el-table-column>
+          <el-table-column v-if="!dimension || dimension==='sku'" prop="sku" label="平台 SKU"><template #default="{row:v}">{{v.sku || '规格未知'}}</template></el-table-column>
+          <el-table-column v-if="!dimension || dimension==='sku'" label="评分"><template #default="{row:v}">{{v.avg?.toFixed(2) ?? '—'}}</template></el-table-column>
           <el-table-column label="评价数"><template #default="{row:v}">
-            <el-button link type="primary" @click="emit('drill',{store_id:v.store_id,product:v.product,sku:v.sku})">{{v.total}}</el-button>
+            <el-button link type="primary" @click="emit('drill',variantFilter(row,v))">{{v.total}}</el-button>
           </template></el-table-column>
         </el-table>
       </template>

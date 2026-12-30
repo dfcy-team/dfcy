@@ -370,7 +370,7 @@ def totals():
                 unknown=Count("pk", filter=UNKNOWN_REPLY))
 
 
-def stats(qs, params, now):
+def stats(qs, params, now, user=None):
     qs = qs.order_by()
     start, end = window(params)
     end = end or datetime.combine(now.astimezone(BJ).date()+timedelta(days=1), time.min, BJ)
@@ -446,7 +446,30 @@ def stats(qs, params, now):
         return rank, g["mapped"] or 0, g["shop_key"], g["product_key"], g["sku_key"]
 
     offset = (number(params.get("page", 1))-1)*30
-    products = sorted(groups.values(), key=sort_key)
+    word = params.get("product_search", "").strip()[:180]
+    labels = set(filter(None, params.get("anomalies", "").split(",")))
+    if word:
+        title_matches = set(PlatformProductDetail.objects.filter(store_id__in=qs.values("store_id"),
+            tenant_id=F("store__tenant_id"), title__icontains=word).values_list("store_id", "platform_product_id"))
+        internal = set()
+        if user and all(check_user_permission(user, code) for code in (
+                "menu.products.products_master.view", "products.master.view")):
+            internal = set(visible_skus(user).filter(Q(sku_code__icontains=word) | Q(spu__spu_code__icontains=word)
+                | Q(product_name__icontains=word) | Q(spu__product_name__icontains=word)).values_list("pk", flat=True))
+    products = []
+    for group in groups.values():
+        variants = group["variants"]
+        group["labels"] = sorted({label for v in variants
+            for label in abnormal.get((v["store_id"], v["product"]), {}).get("labels", [])})
+        if labels and not labels.issubset(group["labels"]):
+            continue
+        if word and not any((v["store_id"], v["product"]) in title_matches
+                or mapping.get((v["store_id"], v["product"], v["sku"])) in internal
+                or word.casefold() in v["product"].casefold() or word.casefold() in v["sku"].casefold()
+                for v in variants):
+            continue
+        products.append(group)
+    products.sort(key=sort_key)
     shown = products if params.get("export") == "xlsx" else products[offset:offset+30]
     selected = {id(g) for g in shown}
     cutoff = datetime.combine(now.astimezone(BJ).date()+timedelta(days=1), time.min, BJ)
@@ -474,8 +497,6 @@ def stats(qs, params, now):
             n = group.get(key+"_n")
             group[key+"_avg"] = group.get(key+"_points", 0)/n if n else None
         group["change"] = group["week_avg"]-group["prior_avg"] if group["week_avg"] and group["prior_avg"] else None
-        group["labels"] = sorted({label for variant in group["variants"]
-            for label in abnormal.get((variant["store_id"], variant["product"]), {}).get("labels", [])})
     if dimension == "platform" and shown:
         by_product = {(g["shop_key"], g["product_key"]): g for g in shown}
         snapshots = ReviewEvent.objects.filter(kind="rating", store_id__in={s for s, _ in by_product},
@@ -498,6 +519,7 @@ def stats(qs, params, now):
             variant["shop"] = shop_codes.get(variant["store_id"], "")
         g["title"], g["picture"] = names.get((g["shop_key"], g["product_key"]), ("", ""))
     return dict(**summary, distribution=distribution, as_of=now,
+                anomaly_types=sorted({label for item in abnormal.values() for label in item["labels"]}),
                 products=dict(count=len(products), rows=shown))
 
 
@@ -794,7 +816,7 @@ def read(request):
     if view == "stats" or p.get("metric") in ("good", "low", "neutral"):
         qs = classified(qs, selected)
     if view == "stats":
-        summary = stats(qs, p, now)
+        summary = stats(qs, p, now, user)
         if p.get("export") == "xlsx" and "products" in summary:
             return export_xlsx(view, summary["products"]["rows"], user, selected)
         summary["badge"] = (summary["open"] if selected == scopes else

@@ -6,7 +6,7 @@ import ReviewStats from './ReviewStats.vue'
 import ReviewEvidence from './ReviewEvidence.vue'
 import ReviewDetail from './ReviewDetail.vue'
 const props=defineProps({scope:Object})
-const emit=defineEmits(['back','mapped'])
+const emit=defineEmits(['back','mapped','filter'])
 const mapping=ref(false)
 async function mapSku(row,unlink){
   if(mapping.value)return
@@ -149,10 +149,15 @@ onBeforeUnmount(()=>revision++)
         <div v-if="data.cross_total>50">跨店记录<el-pagination v-model:current-page="crossPage" :page-size="50" :total="data.cross_total" layout="total,prev,pager,next" @current-change="historyChanged"/></div>
       </template>
       <el-input v-model="filter.q" clearable placeholder="原文或译文" @keyup.enter="page=1;load()"/>
+      <el-button v-if="tab==='买家评价'" @click="emit('filter',{...base,...filter})">在评论列表筛选这些评价</el-button>
       <el-button @click="page=1;load()">查询</el-button><el-button @click="change(tab)">重置</el-button>
       <el-table :data="rows?.rows || []">
         <el-table-column label="规格"><template #default="{row}">{{row.sku || '未知规格'}}</template></el-table-column>
         <el-table-column label="评价"><template #default="{row}">{{row.stars}} 星 · {{row.text || '仅评分'}}<p>{{row.chinese || row.translation}}</p></template></el-table-column>
+        <el-table-column label="图片与视频"><template #default="{row}">
+          <el-button v-if="row.images?.length || row.videos?.length" link @click="detail=row.id">{{row.images?.length || 0}} 张图片 · {{row.videos?.length || 0}} 段视频</el-button>
+          <span v-else>—</span>
+        </template></el-table-column>
         <el-table-column label="负责人"><template #default="{row}">{{row.issue?.owner_name || '—'}}</template></el-table-column>
         <el-table-column label="详情"><template #default="{row}"><el-button link @click="detail=row.id">{{tab==='差评与售后'?'查看订单、售后与原评':'查看原评与记录'}}</el-button></template></el-table-column>
       </el-table>

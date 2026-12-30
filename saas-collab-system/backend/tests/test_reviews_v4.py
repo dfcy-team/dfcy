@@ -1197,6 +1197,9 @@ def test_review_mapping_scoped_unlink_and_relink(setup):
     for code in ("products.master.view", "menu.products.products_master.view"):
         grant(actor, code)
     assert variant()["master_id"] == spu.pk
+    for word,expected in [("ABC-S",1),("small",1),("product",1),("not-found",0)]:
+        overview = client.get(BASE, dict(view="stats",product_search=word)).data["data"]
+        assert overview["products"]["count"] == expected
     assert client.post(url, change, format="json").status_code == 400
 
     def preview():
@@ -1675,6 +1678,9 @@ def test_cursor_task_history_recovery_and_no_outbound(setup):
         assert client.post(f"{BASE}{store.pk}/history/",{"start":day,"end":day},format="json").status_code == 200
         history = job()
         assert history.status=="success" and cfg.last_sync == recent and len(history.data["window"])==2
+        assert history.data["sync_kind"] == "七日内补录"
+        assert history.data["earliest"] == history.data["latest"]
+        assert history.data["coverage_complete"] is True
         archived = ProductReview.objects.get(external_id="803")
         assert archived.imported_history and not hasattr(archived, "issue")
         send.assert_not_called()
