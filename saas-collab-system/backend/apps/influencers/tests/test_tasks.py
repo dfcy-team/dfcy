@@ -50,11 +50,11 @@ def test_daily_order_attribution_dispatch_only_queues_tenants_with_order_facts(
         "tenant_count": 1,
         "tenant_ids": [3],
         "skipped_tenant_ids": [8],
-        "changed_since": "2026-09-14T03:00:00+00:00",
+        "incremental": True,
     }
     refresh_delay.assert_called_once_with(
         tenant_id=3,
-        changed_since="2026-09-14T03:00:00+00:00",
+        incremental=True,
     )
 
 

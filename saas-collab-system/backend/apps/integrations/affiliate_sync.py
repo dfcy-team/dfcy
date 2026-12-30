@@ -367,7 +367,7 @@ class TikTokAffiliateOrderAdapter(ProductionReadonlyAdapter):
                         if not current.source_updated_at or incoming["source_updated_at"] > current.source_updated_at:
                             current.source_updated_at = incoming["source_updated_at"]
                             current.row_hash = affiliate_order_row_hash(_order_values(current))
-                            current.save(update_fields=["source_updated_at", "row_hash", "updated_at"])
+                            current.save(update_fields=["source_updated_at", "row_hash"])
                         action, saved = "skipped", current
                     else:
                         if current.source_updated_at and current.source_updated_at >= incoming["source_updated_at"]:
@@ -381,6 +381,10 @@ class TikTokAffiliateOrderAdapter(ProductionReadonlyAdapter):
                     proposed.save()
                     action, saved = "created", proposed
                 results.append({"action": action, "idempotency_key": f"{sync_job.pk}:{saved.pk}", "order_snapshot_id": saved.pk})
+            from apps.influencers.tasks import mark_affiliate_changes
+            mark_affiliate_changes(tenant, [
+                row["order_snapshot_id"] for row in results if row["action"] in {"created", "updated"}
+            ])
             return results
 
     def persist_record(self, sync_job, record):
@@ -400,8 +404,12 @@ class TikTokAffiliateOrderAdapter(ProductionReadonlyAdapter):
             progress = dict(log.get("affiliate_refresh") or {})
             previous = progress.get(page["day"], {})
             ids = sorted(set(changed) | set(previous.get("ids", []) if previous.get("pending") else []))
-            progress[page["day"]] = {"ids": ids, "pending": True,
+            progress[page["day"]] = {"ids": ids, "pending": True, "incremental": True,
                                      "generation": previous.get("generation", 0) + 1}
+            if previous.get("pending"):
+                legacy = previous.get("legacy_ids", []) if previous.get("incremental") else previous["ids"]
+                if legacy:
+                    progress[page["day"]]["legacy_ids"] = sorted(set(legacy) - set(changed))
             run.masked_log = {**log, "affiliate_refresh": progress, "affiliate_refresh_pending": True}
             run.save(update_fields=["masked_log"])
         # This callback runs inside the page transaction. Any error rolls back

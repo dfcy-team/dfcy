@@ -22,7 +22,7 @@ from ...attribution import (
 )
 from ...models import AffiliateImportState, AffiliateOrderRevision, AffiliateOrderSnapshot
 from ...settlement import normalize_settlement_status
-from ...tasks import refresh_affiliate_order_attributions_task
+from ...tasks import DELTA_SOURCE, mark_affiliate_changes, refresh_affiliate_order_attributions_task
 
 
 logger = logging.getLogger(__name__)
@@ -286,9 +286,14 @@ class Command(BaseCommand):
         if not values.get("fully_returned"):
             values["fully_returned"] = current.fully_returned
         values["row_hash"] = affiliate_order_row_hash(_order_values(AffiliateOrderSnapshot(**values)))
-        if current.row_hash == values["row_hash"] or _order_values(current) == _order_values(
-            AffiliateOrderSnapshot(**values)
-        ):
+        before = _order_values(current)
+        after = _order_values(AffiliateOrderSnapshot(**values))
+        observed = values.get("source_updated_at")
+        if before == {**after, "source_updated_at": before["source_updated_at"]}:
+            if observed and (not current.source_updated_at or observed > current.source_updated_at):
+                current.source_updated_at = observed
+                current.row_hash = values["row_hash"]
+                current.save(update_fields=["source_updated_at", "row_hash"])
             return "noop", current
         incoming_source_updated_at = values.get("source_updated_at")
         current_source_updated_at = current.source_updated_at
@@ -375,6 +380,8 @@ class Command(BaseCommand):
         source = str(options["source"] or "").strip()
         path = Path(options["file"])
         batch_size = options["batch_size"]
+        if source == DELTA_SOURCE:
+            raise CommandError("Reserved attribution checkpoint source.")
         if not source or len(source) > 40:
             raise CommandError("source must be 1-40 characters.")
         if batch_size < 1 or batch_size > 5000:
@@ -442,11 +449,7 @@ class Command(BaseCommand):
                     if not self._changed_order_ids:
                         return
                     try:
-                        ids = sorted(self._changed_order_ids)
-                        for offset in range(0, len(ids), 5000):
-                            refresh_affiliate_order_attributions_task.delay(
-                                tenant_id=tenant.pk, order_ids=ids[offset:offset + 5000],
-                            )
+                        refresh_affiliate_order_attributions_task.delay(tenant_id=tenant.pk, incremental=True)
                     except Exception:
                         # Import data is already committed; leave a visible status and
                         # allow an operator or scheduler to replay the idempotent task.
@@ -507,6 +510,7 @@ class Command(BaseCommand):
                     changed_ids.add(current.pk)
                 if result == "conflict":
                     batch_counts["rejected"] += 1
+            mark_affiliate_changes(tenant, changed_ids)
         for key, count in batch_counts.items():
             counts[key] += count
         self._changed_order_ids.update(changed_ids)

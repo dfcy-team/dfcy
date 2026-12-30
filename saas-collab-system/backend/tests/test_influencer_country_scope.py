@@ -98,6 +98,29 @@ def test_archive_evidence_only_visible_samples(scoped):
         assert rows[0]["account_fetched_at"] is None
 
 
+def test_market_sales_and_bulk_handles_respect_country_scope(scoped):
+    d = scoped
+    client = d["client"]
+    local, foreign = d["creators"][0], d["creators"][2]
+    for creator, store, handle in ((local, d["store"], "auditable"), (foreign, d["outside_store"], "hidden")):
+        creator.handle = handle
+        creator.save()
+        SampleFulfillment.objects.create(
+            tenant=d["tenant"], fulfillment_no=handle, request_key=handle, request_hash="test",
+            influencer=creator, store=store, owner=d["user"],
+        )
+    result = client.get(ROOT + "sample-fulfillments/", {"creator_handles": "@auditable,hidden"})
+    assert result.data["data"]["unmatched_creator_handles"] == ["hidden"]
+    assert result.data["data"]["count"] == 1
+    assert client.get(f"{ROOT}{foreign.pk}/market-sales/").status_code == 404
+    local_url = f"{ROOT}{local.pk}/market-sales/"
+    result = client.get(local_url)
+    assert result.status_code == 200, result.data
+    assert result.data["data"]["products"] == []
+    assert client.patch(local_url, {"store_id": d["outside_store"].pk, "product_id": "1",
+                                    "style": "test", "version": 0}, format="json").status_code == 400
+
+
 def test_sample_orders_exact_scoped_filter(scoped):
     from apps.influencers.services import soft_delete_sample_fulfillment
     d = scoped
