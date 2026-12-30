@@ -1,11 +1,14 @@
 <template>
   <section class="creator-page">
+    <OutreachCrm v-if="showCrm" :can-manage="canManage" @back="showCrm = false" />
+    <template v-else>
     <header class="page-hero">
       <div>
         <span>CREATOR OPERATIONS</span>
         <h1>建联任务</h1>
         <p>统一查看任务、进度、负责人和履约反馈。</p>
       </div>
+      <el-button @click="showCrm = true">建联 CRM · 私信 / 邀请函</el-button>
     </header>
 
     <div class="overview">
@@ -479,11 +482,13 @@
         <div v-else class="empty-state">任务详情不可用</div>
       </div>
     </el-drawer>
+    </template>
   </section>
 </template>
 
 <script setup>
 import OutreachSendCounts from './OutreachSendCounts.vue';
+import OutreachCrm from './OutreachCrm.vue';
 import OutreachMarketplace from './OutreachMarketplace.vue';
 import OutreachCoreMetrics from './OutreachCoreMetrics.vue';
 import { useDuplicateSampleWarning } from '../../composables/useDuplicateSampleWarning';
@@ -584,6 +589,7 @@ const influencerOptionsLoaded = ref(false);
 const filters = reactive({ search: '', status: [], store: [], dispatcher: null, normalOnly: false, deletedOnly: false, ordering: '-created_at' });
 const displayTargets = computed(() => [...targets.value, ...deletedTargets.value]);
 const canManage = computed(() => auth.hasPermission('influencers.outreach.manage'));
+const showCrm = ref(false);
 const canCreateFulfillment = computed(() => auth.hasPermission('influencers.fulfillment.manage'));
 const canViewFulfillment = computed(() => auth.hasPermission('influencers.fulfillment.view'));
 const form = reactive({
@@ -1387,7 +1393,7 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.creator-page { display: grid; gap: 18px; }
+.creator-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
 .creator-page .page-hero { display: flex; justify-content: space-between; align-items: end; padding: 24px; border-radius: 16px; background: linear-gradient(120deg, #0b5345, #167d68); color: #fff; }
 .page-hero h1 { margin: 6px 0; }
 .page-hero p { margin: 0; opacity: .82; }
