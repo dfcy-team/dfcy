@@ -64,6 +64,44 @@ it('keeps edits between sections, invalidates trials and supports cancel, discar
   }finally{prompt.mockRestore();w.unmount()}
 })
 
+it('rechecks only the same-store cache and keeps the buyer draft separate',async()=>{
+  const row={id:7,manage:true,store:3,platform:'shopee',replied:false,text:'Good',translation:'翻译失败',events:[],templates:[]}
+  request.mockResolvedValueOnce(ok(row)).mockResolvedValueOnce(ok({copied:1}))
+    .mockResolvedValueOnce(ok({...row,chinese:'不错',translation:'中文译文'}))
+  const w=shallowMount(ReviewDetail,{global,props:{id:7}})
+  await flushPromises()
+  w.vm.text='Thank you'
+  await w.vm.checkCache()
+  expect(w.vm.text).toBe('Thank you')
+  expect(w.vm.row.chinese).toBe('不错')
+  expect(request.mock.calls[1][0].data).toEqual({ids:[7]})
+  expect(request.mock.calls[1][0].url).toMatch(/3\/translate\/$/)
+  w.unmount()
+})
+
+it('keeps same-name shops identifiable without hover and intersects handoff filters in either order',async()=>{
+  const shops=stores.map((s,i)=>({...s,name:'同名店',site:i?'SG':'PH',code:i?'S8':'L9'}))
+  request.mockImplementation(async({params:p})=>ok(!p.view?{stores:shops}:{rows:[],count:0,handoff:{}}))
+  const w=shallowMount(SalesReviews,{global})
+  try{
+    await flushPromises()
+    expect(w.get('[data-shop="3"]').text()).toContain('L9 · 同名店 · PH')
+    await w.get('[data-shop="3"]').trigger('click')
+    await w.get('[data-platform="shopee"]').trigger('click')
+    await flushPromises()
+    expect(w.vm.selected).toEqual([7])
+    expect(w.vm.draft).toEqual([])
+    w.vm.change('issues')
+    for(const order of [['unassigned','late','no_receiver'],['no_receiver','late','unassigned']]){
+      w.vm.reset()
+      w.vm.query.level=1
+      for(const key of order)w.vm.handoffFilter(key)
+      await flushPromises()
+      expect(request.mock.lastCall[0].params).toMatchObject({unassigned:'1',stage:'late',no_receiver:'1',level:1})
+    }
+  }finally{w.unmount()}
+})
+
 const sync = () => shallowMount(ReviewSync,{ props:{ stores, selected:[3,7] },global })
 beforeEach(()=>{request.mockReset()})
 afterEach(()=>vi.useRealTimers())

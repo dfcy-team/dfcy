@@ -89,6 +89,10 @@ async function guard(action){
 const router=inject(routerKey,null)
 const removeGuard=router?.beforeEach(()=>alertEditor.value?.leave() ?? editor.value?.leave() ?? true)
 onBeforeUnmount(()=>removeGuard?.())
+function shopLabel(shop){
+  const duplicate=shops.value.some(s=>s.id!==shop.id && s.name===shop.name)
+  return duplicate || searchShop.value.trim() ? [shop.code,shop.name,shop.site].filter(Boolean).join(' · ') : shop.code || shop.name
+}
 function chooseShop(id){
   draft.value=id==null?[]:!multi.value?[id]:draft.value.includes(id)?draft.value.filter(v=>v!==id):[...draft.value,id]
   apply()
@@ -215,6 +219,16 @@ function apply(){
   previous.value=null
   load()
 }
+function handoffFilter(key){
+  const q={...query.value}
+  if(['mine','unassigned','no_receiver'].includes(key)){
+    if(q[key])delete q[key]
+    else q[key]='1'
+    if(['resolved','all','unassigned'].includes(q.stage))q.stage='open'
+  }else q.stage=q.stage===key?'open':key
+  query.value=q
+  apply()
+}
 function quickFilter(key){
   query.value=key==='openable'?{state:'open'}:key==='low'?{metric:key}:key?{quick:key}:{}
   if(['open','late'].includes(key))range.value=[]
@@ -285,8 +299,9 @@ async function exportCurrent(){
     if(!response.success)ElMessage.error(response.message || '导出失败')
   }finally{busy.value=false}
 }
-async function translateSelected(){
-  const n=generation, rows=checked.value.filter(r=>r.manage && r.platform!=='tiktok' && r.text?.trim())
+async function translateSelected(failedOnly=false){
+  const n=generation, rows=checked.value.filter(r=>r.manage && r.platform!=='tiktok' && !r.chinese && r.text?.trim()
+    && (!failedOnly || r.translation==='翻译失败'))
   const skipped=checked.value.length-rows.length
   busy.value=true
   try{
@@ -385,7 +400,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
     <button :aria-pressed="!draft.length" @click="guard(()=>chooseShop(null))">全部</button>
     <button v-for="s in visibleShops" :key="s.id" :data-shop="s.id" :aria-pressed="draft.includes(s.id)"
       :title="[s.code,s.name,s.site,s.manage?'':'只读'].filter(Boolean).join(' · ')" @click="guard(()=>chooseShop(s.id))">
-      {{s.code || s.name}}{{s.manage?'':' · 只读'}}
+      {{shopLabel(s)}}{{s.manage?'':' · 只读'}}
     </button>
     <small v-if="shops.length && !visibleShops.length">没有匹配的店铺</small>
     <button v-if="options.length>10 && !searchShop" @click="showAll=!showAll">{{showAll?'收起':'展开全部'}}</button>
@@ -420,6 +435,16 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
         <el-option label="买家发表时间" value="posted"/><el-option label="首次同步时间" value="first_seen"/>
         <el-option v-if="tab==='issues'" label="事项新建时间" value="found"/>
       </el-select>
+      <el-select v-model="query.sort" clearable placeholder="默认排序" @change="apply">
+        <el-option label="最新评价" value="-posted"/><el-option label="低星优先" value="stars"/><el-option label="最早截止" value="deadline"/>
+      </el-select>
+      <details><summary>更多筛选</summary>
+        <el-input v-model="query.topic" clearable placeholder="问题分类全名" @keyup.enter="apply"/>
+        <el-input v-model="query.owner_id" clearable placeholder="负责人 ID" @keyup.enter="apply"/>
+        <el-select v-if="tab==='list'" v-model="query.follow" clearable placeholder="跟进状态">
+          <el-option v-for="key in ['unassigned','working','checking','resolved']" :key="key" :label="stages[key]" :value="key"/>
+        </el-select>
+      </details>
       <el-input v-model="query.q" clearable placeholder="订单号、商品、SKU、原文或译文"  @keyup.enter="apply"/>
       <template v-if="tab==='issues'">
         <el-select v-model="query.level" clearable placeholder="风险等级"><el-option v-for="n in 4" :key="n" :label="levels[n]" :value="n"/></el-select>
@@ -451,7 +476,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
   <section v-else v-loading="loading">
     <div v-if="tab==='issues'" class="bar">
       全部授权店铺未结案 {{badge}} · 当前筛选 {{count}}
-      <el-button @click="query={stage:'open',mine:'1'};range=[];apply()">我的待办</el-button>
+      <el-button @click="handoffFilter('mine')" :type="query.mine?'primary':''">我的待办</el-button>
       <el-button @click="reset">全部未结案</el-button>
       <el-button @click="query={date_field:'found',stage:'all'};range=[date(29),date()];apply()">处理完成率与时长</el-button>
       <el-checkbox v-model="query.no_receiver" true-value="1" false-value="0">可管理店铺 · 无合格飞书接收人</el-checkbox>
@@ -475,9 +500,9 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
     <div v-if="tab==='issues' && result?.handoff" class="bar">
       <b>主管交班</b><small>当前店铺 · {{query.mine?'本人':'全部'}}未结案 · 不限日期</small>
       <el-button v-for="key in ['unassigned','soon','late','late24']" :key="key"
-        @click="query={stage:key,mine:query.mine};range=[];apply()">{{stages[key]}} {{result.handoff[key]}}</el-button>
-      <el-button @click="query={stage:'open',no_receiver:'1',mine:query.mine};range=[];apply()">无人可通知</el-button>
-      <el-button v-if="result.handoff.backlog" @click="query={stage:'backlog',mine:query.mine};range=[];apply()">
+        @click="handoffFilter(key)" :type="query.stage===key || (key==='unassigned' && query.unassigned)?'primary':''">{{stages[key]}} {{result.handoff[key]}}</el-button>
+      <el-button @click="handoffFilter('no_receiver')" :type="query.no_receiver==='1'?'primary':''">无人可通知</el-button>
+      <el-button v-if="result.handoff.backlog" @click="handoffFilter('backlog')">
         待扫描 {{result.handoff.backlog}} · 最早 {{stamp(result.handoff.waiting_since)}}
       </el-button>
       <small v-if="result.handoff.oldest!=null">最久已超时（自然时间） {{Math.floor(result.handoff.oldest/60)}} 小时 {{result.handoff.oldest%60}} 分钟</small>
@@ -492,7 +517,8 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
     <div v-if="['list','issues'].includes(tab)" class="bar">
       <el-button :disabled="pending" v-if="tab==='issues' && checked.length" @click="assignDialog">批量指派</el-button>
       <el-button v-if="tab==='list'" :disabled="pending" @click="result?.rows.filter(r=>r.manage && !r.removed_at && !r.issue && r.replied===false && !r.attempt && r.platform!=='tiktok').forEach(r=>table.toggleRowSelection(r,true))">选择可操作项</el-button>
-      <el-button v-if="tab==='list' && checked.length" :disabled="pending" :loading="busy" @click="translateSelected">批量补译（仅复用同店缓存）</el-button>
+      <el-button v-if="tab==='list' && checked.length" :disabled="pending" :loading="busy" @click="translateSelected()">批量补译（仅复用同店缓存）</el-button>
+      <el-button v-if="tab==='list' && checked.some(r=>r.translation==='翻译失败')" :disabled="pending || busy" @click="translateSelected(true)">仅重试失败缓存</el-button>
       <el-button :disabled="pending" v-if="checked.length" :loading="busy" @click="preview">批量预览（{{checked.length}}）</el-button>
     </div>
     <template v-if="['stats','products'].includes(tab)">
@@ -538,7 +564,8 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       <el-table-column label="商品与店铺" min-width="215">
         <template #default="{row:r}">
           <el-image v-if="r.picture" :src="r.picture" fit="cover" :preview-src-list="[r.picture]" preview-teleported/>
-          <b>{{r.title || r.product || r.sku}}</b><p>{{r.sku}}</p><small>{{r.platform}} · {{r.site}} · {{r.name}} {{r.manage?'':'只读'}}</small>
+          <el-button link type="primary" v-if="r.product" :disabled="pending" @click="showProduct({store_id:r.store,product:r.product})">{{r.title || r.product}}</el-button>
+          <b v-else>{{r.title || r.sku}}</b><p>{{r.sku}}</p><small>{{r.platform}} · {{r.site}} · {{r.name}} {{r.manage?'':'只读'}}</small>
         </template>
       </el-table-column>
       <el-table-column label="评价" min-width="280">
@@ -549,6 +576,9 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
           <p :class="{clamp:r.text.length>80 && !expanded.includes(r.id)}">{{r.text || '仅评分'}}</p>
           <el-button v-if="r.text.length>80" link @click="expanded=expanded.includes(r.id)?expanded.filter(i=>i!==r.id):[...expanded,r.id]">{{expanded.includes(r.id)?'收起':'展开'}}</el-button>
           <p><small>{{r.chinese || r.translation}}</small></p>
+          <el-button link v-if="r.videos?.length" @click="detail=r.id">查看视频 {{r.videos.length}}</el-button>
+          <p v-if="tab==='list' && r.issue">{{r.issue.reasons?.join('、')}} · {{r.issue.owner_name || '待分配'}} · {{stages[r.issue.state]}} · 截止 {{stamp(r.issue.due)}}</p>
+          <small v-else-if="tab==='list'">无需跟进</small>
           <el-image v-for="(src,i) in r.images" :key="src" :src="src" :preview-src-list="r.images" :initial-index="i" preview-teleported><template #error>失效</template></el-image>
         </template>
       </el-table-column>
@@ -557,7 +587,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
           <p>{{stages[i.state]}} · {{i.notes}} 备注</p><small>{{i.notifications}} 条预警预览</small>
         </template>
       </el-table-column>
-      <el-table-column label="买家回复" min-width="150"><template #default="{row}">{{row.reply_state}}<p>{{row.response}}</p></template></el-table-column>
+      <el-table-column label="买家回复" min-width="150"><template #default="{row}">{{row.reply_state}} · {{row.reply_method || row.reply_reason || '仅预览'}}<p>{{row.response}}</p></template></el-table-column>
       <el-table-column label="操作" fixed="right" width="105"><template #default="{row}"><el-button type="primary" link @click="detail=row.id">{{!row.manage?'查看':tab==='issues'?'跟进':'详情 / 预览'}}</el-button></template></el-table-column>
     </el-table>
     <el-pagination v-if="tab!=='stats' && count" :disabled="pending" v-model:current-page="page" :total="count" :page-size="30" layout="total,prev,pager,next" @current-change="load(false)"/>

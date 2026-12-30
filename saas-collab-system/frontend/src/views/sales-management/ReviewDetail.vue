@@ -3,30 +3,51 @@ const drafts=new Map()
 </script>
 <script setup>
 import ReviewCard from './ReviewCard.vue'
-import { ref, watch, onBeforeUnmount, nextTick } from 'vue'
+import { ref, computed, watch, onBeforeUnmount, nextTick } from 'vue'
 import { get, post, stamp, stages, actions, allowed, levels, states } from './reviewWorkspace'
 const props=defineProps({ id:Number, nextId:Number, hasNextPage:Boolean, canSeekReply:Boolean })
 const emit=defineEmits(['close','next','changed','seek'])
 const categories=ref([]), brokenVideos=ref([])
 const row=ref(), text=ref(''), note=ref(''), owner=ref(null), busy=ref(false), preview=ref(false)
-const restored=ref(false)
+const restored=ref(false),cacheHint=ref(''),language=ref(''),sourceDraft=ref('')
+const languages=computed(()=>[...new Set(['en','fil','ms','id','vi','th',...(row.value?.templates || []).map(t=>t.language)])])
+const templates=computed(()=>(row.value?.templates || []).filter(t=>!language.value || t.language===language.value))
+async function checkCache(){
+  const current=row.value
+  if(!current?.manage || busy.value || current.removed_at || current.chinese || !current.text?.trim())return
+  busy.value=true
+  const n=++generation
+  try{
+    const result=await post(current.store,'translate',{ids:[current.id]})
+    if(n!==generation)return
+    if(result.unavailable){cacheHint.value='没有可复用的同店译文，首次翻译尚未授权';return}
+    const latest=await get({view:'detail',review:current.id})
+    if(n!==generation)return
+    if(!latest.manage){text.value=note.value=sourceDraft.value='';drafts.delete(current.draft_key)}
+    if(latest.issue?.version!==current.issue?.version || latest.text!==current.text)changed.value=true
+    row.value=latest
+    cacheHint.value=''
+    emit('changed')
+  }catch{if(n===generation)cacheHint.value='缓存核对失败，请重试'}
+  finally{busy.value=false}
+}
 function keepDraft(){
   const current=row.value
   if(!current?.manage || !current.draft_key)return
   drafts.delete(current.draft_key)
-  if(note.value || text.value!==(current.suggestion || '')){
-    drafts.set(current.draft_key,{text:text.value,note:note.value})
+  if(note.value || sourceDraft.value || text.value!==(current.suggestion || '')){
+    drafts.set(current.draft_key,{text:text.value,note:note.value,source:sourceDraft.value,language:language.value})
     if(drafts.size>50)drafts.delete(drafts.keys().next().value)
   }
 }
 function discardDraft(){
   drafts.delete(row.value?.draft_key)
-  note.value=''
+  sourceDraft.value=language.value=note.value=''
   text.value=row.value?.suggestion || ''
   restored.value=preview.value=false
 }
 function mayLeave(){
-  return !busy.value && ((!note.value && text.value===(row.value?.suggestion || '')) ||
+  return !busy.value && ((!note.value && !sourceDraft.value && text.value===(row.value?.suggestion || '')) ||
     window.confirm('是否离开并在本页面会话保留当前草稿？'))
 }
 const changed=ref(false), unavailable=ref(false)
@@ -34,6 +55,7 @@ let generation=0
 async function load(){
   if(row.value?.id!==props.id){keepDraft();brokenVideos.value=[]}
   const n=++generation
+  cacheHint.value=sourceDraft.value=language.value=''
   changed.value=unavailable.value=false
   row.value=null
   preview.value=false
@@ -48,6 +70,8 @@ async function load(){
   categories.value=[...(r.topics || [])]
   const saved=r.manage && drafts.get(r.draft_key)
   restored.value=!!saved
+  sourceDraft.value=saved?.source || ''
+  language.value=saved?.language || ''
   text.value=saved?.text ?? (r.suggestion || '')
   note.value=saved?.note || ''
   await nextTick()
@@ -64,7 +88,7 @@ const refresh=setInterval(async()=>{
   try{
     const latest=await get({view:'detail',review:props.id})
     if(n!==generation || busy.value)return
-    if(!latest.manage){text.value=note.value='';owner.value=null}
+    if(!latest.manage){drafts.delete(row.value.draft_key);sourceDraft.value=text.value=note.value='';owner.value=null}
     if(row.value?.issue?.version!==latest.issue?.version){
       owner.value=null
       changed.value=true
@@ -111,12 +135,16 @@ async function follow(operation,afterId){
   <section v-if="row" class="detail">
     <h3 id="review-product">{{row.title || row.product}} · {{row.sku}}</h3>
     <p>{{row.name}} · {{row.site}} · {{row.stars}} 星 · {{stamp(row.posted)}}</p>
-    <p v-if="row.manage && (restored || note || text!==(row.suggestion || ''))">
+    <p v-if="row.manage && (restored || note || sourceDraft || text!==(row.suggestion || ''))">
       {{restored?'已恢复本次会话的草稿':'离开后在本次页面会话保留草稿'}} · 刷新页面后清除
       <el-button link @click="discardDraft">丢弃草稿</el-button>
     </p>
     <blockquote id="review-detail">{{row.text || '仅评分'}}</blockquote>
-    <p>{{row.chinese || row.translation}}</p>
+    <p>{{row.chinese?'中文译文 · '+row.chinese:row.translation}}</p>
+    <p v-if="row.manage && row.platform!=='tiktok' && row.text?.trim() && !row.chinese && !row.removed_at">
+      <el-button link type="primary" :disabled="busy" @click="checkCache">{{row.translation==='翻译失败'?'重试同店缓存':'查找同店译文'}}</el-button>
+      {{cacheHint || '仅核对已有缓存，未授权机器翻译'}}
+    </p>
     <template v-for="src in row.videos" :key="src">
       <p v-if="brokenVideos.includes(src)">视频暂不可用 <el-button link @click="brokenVideos=brokenVideos.filter(url=>url!==src)">重试</el-button></p>
       <video v-else :src="src" controls preload="none" style="max-width:100%;max-height:320px" @error="brokenVideos.push(src)"/>
@@ -174,9 +202,14 @@ async function follow(operation,afterId){
     <ReviewCard v-if="row.card" :row="row"/>
     <article v-if="row.manage && row.platform!=='tiktok' && !row.removed_at && row.replied===false && !row.attempt && row.issue?.state!=='resolved'">
       <h3>人工回复预览</h3>
-      <el-button v-for="t in row.templates" :key="t.name" @click="text=t.content;preview=false">{{t.name}} · {{t.language}}</el-button>
+      <el-select v-model="language" clearable placeholder="买家语言 · 全部模板" @change="preview=false">
+        <el-option v-for="code in languages" :key="code" :value="code" :label="({en:'英语',fil:'菲律宾语',ms:'马来语',id:'印尼语',vi:'越南语',th:'泰语'})[code] || code"/>
+      </el-select>
+      <el-button v-for="t in templates" :key="t.name" @click="text=t.content;preview=false">{{t.name}} · {{t.language}}</el-button>
+      <el-input v-model="sourceDraft" type="textarea" placeholder="中文草稿，仅供内部校对" maxlength="500"/>
+      <small>机器翻译尚未授权。请手工填写并核对下方买家可见文本，中文草稿不会自动带入。</small>
       <el-input v-model="text" type="textarea" :rows="4" maxlength="500" show-word-limit @input="preview=false"/>
-      <blockquote v-if="preview">{{text}}</blockquote>
+      <blockquote v-if="preview">买家可见文本 · {{text}}</blockquote>
       <el-button :disabled="!text.trim()" @click="preview=true">预览</el-button>
       <el-button disabled>确认发送（禁发）</el-button>
     </article>

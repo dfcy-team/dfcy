@@ -234,11 +234,12 @@ RESTRICTED = ~ANSWERED & ~OPENABLE & ~UNKNOWN_REPLY
 def next_reply(qs, current, managed):
     # Keep the list ordering (including its tie breaker), not just the current page.
     found = False
-    rows = qs.values_list("pk", "store_id", "platform", "replied", "attempt__pk")
-    for index, (pk, store, platform, replied, attempt) in enumerate(rows.iterator(chunk_size=500)):
+    rows = qs.values_list("pk", "store_id", "platform", "replied", "attempt__pk", "issue__state")
+    for index, (pk, store, platform, replied, attempt, stage) in enumerate(rows.iterator(chunk_size=500)):
         if pk == current:
             found = True
-        elif found and store in managed and platform in ("shopee", "lazada") and replied is False and not attempt:
+        elif (found and store in managed and platform in ("shopee", "lazada")
+              and replied is False and not attempt and stage != "resolved"):
             return dict(id=pk, page=index // 30 + 1)
     if not found:
         raise ValidationError("当前评价已不在筛选范围，请刷新列表")
@@ -251,9 +252,11 @@ def filter_reviews(qs, p, now):
     field = "first_seen_at" if p.get("date_field") == "first_seen" else "posted"
     if p.get("view") == "issues" and p.get("date_field") == "found":
         field = "issue__found"
-        if p.get("owner_id"):
-            owner = p["owner_id"]
-            qs = qs.filter(issue__owner_id=None if owner == "none" else number(owner))
+    if p.get("owner_id"):
+        owner = p["owner_id"]
+        qs = qs.filter(issue__owner_id=None if owner == "none" else number(owner))
+    if p.get("view") == "list" and p.get("follow"):
+        qs = qs.filter(issue__state=p["follow"])
     qs = dated(qs, field, p)
     if p.get("content") == "videos":
         qs = qs.filter(videos__isnull=False).exclude(videos=[])
@@ -313,6 +316,8 @@ def filter_reviews(qs, p, now):
         stage = p.get("stage", "open")
         if stage in ("open", "late", "late24", "soon", "backlog"):
             qs = qs.exclude(stage="resolved")
+        if p.get("unassigned") == "1":
+            qs = qs.exclude(stage="resolved").filter(Q(stage="unassigned") | unavailable_owners(qs))
         if stage == "late":
             qs = qs.filter(deadline__lte=now)
         elif stage == "late24":
@@ -330,8 +335,12 @@ def filter_reviews(qs, p, now):
             qs = qs.filter(Q(issue__owner__full_name__icontains=owner) | Q(issue__owner__username__icontains=owner))
         if p.get("level"):
             qs = qs.filter(rank=number(p["level"]))
+        if p.get("sort") in ("-posted", "stars", "deadline"):
+            return qs.order_by(p["sort"], "-pk")
         return qs.order_by(Case(When(stage="resolved", then=2), When(deadline__lte=now, then=0), default=1),
                            "deadline", "rank", "-pk")
+    if p.get("sort") == "deadline":
+        return qs.order_by(F("issue__due").asc(nulls_last=True), "-pk")
     if p.get("sort") in ("-posted", "posted", "stars", "-stars"):
         return qs.order_by(p["sort"], "-pk")
     return qs.order_by(Case(When(openable, then=0), default=1), "stars", "-posted", "-pk")
@@ -535,6 +544,14 @@ def serialize_rows(rows, managed, detail=False):
             videos=[safe for src in (r.videos or []) if (safe := image(src))],
             images=[safe for src in (r.images or []) if (safe := image(src))], response=r.response,
             replied=r.replied, reply_state=state, attempt=attempt.status if attempt else None)
+        if attempt and attempt.status == "sent":
+            result["reply_method"] = "自动回复" if attempt.automatic else "人工回复"
+        elif r.replied:
+            result["reply_method"] = "平台已回复，方式未知"
+        else:
+            result["reply_reason"] = ("只读" if not can else "平台接口未核实" if r.platform == "tiktok" else
+                "请先核对平台回执" if attempt else "平台状态未知" if r.replied is None else
+                "跟进已结案" if issue and issue.state == "resolved" else "外发关闭，仅预览")
         if issue:
             owner = issue.owner
             revoked = bool(owner and issue.state != "resolved" and not eligible(r.store, owner.pk))

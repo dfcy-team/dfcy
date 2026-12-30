@@ -373,6 +373,8 @@ def translation(review):
         return "", "仅评分"
     if cached and cached.source_digest == sha256(review.text.encode()).hexdigest():
         return ("", "翻译失败") if cached.failed else (cached.chinese, "中文译文")
+    if cached:
+        return "", "原文已变更，旧译文失效"
     return "", "未翻译 · 暂无获准的翻译服务"
 
 

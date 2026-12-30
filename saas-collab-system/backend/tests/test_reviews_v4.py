@@ -1486,6 +1486,9 @@ def test_translation_reads_hit_cache_and_never_leak_into_reply(setup):
     cached.failed = True
     cached.save()
     assert read() == ("","翻译失败")
+    row.text = "New content"
+    row.save()
+    assert "失效" in read()[1]
     row.text=""
     row.save()
     assert read() == ("","仅评分")
