@@ -58,7 +58,59 @@
     delete context.parents;
 --- a/saas-collab-system/backend/apps/finance/summary_order_ledger.cjs
 +++ b/saas-collab-system/backend/apps/finance/summary_order_ledger.cjs
-@@ -568,6 +568,33 @@
+@@ -286,30 +286,39 @@
+  for(const {ids}of groups.values())for(const id of ids)wanted.add(id);
+  const source=new Map();
+  if(wanted.size)for(const f of originals)if(wanted.has(f.source_id))source.set(f.source_id,f);
+- for(const {ids,rows}of groups.values()){
+-  if(!ids.length)continue;
+-  const quantity=rows[0].hierarchy_allocation.method==='order_quantity_share',weights=rows.map(r=>[r.external_order_id,micro(quantity?r.hierarchy_allocation.order_quantity:r.hierarchy_allocation.order_sales)]);
+-  for(const id of ids){
+-  const sourceFact=source.get(id);if(!sourceFact)throw Error('公共费用原始来源缺失，未继续计算。');
+-  const f=local(sourceFact);
+-  const parts=split(micro(f.amount),weights);
+-  for(const r of rows)orders.push(dated({...f,...(!Object.hasOwn(f,'statistics_date')&&date(f.date)&&!/^hierarchy-/.test(f.source_id)?{statistics_date:f.date,statistics_date_basis:'公共费用原流水日期'}:{}),source_id:f.source_id+':order:'+r.external_order_id,source_parent_id:f.source_id,external_order_id:r.external_order_id,amount:fixed(parts.get(r.external_order_id)),allocated:true,allocation_readonly:true,ledger_key:undefined,hierarchy_allocation:{...r.hierarchy_allocation,source_ids:[id],parent_amount:f.amount}}));
+-  }
+- }
++ function* publicShares(){
++  for(const {ids,rows}of groups.values()){
++   if(!ids.length)continue;
++   const quantity=rows[0].hierarchy_allocation.method==='order_quantity_share',weights=rows.map(r=>[r.external_order_id,micro(quantity?r.hierarchy_allocation.order_quantity:r.hierarchy_allocation.order_sales)]);
++   for(const id of ids){
++   const sourceFact=source.get(id);if(!sourceFact)throw Error('公共费用原始来源缺失，未继续计算。');
++   const f=local(sourceFact);
++   const parts=split(micro(f.amount),weights);
++   for(const r of rows)yield dated({...f,...(!Object.hasOwn(f,'statistics_date')&&date(f.date)&&!/^hierarchy-/.test(f.source_id)?{statistics_date:f.date,statistics_date_basis:'公共费用原流水日期'}:{}),source_id:f.source_id+':order:'+r.external_order_id,source_parent_id:f.source_id,external_order_id:r.external_order_id,amount:fixed(parts.get(r.external_order_id)),allocated:true,allocation_readonly:true,ledger_key:undefined,hierarchy_allocation:{...r.hierarchy_allocation,source_ids:[id],parent_amount:f.amount}});
++   }
++  }
++ }
++ // Consume each public expense once, in ledger order, without keeping
++ // the entire monthly store x order fan-out alive in the JS heap.
++ const streamShares=deferred&&type==='month';
++ if(!streamShares)for(const f of publicShares())orders.push(f);
+  // Unassociated warehouse fees and country residuals stay in the original source,
+  // outside this calculation and its pending queue; associated shares are unchanged.
+  // Advertising reclassification offsets are not additional public expenses.
+  const publicFees=originals.filter(f=>f.store_id&&!f.external_order_id&&['order_fee','shop_adjustment','adjustment'].includes(f.kind)&&!/^hierarchy-reclassification:/.test(f.source_id)&&s.counted(local(f))),publicIds=new Set(publicFees.map(f=>f.source_id));
+  const sales=orders.filter(f=>f.kind==='sales'&&f.status!=='reference'),adjustments=publicFees.filter(f=>f.kind==='adjustment'),adjustmentIds=new Set(adjustments.map(f=>f.source_id));
+- const localRows=rows=>deferred?{
++ const localRows=(rows,includeShares=false)=>deferred?{
+   *[Symbol.iterator](){
+    for(const f of rows)yield f.hierarchy_allocation?f:dated(local(f),true);
++   if(streamShares&&includeShares)for(const f of publicShares()){
++    if(!adjustmentIds.has(f.source_parent_id||f.source_id))yield f;
++   }
+   },
+  }:rows;
+  const adParents=deferred?parents.filter(f=>f.kind==='advertising').map(local):parents;
+  const base={ads:dailyAdvertising(s,adParents,mode),sales:localRows(sales)};
+  if(!s.lowHeap||type==='month'){
+-  base.orders=localRows(s.lowHeap&&!adjustmentIds.size?orders:orders.filter(f=>!adjustmentIds.has(f.source_parent_id||f.source_id)));
++  base.orders=localRows(s.lowHeap&&!adjustmentIds.size?orders:orders.filter(f=>!adjustmentIds.has(f.source_parent_id||f.source_id)),true);
+   base.adjustments=adjustments.map(f=>dated(local(f)));
+  }
+  if(!s.lowHeap||type!=='month'){
+@@ -568,6 +577,33 @@
   }
   return ranked.sort((a,b)=>a.key.localeCompare(b.key)).map(entry=>entry.g);
  }
@@ -92,7 +144,7 @@
  function groupLinks(s,sku,facts){
   const compact=!!(s.lowHeap&&s.c.__NATIVE_LINK_AMOUNTS);
   s.c.__NATIVE_LINK_COMPACT=compact;
-@@ -587,9 +614,10 @@
+@@ -587,9 +623,10 @@
   }
   const spill=compact&&facts.locate?spillSkuMembers(facts):null;
   if(spill)s.c.__NATIVE_LINK_STORE_MEMBER=(part,member)=>spill.append(part.members,member);
