@@ -1,0 +1,211 @@
+--- a/summary_export.py
++++ b/summary_export.py
+@@ -58,8 +58,15 @@
+     deadline = monotonic() + 75
+     view = payload['view']
+     detail = view == 'detail'
+-    fields = ('date', 'label', 'amount', 'original_amount', 'original_currency', 'status') if detail else tuple(AMOUNTS)
+-    headers = ('业务日期', '科目', '计入金额', '原始金额', '原始币种', '状态') if detail else tuple(AMOUNTS.values())
++    columns = {}
++    for key, label in AMOUNTS.items():
++        columns[key] = label
++        if key == 'adjustment':
++            columns['order_net'] = '订单结算净额（分摊）' if view in ('sku', 'product_link') else '订单结算净额'
++        if key == 'shop_adjustment' and view in ('country', 'store'):
++            columns['platform_net'] = '平台结算净额'
++    fields = ('date', 'label', 'amount', 'original_amount', 'original_currency', 'status') if detail else tuple(columns)
++    headers = ('业务日期', '科目', '计入金额', '原始金额', '原始币种', '状态') if detail else tuple(columns.values())
+     try:
+         append_text(sheet, [*IDENTITY.values(), *headers, *(() if detail else ('运营利润', '财务利润', '状态'))])
+         snapshot_id = dataset.metadata.get('snapshot_id')
+@@ -87,10 +94,9 @@
+             for row in rows:
+                 amounts = row if detail else row['values']
+                 tail = () if detail else (row['profits']['operations'], row['profits']['finance'],
+-                                          '；'.join(filter(None, ('含待核项' if row['pending'] else '', row.get('review_note')))))
++                                          '含待核项' if row['pending'] else '')
+                 append_text(sheet, [*(row['identity'].get(key) for key in IDENTITY),
+-                                    *('--' if not detail and row.get('confirmed_absences', {}).get(key)
+-                                      else amounts.get(key) for key in fields), *tail])
++                                    *(amounts.get(key) for key in fields), *tail])
+             written += len(rows)
+             page += 1
+         workbook.save(target)
+--- a/summary_jobs.py
++++ b/summary_jobs.py
+@@ -94,6 +94,12 @@
+         stat = file.stat()
+         stamps.append((str(file), stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size))
+     rules = rules_fingerprint(tuple(stamps))
++    # Pair only the two tested roles. Fresh builds keep a distinct accounting generation.
++    if rules == '10362ad720b265c9403b9e9ca63b826d06c83268513a7fcf33a776df546e43cc':
++        rules = '33e4dfc276bb111351c15e22804d3760a71f330eb6c8abf8c1733bff3c45a83a'
++        if published_key and kind == 'query' and payload.get('_snapshot_build') and (payload.get('_database_query') or {}).get('snapshot'):
++            # Existing frozen sources only. The original key, scope and dataset must still match below.
++            rules = '589bee24db909e35d4afd545aa3c3cec8b6a9e5596c0ffb5cfcfa1b26d4564b4'
+     # Pair the reviewed Web and Worker readers. Keep new page keys separate
+     # from legacy failed queries. Only an existing published parent may fall back.
+     if rules == '91f0391c5f5b45c24c8282c1bae94bb8427eb3bbd3116b57fa41fcb60f051248':
+--- a/summary_native.cjs
++++ b/summary_native.cjs
+@@ -283,6 +283,8 @@
+  }else{
+   const select=f=>{
+    if(!scopeMatches(filters,f)||!p.matches(f,rowFilters)||!within(f))return false;
++   // A confirmed shop charge remains in the shop total even without an order denominator.
++   if((view==='store'||view==='country')&&f.store_id&&!f.external_order_id&&f.kind==='shop_adjustment'&&f.status==='confirmed'&&f.amount!=null)return !pending;
+    const reason=orderAttribution(s,f);
+    return pending?reason&&!/^database:coverage:/.test(f.source_id||'')&&(f.amount==null||p.micro(f.amount)!==0n):!reason;
+   };
+@@ -701,6 +703,28 @@
+    }
+    if(boundary)field_issues[kind].push('本周期超出已接入日期范围，当前仅为已载入部分');
+   }
++  // Public operating allocations must never turn into platform order receipts.
++  let net=0n,hasAmount=false,incomplete=boundary,publicAmount=0n;
++  for(const kind of ['sales','refund','order_fee','adjustment']){
++   if(confirmed_absences?.[kind])continue;
++   if(values[kind]==null){incomplete=true;continue;}
++   net+=s.p.micro(values[kind]);hasAmount=true;
++   incomplete ||= !!partial[kind];
++   if(kind==='order_fee'||kind==='adjustment'){
++    const cell=g.cells?.[kind];
++    if(sku)publicAmount+=g.amounts?.[kind]?.publicAmount||0n;
++    else if(cell?.aggregate)publicAmount+=cell.aggregate.publicAmount||0n;
++    else for(const f of cell?.entries||[])if(f.allocated&&s.counted(f)&&f.amount!=null)publicAmount+=s.p.micro(f.amount);
++   }
++  }
++  values.order_net=hasAmount?display(net-publicAmount):null;
++  partial.order_net=!!incomplete;
++  if(view==='store'||view==='country'){
++   const shop=values.shop_adjustment;
++   values.platform_net=hasAmount||shop!=null?display(net+(shop==null?0n:s.p.micro(shop))):null;
++   partial.platform_net=!!(incomplete||partial.shop_adjustment||(shop==null&&!confirmed_absences?.shop_adjustment));
++  }
++  for(const name of ['order_net','platform_net'])if(partial[name])field_issues[name]=['结算科目依据不完整，仅显示已知部分'];
+   const operationsProfit=confirmedProfit(s,operation,sku);
+   const profits={operations:operationsProfit,finance:finance===operation?operationsProfit:confirmedProfit(s,finance,sku)};
+   if(input.export_rows_only)return{key,identity:storeIdentity,values,review_note,confirmed_absences,profits:{operations:amount(s,profits.operations),finance:amount(s,profits.finance)},
+@@ -806,7 +830,20 @@
+  const net=k.startsWith('profit_'),gross=k==='gross_margin';
+  const read=net||gross?null:indexedValues?.cells[targetKind]||cell(s,g,targetKind,sku);
+  const sales=indexedValues?.cells.sales||cell(s,g,'sales',sku),cost=indexedValues?.cells.product_cost||cell(s,g,'product_cost',sku);
+- const target=gross?grossMargin(s,sales,cost):
++ const settlement=(view==='store'||view==='country')&&(k==='order_net'||k==='platform_net');
++ const netParts=[],netEntries=[];
++ if(settlement){
++  for(const field of ['sales','refund','order_fee','adjustment',...(k==='platform_net'?['shop_adjustment']:[])]){
++   let value=cell(s,g,field,false).amount;
++   for(const f of g.cells[field]?.entries||[]){
++    if(k==='order_net'&&f.allocated&&(field==='order_fee'||field==='adjustment')){
++     if(value!=null&&s.counted(f)&&f.amount!=null)value-=s.p.micro(f.amount);
++    }else netEntries.push(f);
++   }
++   if(value!=null)netParts.push({label:s.labels[field]||field,amount:value});
++  }
++ }
++ const target=settlement?(netParts.length?netParts.reduce((n,p)=>n+p.amount,0n):null):gross?grossMargin(s,sales,cost):
+   net?(indexedValues?indexedValues.profits[k.slice(7)]:confirmedProfit(s,g,sku)):read.amount;
+  const denom=sales.partial?null:sales.amount;
+  // Gross margin and empty compositions have no per-order source evidence.
+@@ -880,10 +917,10 @@
+   const data={sku:true,group:g,[k]:g,fees:{[k]:{amount:target}}};parts=s.c.FINANCE_COMPOSITION.build(data,k);
+  }
+  else{
+-  const entries=g.cells[targetKind]?.entries||[];
++  const entries=settlement?netEntries:g.cells[targetKind]?.entries||[];
+   if(input.source_key){const f=entries.find((f,i)=>String(f.allocation_key||f.ledger_key||f.source_id||i)===input.source_key);if(!f)throw Error('来源记录已变化，请重新打开。');return{title:'原始金额来源',html:factHtml(s,f,filters),records:[]};}
+   records=isRate?[]:sourceRecords(entries,(f,i)=>({key:String(f.allocation_key||f.ledger_key||f.source_id||i),date:flowDate(f)||'待归期',shop:f.store_code,order:f.external_order_id,source:f.source,description:[f.description,f.allocation_reason,f.period_date_basis].filter(Boolean).join('；'),amount:f.amount,currency:f.currency}));
+-  parts=k==='product_cost'&&isRate&&indexedValues?.costParts
++  parts=settlement?netParts:k==='product_cost'&&isRate&&indexedValues?.costParts
+    ?indexedValues.costParts:s.c.FINANCE_COMPOSITION.fromEntries(entries,target);
+  }
+  const rounded=parts.map(r=>({...r,amount:s.rates.displayAmount(r.amount)})),total=s.rates.displayAmount(target),sum=rounded.filter(r=>r.included!==false).reduce((n,r)=>n+(r.amount||0n),0n);
+--- a/summary_order_ledger.cjs
++++ b/summary_order_ledger.cjs
+@@ -117,9 +117,9 @@
+  return Object.getPrototypeOf(amounts)===zeroCells?
+   kinds.concat(Object.keys(amounts).filter(kind=>!Object.hasOwn(zeroCells,kind))):Object.keys(amounts);
+ }
+-function addMemberAmount(amounts,kind,value){
++function addMemberAmount(amounts,kind,value,publicShare=false){
+  const cell=amounts[kind]||=( {amount:0n,known:0,missing:0} );
+- if(value==null)cell.missing++;else{cell.amount+=value;cell.known++;}
++ if(value==null)cell.missing++;else{cell.amount+=value;cell.known++;if(publicShare)cell.publicAmount=(cell.publicAmount||0n)+value;}
+ }
+ function orderAttribution(s,f){
+  if(!f.store_id)return '国家费用尚未归属具体订单；保留原账单分母，不转嫁给当前店铺';
+@@ -471,6 +471,18 @@
+   if(!s.counted(f))continue;
+   if(gapsOnly&&!f.external_order_id)continue;
+   const selected=f.external_order_id?items(f):[];
++  // A single verified order line needs no relative price weight.
++  if(f.platform==='tiktok'&&selected.length===1&&selected[0].sales_weight==null&&selected[0].product_link_id&&
++     (['sales','refund','order_fee','adjustment'].includes(f.kind)||
++      (f.kind==='shop_adjustment'&&(f.hierarchy_allocation?.method==='period_order_sales_share'||(f.scope==='order'&&f.source_proof?.matrix))))){
++   const key=f.store_id+'|'+f.external_order_id,lines=data.orders?.[key],line=lines?.[0];
++   if(lines?.length===1&&line.seller_sku&&line.currency===f.currency&&Number(line.quantity)>0&&
++      !data.exchanges?.[key]?.changes?.length&&String(line.platform_product_id)===selected[0].product_link_id&&
++      (f.direct_verified||f.source_proof?.posting_id)){
++    yield member(f,selected[0],f.amount,'唯一有效商品直接归属');
++    continue;
++   }
++  }
+   if(f.kind==='product_cost'&&f.cost_calculation?.components?.length){
+    const components=f.cost_calculation.components,values=components.map(component=>{
+     if(Object.hasOwn(component,'unit_cost')&&component.unit_cost==null||component.reasons?.length)return null;
+@@ -519,7 +531,7 @@
+    const g=groups.get(key);
+    for(const [field,value] of [['platform_skus',m.platform_sku],['shops',m.shop],['codes',m.code],['legacy',m.legacy],['platforms',m.platform],['months',m.month]])addTag(g,field,value);
+    g.pending||=m.pending;
+-   addMemberAmount(g.amounts,m.fact.kind,m.amount);
++   addMemberAmount(g.amounts,m.fact.kind,m.amount,m.fact.allocated);
+    spill.append(g.members,m);
+   }
+   function* summaries(){
+@@ -556,7 +568,7 @@
+   addTag(g,'platforms',m.platform);addTag(g,'months',m.month);g.pending||=m.pending;
+   if(g.orders)for(const order of m.orders)g.orders.add(order);
+   const kind=m.fact.kind;
+-  addMemberAmount(g.amounts,kind,m instanceof NativeItem?m.amount:m.amounts[kind]);
++  addMemberAmount(g.amounts,kind,m instanceof NativeItem?m.amount:m.amounts[kind],m.fact.allocated);
+   if(spill)spill.append(g.members,m);
+   else if(facts.locate&&m instanceof NativeItem)m.freeze(facts);
+  }
+@@ -575,8 +587,8 @@
+   {...m,product_link_id:id,product_link_basis:basis,...(amounts?{amounts}:{})};
+  s.c.__NATIVE_LINK_ACCUMULATE=(m,total,part)=>{
+   if(m instanceof NativeItem&&!m.linkAmounts){
+-   addMemberAmount(total,m.fact.kind,m.amount);if(part)addMemberAmount(part,m.fact.kind,m.amount);
+-  }else for(const [kind,value] of Object.entries(m.amounts)){addMemberAmount(total,kind,value);if(part)addMemberAmount(part,kind,value);}
++   addMemberAmount(total,m.fact.kind,m.amount,m.fact.allocated);if(part)addMemberAmount(part,m.fact.kind,m.amount);
++  }else for(const [kind,value] of Object.entries(m.amounts)){addMemberAmount(total,kind,value,m.fact.allocated);if(part)addMemberAmount(part,kind,value);}
+  };
+  // The sorted SKU array belongs to this call. Release each staging group
+  // as its members move into link groups in the low-heap worker.
+--- a/summary_views.py
++++ b/summary_views.py
+@@ -556,7 +556,23 @@
+     if selector:
+         from .summary_schedule import read_source
+         parent, _ = read_source(user, parent.request['_database_query']['source_job'])
++    spec = parent.request.get('_database_query', {})
++    source_id = spec.get('source_job') or (parent.pk if parent.request.get('_snapshot_build') else None)
+     directory = private_root() / 'composition-index' / str(parent.tenant_id) / str(parent.pk) / parent.result_hash
++    if source_id and not selector and values['kind'].removeprefix('rate:') != 'product_cost':
++        from .summary_schedule import first_page_preview, read_source
++        preview = first_page_preview(view, parent.request, spec)
++        if preview and parent.request.get('mode','operations') == 'operations' and parent.request.get('scope','store') == 'store':
++            source, info = read_source(user, source_id)
++            if source.request.get('filters', {}).get('month') != preview['filters']['month']:
++                return None
++            version = info.get('composition_index', {}).get(view)
++            if version:
++                if source.tenant_id != parent.tenant_id or spec['scope'] != source.request['_database_query']['scope']:
++                    raise ValidationError('Scope mismatch')
++                directory = private_root() / 'composition-index' / str(source.tenant_id) / str(source.pk) / info['sha256'] / (view+'-'+version)
++                if not directory.is_dir():
++                    raise ValidationError('Missing published composition index')
+     if not directory.is_dir():
+         return None
+     row = next((r for r in job_data(parent, user)['result']['rows'] if r['key'] == values['row_key']), None)

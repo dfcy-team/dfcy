@@ -1,0 +1,11 @@
+const fs=require('node:fs'),assert=require('node:assert/strict');
+const code=fs.readFileSync(process.argv[2],'utf8');
+const Item=Function(code.slice(code.indexOf('class NativeItem '),code.indexOf('function* eachItemMember('))+';return NativeLinkedItem')();
+let hits=0;
+const member={get pending(){hits++;return true}};
+assert.equal(new Item(member,'id','basis',null,false).pending,false);
+assert.equal(new Item(member,'id','basis',null,true).pending,true);
+assert.equal(hits,0);
+assert.equal(new Item(member,'id','basis',null).pending,true);
+assert.equal(hits,1);
+console.log('saved true/false and initial pending OK');

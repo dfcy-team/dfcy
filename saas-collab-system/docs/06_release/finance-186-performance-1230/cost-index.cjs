@@ -1,0 +1,17 @@
+const assert=require('node:assert/strict'),path=require('node:path');
+const {costIndex}=require(path.resolve(process.argv[2]));
+const rows=[];
+const add=(store_id,order,cost,extra={})=>rows.push({kind:'product_cost',store_id,external_order_id:order,currency:'PHP',cost_calculation:{components:[{sku_id:2,net_cost:cost}]},...extra});
+add(1,'A',null);add(1,'A',99);add(2,'A',0);add(1,'B',-123,{cost_event:'return'});add(1,'B',88);
+for(let i=0;i<150;i++)add(1,'bulk'+i,'7'.repeat(32768));
+let reads=0;
+const facts={*[Symbol.iterator](){yield* rows},locate:f=>rows.indexOf(f),restore:i=>{reads++;return rows[i]}};
+const index=costIndex({lowHeap:true,ledgerCheckpoint:true},facts);
+assert.equal(index.get('1|A|PHP')[0].net_cost,null);
+assert.equal(index.get('2|A|PHP')[0].net_cost,0);
+assert.equal(index.get('1|B|PHP')[0].net_cost,88);
+assert.equal(index.get('1|A|CNY'),undefined);
+assert.equal(reads,0);
+assert.deepEqual(index.get('1|bulk149|PHP'),rows.at(-1).cost_calculation.components);
+assert.equal(reads,1);
+console.log('first cost, unknown, zero, returns, store/currency and bounded fallback OK');
