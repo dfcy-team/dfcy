@@ -1,0 +1,40 @@
+// @vitest-environment jsdom
+import { mount, flushPromises } from '@vue/test-utils';
+import { expect, it, vi } from 'vitest';
+import ElementPlus from 'element-plus';
+import OutreachCrm from './OutreachCrm.vue';
+import { fetchCrmPage, saveCrmRow } from '../../api/influencers';
+
+vi.mock('../../api/influencers', () => ({ fetchCrmPage: vi.fn(), saveCrmRow: vi.fn() }));
+vi.mock('../../stores/auth', () => ({ useAuthStore: () => ({currentUser:{id:5,tenant_id:1}}) }));
+
+it('copies only editable inputs and preserves long product IDs', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const editable = {建联次数:'500', 商品ID:'1730934384725494271', 建联话术:'hello', 商品类目:['家电'], 是否过滤X天内的消息:'30'};
+  const fields = {...editable, 店铺名:'PH', 下发人:'A', 发送成功次数:'8', 是否运行完成:'是'};
+  const columns = Object.keys(fields).map(name => ({name, readonly:!(name in editable),
+    options:name==='商品类目'?['家电']:[], multi:name==='商品类目'}));
+  fetchCrmPage.mockResolvedValue({success:true,data:{
+    columns,stores:[{id:3,name:'PH',status:'active'}],more:false,
+    items:[{source:'r1',id:42,store:3,fields,planned:500,success:8}],
+  }});
+  saveCrmRow.mockResolvedValue({success:true});
+  const wrapper = mount(OutreachCrm, {attachTo:document.body,props:{canManage:true},global:{plugins:[ElementPlus]}});
+  async function click(text) {
+    const btn = [...document.querySelectorAll('button')].find(b => b.textContent.trim()===text);
+    expect(btn).toBeTruthy();
+    btn.click();
+    await flushPromises();
+  }
+  try {
+    await flushPromises();
+    expect(wrapper.text()).toContain('1 条匹配');
+    await click('复制');
+    await click('保存计划，不发送');
+    expect(saveCrmRow).toHaveBeenCalledWith({store:3, fields:editable});
+    expect(fetchCrmPage).toHaveBeenCalledTimes(2);
+  } finally {
+    wrapper.unmount();
+    vi.unstubAllGlobals();
+  }
+});

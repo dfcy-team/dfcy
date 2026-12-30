@@ -575,6 +575,22 @@ class OutreachTask(StateMachineTenantModel):
         })
 
 
+class OutreachCRMRow(models.Model):
+    tenant = models.ForeignKey(Tenant, on_delete=models.PROTECT)
+    store = models.ForeignKey(StoreMaster, on_delete=models.PROTECT)
+    source_id = models.CharField(max_length=96, null=True, blank=True)
+    fields = models.JSONField(default=dict)
+    version = models.PositiveIntegerField(default=1)
+    editor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["tenant", "source_id"], name="uniq_outreach_crm_source"),
+        ]
+
+
 class OutreachDraft(models.Model):
     task = models.OneToOneField(OutreachTask, primary_key=True, on_delete=models.CASCADE)
     binding = models.JSONField()
