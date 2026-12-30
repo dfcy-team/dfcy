@@ -7,7 +7,7 @@
         <el-radio-button value="im">私信建联</el-radio-button>
         <el-radio-button value="invite">邀请函</el-radio-button>
       </el-radio-group>
-      <span class="muted">{{ rows.length }} 条记录 · {{ stores.length }} 家可见店铺</span>
+      <span class="muted">{{ error && !rows.length ? '读取未完成' : rows.length + ' 条记录 · ' + stores.length + ' 家可见店铺' }}</span>
       <div class="spacer" />
       <el-button :loading="busy" @click="load">刷新</el-button>
       <el-button @click="wide = !wide">{{ wide ? '退出全屏' : '全屏' }}</el-button>
@@ -39,7 +39,7 @@
         <el-input v-model="q.min" type="number" placeholder="最小值（含）" />
         <el-input v-model="q.max" type="number" placeholder="最大值（含）" />
       </el-popover>
-      <el-button size="small" :disabled="busy || !filtered.length" @click="download">导出 CSV</el-button>
+      <el-button size="small" :disabled="busy || !!error || !filtered.length" @click="download">导出 CSV</el-button>
       <el-select v-model="q.density" size="small" style="width:104px">
         <el-option v-for="d in ['紧凑','标准','宽松']" :key="d" :value="d" :label="d+'行高'" />
       </el-select>
@@ -56,7 +56,8 @@
       <el-button size="small" @click="q = defaults()">重置</el-button>
     </div>
     <el-alert v-if="error" type="error" :title="error" :closable="false" />
-    <div class="summary">
+    <div v-if="!error || rows.length" class="summary">
+      <span v-if="error || busy">仅统计已加载记录</span>
       <strong>{{ filtered.length }} 条匹配</strong>
       <span>计划建联 {{ total('建联次数') }} 次</span>
       <span>已记录成功 {{ total('发送成功次数') }} 次</span>
@@ -94,6 +95,12 @@
         <span>广告佣金 {{ form.fields.广告佣金百分百 || '—' }}%</span>
         <span>有效期 {{ form.fields.邀约有效期 || '—' }} 天</span>
       </div>
+      <section v-if="invite" class="invite-preview">
+        <strong>邀请函预览 · {{ stores.find(s => s.id === form.store)?.name || '未选店铺' }}</strong>
+        <div>商品 ID：{{ form.fields.商品ID || '未填写' }} · 计划 {{ form.fields.建联次数 || '—' }} 次</div>
+        <p>{{ form.fields.邀约内容 || '填写邀约内容后在这里预览' }}</p>
+        <small>保存仅创建或更新计划，不会向达人发送邀请。</small>
+      </section>
       <el-form label-position="top" class="fields" :disabled="readonly || saving">
         <el-form-item label="店铺名" required>
           <el-select v-model="form.store" filterable>
@@ -165,14 +172,23 @@ function total(key) {
   return values.length ? values.reduce((a,b) => a+b,0).toLocaleString() : '—';
 }
 async function load() {
+  if (busy.value) return;
   busy.value = true;
-  rows.value = [];
   error.value = '';
   page.value = 1;
+  let index = 1;
+  const timedOut = e => /timeout|超时/i.test(e?.message || '');
   try {
     const byId = new Map();
-    for (let index=1; ; index++) {
-      const res = await fetchCrmPage(index, channel.value);
+    for (;; index++) {
+      let res;
+      try {
+        res = await fetchCrmPage(index, channel.value);
+        if (!res.success) throw new Error(res.message);
+      } catch (e) {
+        if (!timedOut(e)) throw e;
+        res = await fetchCrmPage(index, channel.value, 30000);
+      }
       if (!res.success) throw new Error(res.message);
       const data = res.data;
       if (index === 1) {
@@ -186,8 +202,10 @@ async function load() {
       if (!data.items.length) throw new Error('分页数据不完整');
     }
   } catch (e) {
-    rows.value = [];
-    error.value = e.message || '读取失败，请重试';
+    if (!timedOut(e)) rows.value = [];
+    const detail = timedOut(e) ? '读取超时' : e.message || '读取失败';
+    const retained = !rows.value.length ? '' : index === 1 ? '，保留上次结果' : '，仅显示部分记录';
+    error.value = `第 ${index} 页${detail}${retained}，请点击刷新重试`;
   } finally { busy.value = false; }
 }
 function edit(row, copy=false, view=false) {
@@ -247,6 +265,8 @@ function download() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 function switchChannel() {
+  rows.value = [];
+  stores.value = [];
   q.value = defaults();
   shown.value = [];
   columns.value = [];
@@ -257,6 +277,9 @@ onMounted(switchChannel);
 </script>
 
 <style scoped>
+.invite-preview { margin:12px 0 18px; padding:14px; border:1px solid #c9e3de; border-radius:8px; background:#f5faf9; line-height:1.65; overflow-wrap:anywhere; }
+.invite-preview strong { color:#11695e; }
+.invite-preview p { white-space:pre-wrap; margin:8px 0; }
 .crm { min-width:0; background:#fff; border:1px solid #dbe3eb; border-radius:9px; overflow:hidden; --ink:#14384a; color:var(--ink); font-size:12px; }
 .wide { position:fixed; inset:0; z-index:1998; overflow:auto; }
 header,nav,footer,.tools,.summary { display:flex; gap:8px; align-items:center; flex-wrap:wrap; padding:10px 14px; }
