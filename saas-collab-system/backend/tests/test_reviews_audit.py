@@ -227,6 +227,17 @@ def test_evidence_freezes_both_periods_and_numerator_after_score_edit(setup):
     assert read("差评率异常")["facts"] == dict(count=1, samples=2)
 
 
+def test_deferred_roster_skips_enumeration_until_requested(setup):
+    client, actor, store, row = setup
+    params = dict(view="detail", review=row.pk)
+    with patch("apps.sales_reviews.workspace.staff", side_effect=AssertionError):
+        result = client.get(BASE, dict(params, roster="defer")).data["data"]
+        assert "staff" not in result and result["id"] == row.pk
+    members = client.get(BASE, dict(params, roster="only")).data["data"]
+    assert list(members) == ["staff"] and actor.pk in {u["id"] for u in members["staff"]}
+    assert client.get(BASE, dict(params, roster="only", stores=store.pk+999)).status_code == 403
+
+
 def test_calendar_preview_matches_draft_not_saved_settings(setup):
     from apps.sales_reviews.models import ReviewPolicy, ReviewEvent
     client, actor, store, row = setup

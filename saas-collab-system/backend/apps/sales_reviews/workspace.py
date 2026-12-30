@@ -931,6 +931,10 @@ def read(request):
         return export_xlsx(view, qs, user, selected)
     if view == "detail":
         row = get_object_or_404(qs, pk=number(p.get("review")))
+        if p.get("roster") == "only":
+            if row.store_id not in managed:
+                raise PermissionDenied()
+            return dict(staff=staff(row.store))
         result = serialize_rows([row], managed, True)[0]
         result["events"] = logs(events.filter(review=row))
         from apps.sales_management.aftersales import READ as after_read
@@ -978,7 +982,8 @@ def read(request):
                                    and (not t.get("site") or t["site"].upper() == row.store.country_code.upper())]
             result["suggestion_trace"] = {}
             result["mode"], result["suggestion"] = decision(row, cfg, result["suggestion_trace"])
-            result["staff"] = staff(row.store)
+            if p.get("roster") != "defer":
+                result["staff"] = staff(row.store)
             result["manage_feishu"] = may_configure_feishu(user)
         return result
     return dict(**page(qs, p, lambda rows: serialize_rows(rows, managed)), now=now,

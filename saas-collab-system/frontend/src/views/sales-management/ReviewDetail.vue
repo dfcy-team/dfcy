@@ -8,6 +8,20 @@ import { get, post, stamp, stages, actions, allowed, levels, states } from './re
 const props=defineProps({ id:Number, nextId:Number, hasNextPage:Boolean, canSeekReply:Boolean })
 const emit=defineEmits(['close','next','changed','seek'])
 const categories=ref([]), brokenVideos=ref([])
+const rosterPending=ref(null)
+async function loadStaff(open){
+  const current=row.value
+  if(!open || !current?.manage || current.staff || rosterPending.value===current.id)return
+  rosterPending.value=current.id
+  try{
+    const result=await get({view:'detail',review:current.id,roster:'only'})
+    if(row.value===current)current.staff=result.staff
+  }catch{
+    if(row.value===current)owner.value=null
+  }finally{
+    if(rosterPending.value===current.id)rosterPending.value=null
+  }
+}
 const row=ref(), text=ref(''), note=ref(''), owner=ref(null), busy=ref(false), preview=ref(false)
 const restored=ref(false),cacheHint=ref(''),language=ref(''),sourceDraft=ref('')
 const languages=computed(()=>[...new Set(['en','fil','ms','id','vi','th',...(row.value?.templates || []).map(t=>t.language)])])
@@ -63,7 +77,7 @@ async function load(){
   text.value=''
   owner.value=null
   let r
-  try{r=await get({view:'detail',review:props.id})}
+  try{r=await get({view:'detail',review:props.id,roster:'defer'})}
   catch{if(n===generation)unavailable.value=true;return}
   if(n!==generation)return
   row.value=r
@@ -86,7 +100,7 @@ const refresh=setInterval(async()=>{
   if(!row.value?.issue || busy.value || document.hidden)return
   const n=++generation
   try{
-    const latest=await get({view:'detail',review:props.id})
+    const latest=await get({view:'detail',review:props.id,roster:row.value.staff || rosterPending.value===props.id?'full':'defer'})
     if(n!==generation || busy.value)return
     if(!latest.manage){drafts.delete(row.value.draft_key);sourceDraft.value=text.value=note.value='';owner.value=null}
     if(row.value?.issue?.version!==latest.issue?.version){
@@ -177,7 +191,7 @@ async function follow(operation,afterId){
       <p>{{row.issue.owner_name || '待分配'}} · 周期 {{row.issue.cycle}} · 截止 {{stamp(row.issue.due)}}</p>
       <p>发现 {{stamp(row.issue.found)}} · 起算 {{stamp(row.issue.started)}} · 解决 {{stamp(row.issue.resolved)}}</p>
       <template v-if="row.manage">
-        <el-select v-if="row.issue.state!=='resolved'" v-model="owner" filterable placeholder="选择负责人">
+        <el-select v-if="row.issue.state!=='resolved'" v-model="owner" filterable placeholder="选择负责人" :loading="rosterPending===row.id" @visible-change="loadStaff">
           <el-option v-for="u in row.staff" :key="u.id" :value="u.id" :label="u.name+(u.bound?' · 已绑定':' · 未绑定飞书')"/>
         </el-select>
         <section>
@@ -230,7 +244,7 @@ async function follow(operation,afterId){
 </template>
 <style scoped>
 .detail article{padding:14px 18px;margin:16px 0;border:1px solid #dbe5ef;border-radius:10px}
-.detail h3{font-size:16px}
+.detail h3{font-size:16px;overflow-wrap:anywhere}
 .detail blockquote{margin:10px 0;background:#f4f7fa;white-space:pre-wrap;overflow-wrap:anywhere;padding:12px}
 .detail a{margin-right:14px;color:#1469ce}
 .detail .el-textarea{margin:12px 0}

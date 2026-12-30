@@ -211,6 +211,28 @@ it('shows the recorded sample denominators and omits unknown historical averages
   }finally{w.unmount()}
 })
 
+it('loads assignment options on demand and rejects late options for a different review',async()=>{
+  const row={id:1,manage:true,events:[],templates:[],images:[],issue:{state:'working',reasons:[]}}
+  request.mockResolvedValueOnce(ok(row))
+  const w=shallowMount(ReviewDetail,{global,props:{id:1}})
+  await flushPromises()
+  expect(request.mock.lastCall[0].params.roster).toBe('defer')
+  let finish
+  request.mockImplementationOnce(()=>new Promise(done=>{finish=done}))
+  const pending=w.vm.loadStaff(true)
+  expect(request.mock.lastCall[0].params).toMatchObject({review:1,roster:'only'})
+  request.mockResolvedValueOnce(ok({...row,id:2}))
+  await w.setProps({id:2})
+  await flushPromises()
+  finish(ok({staff:[{id:42}]}))
+  await pending
+  expect(w.vm.row.staff).toBeUndefined()
+  request.mockResolvedValueOnce(ok({staff:[{id:12}]}))
+  await w.vm.loadStaff(true)
+  expect(w.vm.row.staff).toEqual([{id:12}])
+  w.unmount()
+})
+
 it('renders a suggestion without a send action',async()=>{
   request.mockResolvedValue(ok({id:1,manage:true,suggestion:'Thanks',events:[],templates:[],images:[]}))
   const w=shallowMount(ReviewDetail,{global,props:{id:1}})

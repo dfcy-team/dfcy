@@ -190,7 +190,7 @@ onBeforeUnmount(()=>revision++)
 </main>
 </template>
 <style scoped>
-.product-review{padding:20px;color:#20334a}
+.product-review{padding:20px;color:#20334a;overflow-wrap:anywhere}
 .scores{display:flex;gap:12px;flex-wrap:wrap}
 article{flex:1;padding:18px;background:#f5f8fd;border-radius:8px}
 strong{font-size:24px;margin:0 10px}
