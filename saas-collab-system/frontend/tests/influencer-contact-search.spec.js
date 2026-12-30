@@ -29,6 +29,23 @@ beforeEach(() => {
 });
 
 describe('Influencer contact search', () => {
+  it('clears the stale list on GMV timeout and retries with the same sort', async () => {
+    const wrapper = render(); await flushPromises();
+    expect(wrapper.vm.rows).toHaveLength(1);
+    wrapper.vm.filters.ordering = '-profile__historical_gmv';
+    request.mockResolvedValueOnce({ success: false, message: 'timeout of 10000ms exceeded' });
+    wrapper.vm.applyFilters(); await flushPromises();
+    expect(wrapper.vm.rows).toEqual([]);
+    expect(wrapper.vm.total).toBeNull();
+    expect(wrapper.vm.listError).toContain('查询超时');
+    expect(wrapper.vm.loading).toBe(false);
+    await wrapper.vm.load();
+    expect(calls().at(-1).params.ordering).toBe('-profile__historical_gmv');
+    expect(wrapper.vm.rows).toHaveLength(1);
+    expect(wrapper.vm.listError).toBe('');
+    wrapper.unmount();
+  });
+
   it('sends contact in POST body only and returns to GET after reset', async () => {
     const wrapper = render(); await flushPromises();
     await wrapper.find('select[aria-label="联系方式渠道"]').setValue('email');

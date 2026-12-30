@@ -430,10 +430,20 @@ class InfluencerCollectionView(ScopedInfluencerView):
         queryset = queryset.order_by(ordering, "-id")
         queryset = filter_queryset(request.user, queryset, self.read_permission_code, cache=permission_cache)
         page, page_size = _pagination(request, max_page_size=200)
+        serializer = InfluencerNicknameSerializer if include_nickname_id else InfluencerPublicSerializer
+        page_query, page_serializer = queryset, serializer
+        if ordering.lstrip("-").startswith("profile__"):
+            # Keep profile JSON and display-only subqueries out of the full filesort.
+            # Both queries retain the same scope, filters and deterministic tie-breaker.
+            page_query = queryset.values_list("pk", flat=True)
+
+            def page_serializer(page_ids, **kwargs):
+                return serializer(queryset.filter(pk__in=list(page_ids)), **kwargs)
+
         data = paginated_data(
             request,
-            queryset,
-            InfluencerNicknameSerializer if include_nickname_id else InfluencerPublicSerializer,
+            page_query,
+            page_serializer,
             page=page,
             page_size=page_size,
             serializer_context={"request": request, "include_relations": False},
