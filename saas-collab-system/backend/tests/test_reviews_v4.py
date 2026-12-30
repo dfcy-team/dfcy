@@ -885,6 +885,8 @@ def test_incremental_cold_item_one_and_zero(setup):
         with patch("apps.sales_reviews.platforms.timezone.now",return_value=now+timedelta(minutes=7)):
             result=synchronize(cfg)
         assert [result[k] for k in ("added","history_calls","detail_calls","limits")] == [0,1,0,0]
+        assert result["coverage_complete"] and not result["earliest"] and not result["latest"]
+        assert result["requested_until"] == (now+timedelta(minutes=7)).isoformat()
         send.assert_not_called()
     assert not ReviewReply.objects.exists() and not ReviewEvent.objects.filter(status="queued").exists()
 

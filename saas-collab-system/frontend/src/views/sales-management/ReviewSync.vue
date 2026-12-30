@@ -1,4 +1,5 @@
 <script setup>
+import ReviewCoverage from './ReviewCoverage.vue'
 import { ref,onBeforeUnmount,nextTick } from 'vue'
 import { get,post,date,states,stamp } from './reviewWorkspace'
 const props=defineProps({ stores:Array, selected:Array, failed:Object })
@@ -74,6 +75,7 @@ async function run(){
     <p v-if="j.window">补同步 {{j.window.start}} 至 {{j.window.end}} · 北京时间</p>
     <el-button v-if="j.status==='failed'" :disabled="busy" @click="retry(j)">仅重试此店</el-button>
     <p>最近成功 {{stamp(j.status==='success'?j.finished:j.last || j.data.last)}} · 读取 {{j.data.read ?? '—'}} · 新增 {{j.data.added ?? '—'}} · 更新 {{j.data.updated ?? '—'}} {{j.data.reason}}</p>
+    <ReviewCoverage :data="j.data"/>
     <p v-if="j.data.products!=null">商品 {{j.data.products}} · 分页请求 {{j.data.history_calls}} · 详情请求 {{j.data.detail_calls}} · 限流 {{j.data.limits}} 次</p>
   </article>
   <el-button type="primary" :loading="busy" :disabled="!ids.length" @click="run">开始同步</el-button>

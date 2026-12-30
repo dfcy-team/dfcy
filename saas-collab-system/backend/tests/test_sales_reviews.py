@@ -82,8 +82,11 @@ def test_repeated_shopee_sync_and_pagination(shop):
         client = factory.return_value
         client.authorization = Mock(platform="shopee", platform_store_id="123", store_id=store.pk)
         client._request.side_effect = pages * 2
-        synchronize(config)
-        synchronize(config)
+        result = synchronize(config)
+        assert result["sync_kind"] == "首次导入"
+        assert result["earliest"] == result["latest"] == "2023-11-14T22:13:20+00:00"
+        config.refresh_from_db()
+        assert synchronize(config)["sync_kind"] == "例行增量"
         assert client._request.call_args_list[1].args[1]["cursor"] == "next"
     assert ProductReview.objects.get().text == "Great"
     assert not ReviewReply.objects.exists()
@@ -307,8 +310,11 @@ def test_lazada_history_error_preserves_sync_watermark(shop):
     with patch("apps.sales_reviews.service.client_for") as factory:
         factory.return_value.authorization.platform = "lazada"
         factory.return_value._request.side_effect = ReviewUnavailable("history unavailable")
+        metrics = {}
         with pytest.raises(ReviewUnavailable):
-            synchronize(config)
+            synchronize(config, metrics=metrics)
+        assert metrics["requested_from"] and metrics["requested_until"]
+        assert metrics["coverage_complete"] is False
     config.refresh_from_db()
     assert config.last_sync == previous
     assert not ReviewReply.objects.exists()

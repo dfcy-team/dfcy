@@ -166,7 +166,10 @@ def _lazada_rows(client, store, since, window, metrics):
     products = SalesOrderItem.objects.filter(sales_order__store=store, sales_order__tenant=store.tenant)
     items = list(products.exclude(platform_product_id="").order_by().values_list("platform_product_id", flat=True).distinct())
 
-    metrics.update(products=len(items), history_calls=0, detail_calls=0, limits=0)
+    metrics.update(products=len(items), history_calls=0, detail_calls=0, limits=0,
+                   requested_from=start.isoformat(), requested_until=end.isoformat())
+    if since and since < start:
+        metrics.update(gap_from=since.isoformat(), gap_until=start.isoformat())
     retries_left = 5
     retry_lock = Lock()
 
