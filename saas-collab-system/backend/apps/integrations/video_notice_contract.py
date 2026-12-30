@@ -1,4 +1,5 @@
-"""Closed input and plain-text templates for the video workstation. No caller-supplied text."""
+"""Video workstation notices, restricted to the bound submitter."""
+from collections import Counter
 import hashlib
 import json
 import re
@@ -49,7 +50,10 @@ def numeric_id(value):
 
 
 def validate(body):
-    require(isinstance(body, dict) and REQUIRED <= body.keys() <= REQUIRED | OPTIONAL, "请求字段")
+    require(isinstance(body, dict), "请求字段")
+    summary = body.get("event_type") == "video_summary"
+    extra = {"items", "note", "test"} if summary else OPTIONAL
+    require(REQUIRED <= body.keys() <= REQUIRED | extra, "请求字段")
     require(type(body["dry_run"]) is bool, "dry_run")
     require(isinstance(body["video_user_id"], str) and USER_ID.fullmatch(body["video_user_id"]), "video_user_id")
     for key in ("event_id", "incident_id"):
@@ -69,7 +73,7 @@ def validate(body):
     require(dates[0] <= dates[1], "occurred_at")
     require(isinstance(body["shop_code"], str) and re.fullmatch(r"[A-Za-z0-9_-]{1,48}", body["shop_code"]), "shop_code")
     event = body["event_type"]
-    require(isinstance(event, str) and event in TEMPLATES, "event_type")
+    require(isinstance(event, str) and (summary or event in TEMPLATES), "event_type")
     require(isinstance(body["phase"], str) and body["phase"] in PHASES, "phase")
     for key in ("advertiser_id", "campaign_id"):
         if key in body or event.startswith("gmv_"):
@@ -91,6 +95,8 @@ def validate(body):
         require(type(row["count"]) is int and 1 <= row["count"] <= 1000000, "count")
     require(type(body["affected_count"]) is int and sum(a["count"] for a in accounts) == body["affected_count"],
             "affected_count")
+    if summary:
+        _validate_summary(body)
     examples = body.get("examples", [])
     require(isinstance(examples, list) and len(examples) <= 3, "examples")
     for example in examples:
@@ -100,7 +106,66 @@ def validate(body):
                     isinstance(val, str) and re.fullmatch(r"[A-Za-z0-9_\-\u4e00-\u9fff]{1,96}", val), key)
 
 
+def _validate_summary(body):
+    require(body["shop_code"] == "SUMMARY" and type(body.get("test", False)) is bool, "summary")
+    note = body.get("note", "")
+    require(isinstance(note, str) and len(note) <= 500 and
+            all(c.isprintable() or c == "\n" for c in note) and
+            not re.search(r"[:：]//|www\.|[<>@]|\w+\.[a-z]{2,}\b", note, re.I), "note")
+    items = body.get("items")
+    require(isinstance(items, list) and 1 <= len(items) <= 100, "items")
+    counts, posts = Counter(), set()
+    for row in items:
+        require(isinstance(row, dict) and set(row) == {
+            "owner", "shop", "handle", "product", "post", "vid", "type"}, "item")
+        require(row["owner"] == body["video_user_id"], "owner")
+        require(row["type"] in ("gmv_not_collected", "temporary_error"), "type")
+        require(numeric_id(row["product"]) and numeric_id(row["post"]) and row["post"] not in posts, "post")
+        posts.add(row["post"])
+        for field, pattern in (("shop", r"[A-Za-z0-9_-]{1,48}"), ("vid", r"[A-Za-z0-9_一-鿿-]{1,96}"),
+                               ("handle", r"[a-z0-9_][a-z0-9_.]{0,63}")):
+            require(isinstance(row[field], str) and re.fullmatch(pattern, row[field]), field)
+        counts[row["handle"]] += 1
+    require(counts == {a["handle"].lstrip("@").lower(): a["count"] for a in body["accounts"]}, "counts")
+    require(len(_summary(body).encode()) <= 16000, "消息过长")
+
+
+def _shop(code):
+    match = re.fullmatch(r"TK(KJ)?(\d+)(PH|MY|TH|VN|ID|SG)", code)
+    if not match:
+        return code
+    cross, number, region = match.groups()
+    country = dict(PH="菲律宾", MY="马来西亚", TH="泰国", VN="越南", ID="印尼", SG="新加坡")[region]
+    return f"{country}{'跨境' if cross else ''}{number}号店"
+
+
+def _summary(body):
+    phase = body["phase"]
+    title = "测试，仅演示，无需操作" if body.get("test") else PHASES[phase]
+    lines = [f"【视频生产台 · {title}】共 {body['affected_count']} 条视频"]
+    if phase == "resolved":
+        return lines[0] + "\n本轮商品挂载或 GMV Max 收录异常已恢复，无需操作。"
+    if body.get("note"):
+        lines.append(body["note"])
+    links, groups = [], {}
+    for row in body["items"]:
+        shop = _shop(row["shop"])
+        if row["type"] == "temporary_error":
+            links.append(f"{shop}｜@{row['handle']} {row['vid']}，作品 ID {row['post']}，商品 {row['product']}")
+        else:
+            groups.setdefault((shop, row["product"]), Counter())[row["handle"]] += 1
+    if links:
+        lines.extend([f"请核对以下 {len(links)} 条视频，没挂商品就补挂，已挂不用再挂。", *links])
+    if groups:
+        lines.append(f"{len(body['items']) - len(links)} 条已挂商品，请核对 GMV Max 原计划，补选漏掉的账号。")
+        for (shop, product), handles in groups.items():
+            lines.append(f"{shop}｜商品 {product}｜" + "、".join(f"@{h} {n} 条" for h, n in handles.items()))
+    return "\n".join([*lines, "不用重发视频，处理后系统会自动核对。"])
+
+
 def render(body):
+    if body["event_type"] == "video_summary":
+        return _summary(body)
     title, advice = TEMPLATES[body["event_type"]]
     phase = body["phase"]
     lines = [f"【视频生产台 · {PHASES[phase]}】{body['shop_code']} · {body['affected_count']} 条视频"]

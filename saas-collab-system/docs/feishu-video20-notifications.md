@@ -112,7 +112,11 @@ if __name__ == "__main__":
 | examples | 可省，最多 3 条。仅 task_id、vid、post_id、product_id 字符串。前两项限中英文、数字、下划线和短横线 1–96 位，后两项限数字 1–64 位。无值省略。 |
 | evidence / detail_path | 可省。evidence 可为 confirmed；仅 gmv_not_collected 可用 possible_missing。detail_path 只接受 /tiktok-upload。消息固定引导「公司内网 → 视频生产台 → TK 每日上传 → 上传计划」。 |
 
-20 号机每 5 分钟检查一次，按原单和作品去重，同一提交人、店铺、广告户、计划和异常类型合并。**不同提交人必须分请求**，SaaS 不读取视频库，无法替调用端核对账号是否属于该提交人。迁移和重试保留原提交人。拒绝 open_id、chat_id、自由正文、任意卡片、外部链接和其他未声明字段。
+20 号机每 5 分钟检查一次。**不同提交人必须分请求**，SaaS 不读取视频库，调用端必须从原任务取负责人，迁移和重试保留原提交人。拒绝 open_id、chat_id、任意卡片、外部链接和其他未声明字段。
+
+商品挂载待核对、已挂商品待 GMV Max 收录可合并为 video_summary，shop_code 固定 SUMMARY。items 每批 1 至 100 个不同作品，字段为 owner（等于 video_user_id）、shop、handle（小写无 @）、product、post、vid 和 type（temporary_error 或 gmv_not_collected）。按店铺、商品、账号汇总，accounts 及 affected_count 必须与明细相符。其他事件仍按原模板发送。
+
+可附 note 自定义纯文字（至多 500 字，不含链接、@ 或标签），不能修改收件人。test=true 仅标识测试，预览必须设置 dry_run=true；正式试发仅限已核实本人，先预览，再用同一事件号提交一次，状态不明按事件号查询，不生成新事件重发。新增同事先核实视频账号和 SaaS 本人绑定，禁止绑定共享账号。
 
 | event_type | 由 20 号机判断何时首次提交 |
 | --- | --- |
