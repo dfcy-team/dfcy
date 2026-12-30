@@ -23,12 +23,15 @@ let revision=0
 async function drill(key,value,number=1){
   if(!data.value)return
   const current=++revision
+  const filter=['product','incident'].includes(key)?{product:value.product,store_id:value.store_id}
+    :key==='store_low'?{store_id:value}:{[key]:value}
+  if(number===1)details.value=detail.value=null
   criteria.value={key,value}
   loading.value=true
   page.value=number
   error.value=''
   try{
-    const result=await get({...params(),report_start:data.value.start,drill:key,[key]:value,page:number})
+    const result=await get({...params(),report_start:data.value.start,drill:key,...filter,page:number})
     if(current===revision)details.value=result
   }catch(e){if(current===revision)error.value=e.message}
   finally{if(current===revision)loading.value=false}
@@ -61,7 +64,7 @@ onBeforeUnmount(()=>revision++)
   <el-button @click="load">重新计算</el-button>
   <el-drawer :model-value="!!details" title="报告明细" append-to-body @close="details=null">
     <template v-if="details">
-      <p>{{['open','late'].includes(criteria.key)?'当前未结案，不限发表期':data.start+' 至 '+data.end}} · {{details.count}} 条</p>
+      <p>{{['open','late','incident'].includes(criteria.key)?'当前未结案，不限发表期':data.start+' 至 '+data.end}} · {{details.count}} 条</p>
       <p v-for="r in details.rows" :key="r.id">
         <el-button link @click="detail=r.id">查看原评 #{{r.id}}</el-button> {{r.store__code}} · {{r.product}} · {{r.stars}} 星 · {{stamp(r.posted)}}
       </p>
@@ -71,7 +74,7 @@ onBeforeUnmount(()=>revision++)
   <ReviewDetail v-if="detail" :id="detail" @close="detail=null" @changed="load"/>
   <el-alert v-if="error" :title="error" type="error"/>
   <article v-if="data">
-    <p>{{data.start}} 至 {{data.end}} · 北京时间 · 数据截至 {{stamp(data.as_of)}}</p>
+    <p>{{data.start}} 至 {{data.end}} · 上期 {{data.prior_start}} 至 {{data.prior_end}} · 北京时间 · 数据截至 {{stamp(data.as_of)}}</p>
     <el-alert v-if="data.silent" title="本范围无新增，汇总静默，独立跟进提醒仍有效" :closable="false"/>
     <details>
       <summary>飞书汇总卡片预览 · {{data.silent?'无新增，静默':'仅预览，不投递'}}</summary>
@@ -86,12 +89,15 @@ onBeforeUnmount(()=>revision++)
     <p v-for="[key,name] in [['good','好评率'],['low','差评率']]" :key="key">{{name}} {{rate(data[key],data.valid)}} · 上期 {{rate(data.previous[key],data.previous.valid)}} · 变化 {{change(key)}}</p>
     <h3>店铺排名</h3>
     <el-radio-group v-model="ranking"><el-radio-button value="avg">均分</el-radio-button><el-radio-button value="total">评价数</el-radio-button><el-radio-button value="low">差评数</el-radio-button></el-radio-group>
-    <p v-for="(s,i) in [...data.shops].sort((a,b)=>b[ranking]-a[ranking] || a.store_id-b.store_id)" :key="s.store_id">{{i+1}} · <el-button link @click="drill('store_id',s.store_id)">{{s.store__code}} · {{s.total}} 条</el-button> · {{s.avg?.toFixed(2)}} 分 · 差评率 {{rate(s.low,s.valid)}}</p>
+    <p v-for="(s,i) in [...data.shops].sort((a,b)=>b[ranking]-a[ranking] || a.store_id-b.store_id)" :key="s.store_id">{{i+1}} · <el-button link @click="drill('store_id',s.store_id)">{{s.store__code}} · {{s.total}} 条</el-button> · {{s.avg?.toFixed(2)}} 分 · 差评率 {{rate(s.low,s.valid)}}
+      <el-button link :disabled="!s.low" @click="drill('store_low',s.store_id)">问题商品原评 {{s.low}}</el-button>
+    </p>
     <section v-for="[key,label] in [['top_low','差评最多商品前十'],['declines','评分下降最快商品前十']]" :key="key">
       <h3>{{label}}</h3>
       <p v-if="!data[key].length">无符合条件的商品</p>
       <p v-for="p in data[key]" :key="p.store_id+'-'+p.product">
-        <el-button link @click="emit('product',{store_id:p.store_id,product:p.product},[data.start,data.end])">{{p.store__code}} · {{p.product}}</el-button>
+        <el-button link @click="drill('product',p)">{{p.store__code}} · {{p.product}}</el-button>
+        <el-button v-if="scope!=='owner'" link @click="emit('product',{store_id:p.store_id,product:p.product},[data.start,data.end])">商品详情</el-button>
         {{p.total}} 条 · {{p.avg.toFixed(2)}} 分 · 差评 {{p.low}} 条 {{rate(p.low,p.valid)}}
         <span v-if="p.prior"> · 上期 {{p.prior_n}} 条 {{p.prior.toFixed(2)}} 分</span>
       </p>
@@ -103,7 +109,10 @@ onBeforeUnmount(()=>revision++)
     <h3>负责人处理情况</h3>
     <p v-for="r in data.owners" :key="r.issue__owner_id">{{r.issue__owner__full_name || (r.issue__owner_id?'员工':'待分配')}} {{r.issue__owner_id}} · 本期解决 {{r.done}} · 在办 {{r.active}} · 平均处理 {{r.minutes ?? '—'}} 工作分钟</p>
     <h3 id="review-report-issues">异常商品</h3>
-    <p v-for="p in data.abnormal" :key="p.store_id+'-'+p.product"><el-button link @click="emit('product',{store_id:p.store_id,product:p.product},[data.start,data.end])">店铺 #{{p.store_id}} · {{p.product}} · 在办 {{p.pending}} · {{p.labels.join('、')}}</el-button></p>
+    <p v-for="p in data.abnormal" :key="p.store_id+'-'+p.product">店铺 #{{p.store_id}} · {{p.product}} · {{p.labels.join('、')}}
+      <el-button link :disabled="!p.pending" @click="drill('incident',p)">在办 {{p.pending}}</el-button>
+      <el-button v-if="scope!=='owner'" link @click="emit('product',{store_id:p.store_id,product:p.product},[data.start,data.end])">商品详情</el-button>
+    </p>
   </article>
 </template>
 <style scoped>

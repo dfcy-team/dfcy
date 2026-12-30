@@ -754,6 +754,21 @@ it('restores the scrolling SaaS workspace after opening a product or drilling in
     expect(w.vm.productPage).toMatchObject({stores:'3',key:{product:'P',sku:'S'}})
     await w.vm.closeProduct()
     expect(host.scrollTop).toBe(670)
+    const initial=[...w.vm.selected]
+    w.vm.shopProblems(3)
+    await flushPromises()
+    expect(w.vm.selected).toEqual([3])
+    expect(w.vm.listParams()).toMatchObject({view:'stats',stores:'3',problems:'1'})
+    host.scrollTop=380
+    w.vm.showProduct({store_id:3,product:'P'})
+    host.scrollTop=75
+    w.vm.filterProduct({stores:'3',store_id:3,product:'P'})
+    await flushPromises()
+    await w.vm.back()
+    expect(host.scrollTop).toBe(380)
+    await w.vm.back()
+    expect(host.scrollTop).toBe(670)
+    expect(w.vm.selected).toEqual(initial)
     w.vm.drill({store_id:3,product:'P'})
     await flushPromises()
     host.scrollTop=20

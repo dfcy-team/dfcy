@@ -241,8 +241,9 @@ const productPage=ref(null), reportOpen=ref(false)
 const expandedProducts=ref([]),dimension=ref('sku')
 function filterProduct(params){
   const {stores,...criteria}=params
+  const y=productPage.value.scroll
   productPage.value=null
-  drill(criteria)
+  drill(criteria,y,stores.split(',').map(Number))
 }
 const reviewsRoot=ref(null)
 function scrollHost(){
@@ -259,8 +260,26 @@ async function closeProduct(){
   await nextTick()
   scrollHost().scrollTop=y
 }
-function drill(params){
-  previous.value={from:tab.value,range:range.value,page:page.value,q:query.value,y:scrollHost().scrollTop,expanded:expandedProducts.value}
+function remember(y){
+  previous.value={from:tab.value,range:range.value,page:page.value,q:query.value,y,expanded:expandedProducts.value,
+    selected:selected.value,draft:draft.value,platform:platform.value,multi:multi.value,parent:previous.value}
+}
+function shopProblems(id){
+  if(pending.value || !selected.value.includes(id))return
+  remember(scrollHost().scrollTop)
+  draft.value=[id]
+  selected.value=[id]
+  query.value={problems:'1',group:'platform',sort:'low'}
+  tab.value='products'
+  load()
+}
+function drill(params,y=scrollHost().scrollTop,stores){
+  remember(y)
+  if(stores?.length && stores.every(id=>shops.value.some(s=>s.id===id))){
+    if(stores.some(id=>!options.value.some(s=>s.id===id)))platform.value=''
+    draft.value=[...stores]
+    selected.value=stores
+  }
   query.value={...params}
   if(params.start){range.value=[params.start,params.end];delete query.value.start;delete query.value.end}
   tab.value=params.stage?'issues':'list'
@@ -274,7 +293,11 @@ async function back(){
   range.value=p.range
   page.value=p.page
   expandedProducts.value=p.expanded || []
-  previous.value=null
+  previous.value=p.parent
+  selected.value=p.selected
+  draft.value=p.draft
+  platform.value=p.platform
+  multi.value=p.multi
   await load(false)
   await nextTick()
   scrollHost().scrollTop=p.y
@@ -539,7 +562,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       </el-button>
       <small v-if="result.handoff.oldest!=null">最久已超时（自然时间） {{Math.floor(result.handoff.oldest/60)}} 小时 {{result.handoff.oldest%60}} 分钟</small>
     </div>
-    <div v-if="previous" class="bar"><el-button @click="back">返回原统计</el-button>统计明细 · {{query.metric || replies[query.state] || query.sku || '当前范围'}}</div>
+    <div v-if="previous" class="bar"><el-button @click="back">返回原统计</el-button>统计明细 · {{query.metric || replies[query.state] || query.sku || query.product || query.spu || (query.problems?'差评或异常商品':'当前范围')}}</div>
     <div v-if="tab==='issues'" class="bar">
       <el-radio-group v-model="query.stage" @change="apply"><el-radio-button v-for="(label,key) in stages" :key="key" :value="key">{{label}}</el-radio-button></el-radio-group>
       <el-button @click="dates(0)">不限日期</el-button>
@@ -562,7 +585,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
         <el-radio-button value="platform">平台商品</el-radio-button><el-radio-button value="unmapped">未关联</el-radio-button>
       </el-radio-group>
       <el-radio-group v-if="tab==='products'" v-model="query.sort" @change="apply"><el-radio-button value="avg">低评分优先</el-radio-button><el-radio-button value="low">低星数优先</el-radio-button><el-radio-button value="rate">差评率优先</el-radio-button><el-radio-button value="volume">评价数优先</el-radio-button></el-radio-group>
-      <ReviewStats v-if="tab==='stats'?result?.trend:result?.products" :products-only="tab==='products'" :expanded-keys="expandedProducts" :dimension="dimension" @expand="keys=>expandedProducts=keys" @dimension="key=>dimension=key" @history="logHistory('product_alert')" :data="result" @drill="drill" @product="showProduct"/>
+      <ReviewStats v-if="tab==='stats'?result?.trend:result?.products" :products-only="tab==='products'" :expanded-keys="expandedProducts" :dimension="dimension" @expand="keys=>expandedProducts=keys" @dimension="key=>dimension=key" @history="logHistory('product_alert')" :data="result" @drill="drill" @problems="shopProblems" @product="showProduct"/>
     </template>
     <template v-else-if="tab==='logs'">
       <div class="bar">

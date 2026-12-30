@@ -109,6 +109,11 @@ def report(qs, params, now, user, selected, managed):
             sample = priority(qs).exclude(stage="resolved")
             if drill == "late":
                 sample = sample.filter(deadline__lte=now)
+        elif drill == "store_low":
+            sample = current.filter(store_id=number(params.get("store_id")), sentiment="low")
+        elif drill in ("product", "incident"):
+            source = current if drill == "product" else priority(qs).exclude(stage="resolved")
+            sample = source.filter(store_id=number(params.get("store_id")), product=params.get("product"))
         elif drill == "topic":
             sample = current.filter(topic_filter(params.get("topic"), topic_groups(current)))
         elif drill in ("stars", "store_id", "platform", "total"):
@@ -123,18 +128,23 @@ def report(qs, params, now, user, selected, managed):
     summary["platforms"] = list(current.values("platform").annotate(total=Count("pk")).order_by("platform"))
     active = priority(qs).exclude(stage="resolved")
     pending = {(r["store_id"], r["product"]):r["n"] for r in active.values("store_id", "product").annotate(n=Count("pk"))}
+    if scope == "owner" and summary["abnormal"]:
+        keys = {item["product"] for item in summary["abnormal"]}
+        assigned = set(qs.filter(product__in=keys).values_list("store_id", "product").distinct())
+        summary["abnormal"] = [item for item in summary["abnormal"]
+                               if (item["store_id"], item["product"]) in assigned]
     for item in summary["abnormal"]:
         item["pending"] = pending.get((item["store_id"], item["product"]), 0)
     previous = qs.filter(posted__gte=start-(end-start), posted__lt=start)
-    summary.update(**span, as_of=now, silent=not summary["total"], previous=previous.aggregate(**totals()),
+    summary.update(**span, prior_start=(start-(end-start)).date(), prior_end=start.date()-timedelta(days=1), as_of=now, silent=not summary["total"], previous=previous.aggregate(**totals()),
                    distribution={str(n): count for n, count in current.values_list("stars").annotate(n=Count("pk"))})
     fields = ("store_id", "product")
-    old = {(r["store_id"],r["product"]):r for r in previous.values(*fields).annotate(n=Count("pk"),avg=Avg("stars"))}
+    old = {(r["store_id"],r["product"]):r for r in previous.filter(stars__range=(1, 5)).values(*fields).annotate(n=Count("pk"),avg=Avg("stars"))}
     products = list(current.values(*fields,"store__code").annotate(**totals()).order_by("-low","store_id","product"))
     declines = []
     for product in products:
         before = old.get((product["store_id"],product["product"]))
-        if before and before["avg"] > product["avg"]:
+        if before and product["avg"] is not None and before["avg"] > product["avg"]:
             declines.append(dict(**product, prior=before["avg"], prior_n=before["n"], drop=before["avg"]-product["avg"]))
     summary["top_low"] = [p for p in products if p["low"]][:10]
     summary["declines"] = sorted(declines, key=lambda p: -p["drop"])[:10]

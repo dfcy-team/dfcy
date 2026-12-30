@@ -2,7 +2,7 @@
 import ReviewFormula from './ReviewFormula.vue'
 import { computed, ref } from 'vue'
 const props = defineProps({ data: Object, productsOnly: Boolean, expandedKeys:Array, dimension:String })
-const emit = defineEmits(['drill','product','expand','dimension','history'])
+const emit = defineEmits(['drill','product','expand','dimension','history','problems'])
 const identity=row=>JSON.stringify(productFilter(row))
 const anomaly=ref('')
 const labels=computed(()=>[...new Set((props.data.abnormal || []).flatMap(r=>r.labels))])
@@ -94,10 +94,13 @@ const drillDay=d=>emit('drill',{start:d.date,end:d.date,...(star.value?{stars:st
     <div><b>店铺表现 · 较前期</b>
       <p v-if="!data.shops?.length">当前范围暂无样本</p>
       <div class="store-row" v-if="data.shops?.length"><small v-for="h in ['店铺','样本','均分','差评率','评分变化']" :key="h">{{h}}</small></div>
-      <button class="rank store-row" v-for="s in data.shops" :key="s.store_id" @click="emit('drill',{store_id:s.store_id})">
+      <div v-for="s in data.shops" :key="s.store_id">
+      <button class="rank store-row" @click="emit('drill',{store_id:s.store_id})">
         <b>{{s.store__code}}</b><span>{{s.total}}</span><span>{{s.avg?.toFixed(2)}}</span><span>{{rate(s.low,s.valid)}}</span>
         <span :class="{risk:s.change<0}">{{s.change==null?'—':(s.change>0?'+':'')+s.change.toFixed(2)}}</span>
       </button>
+      <el-button link type="primary" @click="emit('problems',s.store_id)">查看 {{s.store__code}} 问题商品</el-button>
+      </div>
     </div>
     <div><b>商品问题</b>
       <p v-if="!Object.keys(data.topics || {}).length">暂无已识别问题</p>
@@ -129,7 +132,9 @@ const drillDay=d=>emit('drill',{start:d.date,end:d.date,...(star.value?{stars:st
       <el-button class="product-link" link type="primary" @click="emit('product',productFilter(r))">
         {{r.title}} {{r.code || [r.variants?.[0]?.shop,r.product_key,r.sku_key].filter(Boolean).join(' / ') || '未关联'}}
       </el-button></template></el-table-column>
-    <el-table-column prop="total" label="评价数"/>
+    <el-table-column label="评价数"><template #default="{row:r}">
+      <el-button link type="primary" @click="emit('drill',productFilter(r))">{{r.total}}</el-button>
+    </template></el-table-column>
     <el-table-column label="累计评分" min-width="130"><template #default="{row}">{{(row.official ?? row.all_avg)?.toFixed(2) ?? '—'}}<small>{{row.official?'平台官方累计':'已同步评价加权'}}</small></template></el-table-column>
     <el-table-column label="近7天 / 30天" min-width="130"><template #default="{row}">{{row.week_avg?.toFixed(2) ?? '—'}} / {{row.month_avg?.toFixed(2) ?? '—'}}</template></el-table-column>
     <el-table-column label="较前7天"><template #default="{row}">{{row.change?.toFixed(2) ?? '—'}}</template></el-table-column>

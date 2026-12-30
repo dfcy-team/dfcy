@@ -475,6 +475,8 @@ def stats(qs, params, now, user=None):
         variants = group["variants"]
         group["labels"] = sorted({label for v in variants
             for label in abnormal.get((v["store_id"], v["product"]), {}).get("labels", [])})
+        if params.get("problems") == "1" and not (group["low"] or group["labels"]):
+            continue
         if labels and not labels.issubset(group["labels"]):
             continue
         if word and not any((v["store_id"], v["product"]) in title_matches

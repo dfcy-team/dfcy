@@ -133,7 +133,17 @@ def test_supervisor_report_employee_scope_and_drills(setup):
     def read(**params):
         with patch("apps.sales_reviews.workspace.timezone.now",return_value=FRIDAY+timedelta(days=1)):
             return client.get(BASE, dict(view="report", scope="owner", employee=employee.pk, **params))
+    from apps.sales_reviews.models import ReviewEvent
+    for i, key in enumerate([row.product, "other-product"]):
+        ProductReview.objects.create(store=store, platform="shopee", shop="9", external_id=f"other-{i}",
+                                     posted=FRIDAY, stars=1, product=key)
+        ReviewEvent.objects.create(store=store, action="集中差评", kind="product_alert",
+                                   status="preview", data={"product": key})
     summary = read().data["data"]
+    assert [p["product"] for p in summary["abnormal"]] == [row.product]
+    for drill in ("product", "incident", "store_low"):
+        result = read(drill=drill, store_id=store.pk, product=row.product).data["data"]
+        assert [r["id"] for r in result["rows"]] == [row.pk]
     assert summary["total"] == 1 and summary["employees"][0]["id"] == employee.pk
     assert summary["platforms"][0]["total"] == 1
     assert read(drill="stars", stars=row.stars).data["data"]["rows"][0]["id"] == row.pk
@@ -152,6 +162,14 @@ def test_two_incidents_one_product_and_distinct_evidence(setup):
     ReviewPolicy.objects.create(store=store, editor=actor, alerts=dict(DEFAULT, enabled=True,
                                 product_limits={"burst": 1}))
     refresh(store, {"joint"}, FRIDAY)
+    ProductReview.objects.create(store=store, platform="shopee", shop="9", external_id="clean",
+                                 posted=FRIDAY, stars=5, product="clean")
+    with patch("apps.sales_reviews.workspace.timezone.now",return_value=FRIDAY+timedelta(minutes=2)):
+        params = dict(view="stats", group="platform", stores=store.pk)
+        assert client.get(BASE, params).data["data"]["products"]["count"] == 2
+        for filters in (dict(problems="1"), dict(anomalies="集中差评,低评分")):
+            items = client.get(BASE, dict(params, **filters)).data["data"]["products"]
+            assert items["count"] == 1 and items["rows"][0]["product_key"] == "joint"
     with patch("apps.sales_reviews.workspace.timezone.now",return_value=FRIDAY+timedelta(minutes=2)):
         result = client.get(BASE, dict(view="product", store_id=store.pk, product=row.product)).data["data"]
     assert len(result["abnormal"]) == 1
