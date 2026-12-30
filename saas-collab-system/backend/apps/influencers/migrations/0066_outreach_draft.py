@@ -5,7 +5,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('influencers', '0064_requirement_workflow'),
+        ('influencers', '0065_creator_product_style'),
     ]
 
     operations = [
