@@ -261,6 +261,14 @@ export const fetchBdPerformance = (params = {}) => requestWithMockFallback(
 // Keep the acronym spelling available to callers that use the backend name.
 export const fetchBDPerformance = fetchBdPerformance;
 
+export const fetchCreatorMarketSales = (id, params) => requestApi({
+  method: 'get', url: `${API_ROOT}/${encodeURIComponent(id)}/market-sales/`, params
+});
+
+export const saveCreatorProductStyle = (id, data) => requestApi({
+  method: 'patch', url: `${API_ROOT}/${encodeURIComponent(id)}/market-sales/`, data
+});
+
 export const fetchInfluencer = (id, params = {}) => requestWithMockFallback(
   { method: 'get', url: `${API_ROOT}/${encodeURIComponent(id)}/`, params },
   () => influencerMocks.detail(id, params),

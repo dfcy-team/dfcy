@@ -437,7 +437,8 @@
               <div><span>建联时间</span><b>{{ formatTaskTime(detailTask.outreach_at) }}</b></div>
               <div><span>任务完成时间</span><b>{{ formatTaskTime(detailTask.finalized_at) }}</b></div>
             </div>
-            <OutreachCoreMetrics v-if="detailTask.outreach_core" :metrics="detailTask.outreach_core" :sends="detailTask.send_counts" />
+            <OutreachCoreMetrics v-if="detailTask.outreach_core" :metrics="detailTask.outreach_core"
+                                 :cycle="detailTask.outreach_cycle" :sends="detailTask.send_counts" />
             <OutreachSendCounts v-if="detailTask.send_counts" :sends="detailTask.send_counts" />
             <div class="detail-validation">
               <b>送样记录进度</b>

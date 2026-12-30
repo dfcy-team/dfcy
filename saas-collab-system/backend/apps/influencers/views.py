@@ -570,6 +570,31 @@ class InfluencerRelatedArchivesView(ScopedInfluencerView):
         return success_response(InfluencerFormSerializer(instance, context={"request": request}).data, status=201)
 
 
+class CreatorMarketSalesView(ScopedInfluencerView):
+    permission_classes = [DeclaredApplicationPermission]
+    read_permission_code = "influencers.view"
+    write_permission_code = "influencers.manage"
+
+    def creator(self, request, pk):
+        for code in (self.read_permission_code, "influencers.outreach.view", "influencers.fulfillment.view"):
+            if not check_user_permission(request.user, code):
+                raise PermissionDenied()
+            require_scope(request.user, code)
+        rows = filter_queryset(request.user, Influencer.objects.filter(is_deleted=False), self.read_permission_code)
+        if request.method == "PATCH":
+            rows = rows.select_for_update()
+        return self.scoped_object(request, rows, pk=pk)
+
+    def get(self, request, pk):
+        from .market_sales import market_sales
+        return success_response(market_sales(request.user, self.creator(request, pk), request.query_params))
+
+    @transaction.atomic
+    def patch(self, request, pk):
+        from .market_sales import save_style
+        return success_response(save_style(request.user, self.creator(request, pk), request.data))
+
+
 class InfluencerDetailView(ScopedInfluencerView):
     permission_classes = [DeclaredApplicationPermission]
     read_permission_code = "influencers.view"
@@ -1687,6 +1712,14 @@ class SampleFulfillmentCollectionView(ScopedInfluencerView):
     def get(self, request):
         require_scope(request.user, self.read_permission_code)
         order_numbers = []
+        handles = []
+        if "creator_handles" in request.query_params:
+            raw = request.query_params.getlist("creator_handles")
+            if "sample_order_nos" in request.query_params or len(raw) != 1 or len(raw[0]) > 3500:
+                raise ValidationError({"creator_handles": "请单独提交一个达人账号列表。"})
+            handles = list(dict.fromkeys(normalize_tiktok_username(v) for v in raw[0].split(",")))
+            if len(handles) > 100 or any(not re.fullmatch(r"[a-z0-9._-]{1,255}", h) for h in handles):
+                raise ValidationError({"creator_handles": "请提供最多 100 个完整的 TikTok 用户名。"})
         if "sample_order_nos" in request.query_params:
             raw = request.query_params.getlist("sample_order_nos")
             if len(raw) != 1 or len(raw[0]) > 3500:
@@ -1869,7 +1902,17 @@ class SampleFulfillmentCollectionView(ScopedInfluencerView):
         page, page_size = _pagination(request, max_page_size=200)
         if order_numbers:
             queryset = queryset.filter(sample_order_no__in=order_numbers)
+        if handles:
+            from django.db.models.functions import Lower, Trim
+            queryset = queryset.alias(_handle=Lower(Trim("influencer__handle"))).filter(
+                influencer__tenant=request.user.tenant, influencer__platform__iexact="tiktok",
+                _handle__in=handles + ["@" + h for h in handles],
+            )
         data = paginated_data(request, queryset, SampleFulfillmentSerializer, page=page, page_size=page_size)
+        if handles:
+            matched = {normalize_tiktok_username(h) for h in
+                       queryset.order_by().values_list("influencer__handle", flat=True).distinct()}
+            data["unmatched_creator_handles"] = [h for h in handles if h not in matched]
         if order_numbers:
             matched = set(queryset.order_by().values_list("sample_order_no", flat=True).distinct())
             data["unmatched_order_nos"] = [number for number in order_numbers if number not in matched]

@@ -49,17 +49,56 @@
     </details>
     <footer>
       <div><b>有效送样人数：{{ metrics.total }}</b><p v-if="combinedMode">申请总数合并本店本商品最近一次采集的待审核达人和本任务有效送样达人，含任务开始前申请且仍待审核的人，同一达人只算一次。</p><p v-else>按任务期申请创建时间统计，跨天、跨状态去重。</p></div>
-      <div v-if="metrics.conversion_rate"><b>综合建联转化率：{{ metrics.conversion_rate }}</b><p>通过人数 ÷ 已发送建联人数</p></div>
-      <p v-else>发送人数或同周期证据尚未核实，不计算转化率。</p>
+      <div class="rate-grid">
+        <div v-for="rate in rates" :key="rate.name">
+          <span>{{ rate.name }}</span><b>{{ rate.value }}</b>
+          <small>{{ rate.formula }}</small>
+        </div>
+      </div>
+      <p v-if="verifiedCycle">同周期核验：{{ cycle.start_date }} 至 {{ cycle.end_date || '最近采集' }}，
+        发送 {{ cycle.invited == null ? '待核验' : cycle.invited + ' 人' }}、申请 {{ cycle.applications }} 人、通过 {{ cycle.approved == null ? '待核验' : cycle.approved + ' 人' }}。
+        按任务期申请统计，与上方待审核和送样合并人数可能不同。</p>
+      <p v-else-if="metrics.sent != null">已发送建联人数：{{ metrics.sent }} 人，按成功收件人去重，不使用发送次数。</p>
+      <p v-else-if="inviteOnly">本期仅有邀请函，按 TikTok 去重邀请 {{ sends.invited_people }} 人计算。</p>
+      <p v-else-if="inviteReference">私信人数未核实，回应率和综合转化率仅以 TikTok 去重邀请 {{ sends.invited_people }} 人作参考，不代表全部渠道。</p>
+      <p v-else>暂无同周期去重发送人数，发送次数不代替人数。</p>
+      <p>分母为零或数据未核实显示「—」。申请可能含主动申请，并非都来自邀请。</p>
     </footer>
   </section>
 </template>
 
 <script setup>
 import { computed } from 'vue';
-const props = defineProps({ sends: Object, metrics: { type: Object, required: true } });
+const props = defineProps({ sends: Object, cycle: Object, metrics: { type: Object, required: true } });
 const combinedMode = computed(() => Object.hasOwn(props.metrics.daily_applications ?? {}, 'combined'));
 const combined = computed(() => props.metrics.daily_applications?.combined);
+const verifiedCycle = computed(() => props.cycle?.applications != null);
+const hasInvites = computed(() => props.sends?.invite_source === 'TikTok' && props.sends.invite_captured &&
+  !props.sends.pending && !props.sends.running && props.sends.invited_people != null);
+const inviteOnly = computed(() => hasInvites.value && props.sends.message === 0);
+const inviteReference = computed(() => hasInvites.value && props.sends.message == null &&
+  props.sends.total != null && props.sends.total === props.sends.invite && props.metrics.sent == null && !verifiedCycle.value);
+const rates = computed(() => {
+  const report = props.metrics.daily_applications;
+  const cycle = verifiedCycle.value ? props.cycle : null;
+  // Once the task cohort is known, never fill a missing count from another window.
+  const sent = cycle ? cycle.invited : props.metrics.sent ??
+    (inviteOnly.value || inviteReference.value ? props.sends.invited_people : null);
+  const applicants = combinedMode.value ? combined.value : report;
+  const applied = cycle ? cycle.applications :
+    (applicants?.complete && !report?.awaiting_final ? applicants.people : null);
+  const approved = cycle ? cycle.approved : props.metrics.approved;
+  function rate(name, formula, numerator, denominator) {
+    const valid = Number.isInteger(numerator) && numerator >= 0 && Number.isInteger(denominator) && denominator > 0;
+    return { name, formula: valid ? numerator + ' ÷ ' + denominator : formula,
+      value: valid ? (Math.round(numerator * 10000 / denominator) / 100).toFixed(2) + '%' : '—' };
+  }
+  return [
+    rate(inviteReference.value ? '邀请回应率（参考）' : '达人回应率', '申请 ÷ 发送人数', applied, sent),
+    rate('样品通过率', '通过 ÷ 申请', approved, applied),
+    rate(inviteReference.value ? '邀请转化率（参考）' : '综合建联转化率', '通过 ÷ 发送人数', approved, sent)
+  ];
+});
 const growth = computed(() => {
   const report = props.metrics.daily_applications;
   if (report?.growth?.length) return report.growth;
@@ -103,6 +142,9 @@ p { margin: 4px 0 0; color: var(--muted); line-height: 1.55; }
 .metric span { font-weight: 600; }
 .metric strong { font-size: 29px; font-variant-numeric: tabular-nums; line-height: 1.25; }
 .metric small { color: var(--muted); line-height: 1.4; }
+.rate-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 8px; }
+.rate-grid b { display: block; font-size: 17px; color: #155e50; font-variant-numeric: tabular-nums; }
+.rate-grid small { color: var(--muted); }
 footer { display: grid; gap: 7px; margin-top: 13px; padding: 12px 14px; border-left: 3px solid #2b7260; background: #f5f8fa; }
 @media (max-width: 560px) {
   .metric-grid { grid-template-columns: 1fr; }
