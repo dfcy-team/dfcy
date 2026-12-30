@@ -180,18 +180,23 @@ function quickFilter(key){
 }
 function dates(n){range.value=n?[date(n-1),date()]:[];apply()}
 const productPage=ref(null), reportOpen=ref(false)
+const reviewsRoot=ref(null)
+function scrollHost(){
+  return reviewsRoot.value?.closest('#workspace-content') || document.scrollingElement || document.documentElement
+}
 function showProduct(key,period){
-  productPage.value={key,stores:key.store_id?String(key.store_id):selected.value.join(','),range:period || [...range.value],scroll:window.scrollY}
-  window.scrollTo(0,0)
+  const host=scrollHost()
+  productPage.value={key,stores:key.store_id?String(key.store_id):selected.value.join(','),range:period || [...range.value],scroll:host.scrollTop}
+  host.scrollTop=0
 }
 async function closeProduct(){
   const y=productPage.value.scroll
   productPage.value=null
   await nextTick()
-  window.scrollTo(0,y)
+  scrollHost().scrollTop=y
 }
 function drill(params){
-  previous.value={from:tab.value,range:range.value,page:page.value,q:query.value,y:window.scrollY}
+  previous.value={from:tab.value,range:range.value,page:page.value,q:query.value,y:scrollHost().scrollTop}
   query.value={...params}
   if(params.start){range.value=[params.start,params.end];delete query.value.start;delete query.value.end}
   tab.value=params.stage?'issues':'list'
@@ -207,7 +212,7 @@ async function back(){
   previous.value=null
   await load(false)
   await nextTick()
-  window.scrollTo(0,p.y)
+  scrollHost().scrollTop=p.y
 }
 function remaining(i){
   if(i.state==='resolved')return '已解决'
@@ -305,7 +310,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
 
 <template>
 <ReviewProduct v-if="productPage" :scope="productPage" @mapped="load(false)" @back="closeProduct"/>
-<main v-show="!productPage" class="reviews">
+<main v-show="!productPage" ref="reviewsRoot" class="reviews">
   <header><h2>评论管理</h2><span>外发关闭 · 买家回复与飞书通知仅可预览</span>
     <el-button v-if="['list','products','issues'].includes(tab)" :disabled="pending || busy || loading || !count" @click="exportCurrent">导出 Excel</el-button>
     <el-button :disabled="pending || !selected.length" @click="reportOpen=true">日报与周报</el-button>

@@ -89,7 +89,7 @@ const drillDay=d=>emit('drill',{start:d.date,end:d.date,metric:mode.value==='tot
     </el-table-column>
     <el-table-column label="商品 / SKU" min-width="240"><template #default="{row:r}">
       <el-image v-if="r.picture" :src="r.picture" fit="contain" style="width:44px;height:44px"/>
-      <el-button link type="primary" @click="emit('product',productFilter(r))">
+      <el-button class="product-link" link type="primary" @click="emit('product',productFilter(r))">
         {{r.title}} {{r.code || [r.variants?.[0]?.shop,r.product_key,r.sku_key].filter(Boolean).join(' / ') || '未关联'}}
       </el-button></template></el-table-column>
     <el-table-column prop="total" label="评价数"/>
@@ -120,6 +120,8 @@ strong{display:block;font-size:24px;margin-top:10px}
 .rank{display:flex;width:100%;justify-content:space-between;text-align:left;padding:12px 0;border-bottom:1px solid #edf1f7}
 .rank{align-items:center;gap:10px;overflow-wrap:anywhere}
 .rank img{object-fit:cover;border-radius:6px}
+.product-link.el-button{display:flex;max-width:100%;height:auto;white-space:normal;text-align:left;line-height:1.5;overflow-wrap:anywhere}
+.product-link :deep(span){min-width:0}
 .rank div:first-of-type{flex:1}
 small{display:block;color:#63738a;font-size:12px;margin-top:5px}
 .store-row{display:grid;grid-template-columns:minmax(90px,2fr) repeat(4,1fr);gap:8px;width:100%;align-items:center}

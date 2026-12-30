@@ -561,3 +561,26 @@ it('rejects read-only card access and drops a late card after switching the aler
   expect(request.mock.calls.every(([c])=>c.method==='get')).toBe(true)
   w.unmount()
 })
+
+it('restores the scrolling SaaS workspace after opening a product or drilling into reviews',async()=>{
+  request.mockResolvedValueOnce(ok({stores})).mockResolvedValue(ok({rows:[],count:0,badge:0}))
+  const host=document.createElement('main')
+  host.id='workspace-content'
+  document.body.append(host)
+  const w=shallowMount(SalesReviews,{global,attachTo:host})
+  try{
+    await flushPromises()
+    host.scrollTop=670
+    w.vm.showProduct({store_id:3,product:'P',sku:'S'})
+    await flushPromises()
+    expect(host.scrollTop).toBe(0)
+    expect(w.vm.productPage).toMatchObject({stores:'3',key:{product:'P',sku:'S'}})
+    await w.vm.closeProduct()
+    expect(host.scrollTop).toBe(670)
+    w.vm.drill({store_id:3,product:'P'})
+    await flushPromises()
+    host.scrollTop=20
+    await w.vm.back()
+    expect(host.scrollTop).toBe(670)
+  }finally{w.unmount();host.remove()}
+})
