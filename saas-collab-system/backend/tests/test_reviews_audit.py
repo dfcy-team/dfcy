@@ -222,3 +222,19 @@ def test_historical_card_is_redacted_immutable_and_silent(setup):
     latest = client.get(BASE, dict(view="detail", review=row.pk)).data["data"]["card"]
     assert latest["blocked"] == "已解决" and not latest["delivery"]
     assert not FeishuDelivery.objects.exists() and not ReviewReply.objects.exists()
+
+def test_logs_separate_cache_activity_and_safe_config_changes(setup):
+    client, actor, store, row = setup
+    cfg = client.get(BASE, dict(view="config", store=store.pk)).data["data"]
+    cfg["alerts"].update(escalation_hours=6, severe=["test@example.invalid"])
+    assert client.post(f"{BASE}{store.pk}/configure/", cfg, format="json").status_code == 200
+    assert client.post(f"{BASE}{store.pk}/translate/", dict(ids=[row.pk]), format="json").status_code == 200
+    def logs(kind):
+        return client.get(BASE, dict(view="logs", kind=kind, actor=actor.username)).data["data"]["rows"]
+    activity, = logs("translation")
+    assert activity["status"] == "skipped" and activity["data"]["unavailable"] == 1
+    assert row.text not in str(activity["data"])
+    settings, = logs("config")
+    assert settings["data"]["diff"]["alerts.escalation_hours"] == [24, 6]
+    assert "test@example.invalid" not in str(settings)
+    assert settings["data"]["diff"]["alerts.severe"][1] == ["＊＊＊"]

@@ -596,6 +596,26 @@ def serialize_rows(rows, managed, detail=False):
 
 
 
+def config_diff(previous, current):
+    def safe(value):
+        if isinstance(value, str):
+            return redact(value)
+        if isinstance(value, (list, tuple)):
+            return [safe(item) for item in value]
+        if isinstance(value, dict):
+            return {redact(k): safe(v) for k, v in value.items()}
+        return value
+
+    def fields(config):
+        return {**{k: v for k, v in config.items() if k != "alerts"},
+                **{"alerts." + k: v for k, v in config["alerts"].items()}}
+
+    before, after = fields(previous), fields(current)
+    names = after.keys() | {k for k in before if k.startswith("alerts.")}
+    return {k: [safe(before.get(k)), safe(after.get(k))] for k in sorted(names)
+            if before.get(k) != after.get(k)}
+
+
 def log_data(event):
     data = event.data.copy()
     if event.kind == "product_alert":
@@ -1081,7 +1101,10 @@ def write(request, store, action):
     d, user = request.data, request.user
     version = sz.IntegerField(min_value=0)
     if action == "translate":
-        return reuse_translations(store, ids(d.get("ids")))
+        result = reuse_translations(store, ids(d.get("ids")))
+        ReviewEvent.objects.create(store=store, actor=user, kind="translation", action="译文缓存检查",
+                                   status="skipped" if result["unavailable"] else "success", data=result)
+        return result
     if action == "mapping":
         return map_variant(store, user, d)
     if action == "copy":
@@ -1250,5 +1273,5 @@ def write(request, store, action):
         policy.version += 1
         policy.save()
         ReviewEvent.objects.create(store=store, actor=user, kind="config", action="保存配置", status="saved",
-                                   data=dict(version=policy.version, changed=changes))
+                                   data=dict(version=policy.version, changed=changes, diff=config_diff(old, candidate)))
         return dict(version=policy.version)

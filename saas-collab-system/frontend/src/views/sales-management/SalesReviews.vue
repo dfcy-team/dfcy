@@ -556,6 +556,11 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
           <ReviewCard v-if="row.data.card" :history="row.data.card"/>
           <p v-else>未提供历史快照，当前预览仅反映当前状态。</p>
         </template>
+        <template v-else-if="row.kind==='config' && row.data.diff">
+          <p>版本 {{row.data.version}} · 修改前 → 修改后</p>
+          <p v-for="(values,field) in row.data.diff" :key="field">{{field}} · {{values[0] ?? '未设置'}} → {{values[1] ?? '未设置'}}</p>
+        </template>
+        <p v-else-if="row.kind==='translation' && row.data.cached!=null">已有 {{row.data.cached}} · 复用 {{row.data.copied}} · 无可用译文 {{row.data.unavailable}} · 未调用外部服务</p>
         <template v-else><p v-for="(v,k) in row.data" :key="k">{{k}} · {{v}}</p></template></template></el-table-column>
         <el-table-column label="开始时间" min-width="170"><template #default="{row}">{{stamp(row.created)}}</template></el-table-column>
         <el-table-column prop="store" label="店铺"/><el-table-column prop="actor" label="操作人"/><el-table-column prop="action" label="事件"/>

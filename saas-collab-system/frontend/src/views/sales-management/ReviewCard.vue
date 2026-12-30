@@ -1,6 +1,8 @@
 <script setup>
+import { ref } from 'vue'
 import { stamp, stages } from './reviewWorkspace'
 defineProps({row:Object, history:Object})
+const failedPicture=ref(null)
 </script>
 <template>
     <article v-if="history">
@@ -18,6 +20,8 @@ defineProps({row:Object, history:Object})
       <p v-if="!row.card.feishu">飞书系统入口待配置，仅显示站内预览。</p>
       <p v-if="!row.card.receivable && !row.card.blocked">请检查负责人绑定，或联系管理员核对飞书协同中的销售评论通知规则。</p>
       <p>生成时 {{row.card.countdown}} · 北京时间 · 评价于 {{stamp(row.card.posted)}}</p>
+      <img v-if="row.picture && failedPicture!==row.picture" :key="row.picture" :src="row.picture"
+           alt="商品缩略图" width="64" height="64" referrerpolicy="no-referrer" @error="failedPicture=row.picture"/>
       <p>{{row.card.platform}} · {{row.card.site}} · {{row.card.product}} · {{row.card.sku}} · {{row.card.stars}} 星</p>
       <p>命中 {{row.card.reasons?.join('、')}} · {{row.card.topics?.join('、') || '未分类'}}</p>
       <blockquote>{{row.card.text}} {{row.card.chinese}}</blockquote>

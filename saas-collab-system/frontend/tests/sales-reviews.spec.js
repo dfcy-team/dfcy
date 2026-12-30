@@ -4,7 +4,25 @@ import ReviewConfig from '../src/views/sales-management/ReviewConfig.vue'
 import ElementPlus, { ElMessageBox } from 'element-plus'
 import SalesReviews from '../src/views/sales-management/SalesReviews.vue'
 import ReviewSync from '../src/views/sales-management/ReviewSync.vue'
+import ReviewCard from '../src/views/sales-management/ReviewCard.vue'
 import ReviewDetail from '../src/views/sales-management/ReviewDetail.vue'
+
+it('keeps past cards read-only and hides unavailable product thumbnails',async()=>{
+  const card={site:'PH',stars:5,reasons:['broken'],topics:['包装'],text:'original',routes:[],links:{}}
+  const w=mount(ReviewCard,{props:{history:card,row:{card:{...card,text:'updated'},picture:'/test.jpg'}}})
+  expect(w.text()).toContain('历史预览')
+  expect(w.text()).toContain('original')
+  expect(w.find('a,button,img').exists()).toBe(false)
+  await w.setProps({history:undefined})
+  expect(w.text()).toContain('updated')
+  expect(w.text()).toContain('命中 broken · 包装')
+  expect(w.get('img').attributes('referrerpolicy')).toBe('no-referrer')
+  await w.get('img').trigger('error')
+  expect(w.find('img').exists()).toBe(false)
+  await w.setProps({row:{card}})
+  expect(w.find('img').exists()).toBe(false)
+  w.unmount()
+})
 
 const request = vi.hoisted(() => vi.fn())
 vi.mock('../src/api/request', () => ({ requestApi: request }))
