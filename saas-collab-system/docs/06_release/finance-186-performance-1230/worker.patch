@@ -1,0 +1,137 @@
+--- a/saas-collab-system/backend/apps/finance/summary_engine.cjs
++++ b/saas-collab-system/backend/apps/finance/summary_engine.cjs
+@@ -205,23 +205,34 @@
+  const fastLink=`const linkMember=(id,basis,amounts)=>globalThis.__NATIVE_LINK_MEMBER?
+     __NATIVE_LINK_MEMBER(m,id,basis,amounts):{...m,product_link_id:id,product_link_basis:basis,...(amounts?{amounts}:{})};
+   const memberOrders=m.orders||[],transactionKey=m.store+'|'+(m.sku_id!=null?'id:'+m.sku_id:'code:'+m.platform_sku);
+-  if(memberOrders.length===1&&!transactions.has(transactionKey)){
++  if(memberOrders.length===1){
++   const orderId=memberOrders[0].split('|').pop();
+    let linked=null,ambiguous=false;
+-   for(const line of orderedLinks(m,memberOrders[0].split('|').pop())){
++   for(const line of orderedLinks(m,orderId)){
+     if(!valid(line.platform_product_id))continue;
+     const id=String(line.platform_product_id);
+     if(linked&&id!==linked){ambiguous=true;break;}
+     linked=id;
+    }
++   // Direct evidence can only add IDs. A conflicting or sole transaction
++   // ID still needs the full period, currency and participation checks.
++   if(!ambiguous&&transactions.has(transactionKey)){
++    for(const t of transactions.get(transactionKey)){
++     if(t.external_order_id===orderId&&valid(t.platform_product_id)&&String(t.platform_product_id)!==linked){
++      ambiguous=true;break;
++     }
++    }
++   }
+    if(!ambiguous)return linked?[linkMember(linked,${resolved})]:[m];
+   }
+   if(!context.orders){
+    const parents=context.parents;
+    if(parents.locate&&parents.restore){
+-    const orders=new Map(),sources=new Map();
++    const orders=new Map(),sources=new Map(),spool=globalThis.__LINK_EVIDENCE?.();
++    const restore=pos=>spool?spool.read(pos):parents.restore(pos);
+     for(const f of parents){
+      if(!countedFact(f)&&f.kind!=='product_cost')continue;
+-     const location=parents.locate(f);
++     const location=spool?spool.write(f):parents.locate(f);
+      if(!Number.isSafeInteger(location))throw Error('Product-link fact has no frozen ledger location');
+      if(String(f.source_id).startsWith('platform:'))sources.set(f.source_id,location);
+      if(f.external_order_id){
+@@ -234,14 +245,14 @@
+     let previousKey,previousRows;
+     context.orders={get(key){
+      if(key!==previousKey){
+-      previousRows=orders.get(key)?.map(position=>parents.restore(position));
++      previousRows=orders.get(key)?.map(position=>restore(position));
+       previousKey=key;
+      }
+      return previousRows;
+     }};
+     context.sources={get(key){
+      const position=sources.get(key);
+-     return position===undefined?undefined:parents.restore(position);
++     return position===undefined?undefined:restore(position);
+     }};
+    }else{${populateContext}}
+    delete context.parents;
+--- a/saas-collab-system/backend/apps/finance/summary_order_ledger.cjs
++++ b/saas-collab-system/backend/apps/finance/summary_order_ledger.cjs
+@@ -568,6 +568,33 @@
+  }
+  return ranked.sort((a,b)=>a.key.localeCompare(b.key)).map(entry=>entry.g);
+ }
++function linkEvidence(){
++ const root=fs.mkdtempSync(path.join(os.tmpdir(),'finance-links-'));
++ const file=path.join(root,'facts.bin');
++ let fd,size=0;
++ try{fd=fs.openSync(file,'wx+',0o600);fs.unlinkSync(file);fs.rmdirSync(root);}
++ catch(error){if(fd!==undefined)fs.closeSync(fd);fs.rmSync(root,{recursive:true,force:true});throw error;}
++ return {
++  write(f){
++   const {month,date,currency,kind,amount,cost_calculation}=f;
++   const body=serialize({month,date,currency,kind,amount,cost_calculation:cost_calculation&&{components:cost_calculation.components}});
++   if(body.length>2097152||size+4+body.length>96*1024*1024)throw Error('Link evidence exceeds limit');
++   const pos=size,header=Buffer.allocUnsafe(4);header.writeUInt32BE(body.length);
++   if(fs.writevSync(fd,[header,body],pos)!==body.length+4)throw Error('Incomplete link write');
++   size+=4+body.length;return pos;
++  },
++  read(pos){
++   const h=Buffer.allocUnsafe(4);
++   if(pos<0||pos+4>size||fs.readSync(fd,h,0,4,pos)!==4)throw Error('Invalid link evidence');
++   const n=h.readUInt32BE();
++   if(!n||n>2097152||pos+4+n>size)throw Error('Invalid link length');
++   const buf=Buffer.allocUnsafe(n);
++   if(fs.readSync(fd,buf,0,n,pos+4)!==n)throw Error('Incomplete link read');
++   return deserialize(buf);
++  },
++  close(){fs.closeSync(fd);}
++ };
++}
+ function groupLinks(s,sku,facts){
+  const compact=!!(s.lowHeap&&s.c.__NATIVE_LINK_AMOUNTS);
+  s.c.__NATIVE_LINK_COMPACT=compact;
+@@ -587,9 +614,10 @@
+  }
+  const spill=compact&&facts.locate?spillSkuMembers(facts):null;
+  if(spill)s.c.__NATIVE_LINK_STORE_MEMBER=(part,member)=>spill.append(part.members,member);
+- let links;
++ let links,evidence;
++ if(compact&&facts.locate&&facts.restore)s.c.__LINK_EVIDENCE=()=>evidence??=linkEvidence();
+  try{links=s.c.HTML2_PRODUCT_LINKS.group(compact?consumeSku():sku,facts);}
+- finally{delete s.c.__NATIVE_LINK_STORE_MEMBER;}
++ finally{delete s.c.__NATIVE_LINK_STORE_MEMBER;delete s.c.__LINK_EVIDENCE;evidence?.close();}
+  if(spill)for(const group of links)for(const part of group.skus)part.members=spill.members(part.members);
+  for(const g of links){
+   if(s.c.__NATIVE_LINK_AMOUNTS){
+--- a/saas-collab-system/backend/apps/finance/summary_read_query.py
++++ b/saas-collab-system/backend/apps/finance/summary_read_query.py
+@@ -496,12 +496,15 @@
+         share = staged and bool(info.get('source_manifest_sha256')) and bool(previews)
+         result = snapshot_checkpoint(checkpoint.with_suffix('.store.gz'), info['sha256'],
+             lambda: run_stage('store', lambda: query(derived, calculation, release=not share, snapshot_stage='store')))
+-        for preview in previews:
++        # Both the small order preview and the last order index page retire
++        # the VM. Run this boundary last when the snapshot shares one VM.
++        schedule = sorted(previews, key=lambda row: row['view'] == 'order') if share else previews
++        for preview in schedule:
+             view = preview['view']
+             page = snapshot_checkpoint(checkpoint.with_suffix(f'.{view}.gz'), info['sha256'],
+                 lambda: run_stage(view, lambda: query(
+                     derived, {**preview, **({'order_index_preview': True} if view == 'order' else {})},
+-                    release=(view == 'detail' if share else view != 'order'), snapshot_stage=view)))
++                    release=(view != 'order' and (not share or preview is schedule[-1])), snapshot_stage=view)))
+             prepared_pages.append((preview, page))
+             if view == 'order' and page['total'] > preview['page_size']:
+                 from .summary_order_index import build_index, published_order_totals
+@@ -525,6 +528,9 @@
+                         page = {**page, 'summary_totals': published_order_totals(snapshot_job_id, info['sha256'])}
+                         del page['order_index_deferred_totals']
+                     prepared_pages[-1] = (preview, page)
++        if share:
++            positions = {id(preview): i for i, preview in enumerate(previews)}
++            prepared_pages.sort(key=lambda pair: positions[id(pair[0])])
+     else:
+         result = query(derived, calculation)
+     result.update(direct_query=True, source_read_at=info['read_at'], source_read_ms=info['read_ms'],
