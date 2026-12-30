@@ -769,7 +769,8 @@ def read(request):
         current = ProductReview.objects.filter(store_id__in=shops).in_bulk(pk for pk, _ in sample)
         rows = [dict(id=pk, trigger_stars=stars, stars=current[pk].stars, removed=bool(current[pk].removed_at),
                      posted=current[pk].posted) for pk, stars in sample if pk in current]
-        return dict(**incident_entry(event), rows=rows)
+        fields = ("count", "samples", "points", "previous", "previous_points", "drop")
+        return dict(**incident_entry(event), rows=rows, facts={k: event.data[k] for k in fields if k in event.data})
     all_reviews = ProductReview.objects.filter(store_id__in=scopes)
     if view != "detail":
         all_reviews = all_reviews.filter(removed_at=None)

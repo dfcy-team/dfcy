@@ -204,6 +204,29 @@ def test_daily_report_weights_stores_and_keeps_decline_windows_and_sample_ids(se
     assert [r["id"] for r in read(drill="topic", topic="包装")["rows"]] == [row.pk]
 
 
+def test_evidence_freezes_both_periods_and_numerator_after_score_edit(setup):
+    from apps.sales_reviews.models import ReviewPolicy, ReviewEvent
+    from apps.sales_reviews.product_alerts import refresh
+    client, actor, store, row = setup
+    row.product, row.posted, row.stars = "compare", FRIDAY, 1
+    row.save()
+    for n, (age, stars) in enumerate([(8,5), (8,4), (1,5)]):
+        ProductReview.objects.create(store=store, shop="9", platform="shopee", product=row.product,
+                                     posted=FRIDAY-timedelta(days=age), stars=stars, external_id=f"alert-{n}")
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts=dict(DEFAULT, enabled=True,
+                                product_limits={"samples":2}))
+    refresh(store, {row.product}, FRIDAY)
+    row.stars = 5
+    row.save()
+    def read(action):
+        event = ReviewEvent.objects.get(kind="product_alert", action=action)
+        return client.get(BASE, dict(view="evidence", event=event.pk)).data["data"]
+    delta = read("评分下降")
+    assert delta["facts"] == dict(samples=2, previous=2, points=6, previous_points=9, drop=1.5)
+    assert delta["sample_count"] == 4 and delta["rule"]["current_start"]
+    assert read("差评率异常")["facts"] == dict(count=1, samples=2)
+
+
 def test_calendar_preview_matches_draft_not_saved_settings(setup):
     from apps.sales_reviews.models import ReviewPolicy, ReviewEvent
     client, actor, store, row = setup

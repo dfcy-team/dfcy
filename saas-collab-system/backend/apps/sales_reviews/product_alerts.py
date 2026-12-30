@@ -81,10 +81,12 @@ class SampleCounts:
 
 
 def snapshot(samples, name, topic, settings, now):
-    start = windows(now, settings).get(name)
+    periods = windows(now, settings)
+    start = periods.get(name)
     members = samples.members[(name, topic) if name == "同类投诉" else name]
     return dict(members=members, rule=dict(limits={**LIMITS, **settings.get("product_limits", {})},
                 start=start.isoformat() if start else None, end=now.isoformat(),
+                current_start=periods["本期"].isoformat() if name == "评分下降" else None,
                 source="有效评价加权" if name in ("低评分", "评分下降") else "有效评价，排除历史补录"))
 
 
@@ -117,7 +119,8 @@ def anomalies(samples, policy, official=None):
     if recent and previous:
         delta = Fraction(previous_points, previous) - Fraction(recent_points, recent)
         if delta >= Fraction(str(limits["drop"])):
-            hits["评分下降", ""] = dict(drop=float(delta), samples=recent, previous=previous)
+            hits["评分下降", ""] = dict(drop=float(delta), samples=recent, previous=previous,
+                                       points=recent_points, previous_points=previous_points)
     for name, count in samples.topics.items():
         if count >= limits["topic"]:
             hits["同类投诉", name] = dict(count=count)

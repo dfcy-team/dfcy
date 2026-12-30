@@ -2,7 +2,7 @@
 import ReviewEvidence from './ReviewEvidence.vue'
 import ReviewCard from './ReviewCard.vue'
 import ReviewCoverage from './ReviewCoverage.vue'
-import { ref, computed, onMounted, onBeforeUnmount, nextTick, inject } from 'vue'
+import { ref, computed, onBeforeMount, onMounted, onBeforeUnmount, nextTick, inject } from 'vue'
 import { routerKey } from 'vue-router'
 import { get,post,date,stamp,levels,stages,states,kinds } from './reviewWorkspace'
 import { ElMessageBox, ElMessage } from 'element-plus'
@@ -369,12 +369,13 @@ async function preview(recheck=false){
     if(n===generation && !pending.value)batch.value=items
   }finally{busy.value=false}
 }
+// Start the authorized snapshot while Vue mounts the filters and charts.
+onBeforeMount(initialize)
 onMounted(()=>{
   timer=setInterval(()=>{
     now.value=Date.now()+offset.value
     if(tab.value==='issues' && !loading.value && !pending.value && !checked.value.length && !assigning.value && !document.hidden)load(false)
   },15000)
-  initialize()
 })
 const shopsLoading=ref(false)
 async function initialize(){

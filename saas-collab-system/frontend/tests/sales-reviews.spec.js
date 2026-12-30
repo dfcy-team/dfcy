@@ -4,6 +4,7 @@ import ReviewConfig from '../src/views/sales-management/ReviewConfig.vue'
 import ElementPlus, { ElMessageBox } from 'element-plus'
 import SalesReviews from '../src/views/sales-management/SalesReviews.vue'
 import ReviewSync from '../src/views/sales-management/ReviewSync.vue'
+import ReviewEvidence from '../src/views/sales-management/ReviewEvidence.vue'
 import ReviewCard from '../src/views/sales-management/ReviewCard.vue'
 import ReviewDetail from '../src/views/sales-management/ReviewDetail.vue'
 
@@ -185,6 +186,27 @@ it('keeps a read-only shop in scope across offline retry and keyboard focus',asy
     await flushPromises()
     expect(w.text()).not.toContain('网络中断')
     expect(request.mock.calls.slice(1).map(([c])=>c.params.stores)).toEqual(['7','7'])
+    expect(request.mock.calls.every(([c])=>c.method==='get')).toBe(true)
+  }finally{w.unmount()}
+})
+
+it('shows the recorded sample denominators and omits unknown historical averages',async()=>{
+  const snapshot={action:'评分下降',store_count:1,sample_count:4,rule:{limits:{drop:0.3}},rows:[]}
+  request.mockResolvedValueOnce(ok({...snapshot,facts:{samples:2,previous:2,drop:1.5,points:6,previous_points:9}}))
+    .mockResolvedValueOnce(ok({...snapshot,facts:{samples:2,previous:2,drop:1.5}}))
+    .mockResolvedValueOnce(ok({...snapshot,action:'差评率异常',facts:{count:1,samples:2}}))
+  const w=mount(ReviewEvidence,{global,props:{event:1,stores:'3'},attachTo:document.body})
+  try{
+    await flushPromises()
+    expect(document.body.textContent).toContain('均分 4.50')
+    expect(document.body.textContent).toContain('均分 3.00')
+    await w.setProps({event:2})
+    await flushPromises()
+    expect(document.body.textContent).not.toContain('均分')
+    expect(document.body.textContent).toContain('下降 1.50 分')
+    await w.setProps({event:3})
+    await flushPromises()
+    expect(document.body.textContent).toContain('差评 1 / 2 条 · 差评率 50.00%')
     expect(request.mock.calls.every(([c])=>c.method==='get')).toBe(true)
   }finally{w.unmount()}
 })

@@ -37,6 +37,17 @@ onBeforeUnmount(()=>sequence++)
     <section v-else-if="data">
       <h3>{{data.action}} · {{data.store_count}} 家授权店铺 · 规则版本 {{data.version ?? '未知'}}</h3>
       <p>{{reason}}</p>
+      <template v-if="data.facts">
+        <p v-if="data.action==='评分下降' && data.facts.previous && data.facts.samples && data.facts.drop!=null">
+          上期 {{data.facts.previous}} 条<span v-if="data.facts.previous_points!=null">，均分 {{(data.facts.previous_points/data.facts.previous).toFixed(2)}}</span>
+          · 本期<span v-if="data.rule?.current_start">从 {{stamp(data.rule.current_start)}} 起</span>
+          {{data.facts.samples}} 条<span v-if="data.facts.points!=null">，均分 {{(data.facts.points/data.facts.samples).toFixed(2)}}</span>
+          · 下降 {{data.facts.drop.toFixed(2)}} 分
+        </p>
+        <p v-else-if="data.facts.count!=null && data.facts.samples">差评 {{data.facts.count}} / {{data.facts.samples}} 条 · 差评率 {{(100*data.facts.count/data.facts.samples).toFixed(2)}}%</p>
+        <p v-else-if="data.facts.samples && data.facts.points!=null">有效样本 {{data.facts.samples}} 条 · 均分 {{(data.facts.points/data.facts.samples).toFixed(2)}}</p>
+        <p v-else-if="data.facts.count!=null">命中 {{data.facts.count}} 条</p>
+      </template>
       <p v-if="data.rule">{{data.rule.source}} · {{data.rule.start?stamp(data.rule.start):'累计'}} 至 {{stamp(data.rule.end)}} · 北京时间</p>
       <p>{{stamp(data.created)}} 记录 · {{data.finished?stamp(data.finished)+' 结束 · '+data.recovery:'仍命中'}} · 仅预览</p>
       <p v-if="data.rule?.official">官方累计 {{data.rule.official}} 分，采集于 {{stamp(data.rule.collected)}}。平台未提供组成原评。</p>
