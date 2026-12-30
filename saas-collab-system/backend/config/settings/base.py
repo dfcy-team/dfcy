@@ -477,6 +477,10 @@ CELERY_BEAT_SCHEDULE = {
         'schedule': 60.0,
         'options': {'queue': 'platform-wallet', 'expires': 55},
     },
+    'scan-review-product-alerts': {
+        'task': 'apps.sales_reviews.tasks.scan_product_alerts', 'schedule': 60.0,
+        'options': {'queue': 'sales-reviews', 'expires': 55},
+    },
     'dispatch-review-sync': {
         'task': 'apps.sales_reviews.tasks.dispatch_review_sync', 'schedule': 60.0,
         'options': {'queue': 'sales-reviews', 'expires': 55},
