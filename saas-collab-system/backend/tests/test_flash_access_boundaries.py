@@ -102,3 +102,28 @@ def test_anonymous_and_inactive_users_cannot_view(shop):
     user.save(update_fields=['is_active'])
     client.force_authenticate(user)
     assert client.get(BASE+'workspace/').status_code == 403
+
+
+def test_mixed_role_flash_store_scope(shop):
+    from apps.flash_sales.permissions import visible_stores, _activity_rows
+    from apps.permissions.models import DataScope
+    from rest_framework.exceptions import PermissionDenied
+
+    admin, store, _ = shop
+    StoreMaster.objects.create(tenant=admin.tenant, platform=store.platform, code="OTHER", name="Other")
+    user, client = scoped_client(shop, ids=[])
+    scope = DataScope.objects.create(tenant=admin.tenant, role=Role.objects.get(code="scoped"),
+        scope_type="custom", config={"store_ids": [store.pk], "platform_ids": [store.platform_id],
+                                     "site_ids": [1], "warehouse_ids": [2]})
+    assert list(_activity_rows(user, "flash")) == [store]
+    assert list(visible_stores(user)) == [store]
+    assert [s["id"] for s in client.get(BASE+"workspace/").data["data"]["stores"]] == [store.pk]
+    with pytest.raises(PermissionDenied):
+        visible_stores(user, "execute")
+    for config in ({"platform_ids": [store.platform_id]}, {"store_ids": [store.pk], "unknown": [1]},
+                   {"store_ids": [store.pk], "platform_ids": [store.platform_id+1]},
+                   {"store_ids": [True, str(store.pk)]}):
+        scope.config = config
+        scope.save()
+        assert not _activity_rows(user, "flash").exists()
+        assert not visible_stores(user).exists()
