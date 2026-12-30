@@ -384,6 +384,10 @@ def test_after_sales_manual_close_and_store_boundary(setup):
     from apps.masterdata.models import StoreMaster
     second = StoreMaster.objects.create(tenant=store.tenant, platform=store.platform, code="other", name="other",
                                         country_code="PH", currency="PHP", timezone="Asia/Manila")
+    other_order = create_order(store.tenant, store, "other-order")
+    mismatch = AftersalesCase.objects.create(store=store, tenant=store.tenant, order=other_order, source_key="mismatch")
+    with pytest.raises(ValidationError, match="售后单不可用"):
+        transition(row, actor, "link_after", issue.version, after_id=mismatch.pk)
     wrong = AftersalesCase.objects.create(store=second, tenant=store.tenant, order=order, source_key="wrong")
     with pytest.raises(ValidationError, match="售后单不可用"):
         transition(row, actor, "link_after", issue.version, after_id=wrong.pk)
@@ -396,6 +400,10 @@ def test_after_sales_manual_close_and_store_boundary(setup):
         source_run=create_run(store.tenant, "refund_return", "after"), external_return_id="return-after",
         case_type="return_refund", raw_status="PENDING", normalized_status="pending", requested_at_utc=NOW,
         updated_at_utc=NOW, currency="PHP", refund_amount="20.0000", payload_hash="a"*64)
+    case.return_status = "partial"
+    case.save()
+    with pytest.raises(ValidationError, match="尚未完成"):
+        transition(row, actor, "resolve", issue.version, note="partial")
     case.refund = refund
     case.return_status = "received"
     case.save()
@@ -409,12 +417,17 @@ def test_after_sales_manual_close_and_store_boundary(setup):
     refund.save()
     done = transition(row, actor, "resolve", issue.version, note="confirmed")
     assert done.state == "resolved" and done.next_check is None
+    reopened = transition(row, actor, "reopen", done.version)
+    refund.normalized_status = "cancelled"
+    refund.save()
+    with pytest.raises(ValidationError, match="关联退款尚未完成"):
+        transition(row, actor, "resolve", reopened.version, note="invalid")
 
 
 def test_multilingual_rule_preview_only(setup):
     from apps.sales_reviews.models import ReviewSettings, ReviewReply
     from apps.sales_reviews.service import decision
-    _, actor, store, row = setup
+    client, actor, store, row = setup
     row.stars, row.text = 4, "great"
     cfg = ReviewSettings(store=store, editor=actor, enabled_since=row.posted, auto_enabled=True,
         templates=[dict(name=name, language=lang, site=site, content=name)
@@ -425,6 +438,12 @@ def test_multilingual_rule_preview_only(setup):
     first = decision(row, cfg, trace)
     assert first[0] == "auto" and first[1] in ("one","two")
     assert first == decision(row, cfg) and trace["delay_minutes"] == 15
+    row.save()
+    cfg.save()
+    from tests.test_reviews_v3 import BASE
+    detail = client.get(BASE, dict(view="detail", review=row.pk)).data["data"]
+    assert detail["suggestion_trace"] == trace
+    assert {item["name"] for item in detail["templates"]} == {"one","two"}
     row.text = "great but late"
     assert decision(row, cfg, trace)[0] == "manual" and "排除" in trace["reason"]
     row.text = "great"
@@ -778,6 +797,15 @@ def test_defaults_override_restore_and_stale_save(setup):
     publish(7)
     assert config(store)["alerts"]["hours"][0] == 5
     assert config(other)["alerts"]["hours"][0] == 7
+    global_params = {"view":"config","store":store.pk,"mode":"defaults"}
+    global_config = client.get(BASE, global_params).data["data"]
+    assert global_config["alerts"]["hours"][0] == 7
+    assert global_config["auto_enabled"] is False and global_config["scheduled"] is False
+    assert "hours" in global_config["section_fields"]["clock"]
+    from tests.test_reviews_v3 import grant, user_for, client_for, READ
+    reader = user_for(store.tenant, "readonly-defaults")
+    grant(reader, READ)
+    assert client_for(reader).get(BASE, global_params).status_code == 403
     cfg = config(store)
     cfg.update(mode="restore", sections=["clock"])
     assert save(store,cfg).status_code == 200
@@ -803,10 +831,15 @@ def test_bulk_copy_rechecks_permissions_and_disables_rules(setup):
     assert response.status_code == 200
     assert all(r["reason"] for r in response.data["data"]["rows"])
     assert not ReviewSettings.objects.filter(store=target).exists()
-    config.alerts["owner"] = actor.pk
+    config.alerts.update(owner=actor.pk, auto_assign=True)
     config.save()
     planned=client.post(url,payload,format="json").data["data"]["rows"]
     assert not planned[0]["reason"] and planned[1]["reason"]
+    changes = {d["field"]:d for d in planned[0]["differences"]}
+    assert changes["owner"]["before"] is None and changes["owner"]["after"] == actor.pk
+    assert changes["rules"]["after"][0]["enabled"] is False
+    assert planned[0]["receivers"]["after"][0]["id"] == actor.pk
+    assert "differences" not in planned[1] and "receivers" not in planned[1]
     payload.update(confirm=True, versions={str(target.pk):planned[0]["version"]})
     result=client.post(url,payload,format="json").data["data"]["rows"]
     assert result[0]["saved"] and result[1]["reason"]
@@ -872,6 +905,8 @@ def test_incremental_cold_item_one_and_zero(setup):
         with patch("apps.sales_reviews.platforms.timezone.now",return_value=now+timedelta(minutes=7)):
             result=synchronize(cfg)
         assert [result[k] for k in ("added","history_calls","detail_calls","limits")] == [0,1,0,0]
+        assert result["coverage_complete"] and not result["earliest"] and not result["latest"]
+        assert result["requested_until"] == (now+timedelta(minutes=7)).isoformat()
         send.assert_not_called()
     assert not ReviewReply.objects.exists() and not ReviewEvent.objects.filter(status="queued").exists()
 
@@ -1020,6 +1055,15 @@ def test_cross_spu_monitor_recovery_and_revoke(setup):
     assert events.filter(finished=None).count() == 2
     detail = client.get(BASE, params).data["data"]
     assert len({x["anchor"] for x in detail["cross_alerts"] if x["name"] == "集中差评"}) == 2
+    second.alerts["product_limits"]["burst_hours"] = 1
+    second.save()
+    ProductReview.objects.filter(external_id="mon").update(posted=clock.now()-timedelta(hours=2))
+    scan()
+    remaining = events.get(finished=None)
+    assert remaining.store_id == store.pk
+    assert events.filter(store=other, finished__isnull=False).latest("pk").data["recovery"]
+    detail = client.get(BASE, params).data["data"]
+    assert [x["anchor"] for x in detail["cross_alerts"] if x["name"] == "集中差评"] == [store.code]
     actor.is_active = False
     actor.save()
     scan()
@@ -1177,6 +1221,27 @@ def test_review_mapping_scoped_unlink_and_relink(setup):
     for code in ("products.master.view", "menu.products.products_master.view"):
         grant(actor, code)
     assert variant()["master_id"] == spu.pk
+    for word,expected in [("ABC-S",1),("small",1),("product",1),("not-found",0)]:
+        overview = client.get(BASE, dict(view="stats",product_search=word)).data["data"]
+        assert overview["products"]["count"] == expected
+    assert client.post(url, change, format="json").status_code == 400
+
+    def preview():
+        return client.post(url, dict(change, preview=True), format="json").data["data"]
+
+    impact = preview()
+    assert impact["affected"] == 1 and impact["skipped"] == 0
+    assert impact["previous_spu"] == "ABC" and not impact["spu"]
+    assert not ReviewEvent.objects.filter(kind="mapping").exists()
+    assert variant()["master_id"] == spu.pk
+    change["proof"] = impact["proof"]
+    extra = type(row).objects.create(store=store, product=row.product, sku=row.sku, external_id="second",
+        shop=row.shop, platform=row.platform, stars=3, posted=row.posted)
+    assert client.post(url, change, format="json").status_code == 400
+    extra.removed_at = row.posted
+    extra.save()
+    assert preview()["skipped"] == 1
+    change["proof"] = preview()["proof"]
     assert client.post(url, change, format="json").status_code == 200
     assert variant()["internal"] is None
     assert client.get(BASE, dict(view="stats", group="unmapped")).data["data"]["total"] == 1
@@ -1184,6 +1249,10 @@ def test_review_mapping_scoped_unlink_and_relink(setup):
     change.update(previous="", code="unknown")
     assert client.post(url, change, format="json").status_code == 400
     change["code"] = sku.sku_code
+    assert client.post(url, change, format="json").status_code == 400
+    impact = preview()
+    assert (impact["spu"], impact["sku"]) == ("ABC", "ABC-S")
+    change["proof"] = impact["proof"]
     assert client.post(url, change, format="json").status_code == 200
     assert variant()["internal"] == sku.sku_code
     assert client.get(BASE, dict(view="product", spu=spu.pk)).data["data"]["lifetime"]["total"] == 1
@@ -1285,8 +1354,20 @@ def test_enable_auto_requires_matching_trial(setup):
     def save():
         return client.post(url+"configure/", data, format="json").status_code
     assert save() == 400 and not ReviewSettings.objects.exists()
+    from apps.sales_reviews.models import ProductReview
+    from datetime import timedelta
+    first = ProductReview.objects.get(store=store)
+    for i in range(121):
+        ProductReview.objects.create(store=store, shop=first.shop, platform=first.platform, external_id=f"trial{i}",
+            posted=first.posted+timedelta(seconds=i+1), text="Great", stars=5 if i != 119 else 1,
+            replied=i == 117, imported_history=i == 118)
     trial = client.post(url+"trial/", data, format="json").data["data"]
     assert trial["mode"] == "auto" and not trial["outbound"]
+    batch = trial["batch"]
+    assert batch["hits"] == 117 and len(batch["rows"]) == 120
+    assert batch["rows"][0]["content"] == "Hello" and batch["rows"][0]["template"] == "hello"
+    assert all(r["reason"] and not r["content"] for r in batch["rows"][1:4])
+    assert not ReviewSettings.objects.exists() and not ReviewReply.objects.exists()
     data["trial_proof"] = trial["trial_proof"]
     data["templates"][0]["content"] = "Changed"
     assert save() == 400
@@ -1437,6 +1518,9 @@ def test_translation_reads_hit_cache_and_never_leak_into_reply(setup):
     cached.failed = True
     cached.save()
     assert read() == ("","翻译失败")
+    row.text = "New content"
+    row.save()
+    assert "失效" in read()[1]
     row.text=""
     row.save()
     assert read() == ("","仅评分")
@@ -1516,10 +1600,14 @@ def test_missing_revoked_and_active_staff_assignment(setup):
     detail = client.get(BASE, {"view":"detail","review":row.pk}).data["data"]
     assert user.pk not in {p["id"] for p in detail["staff"]}
     assert detail["card"]["owner_name"] == "需重新指派"
+    lost = client.get(BASE, {"view":"issues","revoked":"1"}).data["data"]
+    assert lost["handoff"]["revoked"] == 1 and lost["handoff"]["earliest"] == deadline
+    assert [r["id"] for r in lost["rows"]] == [row.pk]
     for stage in ("unassigned","open"):
         assert client.get(BASE, {"view":"issues","stage":stage}).data["data"]["count"] == 1
     issue = transition(row,manager,"assign",issue.version,manager.pk)
     assert issue.due == deadline and issue.owner_id == manager.pk
+    assert client.get(BASE, {"view":"issues","revoked":"1"}).data["data"]["count"] == 0
     assert all(r["id"] != user.pk for r in stage_routes(issue,"到期升级"))
     assert ReviewEvent.objects.filter(review=row, action="转交",data__previous_owner=user.pk).exists()
 
@@ -1618,6 +1706,9 @@ def test_cursor_task_history_recovery_and_no_outbound(setup):
         assert client.post(f"{BASE}{store.pk}/history/",{"start":day,"end":day},format="json").status_code == 200
         history = job()
         assert history.status=="success" and cfg.last_sync == recent and len(history.data["window"])==2
+        assert history.data["sync_kind"] == "七日内补录"
+        assert history.data["earliest"] == history.data["latest"]
+        assert history.data["coverage_complete"] is True
         archived = ProductReview.objects.get(external_id="803")
         assert archived.imported_history and not hasattr(archived, "issue")
         send.assert_not_called()
@@ -1818,8 +1909,18 @@ def test_order_detail_requires_separate_order_scope(setup):
     def detail():
         return client.get(BASE, {"view":"detail","review":row.pk}).data["data"]
     assert detail()["linked_order"] is None
+    assert detail()["order_reason"] == "无订单查看权限"
+    assert not detail()["order_id"] and not detail()["after_cases"]
     grant(actor,"sales_management.orders.view")
     assert detail()["linked_order"] == order.external_order_id
+    assert detail()["order_id"] == order.pk
+    assert detail()["order_status"] == order.normalized_status
+    from apps.sales_management.aftersales import AftersalesCase, READ
+    case = AftersalesCase.objects.create(store=store, tenant=store.tenant, order=order,
+                                         source_key="local", return_status="pending")
+    assert not detail()["after_cases"]
+    grant(actor, READ)
+    assert detail()["after_cases"][0]["id"] == case.pk
     row.order_ref = "unlinked"
     row.save()
     assert detail()["linked_order"] is None
@@ -1831,7 +1932,7 @@ def test_two_platform_three_variants_drill_and_empty_days(setup):
     from apps.masterdata.models import StoreMaster, PlatformMaster
     from apps.sales_reviews.models import ProductReview
     from tests.test_reviews_v3 import BASE
-    client, _, store, row = setup
+    client, actor, store, row = setup
     tenant = store.tenant
     platform = PlatformMaster.objects.create(tenant=tenant, code="lz", name="Lazada", platform_type="lazada")
     peer = StoreMaster.objects.create(tenant=tenant, platform=platform, code="lz", name="lz",
@@ -1852,6 +1953,19 @@ def test_two_platform_three_variants_drill_and_empty_days(setup):
     data = client.get(BASE, params).data["data"]
     assert [point["total"] for point in data["trend"]] == [0,0,6]
     assert len(data["comparison"]) == 6
+    assert {g["platform"]: (g["valid"],g["avg"]) for g in data["by_platform"]} == {
+        "shopee":(3,2), "lazada":(3,2)}
+    assert {g["store_id"]:g["total"] for g in data["by_store"]} == {store.pk:3,peer.pk:3}
+    for group in data["by_platform"]:
+        rows = client.get(BASE,dict(params,view="list",product_platform=group["platform"])).data["data"]["rows"]
+        assert len(rows)==3 and all(r["platform"]==group["platform"] for r in rows)
+    from apps.sales_reviews.models import ReviewPolicy
+    ProductReview.objects.filter(pk__in=ids.values()).update(text="broken broken")
+    ReviewPolicy.objects.create(store=peer, alerts={"topic_rules":{"质量":["defective"]}}, editor=actor)
+    result = client.get(BASE, params).data["data"]
+    assert result["keywords"]["broken"] == 3
+    hits = client.get(BASE,dict(params,view="list",keyword="broken")).data["data"]["rows"]
+    assert {r["id"] for r in hits} == {pk for (s,k),pk in ids.items() if s==store.pk}
     for shop in (store,peer):
         scoped = client.get(BASE, dict(params, stores=shop.pk)).data["data"]
         assert len(scoped["comparison"]) == 3

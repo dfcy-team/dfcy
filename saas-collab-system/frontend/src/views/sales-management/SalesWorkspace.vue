@@ -356,6 +356,10 @@ async function loadReminderAccess() {
   try { const response = await reminderOptions(); if (response?.success && response.data.can_send) reminderSources.value = response.data.sources; } catch { /* No shortcut without confirmed access. */ }
 }
 onMounted(loadReminderAccess);
+onMounted(() => {
+  const id = route.query.review_order;
+  if (props.mode === 'orders' && /^[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id))) selectRow({ id: Number(id) });
+});
 watch(() => [auth.authorizationStale, auth.currentUser, props.mode], loadReminderAccess);
 
 const UI_STATES = ['loading', 'empty', 'error', 'pending', 'stale', 'partial'];

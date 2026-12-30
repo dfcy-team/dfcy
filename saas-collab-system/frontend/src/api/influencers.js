@@ -223,7 +223,7 @@ export const fetchDuplicateSampleRecords = (influencer, { signal } = {}) => requ
 );
 
 export const fetchInfluencers = (params = {}) => requestWithMockFallback(
-  { method: 'get', url: `${API_ROOT}/`, params },
+  { method: 'get', url: `${API_ROOT}/`, params, noMockFallback: true },
   () => influencerMocks.list(params),
   'influencers.list'
 );

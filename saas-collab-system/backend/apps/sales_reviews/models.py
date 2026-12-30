@@ -34,6 +34,7 @@ class ProductReview(models.Model):
     removed_at = models.DateTimeField(null=True, editable=False)
     imported_history = models.BooleanField(null=True, editable=False)
     replied = models.BooleanField(null=True)
+    reply_restricted = models.BooleanField(null=True, editable=False)
     response = models.TextField(blank=True)
 
     class Meta:

@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({ fetchSalesPage: vi.fn(), fetchSalesFilters: vi.fn(), fetchSalesOrderDetail: vi.fn(), createSalesExport: vi.fn() }));
 vi.mock('../src/api/salesManagement', () => api);
 vi.mock('../src/api/feishuReminders', () => ({ reminderOptions: vi.fn().mockResolvedValue({ data: {} }) }));
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }), useRoute: () => ({ query: {} }) }));
+const query = vi.hoisted(() => ({}));
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }), useRoute: () => ({ query }) }));
 vi.mock('../src/stores/auth', () => ({ useAuthStore: () => ({ currentUser: { permissions: [] } }) }));
 import SalesWorkspace from '../src/views/sales-management/SalesWorkspace.vue';
 
@@ -32,6 +33,16 @@ async function openDetail(data) {
 }
 
 describe('sales order field details', () => {
+  it('loads the authorized review order by primary key on entry', async () => {
+    query.review_order = '42';
+    try {
+      api.fetchSalesOrderDetail.mockResolvedValue({ success: true, data: { id: 42, platform: 'shopee', currency: 'PHP' } });
+      wrapper = mount(SalesWorkspace, { props: { mode: 'orders' }, global: { stubs, directives: { loading: () => {} } } });
+      await flushPromises();
+      expect(api.fetchSalesOrderDetail).toHaveBeenCalledWith(42, {});
+      expect(wrapper.vm.selectedRow.id).toBe(42);
+    } finally { delete query.review_order; }
+  });
   it('separates refund status amounts and flags an unreconciled item instead of showing zero', async () => {
     await openDetail({ id: 1, platform: 'shopee', currency: 'PHP', refund_summary: {
       case_count: 3, refund_amount: '20', accepted_amount: '30', cancelled_amount: '40' },

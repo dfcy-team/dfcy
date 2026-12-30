@@ -75,6 +75,13 @@ describe('requestWithMockFallback mutation safety', () => {
     expect(response.data).toMatchObject({ value: 1 });
   });
 
+  it.each(['timeout of 10000ms exceeded', 'network unavailable'])('never substitutes demo creators on %s', async (message) => {
+    const { fetchInfluencers } = await import('../src/api/influencers');
+    axiosMocks.request.mockRejectedValueOnce(new Error(message));
+    const response = await fetchInfluencers({ ordering: '-profile__historical_gmv' });
+    expect(response).toMatchObject({ success: false, message, data: null });
+  });
+
   it('treats the OAuth callback GET as a mutating production request', async () => {
     const response = await completeSyntheticStoreAuthorization('shopee', { state: 'state-from-provider' });
 

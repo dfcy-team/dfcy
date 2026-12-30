@@ -5,7 +5,7 @@ from django.utils.crypto import salted_hmac
 
 from django.db import transaction
 from django.db.models import Avg, Case, Count, F, IntegerField, Q, Value, When, DateTimeField
-from django.db.models import DateField, Min, Sum
+from django.db.models import DateField, Max, Min, Sum
 from django.db.models.functions import Cast, Coalesce
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -18,14 +18,14 @@ from apps.listings.models import PlatformProductDetail
 from apps.masterdata.models import StoreMaster
 from apps.products.models import ProductSKU
 from apps.permissions.services import check_user_permission
-from .alerts import (DEFAULT, limit_hours, default_owner, eligible, policy_for, preview_card, preview_routes, phase, redact, risk,
+from .alerts import (CHANNEL_EVENTS, DEFAULT, severe_reasons, limit_hours, default_owner, eligible, policy_for, preview_card, preview_routes, phase, redact, risk,
                      related_cases, exchanges, check_after, routes, transition, translation, warning_at)
 from .api import SettingsInput, require_trial, trial_proof
-from .worktime import elapsed
+from .worktime import advance, elapsed
 from .exports import export_xlsx
-from .configuration import FIELDS, apply_sections, can_set_defaults, snapshot
+from .configuration import FIELDS, apply_sections, can_set_defaults, merge, snapshot
 from .models import ReviewDefaults, ReviewMapping
-from .product_alerts import EVENTS, TOPICS, topics, cross_store_preview
+from .product_alerts import EVENTS, TOPICS, topics, cross_store_preview, finish_cross
 from .models import ProductReview, ReviewCase, ReviewEvent, ReviewPolicy, ReviewReply, ReviewSettings
 from .service import READ, MANAGE, stores, decision
 from .tasks import BJ, submit_sync
@@ -101,11 +101,15 @@ def config_data(store):
                 version=policy.version, updated=policy.updated, last_sync=cfg.last_sync, status=cfg.status)
 
 
+def legacy_due():
+    return Case(*[When(stars=i+1, first_seen_at__isnull=True, then=F("posted")+timedelta(hours=h))
+                  for i, h in enumerate((2, 4, 24))], output_field=DateTimeField())
+
+
 def priority(qs):
     # Existing low ratings remain visible without creating synthetic production tickets.
     level = Coalesce("issue__level", "stars", output_field=IntegerField())
-    due = Case(*[When(stars=i+1, then=F("posted")+timedelta(hours=h))
-                 for i, h in enumerate((2, 4, 24))], output_field=DateTimeField())
+    due = legacy_due()
     warn = Case(*[When(stars=i+1, then=F("posted")+timedelta(hours=h*0.8))
                   for i, h in enumerate((2, 4, 24))], output_field=DateTimeField())
     return qs.filter(Q(stars__lte=3, first_seen_at__isnull=True) | Q(issue__isnull=False)).annotate(
@@ -156,7 +160,10 @@ def map_variant(store, user, data):
     sku = sz.CharField(max_length=191).run_validation(data.get("sku"))
     code = sz.CharField(max_length=80, allow_blank=True).run_validation(data.get("code"))
     scope = ProductReview.objects.filter(store=store, product=product, sku=sku)
-    if not scope.select_for_update().order_by("pk").first():
+    preview = data.get("preview") is True
+    rows = scope if preview else scope.select_for_update()
+    samples = list(rows.order_by("pk").values_list("pk", "removed_at"))
+    if not samples:
         raise ValidationError("未找到该店铺规格")
     before = mapped_products(scope).get((store.pk, product, sku))
     current = targets.filter(pk=before).first() if before else None
@@ -169,10 +176,23 @@ def map_variant(store, user, data):
         raise ValidationError("未找到有权查看的内部 SKU")
     if before == (target.pk if target else None):
         raise ValidationError("关联未变化")
+    skipped = sum(removed is not None for _, removed in samples)
+    affected = len(samples) - skipped
+    if not affected:
+        raise ValidationError("该规格没有有效评价")
+    impact = dict(affected=affected, skipped=skipped, previous_spu=current.spu.spu_code if current else "",
+                  spu=target.spu.spu_code if target else "", sku=code)
+    inputs = (user.pk, store.pk, product, sku, before, data.get("previous"), target.pk if target else None,
+              target.spu_id if target else None, samples, impact)
+    proof = salted_hmac("review.mapping", repr(inputs), algorithm="sha256").hexdigest()
+    if preview:
+        return dict(impact, proof=proof)
+    if data.get("proof") != proof:
+        raise ValidationError("请重新预览关联影响并确认")
     ReviewMapping.objects.update_or_create(store=store, product=product, sku=sku, defaults={"internal":target})
     ReviewEvent.objects.create(store=store, actor=user, kind="mapping", action="关联规格" if target else "解除关联",
         status="saved", data=dict(product=product, sku=sku, previous=before, current=target.pk if target else None))
-    return dict(affected=scope.count())
+    return dict(affected=affected)
 
 
 def unavailable_owners(qs):
@@ -198,6 +218,15 @@ def topic_groups(qs):
     return groups
 
 
+def keyword_stores(qs):
+    assignments = {}
+    for groups in topic_groups(qs).values():
+        for terms, stores_for_rule in groups.items():
+            for term in terms:
+                assignments.setdefault(term, set()).update(stores_for_rule)
+    return assignments
+
+
 def topic_filter(name, groups):
     condition = Q(corrected_topics__contains=f"\n{name}\n")
     for terms, stores_for_rule in groups.get(name, {}).items():
@@ -209,10 +238,45 @@ def topic_filter(name, groups):
     return condition
 
 
+ANSWERED = Q(replied=True) | Q(attempt__status="sent")
+OPENABLE = Q(replied=False, attempt__isnull=True, removed_at=None)
+UNKNOWN_REPLY = ((Q(replied__isnull=True) & ~Q(reply_restricted=True) & Q(attempt__isnull=True))
+                 | Q(attempt__status="unknown")) & ~ANSWERED
+RESTRICTED = ~ANSWERED & ~OPENABLE & ~UNKNOWN_REPLY
+
+
+def next_reply(qs, current, managed):
+    # Keep the list ordering (including its tie breaker), not just the current page.
+    found = False
+    rows = qs.values_list("pk", "store_id", "platform", "replied", "attempt__pk", "issue__state")
+    for index, (pk, store, platform, replied, attempt, stage) in enumerate(rows.iterator(chunk_size=500)):
+        if pk == current:
+            found = True
+        elif (found and store in managed and platform in ("shopee", "lazada")
+              and replied is False and not attempt and stage != "resolved"):
+            return dict(id=pk, page=index // 30 + 1)
+    if not found:
+        raise ValidationError("当前评价已不在筛选范围，请刷新列表")
+    return dict(id=None, page=None)
+
+
 def filter_reviews(qs, p, now):
+    if p.get("product_platform"):
+        qs = qs.filter(platform=p["product_platform"])
+    if p.get("keyword"):
+        term = p["keyword"]
+        qs = qs.filter(text__icontains=term, store_id__in=keyword_stores(qs).get(term, set()))
     if p.get("topic"):
         qs = qs.filter(topic_filter(p["topic"], topic_groups(qs)))
-    qs = dated(qs, "first_seen_at" if p.get("date_field") == "first_seen" else "posted", p)
+    field = "first_seen_at" if p.get("date_field") == "first_seen" else "posted"
+    if p.get("view") == "issues" and p.get("date_field") == "found":
+        field = "issue__found"
+    if p.get("owner_id"):
+        owner = p["owner_id"]
+        qs = qs.filter(issue__owner_id=None if owner == "none" else number(owner))
+    if p.get("view") == "list" and p.get("follow"):
+        qs = qs.filter(issue__state=p["follow"])
+    qs = dated(qs, field, p)
     if p.get("content") == "videos":
         qs = qs.filter(videos__isnull=False).exclude(videos=[])
     elif p.get("content") == "images":
@@ -257,13 +321,13 @@ def filter_reviews(qs, p, now):
         from django.db.models.functions import SHA256
         qs = qs.filter(Q(order_ref=word) | Q(sku__icontains=word) | Q(text__icontains=word) | Q(product__icontains=word) |
                        Q(translation__chinese__icontains=word, translation__source_digest=SHA256("text")) | names)
-    openable = Q(replied=False, attempt__isnull=True, removed_at=None)
-    answered = Q(replied=True) | Q(attempt__status="sent")
+    openable, answered = OPENABLE, ANSWERED
     conditions = {"auto": Q(attempt__status="sent", attempt__automatic=True),
                   "manual": Q(attempt__status="sent", attempt__automatic=False),
                   "unanswered": Q(replied=False) & ~answered, "open": openable, "sent": answered,
                   "failed": Q(attempt__status__in=["unknown", "pending", "rejected"]),
-                  "blocked": ~answered & ~openable, "unknown": Q(replied__isnull=True) & ~answered}
+                  "blocked": ~answered & ~openable, "unknown": UNKNOWN_REPLY, "restricted": RESTRICTED,
+                  "reply_base": answered | openable}
     if p.get("state") in conditions:
         qs = qs.filter(conditions[p["state"]])
     if p.get("view") == "issues":
@@ -271,6 +335,8 @@ def filter_reviews(qs, p, now):
         stage = p.get("stage", "open")
         if stage in ("open", "late", "late24", "soon", "backlog"):
             qs = qs.exclude(stage="resolved")
+        if p.get("unassigned") == "1":
+            qs = qs.exclude(stage="resolved").filter(Q(stage="unassigned") | unavailable_owners(qs))
         if stage == "late":
             qs = qs.filter(deadline__lte=now)
         elif stage == "late24":
@@ -288,8 +354,16 @@ def filter_reviews(qs, p, now):
             qs = qs.filter(Q(issue__owner__full_name__icontains=owner) | Q(issue__owner__username__icontains=owner))
         if p.get("level"):
             qs = qs.filter(rank=number(p["level"]))
+        if p.get("sort") == "deadline":
+            return qs.order_by(Case(When(stage="resolved", then=1), default=0), "deadline", "-pk")
+        if p.get("sort") in ("-posted", "stars"):
+            return qs.order_by(p["sort"], "-pk")
         return qs.order_by(Case(When(stage="resolved", then=2), When(deadline__lte=now, then=0), default=1),
                            "deadline", "rank", "-pk")
+    if p.get("sort") == "deadline":
+        return qs.annotate(sort_due=Coalesce("issue__due", legacy_due())).order_by(
+            Case(When(issue__state="resolved", then=1), When(sort_due__isnull=True, then=2), default=0),
+            F("sort_due").asc(nulls_last=True), "-pk")
     if p.get("sort") in ("-posted", "posted", "stars", "-stars"):
         return qs.order_by(p["sort"], "-pk")
     return qs.order_by(Case(When(openable, then=0), default=1), "stars", "-posted", "-pk")
@@ -315,10 +389,10 @@ def totals():
                 good=Count("pk", filter=Q(sentiment="good")), low=Count("pk", filter=Q(sentiment="low")),
                 avg=Avg("stars", filter=Q(stars__range=(1, 5))),
                 unanswered=Count("pk", filter=Q(replied=False) & ~Q(attempt__status="sent")),
-                unknown=Count("pk", filter=Q(replied__isnull=True) & ~Q(attempt__status="sent")))
+                unknown=Count("pk", filter=UNKNOWN_REPLY))
 
 
-def stats(qs, params, now):
+def stats(qs, params, now, user=None):
     qs = qs.order_by()
     start, end = window(params)
     end = end or datetime.combine(now.astimezone(BJ).date()+timedelta(days=1), time.min, BJ)
@@ -394,7 +468,32 @@ def stats(qs, params, now):
         return rank, g["mapped"] or 0, g["shop_key"], g["product_key"], g["sku_key"]
 
     offset = (number(params.get("page", 1))-1)*30
-    products = sorted(groups.values(), key=sort_key)
+    word = params.get("product_search", "").strip()[:180]
+    labels = set(filter(None, params.get("anomalies", "").split(",")))
+    if word:
+        title_matches = set(PlatformProductDetail.objects.filter(store_id__in=qs.values("store_id"),
+            tenant_id=F("store__tenant_id"), title__icontains=word).values_list("store_id", "platform_product_id"))
+        internal = set()
+        if user and all(check_user_permission(user, code) for code in (
+                "menu.products.products_master.view", "products.master.view")):
+            internal = set(visible_skus(user).filter(Q(sku_code__icontains=word) | Q(spu__spu_code__icontains=word)
+                | Q(product_name__icontains=word) | Q(spu__product_name__icontains=word)).values_list("pk", flat=True))
+    products = []
+    for group in groups.values():
+        variants = group["variants"]
+        group["labels"] = sorted({label for v in variants
+            for label in abnormal.get((v["store_id"], v["product"]), {}).get("labels", [])})
+        if params.get("problems") == "1" and not (group["low"] or group["labels"]):
+            continue
+        if labels and not labels.issubset(group["labels"]):
+            continue
+        if word and not any((v["store_id"], v["product"]) in title_matches
+                or mapping.get((v["store_id"], v["product"], v["sku"])) in internal
+                or word.casefold() in v["product"].casefold() or word.casefold() in v["sku"].casefold()
+                for v in variants):
+            continue
+        products.append(group)
+    products.sort(key=sort_key)
     shown = products if params.get("export") == "xlsx" else products[offset:offset+30]
     selected = {id(g) for g in shown}
     cutoff = datetime.combine(now.astimezone(BJ).date()+timedelta(days=1), time.min, BJ)
@@ -422,8 +521,6 @@ def stats(qs, params, now):
             n = group.get(key+"_n")
             group[key+"_avg"] = group.get(key+"_points", 0)/n if n else None
         group["change"] = group["week_avg"]-group["prior_avg"] if group["week_avg"] and group["prior_avg"] else None
-        group["labels"] = sorted({label for variant in group["variants"]
-            for label in abnormal.get((variant["store_id"], variant["product"]), {}).get("labels", [])})
     if dimension == "platform" and shown:
         by_product = {(g["shop_key"], g["product_key"]): g for g in shown}
         snapshots = ReviewEvent.objects.filter(kind="rating", store_id__in={s for s, _ in by_product},
@@ -446,6 +543,7 @@ def stats(qs, params, now):
             variant["shop"] = shop_codes.get(variant["store_id"], "")
         g["title"], g["picture"] = names.get((g["shop_key"], g["product_key"]), ("", ""))
     return dict(**summary, distribution=distribution, as_of=now,
+                anomaly_types=sorted({label for item in abnormal.values() for label in item["labels"]}),
                 products=dict(count=len(products), rows=shown))
 
 
@@ -474,6 +572,7 @@ def issue_for(row):
 
 def serialize_rows(rows, managed, detail=False):
     products = catalog(rows)
+    policies = dict(ReviewPolicy.objects.filter(store_id__in={r.store_id for r in rows}).values_list("store_id", "alerts"))
     owners = {r.issue.owner_id for r in rows if getattr(r, "issue", None) and r.issue.owner_id}
     bound = set(FeishuIdentity.objects.filter(tenant_id=rows[0].store.tenant_id, user_id__in=owners, status="active")
                 .exclude(open_id="").values_list("user_id", flat=True)) if owners else set()
@@ -486,13 +585,25 @@ def serialize_rows(rows, managed, detail=False):
         can = r.store_id in managed
         state = ("平台已删除" if r.removed_at else "已回复" if r.replied or (attempt and attempt.status == "sent") else
                  "平台拒绝" if attempt and attempt.status == "rejected" else "待核实" if attempt else
-                 "平台不可回复或状态未知" if r.replied is None else "待回复")
+                 "平台限制回复" if r.reply_restricted else "平台不可回复或状态未知" if r.replied is None else "待回复")
         result = dict(id=r.pk, removed_at=r.removed_at, first_seen_at=r.first_seen_at, imported_history=r.imported_history, store=r.store_id, name=r.store.name, site=r.store.country_code,
             platform=r.platform, title=title, picture=picture, product=r.product, sku=r.sku, posted=r.posted,
             stars=r.stars, text=r.text, chinese=chinese, translation=note, manage=can,
             videos=[safe for src in (r.videos or []) if (safe := image(src))],
             images=[safe for src in (r.images or []) if (safe := image(src))], response=r.response,
             replied=r.replied, reply_state=state, attempt=attempt.status if attempt else None)
+        rules = policies.get(r.store_id, {})
+        result["sentiment"] = ("low" if r.stars in rules.get("stars", DEFAULT["stars"]) else
+                               "good" if r.stars in rules.get("good", DEFAULT["good"]) else "neutral")
+        result["topics"] = sorted(topics(r.text, rules, r.corrected_topics))
+        if attempt and attempt.status == "sent":
+            result["reply_method"] = "自动回复" if attempt.automatic else "人工回复"
+        elif r.replied:
+            result["reply_method"] = "平台已回复，方式未知"
+        else:
+            result["reply_reason"] = ("只读" if not can else "平台接口未核实" if r.platform == "tiktok" else
+                "请先核对平台回执" if attempt else "平台限制" if r.reply_restricted else "平台状态未知" if r.replied is None else
+                "跟进已结案" if issue and issue.state == "resolved" else "外发关闭，仅预览")
         if issue:
             owner = issue.owner
             revoked = bool(owner and issue.state != "resolved" and not eligible(r.store, owner.pk))
@@ -506,7 +617,7 @@ def serialize_rows(rows, managed, detail=False):
                 warning=warning_at(issue), found=issue.found, resolved=issue.resolved, notes=r.notes,
                 owner=None if revoked else issue.owner_id,
                 owner_name="需重新指派" if revoked else (owner.full_name or owner.username) if owner else "",
-                bound=issue.owner_id in bound, notifications=r.notifications)
+                last_follow=getattr(r, "last_follow", None), bound=issue.owner_id in bound, notifications=r.notifications)
             if detail and can:
                 result["card"] = preview_card(r, issue, title or r.product)
         results.append(result)
@@ -514,8 +625,30 @@ def serialize_rows(rows, managed, detail=False):
 
 
 
+def config_diff(previous, current):
+    def safe(value):
+        if isinstance(value, str):
+            return redact(value)
+        if isinstance(value, (list, tuple)):
+            return [safe(item) for item in value]
+        if isinstance(value, dict):
+            return {redact(k): safe(v) for k, v in value.items()}
+        return value
+
+    def fields(config):
+        return {**{k: v for k, v in config.items() if k != "alerts"},
+                **{"alerts." + k: v for k, v in config["alerts"].items()}}
+
+    before, after = fields(previous), fields(current)
+    names = after.keys() | {k for k in before if k.startswith("alerts.")}
+    return {k: [safe(before.get(k)), safe(after.get(k))] for k in sorted(names)
+            if before.get(k) != after.get(k)}
+
+
 def log_data(event):
     data = event.data.copy()
+    if event.kind == "product_alert":
+        data.pop("members", None)
     if event.kind == "revision":
         return dict(stars=data["stars"], text=redact(data["text"]), chinese=redact(data["chinese"]),
                     image_count=len(data["images"] or []), video_count=len(data["videos"] or []))
@@ -523,6 +656,26 @@ def log_data(event):
         if data.get(key):
             data[key] = redact(data[key])
     return data
+
+
+def incident_entry(event):
+    data = event.data
+    return dict(id=event.pk, action=event.action, created=event.created, finished=event.finished,
+                product=data.get("product"), topic=data.get("topic"), rule=data.get("rule"),
+                version=data.get("version"), sample_count=len(data.get("members", [])),
+                store_count=len(data.get("stores", [event.store_id])),
+                recovery=data.get("recovery") or ("旧记录未保存原因" if event.finished else ""))
+
+
+def incident_history(events, allowed, page_number):
+    offset = 50*(number(page_number)-1)
+    result, count = [], 0
+    for event in events.iterator(chunk_size=50):
+        if allowed(event):
+            if offset <= count < offset+50:
+                result.append(incident_entry(event))
+            count += 1
+    return result, count
 
 
 def product_summary(qs, params, now, user):
@@ -545,12 +698,8 @@ def product_summary(qs, params, now, user):
         result["cross_history"] = []
         events = ReviewEvent.objects.filter(store_id__in=shops, kind="cross_alert",
             data__spu=number(params["spu"])).order_by("-pk")
-        for event in events.iterator():
-            if set(event.data["stores"]) <= shops:
-                result["cross_history"].append(dict(action=event.action, created=event.created,
-                    finished=event.finished, topic=event.data["topic"]))
-                if len(result["cross_history"]) == 50:
-                    break
+        result["cross_history"], result["cross_total"] = incident_history(
+            events, lambda e: set(e.data["stores"]) <= shops, params.get("cross_page", 1))
     for key, days in (("week", 7), ("month", 30)):
         start = end - timedelta(days=days)
         current = scope.filter(posted__gte=start, posted__lt=end).aggregate(**totals())
@@ -571,11 +720,10 @@ def product_summary(qs, params, now, user):
     period = dated(scope, "posted", params)
     result["comparison"] = list(period.values("platform", "store_id", "store__code", "product", "sku").annotate(
         **totals()).order_by("-total", "store__code", "sku"))
-    assignments = {}
-    for groups in topic_groups(period).values():
-        for terms, stores_for_rule in groups.items():
-            for term in terms:
-                assignments.setdefault(term, set()).update(stores_for_rule)
+    result["by_platform"] = list(period.values("platform").annotate(**totals()).order_by("platform"))
+    result["by_store"] = list(period.values("platform", "store_id", "store__code").annotate(
+        **totals()).order_by("platform", "store__code", "store_id"))
+    assignments = keyword_stores(period)
     words = {}
     keys = list(assignments)
     for start in range(0, len(keys), 100):
@@ -593,7 +741,7 @@ def product_summary(qs, params, now, user):
         point["stars"] = by_day.get(point["date"], {})
     pairs = set(scope.values_list("store_id", "product").distinct())
     result["rating_history"] = []
-    result["rating"] = dict(value=result["lifetime"]["avg"], source="已同步评价加权", at=now)
+    result["rating"] = dict(value=result["lifetime"]["avg"], source="已同步评价加权", at=None)
     if options["group"] == "platform" and "sku" not in params and len(pairs) == 1:
         shop, product = next(iter(pairs))
         snapshots = ReviewEvent.objects.filter(store_id=shop, kind="rating", data__product=product).order_by("-pk")[:50]
@@ -601,13 +749,8 @@ def product_summary(qs, params, now, user):
         if result["rating_history"] and result["rating_history"][0]["value"] is not None:
             result["rating"] = result["rating_history"][0]
     history = ReviewEvent.objects.filter(store_id__in={s for s, _ in pairs}, kind="product_alert").order_by("-pk")
-    result["history"] = []
-    for event in history.iterator():
-        if (event.store_id, event.data["product"]) in pairs:
-            result["history"].append(dict(action=event.action, created=event.created, finished=event.finished,
-                                          product=event.data["product"], topic=event.data["topic"]))
-            if len(result["history"]) == 50:
-                break
+    result["history"], result["history_total"] = incident_history(
+        history, lambda e: (e.store_id, e.data["product"]) in pairs, params.get("history_page", 1))
     result["abnormal"] = [item for item in result["abnormal"] if (item["store_id"], item["product"]) in pairs]
     result["as_of"] = now
     return result
@@ -622,6 +765,20 @@ def read(request):
     if selected - scopes:
         raise PermissionDenied()
     managed = set(stores(user, MANAGE).values_list("pk", flat=True)) & selected
+    if view == "evidence":
+        event = get_object_or_404(ReviewEvent, pk=number(p.get("event")), store_id__in=selected,
+                                  kind__in=("product_alert", "cross_alert"))
+        shops = set(event.data.get("stores", [event.store_id]))
+        if not shops <= selected:
+            raise PermissionDenied()
+        members = event.data.get("members", [])
+        offset = 30*(number(p.get("page", 1))-1)
+        sample = members[offset:offset+30]
+        current = ProductReview.objects.filter(store_id__in=shops).in_bulk(pk for pk, _ in sample)
+        rows = [dict(id=pk, trigger_stars=stars, stars=current[pk].stars, removed=bool(current[pk].removed_at),
+                     posted=current[pk].posted) for pk, stars in sample if pk in current]
+        fields = ("count", "samples", "points", "previous", "previous_points", "drop")
+        return dict(**incident_entry(event), rows=rows, facts={k: event.data[k] for k in fields if k in event.data})
     all_reviews = ProductReview.objects.filter(store_id__in=scopes)
     if view != "detail":
         all_reviews = all_reviews.filter(removed_at=None)
@@ -687,12 +844,24 @@ def read(request):
             data["alerts"]["cross_stores"] = []
             data["cross_restricted"] = True
         data["events"] = EVENTS
+        data["channel_events"] = CHANNEL_EVENTS
         defaults = ReviewDefaults.objects.filter(tenant=user.tenant).first()
         data["defaults_version"] = defaults.version if defaults else 0
         data["default_sections"] = list(defaults.sections) if defaults else []
         policy = getattr(shop, "reviewpolicy", None)
         data["overrides"] = (policy.overrides if policy.overrides is not None else list(FIELDS)) if policy else []
         data["can_set_defaults"] = shop.pk in managed and can_set_defaults(user)
+        if p.get("mode") == "defaults":
+            if not data["can_set_defaults"]:
+                raise PermissionDenied()
+            # Never seed a tenant-wide draft from the selected shop's overrides.
+            initial = config_data(StoreMaster())
+            for section in defaults.sections.values() if defaults else ():
+                merge(initial, section)
+            for key in ("scheduled", "auto_enabled", "templates", "rules", "alerts", "interval", "hour", "sync_minutes"):
+                data[key] = initial[key]
+            data["section_fields"] = FIELDS
+            data["updated"] = None
         if shop.pk not in managed:
             for field in ("recipients", "owner", "supervisor", "event_rules", "product_owners", "cross_stores"):
                 data["alerts"].pop(field, None)
@@ -703,12 +872,14 @@ def read(request):
     if view == "report":
         from .reports import report
         return report(qs, p, now, user, selected, managed)
+    if view in ("stats", "product") and p.get("topic"):
+        qs = qs.filter(topic_filter(p["topic"], topic_groups(qs)))
     if view == "product":
         return product_summary(classified(qs, selected), p, now, user)
     if view == "stats" or p.get("metric") in ("good", "low", "neutral"):
         qs = classified(qs, selected)
     if view == "stats":
-        summary = stats(qs, p, now)
+        summary = stats(qs, p, now, user)
         if p.get("export") == "xlsx" and "products" in summary:
             return export_xlsx(view, summary["products"]["rows"], user, selected)
         summary["badge"] = (summary["open"] if selected == scopes else
@@ -721,16 +892,29 @@ def read(request):
     handoff = None
     if view == "issues":
         active = priority(qs).exclude(stage="resolved")
+        revoked = unavailable_owners(active)
         handoff = active.aggregate(
-            unassigned=Count("pk", filter=Q(stage="unassigned") | unavailable_owners(active)),
+            earliest=Min("deadline"), revoked=Count("pk", filter=revoked),
+            unassigned=Count("pk", filter=Q(stage="unassigned") | revoked),
             soon=Count("pk", filter=Q(warning__lte=now, deadline__gt=now)),
             late=Count("pk", filter=Q(deadline__lte=now)),
             late24=Count("pk", filter=Q(escalation_at__lte=now)),
             backlog=Count("pk", filter=Q(issue__next_check__lte=now)),
             waiting_since=Min("issue__next_check", filter=Q(issue__next_check__lte=now)),
             oldest=Min("deadline", filter=Q(deadline__lte=now)))
+        if p.get("revoked") == "1":
+            qs = qs.filter(revoked).exclude(issue__state="resolved")
         oldest = handoff["oldest"]
         handoff["oldest"] = int((now-oldest).total_seconds() // 60) if oldest else None
+    cohort = None
+    if view == "issues" and p.get("date_field") == "found":
+        from .reports import owner_stats
+        qs = qs.filter(store_id__in=managed, issue__historical=False)
+        sample = filter_reviews(qs, p.dict() | {"stage": "all", "owner_id": ""}, now)
+        owners = owner_stats(sample, now)
+        cohort = dict(owners=owners, total=sum(r["active"] + r["done"] for r in owners),
+                      done=sum(r["done"] for r in owners), late=sum(r["late"] for r in owners))
+    reply_base = filter_reviews(qs, p.dict() | {"state": ""}, now) if quick_counts is not None and p.get("state") else None
     qs = filter_reviews(qs, p, now).select_related("store__platform", "attempt", "translation", "issue__owner")
     if view == "issues" and p.get("no_receiver") == "1":
         missing = []
@@ -741,33 +925,55 @@ def read(request):
             if not blocked and not receivers:
                 missing.append(review.pk)
         qs = qs.filter(pk__in=missing)
+    if view == "list" and p.get("next_reply"):
+        return next_reply(qs, number(p["next_reply"]), managed)
+    reply_counts = None
+    if quick_counts is not None:
+        reply_counts = (qs if reply_base is None else reply_base).order_by().aggregate(sent=Count("pk", filter=ANSWERED),
+            open=Count("pk", filter=OPENABLE), restricted=Count("pk", filter=RESTRICTED),
+            unknown=Count("pk", filter=UNKNOWN_REPLY))
+        reply_counts["denominator"] = reply_counts["sent"] + reply_counts["open"]
+    if view == "issues":
+        qs = qs.annotate(last_follow=Max("events__created", filter=Q(events__kind="issue", events__actor__isnull=False)))
     qs = qs.annotate(notes=Count("events", filter=Q(events__action="内部备注")),
                      notifications=Count("events", filter=Q(events__kind="alert")))
     if view in ("list", "issues") and p.get("export") == "xlsx":
         return export_xlsx(view, qs, user, selected)
     if view == "detail":
         row = get_object_or_404(qs, pk=number(p.get("review")))
+        if p.get("roster") == "only":
+            if row.store_id not in managed:
+                raise PermissionDenied()
+            return dict(staff=staff(row.store))
         result = serialize_rows([row], managed, True)[0]
         result["events"] = logs(events.filter(review=row))
-        result["linked_order"] = None
+        from apps.sales_management.aftersales import READ as after_read
+        result.update(linked_order=None, order_id=None, order_status=None, after_cases=[],
+                      order_reason="平台未提供关联单号" if not row.order_ref else "无订单查看权限",
+                      after_reason="平台未提供关联单号" if not row.order_ref else "无售后查看权限")
         permission = "sales_management.orders.view"
         if row.order_ref and check_user_permission(user, permission):
             from apps.commerce.models import SalesOrder
             from apps.sales_management.scopes import filter_sales_queryset
             orders = SalesOrder.objects.filter(tenant=user.tenant, store_id=row.store_id,
                                                external_order_id=row.order_ref)
-            if filter_sales_queryset(user, permission, orders).exists():
-                result["linked_order"] = row.order_ref
-        if row.store_id in managed and result.get("issue"):
-            policy = policy_for(row.store)
-            result["topic_options"] = list(policy["topic_rules"])
-            result["topics"] = sorted(topics(row.text, policy, row.corrected_topics))
+            matches = list(filter_sales_queryset(user, permission, orders).values("pk", "normalized_status")[:2])
+            if len(matches) == 1:
+                result.update(linked_order=row.order_ref, order_id=matches[0]["pk"],
+                              order_status=matches[0]["normalized_status"], order_reason="")
+            else:
+                result["order_reason"] = "未关联可见订单" if not matches else "订单匹配不唯一"
+        if row.order_ref and check_user_permission(user, after_read):
             result["after_cases"] = list(related_cases(row, user).values("id", "return_status", "source_key"))
+            result["after_reason"] = "" if result["after_cases"] else "未关联可见售后单"
+        if row.store_id in managed and not row.removed_at:
+            result["topic_options"] = list(policy_for(row.store)["topic_rules"])
+        if row.store_id in managed and result.get("issue"):
             result["exchanges"] = list(exchanges(row, user).values("id", "status"))
             if hasattr(row, "issue"):
                 issue = row.issue
-                result["after_id"] = issue.aftersales_id
-                result["exchange_id"] = issue.exchange_id
+                result["after_id"] = next((c["id"] for c in result["after_cases"] if c["id"] == issue.aftersales_id), None)
+                result["exchange_id"] = next((c["id"] for c in result["exchanges"] if c["id"] == issue.exchange_id), None)
                 result["needs_after"] = bool(issue.needs_after or issue.aftersales_id or issue.exchange_id)
                 try:
                     check_after(issue, row, user)
@@ -784,12 +990,15 @@ def read(request):
                                               algorithm="sha256").hexdigest()
             result["templates"] = [t for t in cfg.templates if t.get("enabled", True)
                                    and (not t.get("site") or t["site"].upper() == row.store.country_code.upper())]
-            result["mode"], result["suggestion"] = decision(row, cfg)
-            result["staff"] = staff(row.store)
+            result["suggestion_trace"] = {}
+            result["mode"], result["suggestion"] = decision(row, cfg, result["suggestion_trace"])
+            if p.get("roster") != "defer":
+                result["staff"] = staff(row.store)
             result["manage_feishu"] = may_configure_feishu(user)
         return result
     return dict(**page(qs, p, lambda rows: serialize_rows(rows, managed)), now=now,
-                handoff=handoff, quick_counts=quick_counts, badge=priority(all_reviews).exclude(stage="resolved").count())
+                handoff=handoff, cohort=cohort, quick_counts=quick_counts, reply_counts=reply_counts,
+                badge=priority(all_reviews).exclude(stage="resolved").count())
 
 
 class CalendarInput(sz.Serializer):
@@ -814,6 +1023,11 @@ class CalendarInput(sz.Serializer):
 
 
 class ProductThresholds(sz.Serializer):
+    burst_hours = sz.IntegerField(min_value=1, max_value=24 * 366, default=24)
+    sustained_days = sz.IntegerField(min_value=1, max_value=366, default=7)
+    rate_days = sz.IntegerField(min_value=1, max_value=366, default=7)
+    topic_days = sz.IntegerField(min_value=1, max_value=366, default=7)
+    drop_days = sz.IntegerField(min_value=1, max_value=366, default=7)
     burst = sz.IntegerField(min_value=1, max_value=100000)
     sustained = sz.IntegerField(min_value=1, max_value=100000)
     samples = sz.IntegerField(min_value=1, max_value=100000)
@@ -837,6 +1051,9 @@ class PolicyInput(sz.Serializer):
     report_scopes = sz.ListField(child=sz.ChoiceField(choices=["company", "store", "owner"]),
                                  min_length=1, max_length=3, default=["store"])
     report_time = sz.RegexField(r"^(?:[01]\d|2[0-3]):[0-5]\d$", default="09:00")
+    channel_rules = sz.DictField(child=sz.ListField(
+        child=sz.ChoiceField(choices=["internal", "feishu"]), max_length=2), required=False)
+    topic_levels = sz.DictField(child=sz.ChoiceField(choices=["normal", "severe"]), required=False)
     event_rules = sz.DictField(child=EventRuleInput(), required=False)
     product_owners = sz.DictField(child=sz.IntegerField(min_value=1), required=False)
 
@@ -863,6 +1080,10 @@ class PolicyInput(sz.Serializer):
     good = sz.ListField(child=sz.IntegerField(min_value=1, max_value=5), max_length=5, required=False)
 
     def validate(self, data):
+        if set(data.get("channel_rules", {})) - set(CHANNEL_EVENTS):
+            raise sz.ValidationError("未知渠道事件")
+        if set(data.get("topic_levels", {})) - set(data.get("topic_rules", TOPICS)):
+            raise sz.ValidationError("风险等级须对应有效分类")
         data.setdefault("good", sorted(set(DEFAULT["good"]) - set(data["stars"])))
         if set(data["good"]) & set(data["stars"]):
             raise sz.ValidationError("好评与差评星级不能重叠")
@@ -917,11 +1138,39 @@ def reuse_translations(store, selected):
     return dict(cached=cached, copied=copied, unavailable=len(digests)-cached-copied)
 
 
+def trial_batch(store, settings):
+    samples = ProductReview.objects.filter(store=store, platform=store.platform.platform_type,
+        removed_at=None).select_related("translation", "attempt").order_by("-posted", "-pk")[:120]
+    config = ReviewSettings(store=store, **settings)
+    rows = []
+    for sample in samples:
+        # Simulate this draft as enabled at publication without making old reviews executable.
+        config.enabled_since = sample.posted
+        trace = {}
+        mode, content = decision(sample, config, trace)
+        if sample.imported_history:
+            reason = "历史导入不参与自动回复"
+        elif sample.replied or getattr(getattr(sample, "attempt", None), "status", None) == "sent":
+            reason = "已回复"
+        elif sample.replied is None:
+            reason = "平台回复状态未知"
+        elif hasattr(sample, "attempt"):
+            reason = "已有回复记录，禁止重复"
+        else:
+            reason = "" if mode == "auto" else trace.get("reason") or "未命中自动规则"
+        rows.append(dict(id=sample.pk, stars=sample.stars, posted=sample.posted, reason=reason,
+                         template=trace.get("template", ""), content="" if reason else content))
+    return dict(rows=rows, hits=sum(not r["reason"] for r in rows))
+
+
 def write(request, store, action):
     d, user = request.data, request.user
     version = sz.IntegerField(min_value=0)
     if action == "translate":
-        return reuse_translations(store, ids(d.get("ids")))
+        result = reuse_translations(store, ids(d.get("ids")))
+        ReviewEvent.objects.create(store=store, actor=user, kind="translation", action="译文缓存检查",
+                                   status="skipped" if result["unavailable"] else "success", data=result)
+        return result
     if action == "mapping":
         return map_variant(store, user, d)
     if action == "copy":
@@ -959,9 +1208,10 @@ def write(request, store, action):
             owner = number(d["owner"]) if d.get("owner") else None
             issue = transition(row, user, d.get("operation"), version.run_validation(d.get("version")), owner, note,
                                after_id=number(d["after_id"]) if d.get("after_id") else None,
+                               previous_topics=d.get("previous_topics"),
                                labels=sz.ListField(child=sz.CharField(max_length=30), max_length=30).run_validation(
                                    d.get("topics", [])))
-            return dict(version=issue.version, state=issue.state)
+            return dict(version=issue.version, state=issue.state) if issue else dict(version=0, state="saved")
     if action == "preview":
         selected = ids(d.get("ids"))
         if len(selected) > 30:
@@ -1040,12 +1290,24 @@ def write(request, store, action):
         if mode == "manual":
             trace.setdefault("reason", "命中风险预警" if level else "无适用的启用模板或规则")
         owner = default_owner(store, alerts)
+        clock = None
+        if level:
+            start = (sz.DateTimeField(default_timezone=BJ).run_validation(d["trial_start"]) if d.get("trial_start")
+                     else row.posted.astimezone(BJ))
+            duration = timedelta(hours=limit_hours(alerts, level, reasons))
+            calendar = alerts.get("calendar")
+            due = advance(start, duration, calendar)
+            clock = dict(start=start.isoformat(), due=due.isoformat(),
+                         warning=advance(start, duration * (alerts["threshold"]/100), calendar).isoformat(),
+                         escalation=advance(due, timedelta(hours=alerts["escalation_hours"]), calendar).isoformat())
+        batch = trial_batch(store, settings)
         return dict(level=level, reasons=reasons, mode=mode, suggestion=suggestion, trace=trace, outbound=False,
-                    trial_proof=trial_proof(user, store, d.get("version"), settings, alerts) if mode == "auto" else None,
+                    batch=batch, clock=clock,
+                    trial_proof=trial_proof(user, store, d.get("version"), settings, alerts) if mode == "auto" or batch["hits"] else None,
                     hours=limit_hours(alerts, level, reasons) if level else None,
                     owner=(owner.full_name or owner.username) if owner else "",
                     routes=routes(store, alerts, owner and owner.pk, "首次预警",
-                                  bool(set(alerts["severe"]).intersection(reasons))) if level else [])
+                                  bool(severe_reasons(alerts, reasons))) if level else [])
     with transaction.atomic():
         cfg, _ = ReviewSettings.objects.select_for_update().get_or_create(store=store, defaults={"editor": user})
         policy, created = ReviewPolicy.objects.select_for_update().get_or_create(store=store, defaults={"editor": user})
@@ -1073,10 +1335,11 @@ def write(request, store, action):
                 changes.append(key)
             setattr(policy, key, value)
         if not alerts["enabled"] or set(old["alerts"].get("cross_stores", [])) != peers:
-            ReviewEvent.objects.filter(store=store, kind="cross_alert", finished__isnull=True).update(finished=timezone.now())
+            finish_cross(ReviewEvent.objects.filter(store=store, kind="cross_alert", finished__isnull=True),
+                         timezone.now(), "预警关闭或跨店范围变更")
         policy.editor = user
         policy.version += 1
         policy.save()
         ReviewEvent.objects.create(store=store, actor=user, kind="config", action="保存配置", status="saved",
-                                   data=dict(version=policy.version, changed=changes))
+                                   data=dict(version=policy.version, changed=changes, diff=config_diff(old, candidate)))
         return dict(version=policy.version)

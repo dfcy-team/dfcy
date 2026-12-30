@@ -38,7 +38,7 @@ def decision(review, config, trace=None):
     if review.removed_at or review.replied is not False or hasattr(review, "attempt"):
         return "skip", ""
     policy = policy_for(config.store)
-    level, reasons = risk(review.stars, review.text + "\n" + translation(review)[0], policy)
+    level, reasons = risk(review.stars, review.text + "\n" + translation(review)[0], policy, review.corrected_topics)
     if review.stars not in policy["good"] or level:
         if trace is not None:
             trace["reason"] = ("命中风险，转人工：" + "、".join(reasons)) if level else "不属于好评，转人工"
@@ -130,6 +130,11 @@ def synchronize(config, window=None, metrics=None, *, event=None):
     changed_products = set()
     scored = set()
     started = timezone.now()
+    recheck = event and event.data.get("recheck")
+    kind = ("七日内补录" if window else "首次导入" if not config.last_sync else
+            "变更复查" if recheck else "例行增量")
+    metrics.update(sync_kind=kind, earliest=None, latest=None, coverage_complete=False,
+                   gap="本轮未完成，保留原水位。请检查授权、限流与分页后重试本店。")
     client = client_for(store)
     auth = client.authorization
     if auth.platform == "shopee":
@@ -138,10 +143,10 @@ def synchronize(config, window=None, metrics=None, *, event=None):
         rows = lazada_rows(client, store, None, window=window, metrics=metrics)
     else:
         # The seven-day recheck includes the current increment, so read each product only once.
-        recheck = event and event.data.get("recheck")
         rows = lazada_rows(client, store, None if recheck else config.last_sync, metrics=metrics)
     policy = policy_for(store)
     count = added = scanned = updated = 0
+    earliest = latest = None
     for external_id, values in timed_rows(rows, metrics):
         if not external_id.isdecimal() or (values.get("confirmed_removed") is not True and not 1 <= values.get("stars", 0) <= 5):
             raise ReviewUnavailable("平台评论格式异常")
@@ -151,6 +156,11 @@ def synchronize(config, window=None, metrics=None, *, event=None):
         # Only explicit adapter signals qualify. A missing page or field proves neither event.
         values = values.copy()
         removed = values.pop("confirmed_removed", False) is True
+        if not removed:
+            posted = values["posted"]
+            earliest = min(earliest or posted, posted)
+            latest = max(latest or posted, posted)
+            metrics.update(earliest=earliest.isoformat(), latest=latest.isoformat())
         rating = values.pop("official_rating", ...)
         with transaction.atomic():
             product = values.get("product")
@@ -160,6 +170,7 @@ def synchronize(config, window=None, metrics=None, *, event=None):
                 ReviewEvent.objects.create(store=store, kind="rating", action="累计评分快照",
                     status="saved", data=dict(product=product, value=rating, platform=auth.platform))
                 scored.add(product)
+                changed_products.add(product)
             if removed:
                 prior = ProductReview.objects.select_for_update().filter(store=store, platform=auth.platform,
                     shop=auth.platform_store_id, external_id=external_id, removed_at=None).first()
@@ -212,6 +223,13 @@ def synchronize(config, window=None, metrics=None, *, event=None):
     if not window and config.last_sync and policy["enabled"]:
         from .product_alerts import refresh
         refresh(store, changed_products, timezone.now(), from_sync=True)
+    if auth.platform == "shopee":
+        gap = "仅覆盖接口可见分页，更早历史未知。可对近七日按日期补录。"
+    elif not metrics.get("products"):
+        gap = "无可查询的订单商品，请先核对订单商品资料后补录。"
+    else:
+        gap = "仅查询已知订单商品，七日为当前查询窗口。更早历史及缺失商品未核实。"
+    metrics.update(coverage_complete=True, gap=gap)
     result = dict(read=scanned, added=added, updated=updated, **metrics)
     result["read_ms"] = round(result["read_ms"], 1)
     result["save_ms"] = round(result["save_ms"], 1)

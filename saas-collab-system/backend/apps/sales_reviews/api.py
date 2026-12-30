@@ -57,14 +57,17 @@ def trial_proof(user, store, version, settings, alerts):
     from django.utils.crypto import salted_hmac
     risk = {key: alerts.get(key) for key in ("stars", "good", "negative", "severe")}
     values = [user.pk, store.pk, store.country_code, version, settings["templates"], settings["rules"], risk]
-    return salted_hmac("sales_reviews.trial", json.dumps(values, sort_keys=True), algorithm="sha256").hexdigest()
+    return salted_hmac("sales_reviews.trial.batch120", json.dumps(values, sort_keys=True), algorithm="sha256").hexdigest()
 
 
 def require_trial(user, store, policy, cfg, values, alerts, proof):
     from django.utils.crypto import constant_time_compare
     if not values["auto_enabled"]:
         return
-    if cfg.auto_enabled and values["templates"] == cfg.templates and values["rules"] == cfg.rules:
+    from .alerts import DEFAULT
+    prior = {**DEFAULT, **policy.alerts}
+    unchanged = all(alerts.get(k) == prior.get(k) for k in ("stars", "good", "negative", "severe"))
+    if unchanged and cfg.auto_enabled and values["templates"] == cfg.templates and values["rules"] == cfg.rules:
         return
     expected = trial_proof(user, store, policy.version, values, alerts)
     if not isinstance(proof, str) or not constant_time_compare(expected, proof):
@@ -95,9 +98,17 @@ class Reviews(APIView):
         visible = stores(request.user, READ)
         if store_id is None:
             managed = set(stores(request.user, MANAGE).values_list("pk", flat=True))
-            return success_response({"outbound": False, "stores": [
+            result = {"outbound": False, "stores": [
                 dict(id=s.pk, code=s.code, name=s.name, platform=s.platform.platform_type, site=s.country_code, manage=s.pk in managed) for s in visible.order_by("name")
-            ]})
+            ]}
+            if request.query_params.get("initial") == "1" and result["stores"]:
+                from .workspace import classified, stats
+                scope = [item["id"] for item in result["stores"]]
+                rows = ProductReview.objects.filter(store_id__in=scope, removed_at=None)
+                dates = {k: request.query_params[k] for k in ("start", "end") if k in request.query_params}
+                summary = stats(classified(rows, scope), dict(dates, overview="1"), timezone.now())
+                result["overview"] = dict(summary, badge=summary["open"])
+            return success_response(result)
         store = get_object_or_404(visible, pk=store_id)
         config = ReviewSettings.objects.filter(store=store).first() or ReviewSettings(store=store)
         filters = Filters(data=request.query_params)

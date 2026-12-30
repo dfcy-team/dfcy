@@ -82,8 +82,11 @@ def test_repeated_shopee_sync_and_pagination(shop):
         client = factory.return_value
         client.authorization = Mock(platform="shopee", platform_store_id="123", store_id=store.pk)
         client._request.side_effect = pages * 2
-        synchronize(config)
-        synchronize(config)
+        result = synchronize(config)
+        assert result["sync_kind"] == "首次导入"
+        assert result["earliest"] == result["latest"] == "2023-11-14T22:13:20+00:00"
+        config.refresh_from_db()
+        assert synchronize(config)["sync_kind"] == "例行增量"
         assert client._request.call_args_list[1].args[1]["cursor"] == "next"
     assert ProductReview.objects.get().text == "Great"
     assert not ReviewReply.objects.exists()
@@ -167,6 +170,23 @@ def test_shopee_media_and_non_editable(shop):
     (_, data), = shopee_rows(client)
     assert data["images"] == ["https://example.invalid/review.jpg"]
     assert data["replied"] is None
+
+
+@pytest.mark.parametrize("flag, replied, restricted", [
+    ("true", False, False), ("false", None, True), (None, None, None), ("unexpected", None, None),
+])
+def test_lazada_documented_string_fields(shop, flag, replied, restricted):
+    from apps.sales_reviews.platforms import lazada_rows
+    from tests.test_sales_management import create_order
+    _, store, _, _ = shop
+    create_order(store.tenant, store, "flags")
+    client = Mock()
+    row = dict(id="9", product_id="22", review_type="PRODUCT_REVIEW",
+               ratings={"product_rating":"5"}, submit_time="1700000000000", can_reply=flag)
+    client._request.side_effect = [{"data":{"id_list":["9"],"page_size":10,"total":1}},
+                                   {"data":{"review_list":[row]}}]
+    (_, data), = lazada_rows(client, store, None)
+    assert data["replied"] is replied and data["reply_restricted"] is restricted
 
 
 def test_lazada_rating_without_optional_fields(shop):
@@ -307,8 +327,11 @@ def test_lazada_history_error_preserves_sync_watermark(shop):
     with patch("apps.sales_reviews.service.client_for") as factory:
         factory.return_value.authorization.platform = "lazada"
         factory.return_value._request.side_effect = ReviewUnavailable("history unavailable")
+        metrics = {}
         with pytest.raises(ReviewUnavailable):
-            synchronize(config)
+            synchronize(config, metrics=metrics)
+        assert metrics["requested_from"] and metrics["requested_until"]
+        assert metrics["coverage_complete"] is False
     config.refresh_from_db()
     assert config.last_sync == previous
     assert not ReviewReply.objects.exists()

@@ -350,15 +350,40 @@ def test_influencer_collection_uses_compact_rows():
     "-profile__historical_gmv",
 ])
 def test_influencer_collection_supports_performance_ordering(ordering):
-    _, user, _, _ = _records(f"performance-ordering-{ordering.startswith('-')}-{ordering[-3:]}")
+    tenant, user, _, first = _records(f"performance-ordering-{ordering.startswith('-')}-{ordering[-3:]}")
     role = user.user_roles.get().role
     _grant_all_scope(role, "influencers.view")
     client = APIClient()
     client.force_authenticate(user)
 
-    response = client.get("/api/internal/influencers/", {"ordering": ordering})
-
-    assert response.status_code == 200
+    other, _, _, foreign = _records("other-performance")
+    InfluencerProfile.objects.create(tenant=other, influencer=foreign, historical_gmv=999, average_video_views=999)
+    creators = [first] + [
+        Influencer.objects.create(tenant=tenant, platform="tiktok", name=f"Creator {i}", code=f"sort-{i}")
+        for i in range(3)
+    ]
+    for creator, score in zip(creators, [20, 5, 20, 100]):
+        InfluencerProfile.objects.create(
+            tenant=tenant, influencer=creator, historical_gmv=score, average_video_views=score,
+        )
+    seen = []
+    for page in (1, 2):
+        with CaptureQueriesContext(connection) as queries:
+            response = client.get("/api/internal/influencers/", {
+                "ordering": ordering, "page_size": 2, "page": page,
+            })
+        assert response.status_code == 200
+        payload = response.json()["data"]
+        assert payload["count"] == 4
+        assert bool(payload["next"]) == (page == 1)
+        assert bool(payload["previous"]) == (page == 2)
+        seen.extend(item["id"] for item in payload["results"])
+        sort_sql = next(q["sql"] for q in queries if "ORDER BY" in q["sql"] and "LIMIT 2" in q["sql"]
+                        and "influencers_influencerprofile" in q["sql"])
+        assert "historical_performance" not in sort_sql
+        assert "influencers_tiktokcreatorprofilesnapshot" not in sort_sql
+    expected = [3, 2, 0, 1] if ordering.startswith("-") else [1, 2, 0, 3]
+    assert seen == [creators[i].pk for i in expected]
 
 
 def test_influencer_contacts_support_multiple_platforms():
