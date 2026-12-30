@@ -8,7 +8,7 @@ const ledger={*batches(){for(const i of [0,1,32768])yield [i,rows]}};
 const it=selected(ledger,()=>true,f=>f,{});
 for(const f of it){
  const pos=it.locate(f);
- assert.equal(Boolean(it.issueFree(pos)),pos<32768*65536&&![7,8,31,32,255].includes(pos%65536));
+ assert.equal(it.issueRecord(pos)?.length===0,pos<32768*65536&&![7,8,31,32,255].includes(pos%65536));
 }
-assert.equal(Boolean(it.issueFree(256)),false);
+assert.equal(Boolean(it.issueRecord(256)),false);
 console.log('768 positions checked');
