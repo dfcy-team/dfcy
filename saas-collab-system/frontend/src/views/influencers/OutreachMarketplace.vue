@@ -48,7 +48,8 @@
             <el-button v-if="cursor" @click="search(true)">下一页</el-button>
             <span>平台已查 {{ scanned }} 人 · 本页符合 {{ rows.length }} 人</span>
           </div>
-          <p class="note">预计发布率和 90 天未邀约由 TikTok 筛选。聊天记录另行核对。修改筛选会清空当前选择。</p>
+          <p v-if="filters.no_invite" class="note">平台筛选后再核对同店同商品近 90 天邀请明细（缓存 3 分钟）。本页排除已邀约 {{ excluded }} 人。</p>
+          <p class="note">聊天记录另行核对。修改筛选会清空当前选择。</p>
           <p v-if="legacyCriteria" class="note">旧草稿仅记录了人工条件：预计发布率 {{ plan.posting || '不限' }}，90 天未邀约 {{ plan.no_invite ? '是' : '否' }}。请在上方设置后重新筛选。</p>
           <el-table :data="rows" max-height="340" :empty-text="scanned ? '本页没有符合条件的达人，可继续翻页' : '点击查找达人，获取 TikTok 实时结果'">
             <el-table-column width="48"><template #default="{ row }">
@@ -135,6 +136,7 @@ const initial = () => ({ limit: 500, channel: 'im', message: '', message2: '', p
   invite_message: '', email: '', rate: null, ads_rate: null, expires: null, free_sample: false,
   posting: '优秀', commission: null, engagement: null, content: 'all', brand: false, image: '' });
 const filters = reactive(defaults());
+const excluded = ref(0);
 const legacyCriteria = ref(false);
 const plan = reactive(initial());
 const numbers = { followers: '粉丝数至少', views: '每条视频平均播放至少', live: '每场直播观看至少', skip: '排除前几名' };
@@ -178,6 +180,7 @@ let revision = 0, contextToken = '';
 function count(value) { return value == null ? '未提供' : Number(value).toLocaleString('zh-CN'); }
 function categoryName(id) { return categories.value.find(c => c.id === id)?.label || id; }
 function reset() {
+  excluded.value = 0;
   legacyCriteria.value = false;
   selected.clear();
   rows.value = [];
@@ -283,7 +286,12 @@ function search(next) {
   run(() => queryPage(next));
 }
 async function queryPage(next) {
+    rows.value = [];
+    excluded.value = 0;
+    const criteria = JSON.stringify(filters);
     const result = await call('search', { filters, cursor: next ? cursor.value : '' });
+    if (criteria !== JSON.stringify(filters)) return;
+    excluded.value = result.excluded || 0;
     rows.value = result.items;
     scanned.value = result.scanned;
     cursor.value = result.cursor;

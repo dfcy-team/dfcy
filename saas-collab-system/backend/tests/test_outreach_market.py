@@ -30,9 +30,30 @@ def setup_market(monkeypatch):
                             dict(row,creator_open_id="low",avg_ec_video_view_count=99)],
                 "next_page_token":"page2", "search_key":"scope"}
     monkeypatch.setattr(market,"query",fake)
+    monkeypatch.setattr(market,"cache",LocMemCache(str(uuid4()), {}))
+    monkeypatch.setattr(market,"market_request",lambda task: None)
+    monkeypatch.setattr(market,"fetch",lambda *args: [])
     assert market.blocked(task) == set()
     monkeypatch.setattr(market,"blocked",lambda task: {"excluded"})
     return client, f"/api/internal/influencers/outreach-tasks/{task.pk}/marketplace/", calls, task
+
+
+def test_platform_results_checked_against_complete_invite_history(setup_market, monkeypatch):
+    client,url,_,task = setup_market
+    attempts = []
+    def history(request, product, start, end):
+        attempts.append(product)
+        assert end-start == 90*86400
+        yield end, {"first":"alpha"}
+        if len(attempts) == 1:
+            raise ValueError("partial_recipients")
+    monkeypatch.setattr(market,"fetch",history)
+    payload = {"filters":{"no_invite":True}}
+    assert client.post(url+"search/",payload,format="json").status_code >= 400
+    for _ in range(2):
+        data = client.post(url+"search/",payload,format="json").data["data"]
+        assert not data["items"] and data["excluded"] == 1
+    assert attempts == [task.external_product_id]*2
 
 
 def test_search_select_save_no_delivery(setup_market):

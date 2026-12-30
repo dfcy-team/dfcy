@@ -1,7 +1,9 @@
 """Read-only TikTok search and task-owned drafts. No outbound delivery."""
 from itertools import chain
+from time import monotonic
 
 from django.core import signing
+from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
@@ -14,7 +16,7 @@ from apps.integrations.production_settings import get_runtime_platform_config
 
 from .models import OutreachTask, OutreachDraft, InfluencerRestriction, InfluencerPlatformAccount, normalize_tiktok_username
 from .scopes import require_scope
-from .target_invites import api
+from .target_invites import api, fetch
 from .views import ScopedInfluencerView, DeclaredApplicationPermission
 
 
@@ -129,6 +131,34 @@ def query(task, path, params, body):
         raise APIException("TikTok 查询失败，请核对授权和平台额度后重试") from exc
 
 
+def recently_invited(task):
+    product = str(task.external_product_id or "")
+    if not product.isdigit():
+        raise ValidationError("缺少有效商品 ID，无法核对邀请历史")
+    key = f"bd:invited90:v1:{task.tenant_id}:{task.store_id}:{product}"
+    try:
+        saved = cache.get(key)
+        if saved is not None:
+            return saved
+        request = market_request(task)
+        deadline = monotonic() + 40
+
+        def read(*args):
+            if monotonic() >= deadline:
+                raise TimeoutError
+            return request(*args)
+
+        end = int(timezone.now().timestamp())
+        # Only cache complete snapshots. Delivery still checks live history.
+        people = {uid for _, batch in fetch(read, product, end - 90 * 86400, end) for uid in batch}
+        cache.set(key, people, timeout=180)
+        return people
+    except PermissionDenied:
+        raise
+    except Exception as exc:
+        raise APIException("同商品近 90 天邀请明细未核对完整，请稍后重试") from exc
+
+
 def search(task, filters, cursor):
     params = {"page_size": 20}
     body = {}
@@ -159,6 +189,8 @@ def search(task, filters, cursor):
     if not isinstance(page, list):
         raise APIException("平台未返回达人列表")
     seen, denied, items = set(), blocked(task), []
+    prior = recently_invited(task) if filters.get("no_invite") and page else set()
+    excluded = set()
     for rank, row in enumerate(page, offset + 1):
         uid, name = row.get("creator_open_id"), normalize_tiktok_username(row.get("username") or "")
         if not uid or not name or name in denied or uid in seen or rank <= filters["skip"]:
@@ -180,12 +212,15 @@ def search(task, filters, cursor):
         value = dict(stats, uid=uid, username=name, categories=categories,
                      gmv=gmv.get("amount"), currency=gmv.get("currency"), rank=rank)
         seen.add(uid)
+        if uid in prior:
+            excluded.add(uid)
+            continue
         items.append(dict(value, ticket=signed(task, filters, value, "person")))
     token = data.get("next_page_token")
     if token and (not data.get("search_key") or token == params.get("page_token")):
         raise APIException("平台分页异常，请重新查询")
     next_page = signed(task, filters, [token, data["search_key"], offset+len(page)], "page") if token else ""
-    return {"items": items, "cursor": next_page, "scanned": offset+len(page)}
+    return {"items": items, "cursor": next_page, "scanned": offset+len(page), "excluded": len(excluded)}
 
 
 def present(task, draft):
