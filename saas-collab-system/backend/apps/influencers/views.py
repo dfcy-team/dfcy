@@ -1468,6 +1468,11 @@ class OutreachTaskDetailView(ScopedInfluencerView):
         from .outreach_core import outreach_core_detail
 
         data = OutreachTaskSerializer(task, context={"request": request}).data
+        data["marketplace_available"] = bool(
+            task.store.platform.platform_type == "tiktok" and not task.is_deleted
+            and task.external_product_id and task.external_product_id.isdigit()
+            and task.status in ("pending", "in_progress")
+        )
         data["outreach_cycle"] = (
             outreach_cycle_detail(task)
             if task.store.platform.platform_type == "tiktok" and task.external_product_id else None
