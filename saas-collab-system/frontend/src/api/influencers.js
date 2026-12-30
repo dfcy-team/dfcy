@@ -2,7 +2,7 @@ import { requestApi, requestWithMockFallback } from './request';
 import { influencerMocks } from '../mock/influencers';
 
 const API_ROOT = '/api/internal/influencers';
-export const fetchCrmPage = page => requestApi({ method: 'get', url: `${API_ROOT}/outreach-crm/`, params: { page } });
+export const fetchCrmPage = (page, channel) => requestApi({ method: 'get', url: `${API_ROOT}/outreach-crm/`, params: { page, channel } });
 export const saveCrmRow = data => requestApi({ method: 'post', url: `${API_ROOT}/outreach-crm/`, data });
 export const outreachMarketplace = (id, action, data) => requestApi({
   method: 'post', url: `${API_ROOT}/outreach-tasks/${id}/marketplace/${action}/`, data,

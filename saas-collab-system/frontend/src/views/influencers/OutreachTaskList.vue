@@ -8,7 +8,7 @@
         <h1>建联任务</h1>
         <p>统一查看任务、进度、负责人和履约反馈。</p>
       </div>
-      <el-button @click="showCrm = true">建联 CRM</el-button>
+      <el-button @click="showCrm = true">建联 CRM · 私信 / 邀请函</el-button>
     </header>
 
     <div class="overview">

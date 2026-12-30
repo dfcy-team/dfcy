@@ -3,11 +3,15 @@
     <header>
       <el-button link @click="$emit('back')">‹ 建联任务</el-button>
       <h2>建联 CRM</h2>
+      <el-radio-group v-model="channel" :disabled="busy" @change="switchChannel" aria-label="建联渠道">
+        <el-radio-button value="im">私信建联</el-radio-button>
+        <el-radio-button value="invite">邀请函</el-radio-button>
+      </el-radio-group>
       <span class="muted">{{ rows.length }} 条记录 · {{ stores.length }} 家可见店铺</span>
       <div class="spacer" />
       <el-button :loading="busy" @click="load">刷新</el-button>
       <el-button @click="wide = !wide">{{ wide ? '退出全屏' : '全屏' }}</el-button>
-      <el-button v-if="canManage" type="primary" :disabled="busy || !columns.length" @click="edit()">新增计划</el-button>
+      <el-button v-if="canManage" type="primary" :disabled="busy || !columns.length" @click="edit()">新增{{ invite ? '邀请函' : '私信计划' }}</el-button>
     </header>
     <nav>
       <el-radio-group v-model="q.status" size="small">
@@ -24,7 +28,7 @@
         <template #reference><el-button size="small">字段配置</el-button></template>
         <el-checkbox-group v-model="shown" class="choices">
           <el-checkbox v-for="c in columns" :key="c.name" :value="c.name"
-            :disabled="shown.length === 1 && shown.includes(c.name)">{{ c.name }}</el-checkbox>
+            :disabled="shown.length === 1 && shown.includes(c.name)">{{ c.label || c.name }}</el-checkbox>
         </el-checkbox-group>
       </el-popover>
       <el-popover trigger="click" width="260">
@@ -63,12 +67,12 @@
       :height="wide ? 'calc(100vh - 235px)' : 'max(340px, calc(100vh - 360px))'"
       :empty-text="busy ? '正在读取…' : error ? '查询未完成' : '暂无匹配记录'">
       <el-table-column type="index" :index="(page-1)*size+1" label="#" width="56" fixed />
-      <el-table-column v-for="(c,i) in visible" :key="c.name" :label="c.name" :fixed="i < q.fixed"
+      <el-table-column v-for="(c,i) in visible" :key="c.name" :label="c.label || c.name" :fixed="i < q.fixed"
         :width="width(c)" show-overflow-tooltip>
         <template #default="{row}">
           <span v-if="!cell(row,c.name)" class="muted">—</span>
           <template v-else-if="c.multi"><span v-for="v in row.fields[c.name]" :key="v" class="pill">{{ v }}</span></template>
-          <span v-else :class="{shop:c.name==='店铺名', success:c.name==='发送成功次数', pill:c.options.length}">{{ cell(row,c.name) }}</span>
+          <span v-else :class="{shop:c.name==='店铺名', success:c.name==='发送成功次数', pill:c.options.length}">{{ cell(row,c.name) }}{{ c.name.endsWith('百分百') ? '%' : '' }}</span>
         </template>
       </el-table-column>
       <el-table-column label="操作" fixed="right" :width="canManage ? 118 : 70">
@@ -84,21 +88,27 @@
         :total="filtered.length" size="small" layout="total, sizes, prev, pager, next" />
     </footer>
     <el-drawer v-model="open" append-to-body :close-on-click-modal="false" size="min(780px, 100vw)"
-      :title="readonly ? '建联记录' : form.id ? '编辑计划' : '新增计划'">
+      :title="(readonly ? '查看' : form.id ? '编辑' : '新增') + (invite ? '邀请函' : '私信计划')">
+      <div v-if="invite" class="summary">
+        <strong>定向邀请</strong><span>佣金 {{ form.fields.佣金百分百 || '—' }}%</span>
+        <span>广告佣金 {{ form.fields.广告佣金百分百 || '—' }}%</span>
+        <span>有效期 {{ form.fields.邀约有效期 || '—' }} 天</span>
+      </div>
       <el-form label-position="top" class="fields" :disabled="readonly || saving">
         <el-form-item label="店铺名" required>
           <el-select v-model="form.store" filterable>
             <el-option v-for="s in stores" :key="s.id" :value="s.id" :label="s.name" :disabled="s.status !== 'active'" />
           </el-select>
         </el-form-item>
-        <el-form-item v-for="c in editable" :key="c.name" :label="c.name"
-          :required="['商品ID','建联次数','建联话术'].includes(c.name)" :class="{full:c.name.startsWith('建联话术') || c.name==='商品类目'}">
+        <el-form-item v-for="c in editable" :key="c.name" :label="c.label || c.name"
+          :required="required.includes(c.name)" :class="{full:isMessage(c.name) || c.name==='商品类目'}">
           <el-select v-if="c.options.length" v-model="form.fields[c.name]" :multiple="c.multi" filterable clearable
             :placeholder="c.name==='是否过滤X天内的消息' ? '留空不限制聊天天数' : '请选择'">
             <el-option v-for="o in c.options" :key="o" :value="o" :label="o" />
           </el-select>
-          <el-input v-else v-model="form.fields[c.name]" :type="c.name.startsWith('建联话术') ? 'textarea' : 'text'"
-            :autosize="{minRows:3,maxRows:8}" :maxlength="c.name.startsWith('建联话术') ? 2000 : 1000" />
+          <el-input v-else-if="c.name.endsWith('百分百')" v-model="form.fields[c.name]" inputmode="decimal" placeholder="例如 7 表示 7%"><template #append>%</template></el-input>
+          <el-input v-else v-model="form.fields[c.name]" :type="isMessage(c.name) ? 'textarea' : 'text'"
+            :autosize="{minRows:3,maxRows:8}" :maxlength="isMessage(c.name) ? 2000 : 1000" />
         </el-form-item>
       </el-form>
       <template v-if="readonly">
@@ -125,7 +135,11 @@ defineProps({ canManage: Boolean });
 defineEmits(['back']);
 const auth = useAuthStore();
 const user = auth.currentUser || {};
-const storage = 'outreach-crm:v1:' + (user.tenant_id || user.tenant?.id || user.tenant) + ':' + user.id;
+const channel = ref('im');
+const invite = computed(() => channel.value === 'invite');
+const required = computed(() => ['商品ID','建联次数', ...(invite.value ? ['邀约内容','佣金百分百','邀约有效期'] : ['建联话术'])]);
+const isMessage = key => key.startsWith('建联话术') || key === '邀约内容';
+const storage = computed(() => ['outreach-crm:v1',user.tenant_id || user.tenant?.id || user.tenant,user.id,channel.value].join(':'));
 const tabs = { all:'全部', local:'系统计划', done:'已完成', open:'未完成', missing:'未回填' };
 const defaults = () => ({ keyword:'', shop:null, category:'', measure:'', min:'', max:'', status:'all', density:'标准', fixed:2 });
 const q = ref(defaults()), shown = ref([]), saved = ref([]);
@@ -141,7 +155,7 @@ const pageRows = computed(() => filtered.value.slice((page.value-1)*size.value, 
 const missing = computed(() => filtered.value.filter(r => !cell(r,'发送成功次数')).length);
 watch([q, size], () => { page.value = 1; }, { deep:true });
 function width(c) {
-  if (c.name.startsWith('建联话术')) return 300;
+  if (isMessage(c.name)) return 300;
   if (c.multi) return 210;
   if (['商品ID','商品ID2','创建时间','店铺名','任务名称'].includes(c.name)) return 182;
   return Math.max(110,c.name.length*14+26);
@@ -158,7 +172,7 @@ async function load() {
   try {
     const byId = new Map();
     for (let index=1; ; index++) {
-      const res = await fetchCrmPage(index);
+      const res = await fetchCrmPage(index, channel.value);
       if (!res.success) throw new Error(res.message);
       const data = res.data;
       if (index === 1) {
@@ -182,7 +196,7 @@ function edit(row, copy=false, view=false) {
   else {
     const fields = {};
     const initial = { 建联次数:'500', 粉丝数:'1000', GMV:['10K+'], 成交件数:['1000+'], 平均每个视频的播放量:'100',
-      预计发布率:'优秀', 内容类型:'全部', 过去90天未邀约的达人:'否', 是否过滤X天内的消息:'30', 排除前多少名达人:'0' };
+      预计发布率:'优秀', 内容类型:'全部', 过去90天未邀约的达人:'否', 是否过滤X天内的消息:'30', 排除前多少名达人:'0', 邀约有效期:'15' };
     for (const c of editable.value) {
       const v = (row ? row.fields : initial)[c.name];
       fields[c.name] = c.multi ? [...(v || [])] : (v ?? '');
@@ -194,13 +208,13 @@ function edit(row, copy=false, view=false) {
 }
 async function save() {
   if (saving.value || readonly.value) return;
-  if (!form.value.store || ['商品ID','建联话术','建联次数'].some(k => !form.value.fields[k]?.trim())) {
-    return ElMessage.warning('请填写店铺、商品 ID、建联次数和话术');
+  if (!form.value.store || required.value.some(k => !form.value.fields[k]?.trim())) {
+    return ElMessage.warning('请填写店铺及所有必填项');
   }
   saving.value = true;
   try {
     const fields = Object.fromEntries(Object.entries(form.value.fields).map(([k,v]) => [k,v ?? '']));
-    const res = await saveCrmRow({...form.value, fields});
+    const res = await saveCrmRow({...form.value, channel:channel.value, fields});
     if (!res.success) throw new Error(res.message);
     open.value = false;
     ElMessage.success('计划已保存，未发送');
@@ -214,7 +228,7 @@ async function saveView() {
       { inputPattern:/^.{1,32}$/, inputErrorMessage:'请输入 1 至 32 个字符' });
     const view = {name:value, query:{...q.value}, shown:[...shown.value]};
     const list = [...saved.value.filter(v => v.name !== value), view].slice(-20);
-    localStorage.setItem(storage, JSON.stringify(list));
+    localStorage.setItem(storage.value, JSON.stringify(list));
     saved.value = list;
   } catch (e) { if (e instanceof Error) ElMessage.error('浏览器未允许保存视图'); }
 }
@@ -228,14 +242,18 @@ function download() {
   const url = URL.createObjectURL(new Blob([csv(filtered.value,visible.value.map(c => c.name))],{type:'text/csv;charset=utf-8'}));
   const link = document.createElement('a');
   link.href = url;
-  link.download = '建联CRM.csv';
+  link.download = invite.value ? '建联CRM-邀请函.csv' : '建联CRM-私信.csv';
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-onMounted(() => {
-  try { saved.value = JSON.parse(localStorage.getItem(storage) || '[]'); } catch { saved.value = []; }
+function switchChannel() {
+  q.value = defaults();
+  shown.value = [];
+  columns.value = [];
+  try { saved.value = JSON.parse(localStorage.getItem(storage.value) || '[]'); } catch { saved.value = []; }
   load();
-});
+}
+onMounted(switchChannel);
 </script>
 
 <style scoped>

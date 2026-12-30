@@ -576,6 +576,7 @@ class OutreachTask(StateMachineTenantModel):
 
 
 class OutreachCRMRow(models.Model):
+    channel = models.CharField(max_length=8, default="im")
     tenant = models.ForeignKey(Tenant, on_delete=models.PROTECT)
     store = models.ForeignKey(StoreMaster, on_delete=models.PROTECT)
     source_id = models.CharField(max_length=96, null=True, blank=True)

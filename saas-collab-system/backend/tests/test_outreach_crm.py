@@ -54,6 +54,32 @@ def test_edit_and_scope(crm):
     assert foreign.post(URL, plan, format="json").status_code == 404
 
 
+def test_invitation_channel_and_rates(crm):
+    tenant, store, client = crm
+    raw = {"店铺名":store.name, "创建时间":1798595491000, "佣金百分百":"0.07", "广告佣金百分百":"0.03",
+           "邀约内容":"Hello", "商品ID":"1730934384725494271", "邀约有效期":"15", "建联次数":"500",
+           "发送成功次数":"3*50"}
+    source = {"table":"tblGNOc49KZ7gjhi", "view":"vewcG8Lbie", "total":1,
+              "items":[{"record_id":"invite-id","fields":raw}]}
+    with pytest.raises(CommandError):
+        import_rows(source, tenant.pk, True)
+    assert import_rows(source, tenant.pk, True, "invite")["created"] == 1
+    assert client.get(URL).data["data"]["items"] == []
+    data = client.get(URL, {"channel":"invite"}).data["data"]
+    assert len(data["columns"]) == 27
+    record = data["items"][0]
+    assert record["success"] == 150
+    fields = {c["name"]:record["fields"][c["name"]] for c in data["columns"]
+              if not c["readonly"] and record["fields"].get(c["name"])}
+    assert fields["佣金百分百"] == "7" and fields["广告佣金百分百"] == "3"
+    body = {"channel":"invite", "store":store.pk, "fields":fields}
+    result = client.post(URL, body, format="json")
+    assert result.status_code == 200, result.data
+    assert result.data["data"]["success"] is None
+    for key, value in [("佣金百分百","101"), ("邀约有效期","0"), ("建联话术","invalid")]:
+        assert client.post(URL, dict(body,fields={**fields,key:value}),format="json").status_code == 400
+
+
 def test_no_forged_results(crm):
     _, store, client = crm
     for key, value in [("发送成功次数","100"),("建联次数","0"),("商品ID","1.234E+17"),("GMV","10K+"),

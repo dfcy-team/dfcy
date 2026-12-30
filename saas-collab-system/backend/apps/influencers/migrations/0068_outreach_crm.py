@@ -17,6 +17,7 @@ class Migration(migrations.Migration):
         migrations.CreateModel(
             name='OutreachCRMRow',
             fields=[
+                ('channel', models.CharField(default='im', max_length=8)),
                 ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
                 ('source_id', models.CharField(blank=True, max_length=96, null=True)),
                 ('fields', models.JSONField(default=dict)),

@@ -31,8 +31,19 @@ it('copies only editable inputs and preserves long product IDs', async () => {
     expect(wrapper.text()).toContain('1 条匹配');
     await click('复制');
     await click('保存计划，不发送');
-    expect(saveCrmRow).toHaveBeenCalledWith({store:3, fields:editable});
+    expect(saveCrmRow).toHaveBeenCalledWith({store:3, channel:'im', fields:editable});
     expect(fetchCrmPage).toHaveBeenCalledTimes(2);
+    fetchCrmPage.mockResolvedValueOnce({success:true,data:{
+      columns:['邀约内容','佣金百分百','广告佣金百分百','邀约有效期'].map(name => ({name,options:[]})),
+      items:[],stores:[],more:false,
+    }});
+    wrapper.findAll('.el-radio-button').find(b => b.text() === '邀请函').element.click();
+    await flushPromises();
+    expect(fetchCrmPage).toHaveBeenLastCalledWith(1, 'invite');
+    await click('新增邀请函');
+    expect(document.body.textContent).toContain('有效期 15 天');
+    expect(document.body.textContent).toContain('邀约内容');
+    expect(saveCrmRow).toHaveBeenCalledTimes(1);
   } finally {
     wrapper.unmount();
     vi.unstubAllGlobals();
