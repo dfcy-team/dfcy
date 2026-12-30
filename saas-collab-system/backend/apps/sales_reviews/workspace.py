@@ -101,11 +101,15 @@ def config_data(store):
                 version=policy.version, updated=policy.updated, last_sync=cfg.last_sync, status=cfg.status)
 
 
+def legacy_due():
+    return Case(*[When(stars=i+1, first_seen_at__isnull=True, then=F("posted")+timedelta(hours=h))
+                  for i, h in enumerate((2, 4, 24))], output_field=DateTimeField())
+
+
 def priority(qs):
     # Existing low ratings remain visible without creating synthetic production tickets.
     level = Coalesce("issue__level", "stars", output_field=IntegerField())
-    due = Case(*[When(stars=i+1, then=F("posted")+timedelta(hours=h))
-                 for i, h in enumerate((2, 4, 24))], output_field=DateTimeField())
+    due = legacy_due()
     warn = Case(*[When(stars=i+1, then=F("posted")+timedelta(hours=h*0.8))
                   for i, h in enumerate((2, 4, 24))], output_field=DateTimeField())
     return qs.filter(Q(stars__lte=3, first_seen_at__isnull=True) | Q(issue__isnull=False)).annotate(
@@ -350,12 +354,16 @@ def filter_reviews(qs, p, now):
             qs = qs.filter(Q(issue__owner__full_name__icontains=owner) | Q(issue__owner__username__icontains=owner))
         if p.get("level"):
             qs = qs.filter(rank=number(p["level"]))
-        if p.get("sort") in ("-posted", "stars", "deadline"):
+        if p.get("sort") == "deadline":
+            return qs.order_by(Case(When(stage="resolved", then=1), default=0), "deadline", "-pk")
+        if p.get("sort") in ("-posted", "stars"):
             return qs.order_by(p["sort"], "-pk")
         return qs.order_by(Case(When(stage="resolved", then=2), When(deadline__lte=now, then=0), default=1),
                            "deadline", "rank", "-pk")
     if p.get("sort") == "deadline":
-        return qs.order_by(F("issue__due").asc(nulls_last=True), "-pk")
+        return qs.annotate(sort_due=Coalesce("issue__due", legacy_due())).order_by(
+            Case(When(issue__state="resolved", then=1), When(sort_due__isnull=True, then=2), default=0),
+            F("sort_due").asc(nulls_last=True), "-pk")
     if p.get("sort") in ("-posted", "posted", "stars", "-stars"):
         return qs.order_by(p["sort"], "-pk")
     return qs.order_by(Case(When(openable, then=0), default=1), "stars", "-posted", "-pk")
@@ -864,6 +872,8 @@ def read(request):
     if view == "report":
         from .reports import report
         return report(qs, p, now, user, selected, managed)
+    if view in ("stats", "product") and p.get("topic"):
+        qs = qs.filter(topic_filter(p["topic"], topic_groups(qs)))
     if view == "product":
         return product_summary(classified(qs, selected), p, now, user)
     if view == "stats" or p.get("metric") in ("good", "low", "neutral"):

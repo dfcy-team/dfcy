@@ -238,6 +238,33 @@ def test_deferred_roster_skips_enumeration_until_requested(setup):
     assert client.get(BASE, dict(params, roster="only", stores=store.pk+999)).status_code == 403
 
 
+def test_topic_product_drill_and_stable_order_across_pages(setup):
+    client, actor, store, seed = setup
+    seed.product, seed.text, seed.stars, seed.posted = "P", "packaging", 1, FRIDAY
+    seed.save()
+    closed = detect(seed, dict(DEFAULT, enabled=True))
+    closed.state = "resolved"
+    closed.due = FRIDAY-timedelta(days=1)
+    closed.resolved = FRIDAY
+    closed.save()
+    ids = []
+    for i in range(32):
+        row = ProductReview.objects.create(store=store, platform="shopee", shop="9", external_id=f"sort-{i}",
+            stars=2, product="P", sku="blue", posted=FRIDAY, text="packaging packaging")
+        ids.append(row.pk)
+    ProductReview.objects.create(store=store, platform="shopee", shop="9", external_id="no-topic",
+                                 product="P", posted=FRIDAY, stars=5, text="fine")
+    def read(view, **kw):
+        return client.get(BASE, dict(view=view, topic="包装", stores=store.pk,
+                                     start="2026-12-25", end="2026-12-25", **kw)).data["data"]
+    assert read("stats", group="platform")["products"]["rows"][0]["total"] == 33
+    assert read("product", store_id=store.pk, product="P")["total"] == 33
+    for view in ("list", "issues"):
+        for sort, expected in (("deadline", ids[::-1]+[seed.pk]), ("stars", [seed.pk]+ids[::-1])):
+            actual = [r["id"] for page in (1,2) for r in read(view, stage="all", sort=sort, page=page)["rows"]]
+            assert actual == expected
+
+
 def test_calendar_preview_matches_draft_not_saved_settings(setup):
     from apps.sales_reviews.models import ReviewPolicy, ReviewEvent
     client, actor, store, row = setup

@@ -176,7 +176,8 @@ async function follow(operation,afterId){
         查看售后 {{item.source_key}} · {{({pending:'待回仓',partial:'部分回仓',received:'已回仓',not_required:'无需回仓'})[item.return_status] || '待确认'}}
       </a>
     </p>
-    <small>原平台商品和原平台订单均未提供可核实的跳转链接。</small>
+    <p>原平台商品 · {{row.product ? '当前站点的商品数据仅含标识，未提供可核验的商品地址' : '评价未关联平台商品标识'}}</p>
+    <p>原平台订单 · {{row.order_reason || (row.order_id ? '已关联内部订单，未提供获授权的卖家后台地址' : '未关联可见订单')}}</p>
     <p>{{row.reply_state}} · {{row.response || '无历史回复'}}</p>
     <p v-if="row.receipt">{{row.receipt.automatic?'自动':'人工'}} · {{row.receipt.operator}} · {{stamp(row.receipt.created)}} · {{row.receipt.status}} · {{row.receipt.content}}</p>
           <div v-if="row.manage && row.topic_options?.length">

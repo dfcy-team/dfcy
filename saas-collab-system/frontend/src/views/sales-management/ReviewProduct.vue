@@ -81,6 +81,7 @@ onBeforeUnmount(()=>revision++)
   <el-button @click="$emit('back')">返回原页面</el-button>
   <h2>商品评价详情 · {{title?.title || base.product || title?.code}}</h2>
   <p>{{scope.range.join(' 至 ')}} · 北京时间 · 仅在当前授权范围内统计</p>
+  <p v-if="base.topic">问题分类 · {{base.topic}} · 评价样本限此分类，平台官方累计评分按商品展示。</p>
   <el-alert v-if="error" type="error" :title="error" :closable="false"/>
   <el-button v-if="error" @click="load">重试</el-button>
   <template v-if="data">

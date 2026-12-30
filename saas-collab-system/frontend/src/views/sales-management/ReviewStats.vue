@@ -2,7 +2,8 @@
 import ReviewFormula from './ReviewFormula.vue'
 import { computed, ref } from 'vue'
 const props = defineProps({ data: Object, productsOnly: Boolean, expandedKeys:Array, dimension:String })
-const emit = defineEmits(['drill','product','expand','dimension','history','problems'])
+const emit = defineEmits(['drill','product','expand','dimension','history','problems','topicProducts'])
+const allTopics=ref(false)
 const identity=row=>JSON.stringify(productFilter(row))
 const anomaly=ref('')
 const labels=computed(()=>[...new Set((props.data.abnormal || []).flatMap(r=>r.labels))])
@@ -99,10 +100,20 @@ const drillDay=d=>emit('drill',{start:d.date,end:d.date,...(star.value?{stars:st
         <b>{{s.store__code}}</b><span>{{s.total}}</span><span>{{s.avg?.toFixed(2)}}</span><span>{{rate(s.low,s.valid)}}</span>
         <span :class="{risk:s.change<0}">{{s.change==null?'—':(s.change>0?'+':'')+s.change.toFixed(2)}}</span>
       </button>
-      <el-button link type="primary" @click="emit('problems',s.store_id)">查看 {{s.store__code}} 问题商品</el-button>
+      <el-button v-if="!data.comparison" link type="primary" @click="emit('problems',s.store_id)">查看 {{s.store__code}} 问题商品</el-button>
       </div>
     </div>
     <div><b>商品问题</b>
+      <el-button link type="primary" @click="allTopics=true">全部分类</el-button>
+      <el-drawer v-model="allTopics" append-to-body size="min(640px,100%)" title="商品问题分析 · 全部分类">
+        <p>仅统计已选店铺和日期。每类按评价去重，同一条评价可涉及多个问题。</p>
+        <el-empty v-if="!Object.keys(data.topics || {}).length" description="当前范围暂无已识别问题"/>
+        <div class="topic-row" v-for="(n,topic) in data.topics" :key="topic">
+          <b>{{topic}}</b>
+          <el-button v-if="!data.comparison" link type="primary" @click="emit('topicProducts',topic)">比较商品与规格</el-button>
+          <el-button link @click="allTopics=false;emit('drill',{topic})">原评 {{n}} 条</el-button>
+        </div>
+      </el-drawer>
       <p v-if="!Object.keys(data.topics || {}).length">暂无已识别问题</p>
       <button class="rank" v-for="(n,topic) in data.topics" :key="topic" @click="emit('drill',{topic})">{{topic}} <progress :value="n" :max="Math.max(1,...Object.values(data.topics))"/><span>{{n}} 条</span></button>
     </div>
@@ -148,6 +159,8 @@ const drillDay=d=>emit('drill',{start:d.date,end:d.date,...(star.value?{stars:st
   </el-table>
 </template>
 <style scoped>
+.topic-row{display:flex;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #e4ebf3;flex-wrap:wrap}
+.topic-row b{margin-right:auto;overflow-wrap:anywhere}
 .trend-title{margin-right:12px;vertical-align:middle}
 .metrics,.charts{display:grid;gap:12px;margin:16px 0;grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
 .charts{grid-template-columns:minmax(0,2fr) minmax(230px,1fr)}

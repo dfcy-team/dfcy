@@ -75,11 +75,40 @@ const scope=computed(()=>draft.value.length ? draft.value : options.value.map(s=
 const appliedFilters=ref('')
 const filters=computed(()=>JSON.stringify([query.value,range.value]))
 const pending=computed(()=>scope.value.join()!==selected.value.join() || filters.value!==appliedFilters.value)
-const visibleShops=computed(()=>{
+const suggestOpen=ref(false), suggestionIndex=ref(0)
+const matchingShops=computed(()=>{
   const term=searchShop.value.trim().toLowerCase()
   if(term)return options.value.filter(s=>[s.code,s.name,s.site].join(' ').toLowerCase().includes(term))
-  return showAll.value?options.value:options.value.slice(0,10)
+  return options.value
 })
+const visibleShops=computed(()=>showAll.value || searchShop.value.trim()?matchingShops.value:matchingShops.value.slice(0,10))
+function suggest(){
+  suggestOpen.value=true
+  suggestionIndex.value=0
+}
+function selectSuggestion(shop){
+  if(!shop)return
+  guard(()=>{
+    suggestOpen.value=false
+    searchShop.value=''
+    chooseShop(shop.id)
+  })
+}
+function shopKeys(event){
+  if(event.isComposing)return
+  if(event.key==='Escape'){suggestOpen.value=false;return}
+  if(event.key==='Enter' && suggestOpen.value){
+    event.preventDefault()
+    selectSuggestion(matchingShops.value[suggestionIndex.value])
+  }
+  if(!['ArrowUp','ArrowDown'].includes(event.key))return
+  event.preventDefault()
+  if(!suggestOpen.value){suggest();return}
+  const size=matchingShops.value.length
+  if(!size)return
+  suggestionIndex.value=(suggestionIndex.value+(event.key==='ArrowDown'?1:-1)+size)%size
+  nextTick(()=>document.getElementById('review-shop-'+suggestionIndex.value)?.scrollIntoView?.({block:'nearest'}))
+}
 const editor=ref(),alertEditor=ref()
 async function guard(action){
   const current=alertEditor.value || editor.value
@@ -213,11 +242,12 @@ function change(key,criteria){
 }
 function apply(){
   center.value=false
+  const sameScope=selected.value.join()===scope.value.join()
   selected.value=[...scope.value]
   notice.value=''
   assigning.value=detail.value=batch.value=null
   alerts.value=sync.value=false
-  previous.value=null
+  if(!sameScope || (!query.value.topic && previous.value?.from!=='products'))previous.value=null
   load()
 }
 function handoffFilter(key){
@@ -231,7 +261,9 @@ function handoffFilter(key){
   apply()
 }
 function quickFilter(key){
+  const sort=query.value.sort
   query.value=key==='openable'?{state:'open'}:key==='low'?{metric:key}:key?{quick:key}:{}
+  if(sort)query.value.sort=sort
   if(['open','late'].includes(key))range.value=[]
   else if(!range.value?.length)range.value=[date(29),date()]
   apply()
@@ -251,6 +283,7 @@ function scrollHost(){
 }
 function showProduct(key,period){
   const host=scrollHost()
+  if(tab.value==='products' && query.value.topic && !period)key={...key,topic:query.value.topic}
   productPage.value={key,stores:key.store_id?String(key.store_id):selected.value.join(','),range:period || [...range.value],scroll:host.scrollTop}
   host.scrollTop=0
 }
@@ -264,6 +297,13 @@ function remember(y){
   previous.value={from:tab.value,range:range.value,page:page.value,q:query.value,y,expanded:expandedProducts.value,
     selected:selected.value,draft:draft.value,platform:platform.value,multi:multi.value,parent:previous.value}
 }
+function topicProducts(topic){
+  if(pending.value)return
+  remember(scrollHost().scrollTop)
+  query.value={topic,group:'platform',sort:'volume'}
+  tab.value='products'
+  load()
+}
 function shopProblems(id){
   if(pending.value || !selected.value.includes(id))return
   remember(scrollHost().scrollTop)
@@ -274,6 +314,7 @@ function shopProblems(id){
   load()
 }
 function drill(params,y=scrollHost().scrollTop,stores){
+  if(tab.value==='products' && query.value.topic)params={topic:query.value.topic,...params}
   remember(y)
   if(stores?.length && stores.every(id=>shops.value.some(s=>s.id===id))){
     if(stores.some(id=>!options.value.some(s=>s.id===id)))platform.value=''
@@ -283,7 +324,7 @@ function drill(params,y=scrollHost().scrollTop,stores){
   query.value={...params}
   if(params.start){range.value=[params.start,params.end];delete query.value.start;delete query.value.end}
   tab.value=params.stage?'issues':'list'
-  if(params.stage)range.value=[]
+  if(params.stage && !params.start)range.value=[]
   load()
 }
 async function back(){
@@ -449,9 +490,22 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       :title="[s.code,s.name,s.site,s.manage?'':'只读'].filter(Boolean).join(' · ')" @click="guard(()=>chooseShop(s.id))">
       {{shopLabel(s)}}{{s.manage?'':' · 只读'}}
     </button>
-    <small v-if="shops.length && !visibleShops.length">没有匹配的店铺</small>
+    <small v-if="!suggestOpen && shops.length && !visibleShops.length">没有匹配的店铺</small>
     <button v-if="options.length>10 && !searchShop" @click="showAll=!showAll">{{showAll?'收起':'展开全部'}}</button>
-    <el-input v-model="searchShop" clearable placeholder="搜索店铺编码或名称" style="width:190px"/>
+    <div class="shop-search">
+      <el-input v-model="searchShop" clearable placeholder="搜索店铺编码或名称" role="combobox" aria-autocomplete="list"
+        aria-controls="review-shop-options" :aria-expanded="suggestOpen"
+        :aria-activedescendant="suggestOpen && matchingShops.length?'review-shop-'+suggestionIndex:undefined"
+        @focus="suggest" @input="suggest" @click="suggest" @keydown="shopKeys" @blur="suggestOpen=false"/>
+      <div v-if="suggestOpen" id="review-shop-options" role="listbox" class="shop-options" @mousedown.prevent>
+        <div v-for="(shop,index) in matchingShops" :id="'review-shop-'+index" :key="shop.id"
+          role="option" :aria-selected="draft.includes(shop.id)" :class="{active:index===suggestionIndex}"
+          @mouseenter="suggestionIndex=index" @click="selectSuggestion(shop)">
+          {{[shop.code,shop.name,shop.site,shop.manage?'':'只读'].filter(Boolean).join(' · ')}}
+        </div>
+        <small v-if="!matchingShops.length">没有匹配的店铺</small>
+      </div>
+    </div>
     <button :aria-pressed="multi" @click="multi=!multi">{{multi?'退出多选':'多选'}}</button>
   </div>
   <template v-if="['list','issues'].includes(tab)">
@@ -563,6 +617,10 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       </el-button>
       <small v-if="result.handoff.oldest!=null">最久已超时（自然时间） {{Math.floor(result.handoff.oldest/60)}} 小时 {{result.handoff.oldest%60}} 分钟</small>
     </div>
+    <div v-if="query.topic && tab==='products'" class="bar">
+      <el-tag closable @close="delete query.topic;apply()">问题分类 · {{query.topic}}</el-tag>
+      <el-button link type="primary" @click="drill({topic:query.topic})">查看分类原评与跟进</el-button>
+    </div>
     <div v-if="previous" class="bar"><el-button @click="back">返回原统计</el-button>统计明细 · {{query.metric || replies[query.state] || query.sku || query.product || query.spu || (query.problems?'差评或异常商品':'当前范围')}}</div>
     <div v-if="tab==='issues'" class="bar">
       <el-radio-group v-model="query.stage" @change="apply"><el-radio-button v-for="(label,key) in stages" :key="key" :value="key">{{label}}</el-radio-button></el-radio-group>
@@ -586,7 +644,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
         <el-radio-button value="platform">平台商品</el-radio-button><el-radio-button value="unmapped">未关联</el-radio-button>
       </el-radio-group>
       <el-radio-group v-if="tab==='products'" v-model="query.sort" @change="apply"><el-radio-button value="avg">低评分优先</el-radio-button><el-radio-button value="low">低星数优先</el-radio-button><el-radio-button value="rate">差评率优先</el-radio-button><el-radio-button value="volume">评价数优先</el-radio-button></el-radio-group>
-      <ReviewStats v-if="tab==='stats'?result?.trend:result?.products" :products-only="tab==='products'" :expanded-keys="expandedProducts" :dimension="dimension" @expand="keys=>expandedProducts=keys" @dimension="key=>dimension=key" @history="logHistory('product_alert')" :data="result" @drill="drill" @problems="shopProblems" @product="showProduct"/>
+      <ReviewStats v-if="tab==='stats'?result?.trend:result?.products" :products-only="tab==='products'" :expanded-keys="expandedProducts" :dimension="dimension" @expand="keys=>expandedProducts=keys" @dimension="key=>dimension=key" @history="logHistory('product_alert')" :data="result" @drill="drill" @topic-products="topicProducts" @problems="shopProblems" @product="showProduct"/>
     </template>
     <template v-else-if="tab==='logs'">
       <div class="bar">
@@ -712,6 +770,11 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
 .logo-frame .lazada{width:132px;height:35px;background-position:-89px -208px;--scale:.75}
 .logo-frame .tiktok{width:171px;height:32px;background-position:-68px -1019px;--scale:.6}
 
+.shop-search{position:relative;width:190px}
+.shop-options{position:absolute;top:calc(100% + 4px);right:-38px;z-index:12;width:min(300px,76vw);box-sizing:border-box;max-height:250px;overflow:auto;background:white;border:1px solid #dbe4ed;border-radius:6px;padding:5px;box-shadow:0 8px 20px #162d491c}
+.shop-options [role=option]{padding:7px 10px;overflow-wrap:anywhere;cursor:pointer}
+.shop-options .active{background:#eef6ff}
+.shop-options [aria-selected=true]{color:#1266bb;font-weight:600}
 .reviews{padding:20px;color:#25384d;background:white;font-size:14px;line-height:1.55}
 header,.bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:16px}
 header h2{font-size:21px;margin:0}

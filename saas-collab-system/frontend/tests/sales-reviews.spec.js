@@ -124,6 +124,28 @@ it('rechecks only the same-store cache and keeps the buyer draft separate',async
   w.unmount()
 })
 
+it('suggests authorized shops on focus and selects the first site match by Enter',async()=>{
+  const sample=stores.map((s,i)=>({...s,code:i?'S8':'L9',site:i?'SG':'PH',name:'同名店'}))
+  request.mockResolvedValueOnce(ok({stores:sample})).mockResolvedValue(ok({rows:[],count:0}))
+  const w=mount(SalesReviews,{global,attachTo:document.body})
+  try{
+    await flushPromises()
+    const input=w.get('input[placeholder="搜索店铺编码或名称"]')
+    input.element.focus()
+    await flushPromises()
+    expect(w.get('[role=listbox].shop-options').text()).toContain('S8 · 同名店 · SG · 只读')
+    await input.setValue('bad-code')
+    await input.trigger('keydown',{key:'Enter'})
+    expect(w.vm.selected).toEqual([3,7])
+    expect(w.text()).toContain('没有匹配的店铺')
+    await input.setValue('sg')
+    await input.trigger('keydown',{key:'Enter'})
+    await flushPromises()
+    expect(w.vm.selected).toEqual([7])
+    expect(request.mock.lastCall[0].params.stores).toBe('7')
+  }finally{w.unmount()}
+})
+
 it('keeps same-name shops identifiable without hover and intersects handoff filters in either order',async()=>{
   const shops=stores.map((s,i)=>({...s,name:'同名店',site:i?'SG':'PH',code:i?'S8':'L9'}))
   request.mockImplementation(async({params:p})=>ok(!p.view?{stores:shops}:{rows:[],count:0,handoff:{}}))
