@@ -20,7 +20,13 @@ ROOT = {"templates", "rules", "interval", "sync_minutes", "hour"}
 
 
 def snapshot(data, section):
-    return {key: deepcopy((data if key in ROOT else data["alerts"]).get(key)) for key in FIELDS[section]}
+    values = {key: deepcopy((data if key in ROOT else data["alerts"]).get(key)) for key in FIELDS[section]}
+    # The form round-trips tuple defaults as JSON lists and absent event rules as {}.
+    if section == "topics" and values["topic_rules"] is not None:
+        values["topic_rules"] = {name: list(terms) for name, terms in values["topic_rules"].items()}
+    if section == "alerts" and values["event_rules"] is None:
+        values["event_rules"] = {}
+    return values
 
 
 def merge(data, values):

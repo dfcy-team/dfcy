@@ -1998,3 +1998,19 @@ def test_quick_counts_match_each_click_across_dates_and_custom_stars(setup):
                        ("risk",dict(quick="risk")),("open",dict(quick="open")),("late",dict(quick="late"))]:
         base = dict(view="list", stores=str(store.pk)) if key in ("open","late") else args
         assert client.get(BASE,dict(base,**params)).data["data"]["count"] == data[key]
+
+
+def test_unchanged_config_keeps_default_topics_and_alerts_inherited(setup):
+    from tests.test_reviews_v3 import BASE
+    from apps.sales_reviews.models import ReviewPolicy
+    client, _, store, _ = setup
+    cfg = client.get(BASE, {"view": "config", "store": store.pk}).json()["data"]
+    cfg["alerts"].setdefault("event_rules", {})
+    cfg["alerts"].setdefault("product_owners", {})
+    url = f"{BASE}{store.pk}/configure/"
+    assert client.post(url, cfg, format="json").status_code == 200
+    assert ReviewPolicy.objects.get(store=store).overrides == []
+    cfg = client.get(BASE, {"view": "config", "store": store.pk}).json()["data"]
+    cfg["alerts"]["topic_rules"]["包装"].append("box")
+    assert client.post(url, cfg, format="json").status_code == 200
+    assert ReviewPolicy.objects.get(store=store).overrides == ["topics"]
