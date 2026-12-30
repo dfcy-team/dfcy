@@ -98,6 +98,56 @@ def test_archive_evidence_only_visible_samples(scoped):
         assert rows[0]["account_fetched_at"] is None
 
 
+def test_archive_order_snapshot_flags_are_scoped_live_and_batched(scoped):
+    from types import SimpleNamespace
+
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+    from django.utils import timezone
+
+    from apps.influencers.archive_facts import enrich_archives
+    from apps.influencers.models import BdOrderAttributionSnapshot, BdSampleAttributionSnapshot
+    from apps.influencers.settlement import SETTLED, TO_SETTLE
+    from tests.test_bd_settlement_rule import attribution, fact
+
+    tenant, user = scoped["tenant"], scoped["user"]
+    first, second = scoped["creators"][:2]
+
+    def add_order(creator, store, name, status):
+        fulfillment = SampleFulfillment.objects.create(
+            tenant=tenant, fulfillment_no=name, request_key=name, request_hash="test",
+            influencer=creator, store=store, owner=user,
+        )
+        sample = BdSampleAttributionSnapshot.objects.create(
+            tenant=tenant, fulfillment=fulfillment, owner=user, influencer=creator, store=store,
+            shop_abbr=store.code, site=store.country_code, sampled_at=timezone.now(),
+            sample_status=fulfillment.status, currency="PHP", pricing_status="pending",
+        )
+        order = fact(tenant, name=name, settlement_status=status)
+        attribution(SimpleNamespace(tenant=tenant, sample=sample), order)
+        return order
+
+    add_order(first, scoped["outside_store"], "hidden", SETTLED)
+    pending = add_order(first, scoped["store"], "pending", TO_SETTLE)
+    add_order(second, scoped["store"], "paid", SETTLED)
+    rows = [{"id": first.pk}, {"id": second.pk}]
+    with CaptureQueriesContext(connection) as queries:
+        enrich_archives(user, rows)
+    probes = [q["sql"] for q in queries if BdOrderAttributionSnapshot._meta.db_table in q["sql"]]
+    assert len(probes) == 1
+    assert "EXISTS" in probes[0].upper()
+    assert [r["has_settled_order"] for r in rows] == [False, True]
+
+    pending.settlement_status = SETTLED
+    pending.save(update_fields=["settlement_status"])
+    enrich_archives(user, rows)
+    assert [r["has_settled_order"] for r in rows] == [True, True]
+    pending.fully_returned = "yes"
+    pending.save(update_fields=["fully_returned"])
+    enrich_archives(user, rows)
+    assert [r["has_settled_order"] for r in rows] == [False, True]
+
+
 def test_market_sales_and_bulk_handles_respect_country_scope(scoped):
     d = scoped
     client = d["client"]
