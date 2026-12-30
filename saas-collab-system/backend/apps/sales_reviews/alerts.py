@@ -1,5 +1,6 @@
 """Review follow-up and non-deliverable notification previews."""
 import re
+from copy import deepcopy
 from datetime import timedelta
 from hashlib import sha256
 
@@ -13,25 +14,27 @@ from apps.integrations.feishu_delivery import active_user, card, REVIEW_PREVIEW
 from apps.integrations.models import FeishuConfigRule, FeishuConnection, FeishuIdentity
 from .models import ReviewCase, ReviewEvent, ReviewPolicy
 from .rules import _normalize
+from .product_alerts import EVENTS, LIMITS, TOPICS, topics
+from .worktime import advance, elapsed
 
 LEVELS = {1: "紧急", 2: "高优先", 3: "普通", 4: "关键词"}
-DEFAULT = dict(enabled=False, stars=[1, 2, 3], negative=[], severe=[], hours=[2, 4, 24, 12],
+DEFAULT = dict(recheck_hours=24, enabled=False, stars=[1, 2, 3], good=[4, 5], negative=[], severe=[], hours=[2, 4, 8, 8], severe_hours=1, calendar=None,
                auto_assign=False, owner=None, supervisor=None, recipients=[], channels=["internal"],
-               threshold=80, repeat=4)
+               cross_stores=[], reports_enabled=False, weekly_day=1, weekly_time="09:00", report_scopes=["store"], report_time="09:00", threshold=80, repeat=4, escalation_hours=24, product_limits=LIMITS, topic_rules=TOPICS)
 SCENE = REVIEW_PREVIEW
 
 
 def policy_for(store):
     try:
-        return {**DEFAULT, **store.reviewpolicy.alerts}
+        return deepcopy({**DEFAULT, **store.reviewpolicy.alerts})
     except ReviewPolicy.DoesNotExist:
-        return DEFAULT.copy()
+        return deepcopy(DEFAULT)
 
 
 def risk(stars, text, policy):
     value = _normalize(text or "")
     hits = []
-    if stars <= 3 or stars in policy["stars"]:
+    if stars in policy["stars"]:
         hits.append((min(stars, 4), f"{stars} 星"))
     for group, rank in (("negative", 4), ("severe", 1)):
         for term in policy[group]:
@@ -60,7 +63,9 @@ def track(issue, action, actor=None, **data):
 
 
 def warning_at(issue):
-    return issue.started + (issue.due - issue.started) * (issue.snapshot["threshold"] / 100)
+    calendar = issue.snapshot.get("calendar")
+    duration = elapsed(issue.started, issue.due, calendar)
+    return advance(issue.started, duration * (issue.snapshot["threshold"] / 100), calendar)
 
 
 def phase(issue, now):
@@ -71,29 +76,33 @@ def phase(issue, now):
     if now < issue.due:
         return "即将超时", issue.due
     step = timedelta(hours=issue.snapshot["repeat"])
-    elapsed = now - issue.due
-    n = elapsed // step
-    escalation = timedelta(hours=24)
-    following = issue.due + (n + 1) * step
-    if elapsed < escalation:
-        following = min(following, issue.due + escalation)
+    calendar = issue.snapshot.get("calendar")
+    overdue = elapsed(issue.due, now, calendar)
+    n = overdue // step
+    hours = issue.snapshot.get("escalation_hours", 24)
+    escalation = timedelta(hours=hours)
+    following = advance(issue.due, (n + 1) * step, calendar)
+    if overdue < escalation:
+        following = min(following, advance(issue.due, escalation, calendar))
     elif n * step <= escalation:
-        return "超时24小时升级", following
+        return f"超时{hours}小时升级", following
     return (f"超时提醒 {n}" if n else "到期升级"), following
 
 
-def routes(store, policy, owner_id, stage, level=None):
+def routes(store, policy, owner_id, stage, severe=False, *, fallback_leader=True):
     ids = [owner_id, *policy["recipients"]] if stage not in ("转交", "指派") else [owner_id]
     escalation = ""
     if not eligible(store, owner_id):
         escalation = "无人负责或需重新指派"
-    elif stage.startswith(("到期", "超时24")):
+    elif stage in EVENTS[2:]:
         escalation = stage
-    elif stage == "严重投诉升级" or (level == 1 and stage == "首次预警"):
+    elif stage == "到期升级" or stage.endswith("小时升级"):
+        escalation = stage
+    elif stage == "严重投诉升级" or (severe and stage == "首次预警"):
         escalation = "紧急风险"
     supervisor = None
     if escalation:
-        supervisor = policy["supervisor"] if eligible(store, policy["supervisor"]) else store.leader_id
+        supervisor = policy["supervisor"] if eligible(store, policy["supervisor"]) else (store.leader_id if fallback_leader else None)
         ids.append(supervisor)
     connection = FeishuConnection.objects.filter(tenant_id=store.tenant_id, enabled=True).exclude(
         app_id="").exclude(app_secret_ref="").exists()
@@ -134,12 +143,19 @@ def routes(store, policy, owner_id, stage, level=None):
 def stage_routes(issue, stage):
     store = issue.review.store
     policy = policy_for(store)
+    severe = bool(set(issue.snapshot["severe"]).intersection(issue.reasons))
+    if stage in ("首次预警", "严重投诉升级"):
+        event = "严重投诉" if severe or stage == "严重投诉升级" else "新增差评"
+        rule = policy.get("event_rules", {}).get(event, {})
+        if not rule.get("enabled", True):
+            return []
+        policy["recipients"] = rule.get("recipients", policy["recipients"])
     if issue.pk and issue.owner_id:
         previous = ReviewEvent.objects.filter(review=issue.review, cycle=issue.cycle, action="转交").values_list(
             "data__previous_owner", flat=True)
         excluded = set(previous) - {issue.owner_id}
         policy["recipients"] = [pk for pk in policy["recipients"] if pk not in excluded]
-    return routes(store, policy, issue.owner_id, stage, issue.level)
+    return routes(store, policy, issue.owner_id, stage, severe)
 
 
 def record_stage(issue, stage, number=0):
@@ -161,7 +177,7 @@ def record_stage(issue, stage, number=0):
 
 def scan_due():
     now = timezone.now()
-    for pk in ReviewCase.objects.filter(next_check__lte=now).order_by("next_check").values_list("pk", flat=True)[:200]:
+    for pk in ReviewCase.objects.filter(next_check__lte=now, review__removed_at=None).order_by("next_check").values_list("pk", flat=True)[:200]:
         with transaction.atomic():
             issue = ReviewCase.objects.select_for_update().select_related("review__store").filter(
                 pk=pk, next_check__lte=now).first()
@@ -176,15 +192,27 @@ def scan_due():
             issue.save(update_fields=["next_check"])
 
 
+def limit_hours(policy, level, reasons):
+    if set(policy["severe"]).intersection(reasons):
+        return policy.get("severe_hours", 1)
+    return policy["hours"][level - 1]
+
+
 def detect(review, policy, historical=False):
-    level, reasons = risk(review.stars, review.text, policy)
+    level, reasons = risk(review.stars, review.text + "\n" + translation(review)[0], policy)
     if not level:
         return
-    due = review.posted + timedelta(hours=policy["hours"][level - 1])
     issue = ReviewCase.objects.select_for_update().filter(review=review).first()
+    if not issue and review.imported_history:
+        return
+    start = issue.started if issue else review.first_seen_at or review.posted
+    snapshot = issue.snapshot if issue else policy
+    hours = (limit_hours(snapshot, level, reasons) if review.first_seen_at
+             else snapshot["hours"][level - 1])
+    due = advance(start, timedelta(hours=hours), snapshot.get("calendar"))
     if issue:
         if issue.level > level or set(reasons) - set(issue.reasons):
-            urgent = level == 1 and issue.level > level
+            urgent = bool(set(policy["severe"]).intersection(reasons) - set(issue.reasons))
             issue.level = min(level, issue.level)
             issue.reasons = list(dict.fromkeys(issue.reasons + reasons))
             issue.due = min(issue.due, due)
@@ -193,12 +221,12 @@ def detect(review, policy, historical=False):
             issue.version += 1
             issue.save()
             track(issue, "风险变化")
-            if urgent and not historical:
+            if urgent and not historical and issue.state != "resolved":
                 record_stage(issue, "严重投诉升级")
         return issue
     owner = None if historical else default_owner(review.store, policy)
     issue = ReviewCase.objects.create(review=review, owner=owner, state="working" if owner else "unassigned",
-                                      started=review.posted, due=due, snapshot=policy, level=level,
+                                      started=start, due=due, snapshot=policy, level=level,
                                       reasons=reasons, historical=historical)
     track(issue, "存量跟进" if historical else "发现风险")
     if not historical and policy["enabled"]:
@@ -208,7 +236,53 @@ def detect(review, policy, historical=False):
     return issue
 
 
-def transition(review, actor, action, version, owner_id=None, note=""):
+def related_cases(review, actor):
+    from apps.permissions.services import check_user_permission
+    from apps.sales_management.aftersales import READ, visible_cases
+    cases = visible_cases(actor)
+    if not review.order_ref or not check_user_permission(actor, READ):
+        return cases.none()
+    return cases.filter(store_id=review.store_id, order__tenant_id=actor.tenant_id,
+                        order__store_id=review.store_id, order__external_order_id=review.order_ref)
+
+
+def exchanges(review, actor):
+    from apps.permissions.services import check_user_permission
+    from apps.sales_management.registration_models import OrderRegistration
+    from apps.sales_management.registration_services import scoped
+    if not review.order_ref or not check_user_permission(actor, "sales_management.exchange.view"):
+        return OrderRegistration.objects.none()
+    return scoped(actor, "exchange").filter(store_id=review.store_id, order__tenant_id=actor.tenant_id,
+        order__store_id=review.store_id, order__external_order_id=review.order_ref).exclude(
+            status__in=["void", "rejected", "cancelled", "withdrawn", "draft"])
+
+
+def check_after(issue, review, actor, *, lock=False):
+    def lookup(rows, pk):
+        return (rows.select_for_update() if lock else rows).filter(pk=pk).first()
+
+    if issue.needs_after and not (issue.aftersales_id or issue.exchange_id):
+        raise ValidationError("请先关联同店同订单的售后单或换货登记")
+    if issue.exchange_id:
+        exchange = lookup(exchanges(review, actor), issue.exchange_id)
+        if not exchange or exchange.status != "completed":
+            raise ValidationError("关联换货尚未完成或不可用")
+    if issue.aftersales_id:
+        case = lookup(related_cases(review, actor), issue.aftersales_id)
+        if not case:
+            raise ValidationError("售后单不可用")
+        if case.return_status not in ("received", "not_required"):
+            raise ValidationError("关联售后尚未完成")
+        if case.refund_id:
+            from apps.commerce.models import RefundReturn
+            refund = lookup(RefundReturn.objects.filter(
+                pk=case.refund_id, store_id=review.store_id, tenant_id=actor.tenant_id,
+                sales_order_id=case.order_id), case.refund_id)
+            if not refund or refund.normalized_status != "completed":
+                raise ValidationError("关联退款尚未完成")
+
+
+def transition(review, actor, action, version, owner_id=None, note="", after_id=None, labels=None):
     issue = ReviewCase.objects.select_for_update().filter(review=review).first()
     if not issue and version == 0:
         issue = detect(review, policy_for(review.store), historical=True)
@@ -219,6 +293,43 @@ def transition(review, actor, action, version, owner_id=None, note=""):
     before = issue.state
     allowed = {"unassigned": ("assign", "note"), "working": ("assign", "note", "submit", "resolve"),
                "checking": ("return", "resolve", "note", "assign"), "resolved": ("reopen",)}
+    if action == "classify" and before != "resolved":
+        policy = policy_for(review.store)
+        if not labels or not set(labels) <= set(policy["topic_rules"]):
+            raise ValidationError("请选择本店已配置的问题分类")
+        previous = sorted(topics(review.text, policy, review.corrected_topics))
+        selected = sorted(set(labels))
+        review.corrected_topics = "\n" + "\n".join(selected) + "\n"
+        review.save(update_fields=["corrected_topics"])
+        issue.version += 1
+        issue.save()
+        track(issue, "修正问题分类", actor, previous=previous, topics=selected)
+        return issue
+    if action in ("require_after", "link_exchange") and before in ("working", "checking"):
+        if action == "link_exchange":
+            exchange = exchanges(review, actor).select_for_update().filter(pk=after_id).first()
+            if not exchange or issue.exchange_id:
+                raise ValidationError("换货登记不可用或已关联")
+            issue.exchange = exchange
+        issue.needs_after = True
+        issue.version += 1
+        issue.save()
+        track(issue, "关联换货" if action == "link_exchange" else "涉及售后", actor, exchange_id=issue.exchange_id)
+        return issue
+    if action == "link_after" and before in ("working", "checking"):
+        if issue.aftersales_id:
+            raise ValidationError("已关联售后单")
+        case = related_cases(review, actor).select_for_update().filter(pk=after_id).first()
+        if not case:
+            raise ValidationError("售后单不可用")
+        issue.needs_after = True
+        issue.aftersales = case
+        issue.version += 1
+        issue.save()
+        track(issue, "关联售后", actor, case_id=case.pk)
+        return issue
+    if action == "resolve":
+        check_after(issue, review, actor, lock=True)
     if action not in allowed[before] or (action in ("note", "return", "resolve") and not note.strip()):
         raise ValidationError("阶段不允许该操作，或缺少必要说明")
     now = timezone.now()
@@ -237,7 +348,8 @@ def transition(review, actor, action, version, owner_id=None, note=""):
         issue.state = "working" if issue.owner else "unassigned"
         issue.started = now
         issue.snapshot = policy_for(review.store)
-        issue.due = now + timedelta(hours=issue.snapshot["hours"][issue.level - 1])
+        hours = limit_hours(issue.snapshot, issue.level, issue.reasons)
+        issue.due = advance(now, timedelta(hours=hours), issue.snapshot.get("calendar"))
         issue.next_check = warning_at(issue) if issue.snapshot["enabled"] else None
     elif action != "note":
         if not eligible(review.store, issue.owner_id):
@@ -260,7 +372,7 @@ def translation(review):
     if not review.text.strip():
         return "", "仅评分"
     if cached and cached.source_digest == sha256(review.text.encode()).hexdigest():
-        return cached.chinese, "翻译失败" if cached.failed else "中文译文"
+        return ("", "翻译失败") if cached.failed else (cached.chinese, "中文译文")
     return "", "未翻译 · 暂无获准的翻译服务"
 
 
@@ -307,14 +419,20 @@ def preview_card(review, issue, product):
     from .tasks import BJ
     body = (f"{review.platform} · {review.stars} 星 · {redact(product)} · {redact(review.sku)}\n"
             f"{review.posted.astimezone(BJ):%Y-%m-%d %H:%M} · {snippet}\n{redact(translation(review)[0])}\n"
-            f"{owner_name} · {state} · 截止 {issue.due.astimezone(BJ):%Y-%m-%d %H:%M} 北京时间 · {countdown}")
+            f"{owner_name} · {state} · 截止 {issue.due.astimezone(BJ):%Y-%m-%d %H:%M} 北京时间 · 生成时{countdown}")
     message = NotificationMessage(tenant_id=store.tenant_id, title=title, message=snippet, message_type=SCENE)
     try:
-        payload = card(title, body, path)
+        payload = card(title, body + f"\n生成于 {now.astimezone(BJ):%Y-%m-%d %H:%M} 北京时间 · 仅预览", path)
+        actions = payload["elements"][-1]["actions"]
+        actions[0]["text"]["content"] = "处理这条评价"
+        if review.product:
+            from apps.integrations.feishu_delivery import system_url
+            actions.append(dict(tag="button", text=dict(tag="plain_text", content="商品详情"),
+                                type="default", url=system_url(path+"&focus=product")))
     except ValidationError:
         payload = None
     return dict(feishu=payload, countdown=countdown, title=message.title, text=message.message, chinese=redact(translation(review)[0]),
                 product=redact(product), sku=redact(review.sku), platform=review.platform, stars=review.stars,
                 posted=review.posted, state=issue.state, due=issue.due, stage=stage, historical=issue.historical,
-                links={"处理这条评价": path}, generated=now, owner_name=owner_name,
+                links={"处理这条评价": path, **({"商品详情": path+"&focus=product"} if review.product else {})}, generated=now, owner_name=owner_name,
                 blocked=blocked, receivable=len(receivers), routes=candidates, delivery=False)

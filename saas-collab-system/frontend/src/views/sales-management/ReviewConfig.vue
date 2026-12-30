@@ -2,28 +2,65 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { get, post, levels, stamp } from './reviewWorkspace'
+const areas={base:'基础设置',reply:'回复管理',topics:'问题分类',alerts:'预警设置',clock:'处理时限',notice:'飞书通知'}
+const sections=ref([]), destinations=ref([]), planned=ref(null)
+watch([sections,destinations],()=>{planned.value=null},{deep:true})
+async function copySections(confirm){
+  const id=props.store.id
+  const payload={version:cfg.value.version,sections:[...sections.value],targets:[...destinations.value],confirm}
+  if(confirm)payload.versions=Object.fromEntries(planned.value.filter(r=>!r.reason).map(r=>[r.id,r.version]))
+  busy.value=true
+  try{
+    const res=await post(id,'copy',payload)
+    if(id===props.store.id)planned.value=res.rows
+  }finally{busy.value=false}
+}
+const newTopic=ref(''), productKey=ref(''), productOwner=ref(null)
 const props = defineProps({ store:Object, stores:Array, tab:String })
 const cfg = ref(), busy = ref(false), sample = ref(''), stars = ref(5), trial = ref(), target = ref(), copy = ref()
 const words = s => [...new Set(s.normalize('NFKC').toLowerCase().split(/[,，\n]/).map(v=>v.trim().replace(/\s+/g,' ')).filter(Boolean))]
 const editable = computed(()=>props.store.manage && props.store.platform !== 'tiktok')
-const references = t => cfg.value.rules.filter(r=>r.template===t.name).length
+const references = t => cfg.value.rules.filter(r=>r.template===t.name || r.alternatives?.includes(t.name)).length
 const valid = computed(()=>cfg.value.templates.filter(t=>t.enabled !== false))
 let generation = 0
 async function load(){
   const n=++generation
+  sections.value=[]
+  destinations.value=[]
+  planned.value=null
   cfg.value=copy.value=trial.value=target.value=null
   const data=await get({view:'config',store:props.store.id})
-  if(n===generation) cfg.value=data
+  if(n!==generation)return
+  data.alerts.event_rules ||= {}
+  data.alerts.product_owners ||= {}
+  cfg.value=data
 }
 watch(()=>props.store.id,load,{immediate:true})
 function addTemplate(){cfg.value.templates.push({name:'',language:'en',content:'',enabled:true})}
-function addRule(){cfg.value.rules.push({template:'',stars:[5],enabled:false,include:[],exclude:[],priority:100})}
+function addRule(){cfg.value.rules.push({template:'',alternatives:[],language:'',content_mode:'text',delay_minutes:0,stars:[5],enabled:false,include:[],exclude:[],priority:100})}
+function setIntervalMinutes(minutes){
+  cfg.value.sync_minutes=minutes<60?minutes:null
+  if(minutes>=60)cfg.value.interval=minutes/60
+}
+async function inherit(mode){
+  const name=mode==='defaults'?'更新全部继承店铺的默认配置':'恢复所选区域的全局默认值'
+  const id=props.store.id
+  const payload=JSON.parse(JSON.stringify({...cfg.value, mode, sections:sections.value}))
+  try{await ElMessageBox.confirm(name+' · '+sections.value.map(k=>areas[k]).join('、')+'。回复规则继承后停用。','确认配置范围')}catch{return}
+  if(id!==props.store.id || busy.value)return
+  busy.value=true
+  try{
+    const result=await post(id,'configure',payload)
+    ElMessage.success('已更新 '+result.updated+' 家店铺')
+    if(id===props.store.id)await load()
+  }finally{busy.value=false}
+}
 async function submit(test){
   if(busy.value || !editable.value)return
   busy.value=true
   try{
-    const {templates,rules,auto_enabled,scheduled,alerts,interval,hour,version}=cfg.value
-    const data=await post(props.store.id,test?'trial':'configure',{templates,rules,auto_enabled,scheduled,alerts,interval,hour,version,stars:stars.value,text:sample.value})
+    const {templates,rules,auto_enabled,scheduled,alerts,interval,sync_minutes,hour,version}=cfg.value
+    const data=await post(props.store.id,test?'trial':'configure',{templates,rules,auto_enabled,scheduled,alerts,interval,sync_minutes,hour,version,stars:stars.value,text:sample.value,trial_proof:trial.value?.trial_proof})
     if(test)trial.value=data
     else {ElMessage.success('配置已保存');await load()}
   }finally{busy.value=false}
@@ -58,11 +95,28 @@ async function applyCopy(){
 <section v-if="cfg" class="rc">
   <header>{{store.name}} · {{editable?'可管理':'只读'}} · 版本 {{cfg.version}} · {{stamp(cfg.updated)}}</header>
   <el-form :disabled="!editable || busy" label-position="top">
+    <fieldset v-if="editable && cfg.overrides">
+      <legend>生效来源 · 选择需要更新的区域</legend>
+      <el-checkbox-group v-model="sections">
+        <el-checkbox v-for="(label,key) in areas" :key="key" :value="key">{{label}} · {{cfg.overrides.includes(key)?'单店覆盖':cfg.default_sections.includes(key)?'继承全局':'系统默认'}}</el-checkbox>
+      </el-checkbox-group>
+      <el-button v-if="cfg.can_set_defaults" :disabled="!sections.length" @click="inherit('defaults')">将选中区域设为全局默认</el-button>
+      <el-button :disabled="!sections.length || sections.some(key=>!cfg.default_sections.includes(key))" @click="inherit('restore')">恢复继承</el-button>
+      <div class="line">
+        <el-select multiple filterable collapse-tags v-model="destinations" placeholder="批量复制目标店铺">
+          <el-option v-for="s in stores.filter(s=>s.id!==store.id)" :key="s.id" :label="s.code+' · '+s.name+(s.manage?'':' · 只读')" :value="s.id"/>
+        </el-select>
+        <el-button :disabled="!sections.length || !destinations.length" @click="copySections(false)">预览已保存配置的差异</el-button>
+        <el-button v-if="planned?.some(r=>!r.reason && !r.saved)" @click="copySections(true)">确认复制有效店铺</el-button>
+      </div>
+      <p v-for="r in planned" :key="r.id">{{stores.find(s=>s.id===r.id)?.code}} · {{r.reason || (r.saved?'已保存':'待确认')}} · {{r.changed.map(k=>areas[k]).join('、')}}</p>
+    </fieldset>
     <template v-if="tab==='templates'">
       <article v-for="(t,i) in cfg.templates" :key="i">
         <div class="line">
           <el-input v-model="t.name" placeholder="模板名称" maxlength="60" :disabled="!!references(t)"/>
           <el-select v-model="t.language" filterable allow-create placeholder="语言"><el-option v-for="lang in ['en','fil','ms','id','th','vi','zh']" :key="lang" :value="lang"/></el-select>
+          <el-input v-model="t.site" maxlength="10" placeholder="站点编码，空为通用"/>
           <el-switch v-model="t.enabled" active-text="启用" :disabled="!!references(t)"/>
           <span>引用 {{references(t)}} 条</span><el-button :disabled="!!references(t)" @click="cfg.templates.splice(i,1)">删除</el-button>
         </div>
@@ -73,15 +127,25 @@ async function applyCopy(){
     </template>
     <template v-else-if="tab==='rules'">
       <div class="line"><el-switch v-model="cfg.scheduled" active-text="定时同步"/>
-        <el-select v-model="cfg.interval"><el-option v-for="n in [1,3,24]" :key="n" :value="n" :label="'每 '+n+' 小时'"/></el-select>
-        北京时间起始小时 <el-input-number v-model="cfg.hour" :min="0" :max="23"/>
-        <el-switch v-model="cfg.auto_enabled" active-text="五星自动规则（外发关闭）"/>
+        <el-select :model-value="cfg.sync_minutes || cfg.interval*60" @change="setIntervalMinutes">
+          <el-option v-for="n in [5,10,15,60,180,1440]" :key="n" :value="n" :label="n<60?'每 '+n+' 分钟':'每 '+n/60+' 小时'"/>
+        </el-select>
+        <template v-if="!cfg.sync_minutes">北京时间起始小时 <el-input-number v-model="cfg.hour" :min="0" :max="23"/></template>
+        <label>评价变更复查 <el-input-number v-model="cfg.alerts.recheck_hours" :min="1" :max="168"/> 小时</label>
+        <small>随到期的定时同步复查。Lazada 覆盖最近 7 天，Shopee 按可查分页读取。官方累计评分更新接口待核实。</small>
+        <el-switch v-model="cfg.auto_enabled" active-text="好评自动规则（仅试算）"/>
       </div>
-      <p>四星仅人工确认，低星、风险词和排除词优先转人工。优先级数字越小越优先。</p>
+      <p>按店铺好评星级、站点与语言匹配。旧规则四星需确认，风险或排除词优先转人工。优先级数字越小越优先。</p>
       <article v-for="(r,i) in cfg.rules" :key="i">
         <div class="line"><el-switch v-model="r.enabled" active-text="启用"/>
           <el-checkbox-group v-model="r.stars"><el-checkbox v-for="n in [4,5]" :key="n" :value="n">{{n}} 星</el-checkbox></el-checkbox-group>
+          <el-select v-model="r.content_mode" placeholder="旧规则 · 仅评分需确认">
+            <el-option label="有文字" value="text"/><el-option label="无文字" value="empty"/><el-option label="全部内容" value="all"/>
+          </el-select>
           <el-select v-model="r.template" placeholder="选择模板"><el-option v-for="t in valid" :key="t.name" :value="t.name" :label="t.name+' · '+t.language"/></el-select>
+          <el-select v-model="r.language" placeholder="目标语言"><el-option v-for="lang in [...new Set(valid.map(t=>t.language))]" :key="lang" :value="lang"/></el-select>
+          <el-select v-model="r.alternatives" multiple placeholder="其他候选模板"><el-option v-for="t in valid.filter(t=>t.name!==r.template)" :key="t.name" :value="t.name" :label="t.name+' · '+t.language"/></el-select>
+          延迟分钟 <el-input-number v-model="r.delay_minutes" :min="0" :max="1440"/>
           优先级 <el-input-number v-model="r.priority" :min="1" :max="999"/>
           <el-button @click="cfg.rules.splice(i,1)">删除</el-button></div>
         <el-form-item v-for="key in ['include','exclude']" :key="key" :label="key==='include'?'包含任一词':'排除任一词'">
@@ -91,7 +155,7 @@ async function applyCopy(){
       <el-button @click="addRule">新增规则</el-button>
     </template>
     <template v-else>
-      <p>从平台评价时间起算，按首次发现时的配置跟进。历史回补不触发通知。关闭通知仍保留低星跟进。</p>
+      <p>新案从首次同步入库起按店铺工作日历计时，存量案件保留原截止时间。历史回补不触发通知。关闭通知仍保留低星跟进。</p>
       <div class="line"><el-switch v-model="cfg.alerts.enabled" active-text="预警预览"/>
         <el-switch v-model="cfg.alerts.auto_assign" active-text="自动分配"/>
         <el-checkbox-group v-model="cfg.alerts.channels"><el-checkbox value="internal">站内</el-checkbox><el-checkbox value="feishu">飞书</el-checkbox></el-checkbox-group>
@@ -100,15 +164,105 @@ async function applyCopy(){
         <el-select v-model="cfg.alerts[key]" filterable clearable :value-on-clear="null" :multiple="key==='recipients'">
           <el-option v-for="u in cfg.staff" :key="u.id" :value="u.id" :label="u.name+(u.bound?' · 飞书已绑定':' · 未绑定')"/>
         </el-select></el-form-item></div>
-      <el-checkbox-group v-model="cfg.alerts.stars"><el-checkbox v-for="n in 5" :key="n" :value="n">{{n}} 星预警</el-checkbox></el-checkbox-group>
+      <el-form-item label="差评星级"><el-checkbox-group v-model="cfg.alerts.stars"><el-checkbox v-for="n in 5" :key="n" :value="n" :disabled="cfg.alerts.good.includes(n)">{{n}} 星</el-checkbox></el-checkbox-group></el-form-item>
+      <el-form-item label="好评星级"><el-checkbox-group v-model="cfg.alerts.good"><el-checkbox v-for="n in 5" :key="n" :value="n" :disabled="cfg.alerts.stars.includes(n)">{{n}} 星</el-checkbox></el-checkbox-group></el-form-item>
+      <p>未选中的星级计入中评。命中投诉词的评价保留原星级。</p>
       <el-form-item v-for="key in ['negative','severe']" :key="key" :label="key==='negative'?'普通风险词':'严重投诉词'">
         <el-input type="textarea" :model-value="cfg.alerts[key].join(', ')" @change="v=>cfg.alerts[key]=words(v)" placeholder="用逗号或换行分隔"/>
       </el-form-item>
-      <div class="line"><el-form-item v-for="n in 4" :key="n" :label="levels[n]+' · 时限（小时）'"><el-input-number v-model="cfg.alerts.hours[n-1]" :min="1" :max="168"/></el-form-item>
+      <fieldset v-if="editable">
+        <legend>汇总预览 · 北京时间</legend>
+        <el-switch v-model="cfg.alerts.reports_enabled" active-text="定时生成汇总预览（北京时间）"/>
+        <el-form-item label="日报"><el-time-picker v-model="cfg.alerts.report_time" value-format="HH:mm" format="HH:mm" :clearable="false"/></el-form-item>
+        <el-form-item label="周报">
+          <el-select v-model="cfg.alerts.weekly_day" style="width:110px">
+            <el-option v-for="n in 7" :key="n" :value="n" :label="'周'+'一二三四五六日'[n-1]"/>
+          </el-select>
+          <el-time-picker v-model="cfg.alerts.weekly_time" value-format="HH:mm" format="HH:mm" :clearable="false"/>
+        </el-form-item>
+        <el-checkbox-group v-model="cfg.alerts.report_scopes" :min="1">
+          <el-checkbox value="company">主管授权范围</el-checkbox><el-checkbox value="store">本店</el-checkbox>
+          <el-checkbox value="owner">各负责人在授权店铺的评价</el-checkbox>
+        </el-checkbox-group>
+        <p>无新增时静默。记录仅用于核对，不投递或补发。</p>
+      </fieldset>
+      <fieldset v-if="editable">
+        <legend>逐事件预警 · 仅预览</legend>
+        <div class="line" v-for="event in cfg.events" :key="event">
+          <b>{{event}}</b>
+          <el-switch :model-value="cfg.alerts.event_rules[event]?.enabled ?? true"
+            @change="v=>cfg.alerts.event_rules[event]={enabled:v,recipients:cfg.alerts.event_rules[event]?.recipients ?? [...cfg.alerts.recipients]}"/>
+          <el-select multiple filterable :model-value="cfg.alerts.event_rules[event]?.recipients ?? cfg.alerts.recipients"
+            placeholder="指定接收人" @update:model-value="ids=>cfg.alerts.event_rules[event]={enabled:cfg.alerts.event_rules[event]?.enabled ?? true,recipients:ids}">
+            <el-option v-for="u in cfg.staff" :key="u.id" :value="u.id" :label="u.name+' #'+u.id+(u.bound?'':' · 未绑定')"/>
+          </el-select>
+          <el-button v-if="cfg.alerts.event_rules[event]" @click="delete cfg.alerts.event_rules[event]">恢复默认</el-button>
+        </div>
+        <div class="line">
+          <el-input v-model.trim="productKey" maxlength="240" placeholder="平台商品 ID"/>
+          <el-select v-model="productOwner" filterable placeholder="商品负责人">
+            <el-option v-for="u in cfg.staff" :key="u.id" :label="u.name+' #'+u.id" :value="u.id"/>
+          </el-select>
+          <el-button :disabled="!productOwner || !productKey || productKey==='__proto__'"
+            @click="cfg.alerts.product_owners[productKey]=productOwner;productKey=''">设置负责人</el-button>
+        </div>
+        <p v-for="(id,key) in cfg.alerts.product_owners" :key="key">{{key}} · {{cfg.staff.find(u=>u.id===id)?.name || '需重新指派'}}
+          <el-button link @click="delete cfg.alerts.product_owners[key]">移除</el-button>
+        </p>
+      </fieldset>
+      <fieldset v-if="cfg.alerts.topic_rules">
+        <legend>问题分类与关键词 · 同一条评价可命中多类</legend>
+        <div class="line" v-for="(terms,label) in cfg.alerts.topic_rules" :key="label">
+          <b>{{label}}</b>
+          <el-input :model-value="terms.join(', ')" placeholder="关键词用逗号分隔" @change="v=>cfg.alerts.topic_rules[label]=words(v)"/>
+          <el-button @click="delete cfg.alerts.topic_rules[label]">移除</el-button>
+        </div>
+        <div class="line">
+          <el-input v-model.trim="newTopic" maxlength="30" placeholder="新分类名称"/>
+          <el-button :disabled="!newTopic || newTopic in cfg.alerts.topic_rules || Object.keys(cfg.alerts.topic_rules).length>=30"
+            @click="cfg.alerts.topic_rules[newTopic]=[newTopic];newTopic=''">新增分类</el-button>
+        </div>
+      </fieldset>
+      <el-form-item label="跨店 SPU 监控" v-if="editable">
+        <el-select multiple filterable clearable v-model="cfg.alerts.cross_stores" placeholder="默认仅本店，选择参与监控的其他店铺" :disabled="cfg.cross_restricted">
+          <el-option v-for="s in stores.filter(s=>s.manage && s.id!==store.id && s.platform!=='tiktok')" :key="s.id" :value="s.id" :label="s.code+' · '+s.name"/>
+        </el-select>
+        <p v-if="cfg.cross_restricted">您没有完整店铺权限，请联系管理员调整监控范围。</p>
+        <p v-else>参与店铺均须启用预警。按各店差评口径汇总，使用本店阈值，仅向有全部店铺权限的人员生成预览。</p>
+      </el-form-item>
+      <fieldset v-if="cfg.alerts.product_limits">
+        <legend>商品异常预览 · 按店铺和平台商品分别计算</legend>
+        <div class="line">
+          <el-form-item v-for="[key,label,max] in [['burst','24 小时差评数',100000],['sustained','7 天差评数',100000],
+            ['samples','7 天最低样本量',100000],['percent','差评率高于 %',100],['score','累计评分低于',5],
+            ['drop','较前 7 天下降至少',4],['topic','7 天同类投诉数',100000]]" :key="key" :label="label">
+            <el-input-number v-model="cfg.alerts.product_limits[key]" :max="max" :min="max<=5?0.01:key==='percent'?0:1"
+              :precision="max<=5?2:0" :step="max<=5?0.1:1"/>
+          </el-form-item>
+        </div>
+      </fieldset>
+      <el-form-item label="北京时间工作日历">
+        <el-switch :model-value="!!cfg.alerts.calendar" active-text="按工作时段" inactive-text="连续计时"
+          @change="on=>cfg.alerts.calendar=on?{days:[1,2,3,4,5],slots:[['09:00','18:00']],holidays:[],extra:[]}:null"/>
+      </el-form-item>
+      <template v-if="cfg.alerts.calendar">
+        <el-checkbox-group v-model="cfg.alerts.calendar.days"><el-checkbox v-for="n in 7" :key="n" :value="n">周{{'一二三四五六日'[n-1]}}</el-checkbox></el-checkbox-group>
+        <div class="line" v-for="(slot,i) in cfg.alerts.calendar.slots" :key="i">
+          <el-time-picker v-model="cfg.alerts.calendar.slots[i]" is-range format="HH:mm" value-format="HH:mm" :clearable="false"/>
+          <el-button :disabled="cfg.alerts.calendar.slots.length===1" @click="cfg.alerts.calendar.slots.splice(i,1)">移除时段</el-button>
+        </div>
+        <el-button :disabled="cfg.alerts.calendar.slots.length>=12" @click="cfg.alerts.calendar.slots.push(['18:00','20:00'])">增加时段</el-button>
+        <el-form-item v-for="key in ['holidays','extra']" :key="key" :label="key==='holidays'?'节假日':'调休上班'">
+          <el-date-picker type="dates" value-format="YYYY-MM-DD" :model-value="cfg.alerts.calendar[key]" @update:model-value="v=>cfg.alerts.calendar[key]=v || []"/>
+        </el-form-item>
+      </template>
+      <el-form-item label="严重投诉（小时）"><el-input-number v-model="cfg.alerts.severe_hours" :min="1" :max="168"/></el-form-item>
+      <div class="line"><el-form-item v-for="n in 4" :key="n" :label="['一星','二星','三星','高星风险'][n-1]+' · 时限（小时）'"><el-input-number v-model="cfg.alerts.hours[n-1]" :min="1" :max="168"/></el-form-item>
         <el-form-item label="预警阈值 %"><el-input-number v-model="cfg.alerts.threshold" :min="1" :max="99"/></el-form-item>
+        <el-form-item label="超时升级（工作小时）"><el-input-number v-model="cfg.alerts.escalation_hours" :min="1" :max="720"/></el-form-item>
         <el-form-item label="超时重复间隔（小时）"><el-input-number v-model="cfg.alerts.repeat" :min="1" :max="48"/></el-form-item>
       </div>
-      <p>飞书连接、身份绑定和通知规则由<a v-if="cfg.manage_feishu" href="/integrations/feishu" target="_blank" rel="noopener">飞书协同</a><span v-else>飞书管理员</span>维护。此处仅预览，不创建消息或重试任务。</p>
+      <p>飞书连接、身份绑定和通知规则由<a v-if="cfg.manage_feishu" href="/integrations/feishu?tab=notification" target="_blank" rel="noopener">飞书协同</a><span v-else>飞书管理员</span>维护。此处仅预览，不创建消息或重试任务。</p>
       <p>群通知待核实机器人授权与成员范围，暂不可用。未取得已发消息标识，原卡片更新不可用，处理状态以本页为准。</p>
     </template>
     <article v-if="tab!=='templates'">

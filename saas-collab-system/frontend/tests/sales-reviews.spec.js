@@ -11,7 +11,7 @@ const ok = data => ({ success: true, data })
 const stores = [{ id:3, platform:'lazada', manage:true, name:'A' }, { id:7, platform:'shopee', manage:false, name:'B' }]
 const global = { plugins:[ElementPlus] }
 const sync = () => shallowMount(ReviewSync,{ props:{ stores, selected:[3,7] },global })
-beforeEach(()=>request.mockReset())
+beforeEach(()=>{request.mockReset()})
 afterEach(()=>vi.useRealTimers())
 
 it('applies authorized scope, discards stale results and never sends while browsing', async()=>{
@@ -119,9 +119,11 @@ it('preserves both draft fields on cancelled navigation',async()=>{
 
 
 it('continues across the page boundary and shows exact deadline states',async()=>{
-  request.mockResolvedValueOnce(ok({stores})).mockResolvedValueOnce(ok({rows:[{id:30}],count:31}))
+  request.mockResolvedValueOnce(ok({stores})).mockResolvedValueOnce(ok({})).mockResolvedValueOnce(ok({rows:[{id:30}],count:31}))
     .mockResolvedValueOnce(ok({rows:[{id:31}],count:31}))
   const w=shallowMount(SalesReviews,{global})
+  await flushPromises()
+  w.vm.change('list')
   await flushPromises()
   w.vm.detail=30
   expect(w.vm.hasNextPage).toBe(true)
@@ -169,4 +171,416 @@ it('rejects late detail and statistics responses after switching scope',async()=
   expect(w.vm.result.total).toBe(7)
   expect(w.vm.selected).toEqual([7])
   w.unmount()
+})
+
+it('opens a 30-day overview and immediately scopes platform and shop clicks', async()=>{
+  request.mockResolvedValueOnce(ok({stores})).mockResolvedValue(ok({rows:[],count:0}))
+  const w=mount(SalesReviews,{global})
+  await flushPromises()
+  const initial=request.mock.calls[1][0].params
+  expect(initial.view).toBe('stats')
+  expect(Date.parse(initial.end)-Date.parse(initial.start)).toBe(29*86400000)
+  expect(w.findAll('[role=tab]')).toHaveLength(5)
+  await w.get('[data-shop="3"]').trigger('click')
+  expect(request.mock.lastCall[0].params.stores).toBe('3')
+  await w.get('[data-platform="shopee"]').trigger('click')
+  expect(request.mock.lastCall[0].params.stores).toBe('7')
+  expect(w.vm.draft).toEqual([])
+  w.vm.change('issues')
+  expect(request.mock.lastCall[0].params.start).toBeUndefined()
+  w.unmount()
+})
+
+it('searches authorized shops by code/name and clears only within platform until reset',async()=>{
+  const options=[{...stores[0],name:'同名',site:'PH',code:'L09'},{...stores[1],name:'同名',site:'SG',code:'S08'},
+    {...stores[0],id:9,name:'备用',code:'L10'}]
+  request.mockResolvedValueOnce(ok({stores:options})).mockResolvedValue(ok({rows:[],count:0}))
+  const w=mount(SalesReviews,{global})
+  await flushPromises()
+  const search=w.get('input[placeholder="搜索店铺编码或名称"]')
+  await search.setValue('同名')
+  expect(w.findAll('[data-shop]')).toHaveLength(2)
+  await search.setValue('l09')
+  expect(w.findAll('[data-shop]')).toHaveLength(1)
+  expect(w.get('[data-shop="3"]').attributes('title')).toContain('L09 · 同名 · PH')
+  w.vm.page=5
+  await w.get('[data-shop="3"]').trigger('click')
+  expect(request.mock.lastCall[0].params).toMatchObject({page:1,stores:'3'})
+  await w.get('[data-platform="shopee"]').trigger('click')
+  expect(w.text()).toContain('已清除不属于当前平台的店铺')
+  expect(request.mock.lastCall[0].params.stores).toBe('7')
+  await w.get('[data-platform="lazada"]').trigger('click')
+  await w.get('[data-shop="9"]').trigger('click')
+  w.vm.chooseShop(null)
+  expect(request.mock.lastCall[0].params.stores).toBe('3,9')
+  w.vm.reset()
+  const last=request.mock.lastCall[0].params
+  expect(last.stores).toBe('3,7,9')
+  expect(Date.parse(last.end)-Date.parse(last.start)).toBe(29*86400000)
+  w.unmount()
+})
+
+it('retains three selected stores on collapse, excludes read-only sync and applies inline filters',async()=>{
+  const options=[...stores,{id:9,name:'C',manage:true,platform:'shopee'}]
+  request.mockResolvedValueOnce(ok({stores:options})).mockResolvedValue(ok({rows:[],count:0}))
+  const w=mount(SalesReviews,{global})
+  await flushPromises()
+  w.vm.change('list')
+  await flushPromises()
+  const button=text=>w.findAll('.scope-row button').find(b=>b.text()===text)
+  await button('多选').trigger('click')
+  for(const id of [3,7,9])await w.get('[data-shop="'+id+'"]').trigger('click')
+  await button('退出多选').trigger('click')
+  expect(w.vm.selected).toEqual([3,7,9])
+  expect(w.get('.shop-summary').text()).toContain('已选 3 家')
+  await button('五星').trigger('click')
+  await button('有视频').trigger('click')
+  expect(request.mock.lastCall[0].params).toMatchObject({stores:'3,7,9',stars:5,content:'videos'})
+  const dialog=shallowMount(ReviewSync,{props:{stores:options,selected:w.vm.selected},global})
+  expect(dialog.vm.ids).toEqual([3,9])
+  expect(dialog.vm.excluded.map(s=>s.id)).toEqual([7])
+  dialog.unmount()
+  w.unmount()
+})
+
+
+it('drills each overview card and each trend with no invented empty-day score',async()=>{
+  const {default:ReviewStats}=await import('../src/views/sales-management/ReviewStats.vue')
+  const day={date:'2026-12-25',total:2,good:1,valid:2,low:1,avg:4}
+  const data={...day,open:4,overdue:2,trend:[day,{date:'2026-12-26',total:0,low:0}]}
+  const w=mount(ReviewStats,{props:{data},global})
+  for(const card of w.findAll('.metrics button'))await card.trigger('click')
+  expect(w.emitted('drill').map(e=>e[0])).toEqual([{}, {metric:'valid'}, {metric:'good'}, {metric:'low'}, {stage:'open'}, {stage:'late'}])
+  for(const mode of ['total','rate','avg']){
+    w.vm.mode=mode
+    await w.vm.$nextTick()
+    expect(w.findAll('circle')).toHaveLength(mode==='total'?2:1)
+    await w.get('circle').trigger('click')
+    expect(w.emitted('drill').at(-1)[0]).toEqual({start:day.date,end:day.date,metric:mode==='total'?undefined:'valid'})
+  }
+  w.unmount()
+})
+
+
+it('restores retained drafts only for the authorized employee and review',async()=>{
+  const open=async key=>{
+    request.mockResolvedValueOnce(ok({id:1,manage:true,draft_key:key,events:[],templates:[],images:[]}))
+    const w=shallowMount(ReviewDetail,{global,props:{id:1}})
+    await flushPromises()
+    return w
+  }
+  const a=await open('A:1')
+  a.vm.note='memo'
+  a.vm.text='reply'
+  a.unmount()
+  for(const key of ['B:1','A:2']){
+    const b=await open(key)
+    expect([b.vm.note,b.vm.text]).toEqual(['',''])
+    b.unmount()
+  }
+  const restored=await open('A:1')
+  expect([restored.vm.note,restored.vm.text]).toEqual(['memo','reply'])
+  restored.unmount()
+})
+
+it('distinguishes failed, unauthorized and unmatched shops without expanding scope',async()=>{
+  request.mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce(ok({stores:[]}))
+      .mockResolvedValueOnce(ok({stores})).mockResolvedValue(ok({rows:[],count:0}))
+  const w=mount(SalesReviews,{global})
+  await flushPromises()
+  expect(w.text()).toContain('店铺列表加载失败')
+  expect(w.text()).not.toContain('没有匹配的店铺')
+  await w.vm.initialize()
+  expect(w.text()).toContain('暂无授权店铺')
+  expect(request).toHaveBeenCalledTimes(2)
+  await w.vm.initialize()
+  await w.get('[data-shop="3"]').trigger('click')
+  w.vm.searchShop='nothing here'
+  await flushPromises()
+  expect(w.text()).toContain('没有匹配的店铺')
+  expect(w.vm.selected).toEqual([3])
+  expect(request.mock.lastCall[0].params.stores).toBe('3')
+  w.unmount()
+})
+
+it('shows acceptance only after a receipt and measures queue separately',async()=>{
+  vi.useFakeTimers({toFake:['setTimeout','clearTimeout']})
+  let accept
+  request.mockImplementationOnce(()=>new Promise(resolve=>{accept=resolve}))
+    .mockResolvedValueOnce(ok({id:27,status:'success',created:'2026-01-01T00:00:00Z',
+      finished:'2026-01-01T00:00:03Z',data:{started:'2026-01-01T00:00:01Z',added:0,read:2}}))
+  const w=sync()
+  const pending=w.vm.run()
+  expect(w.vm.jobs[0].status).toBe('提交中')
+  accept(ok({task:27,state:'queued'}))
+  await flushPromises()
+  expect(w.vm.jobs[0].task).toBe(27)
+  await vi.advanceTimersByTimeAsync(801)
+  await pending
+  expect(w.vm.jobs[0]).toMatchObject({status:'success',wait:'1.00',runtime:'2.00',storeId:3})
+  w.unmount()
+})
+
+it.each([true,false])('links only Feishu managers to the notification rules: %s',async admin=>{
+  const card={routes:[],links:{},delivery:false,receivable:0}
+  request.mockResolvedValue(ok({id:1,manage:true,manage_feishu:admin,events:[],templates:[],images:[],card}))
+  const w=mount(ReviewDetail,{global,props:{id:1},attachTo:document.body})
+  try{
+    await flushPromises()
+    const root=document.body.querySelector('.el-drawer')
+    expect(root.textContent).toContain('未投递')
+    expect(root.textContent).toContain('群通知及原卡片更新未启用')
+    expect(!!root.querySelector('a[href="/integrations/feishu?tab=notification"]')).toBe(admin)
+    if(!admin)expect(root.textContent).toContain('联系飞书管理员')
+  }finally{w.unmount()}
+})
+
+it('retains multiple stores after single store settings and resets all open count',async()=>{
+  request.mockImplementation(async({params:p})=>ok(!p.view?{stores}:p.view==='config'?{templates:[],rules:[],alerts:{}}:
+    {count:p.stores==='3'?2:5,badge:5,rows:[]}))
+  const w=shallowMount(SalesReviews,{global})
+  await flushPromises()
+  w.vm.change('issues')
+  w.vm.multi=true
+  w.vm.draft=[3,7]
+  w.vm.apply()
+  w.vm.change('templates')
+  w.vm.draft=[3]
+  w.vm.apply()
+  await flushPromises()
+  expect(w.vm.selected).toEqual([3])
+  w.vm.change('issues')
+  await flushPromises()
+  expect(w.vm.selected).toEqual([3,7])
+  w.vm.draft=[3]
+  w.vm.apply()
+  await flushPromises()
+  expect([w.vm.badge,w.vm.count]).toEqual([5,2])
+  w.vm.reset()
+  await flushPromises()
+  expect([w.vm.badge,w.vm.count]).toEqual([5,5])
+  expect(request.mock.calls.every(([c])=>c.method==='get')).toBe(true)
+  w.unmount()
+})
+
+it('assigns disjoint staff by store and preserves each conflict without replay',async()=>{
+  request.mockImplementation(async({params:p,data})=>{
+    if(data)return ok({rows:data.items.map(i=>i.id===2?{id:i.id,reason:'版本冲突'}:{id:i.id,state:'working'})})
+    if(!p.view)return ok({stores:stores.map(s=>({...s,manage:true}))})
+    if(p.view==='config')return ok({staff:[{id:p.store+100,name:'same'}]})
+    return ok({count:3,badge:3,rows:[]})
+  })
+  const w=shallowMount(SalesReviews,{global})
+  await flushPromises()
+  w.vm.change('issues')
+  await flushPromises()
+  w.vm.checked=[3,3,7].map((store,i)=>({store,id:i+1,issue:{version:1}}))
+  await w.vm.assignDialog()
+  expect(w.vm.assigning.staff).toEqual([])
+  for(const g of w.vm.assigning.groups)g.owner=g.staff[0].id
+  await w.vm.assign()
+  expect(w.vm.assigning.results.map(r=>r.reason || r.state)).toEqual(['working','版本冲突','working'])
+  expect(request.mock.calls.filter(([o])=>o.method==='post').map(([o])=>o.data.owner)).toEqual([103,107])
+  w.unmount()
+})
+
+it('retries only the failed store, preserving successful and unknown jobs',async()=>{
+  vi.useFakeTimers({toFake:['setTimeout','clearTimeout']})
+  const managed=[3,7,8].map(id=>({id,name:'S'+id,manage:true,platform:'shopee'}))
+  let attempts=0
+  request.mockImplementation(async({url,method,params})=>{
+    if(method==='post'){
+      if(url.endsWith('/8/sync/'))return ok({state:'unknown',task:8})
+      if(url.endsWith('/7/sync/'))attempts++
+      return ok({state:'queued',task:url.endsWith('/3/sync/')?3:7})
+    }
+    const failed=params.task===7 && attempts===1
+    return ok({status:failed?'failed':'success',data:{reason:failed?'限流':'',read:1,added:0}})
+  })
+  const w=shallowMount(ReviewSync,{global,props:{stores:managed,selected:[3,7,8]}})
+  let p=w.vm.run()
+  await vi.advanceTimersByTimeAsync(900)
+  await p
+  const jobs=w.vm.jobs
+  expect(jobs.map(j=>j.status)).toEqual(['success','failed','unknown'])
+  await w.vm.retry(jobs[2])
+  p=w.vm.retry(jobs[1])
+  await vi.advanceTimersByTimeAsync(900)
+  await p
+  expect(w.vm.jobs.map(j=>j.status)).toEqual(['success','success','unknown'])
+  expect(request.mock.calls.filter(([o])=>o.method==='post')).toHaveLength(4)
+  expect(attempts).toBe(2)
+  w.unmount()
+})
+
+it('drops checked rows and late A responses after three seconds across scopes',async()=>{
+  vi.useFakeTimers({toFake:['setTimeout','clearTimeout']})
+  request.mockImplementation(async({params:p})=>{
+    if(!p.view)return ok({stores})
+    if(p.stores==='3' || p.review===3)await new Promise(done=>setTimeout(done,3000))
+    const store=Number(p.review || p.stores)
+    return ok({id:store,store,rows:[{id:store,store}],count:store,badge:store,total:store})
+  })
+  const w=shallowMount(SalesReviews,{global})
+  await flushPromises()
+  w.vm.draft=[3]
+  w.vm.apply()
+  w.vm.change('list')
+  w.vm.checked=[{id:3,store:3}]
+  w.vm.detail=3
+  w.vm.draft=[7]
+  w.vm.apply()
+  const d=shallowMount(ReviewDetail,{global,props:{id:3}})
+  await d.setProps({id:7})
+  await vi.advanceTimersByTimeAsync(3100)
+  expect(w.vm.checked).toEqual([])
+  expect(w.vm.detail).toBeNull()
+  expect([w.vm.count,w.vm.badge,w.vm.result.rows[0].store,d.vm.row.id]).toEqual([7,7,7,7])
+  expect(request.mock.calls.every(([o])=>o.method==='get')).toBe(true)
+  w.unmount()
+  d.unmount()
+})
+
+it('refreshes two views across timeout and remote resolution while retaining the draft',async()=>{
+  vi.useFakeTimers({toFake:['setInterval','clearInterval','Date']})
+  vi.setSystemTime(new Date('2026-12-28T01:00:00Z'))
+  const due=new Date(Date.now()+5000).toISOString()
+  let resolved=false
+  request.mockImplementation(async({params:p})=>{
+    if(!p.view)return ok({stores})
+    const issue={state:resolved?'resolved':'working',version:resolved?2:1,due}
+    const row={id:8,store:3,issue,manage:true,events:[],templates:[],draft_key:'temp'}
+    if(p.view==='detail')return ok(row)
+    const show=!resolved && Date.now()<Date.parse(due)
+    return ok({count:+show,badge:resolved?0:1,now:new Date().toISOString(),rows:show?[row]:[]})
+  })
+  const w=shallowMount(SalesReviews,{global}), d=shallowMount(ReviewDetail,{global,props:{id:8}})
+  await flushPromises()
+  w.vm.change('issues')
+  w.vm.query={stage:'soon'}
+  w.vm.apply()
+  await flushPromises()
+  d.vm.note='unsaved'
+  expect(w.vm.count).toBe(1)
+  await vi.advanceTimersByTimeAsync(15100)
+  expect(w.vm.count).toBe(0)
+  expect(w.vm.remaining(d.vm.row.issue)).toContain('超时')
+  resolved=true
+  await vi.advanceTimersByTimeAsync(15100)
+  expect([w.vm.badge,d.vm.row.issue.state,d.vm.note,d.vm.changed]).toEqual([0,'resolved','unsaved',true])
+  w.unmount()
+  d.unmount()
+})
+
+it('restores only a manageable failed shop and its Beijing history dates from logs',async()=>{
+  request.mockResolvedValueOnce(ok({stores})).mockResolvedValue(ok({rows:[],count:0}))
+  const w=shallowMount(SalesReviews,{global})
+  await flushPromises()
+  const failed={id:19,kind:'sync',store_id:3,status:'failed',data:{window:['2026-12-23T16:00:00Z','2026-12-26T16:00:00Z']}}
+  expect(w.vm.canRecover({...failed,store_id:7})).toBe(false)
+  expect(w.vm.canRecover({...failed,status:'unknown'})).toBe(false)
+  expect(w.vm.canRecover(failed)).toBe(true)
+  w.vm.sync=failed
+  await flushPromises()
+  const props=w.findComponent(ReviewSync).props()
+  expect(props.selected).toEqual([3])
+  const dialog=shallowMount(ReviewSync,{global,props})
+  expect(dialog.vm.range).toEqual(['2026-12-24','2026-12-26'])
+  expect(request.mock.calls.some(([o])=>o.method==='post')).toBe(false)
+  request.mockResolvedValueOnce(ok({task:20,state:'success'}))
+  await dialog.vm.run()
+  expect(request.mock.calls.at(-1)[0].data).toEqual({start:'2026-12-24',end:'2026-12-26',retry:19})
+  dialog.unmount()
+  w.unmount()
+})
+
+it('keeps low-score sort, page, stores and range after a day and SKU drill',async()=>{
+  request.mockResolvedValueOnce(ok({stores})).mockResolvedValue(ok({rows:[],count:0,badge:0}))
+  const w=shallowMount(SalesReviews,{global})
+  await flushPromises()
+  w.vm.tab='products'
+  w.vm.query={group:'spu',sort:'avg'}
+  w.vm.page=3
+  const range=[...w.vm.range]
+  w.vm.drill({store_id:3,sku:'same',product:'p',start:range[1],end:range[1],stars:1})
+  await flushPromises()
+  expect(request.mock.calls.at(-1)[0].params).toMatchObject({view:'list',store_id:3,sku:'same',stars:1,start:range[1],end:range[1],page:1})
+  const scroll=vi.spyOn(window,'scrollTo').mockImplementation(()=>{})
+  try{await w.vm.back()}finally{scroll.mockRestore()}
+  expect(request.mock.calls.at(-1)[0].params).toMatchObject({view:'stats',group:'spu',sort:'avg',page:3,stores:'3,7',start:range[0],end:range[1]})
+  w.unmount()
+})
+
+it('opens Feishu alerts for the applied stores and checks routes without creating delivery jobs',async()=>{
+  const issue={state:'working',owner_name:'运营',bound:true}
+  const row={id:81,store:3,manage:true,name:'A',product:'P1',issue}
+  request.mockImplementation(async({params:p})=>ok(!p.view?{stores}:p.view==='config'?{manage_feishu:true}:
+    p.view==='detail'?{...row,card:{receivable:2,routes:[],links:{}}}:p.view==='issues'?{rows:[row],count:1}:{rows:[],count:0}))
+  const w=mount(SalesReviews,{global,attachTo:document.body})
+  try{
+    await flushPromises()
+    const entry=w.findAll('button').find(b=>b.text()==='飞书预警')
+    expect(entry).toBeTruthy()
+    await entry.trigger('click')
+    await flushPromises()
+    const center=w.findComponent({name:'ReviewAlerts'})
+    expect(center.exists()).toBe(true)
+    expect(request.mock.calls.some(([c])=>c.params.view==='issues' && c.params.stage==='all' && c.params.stores==='3,7' && !c.params.start)).toBe(true)
+    await center.vm.filter('missing')
+    expect(request.mock.lastCall[0].params).toMatchObject({no_receiver:'1',stage:'open'})
+    await center.vm.preview(row)
+    expect(center.vm.card.card.receivable).toBe(2)
+    await center.vm.filter('resolved')
+    expect(center.vm.card).toBeNull()
+    expect(request.mock.lastCall[0].params.stage).toBe('resolved')
+    center.vm.$emit('history','alert')
+    await flushPromises()
+    expect(request.mock.lastCall[0].params).toMatchObject({view:'logs',kind:'alert',stores:'3,7'})
+    expect(request.mock.calls.every(([c])=>c.method==='get')).toBe(true)
+  }finally{w.unmount()}
+})
+
+it('rejects read-only card access and drops a late card after switching the alert filter',async()=>{
+  let resolve
+  request.mockImplementation(({params:p})=>p.view==='detail'?new Promise(done=>{resolve=done}):Promise.resolve(ok({rows:[],count:0})))
+  const {default:ReviewAlerts}=await import('../src/views/sales-management/ReviewAlerts.vue')
+  const w=shallowMount(ReviewAlerts,{global,props:{shops:stores,remaining:()=>''}})
+  await flushPromises()
+  const row={id:5,store:3,manage:true}
+  await w.vm.preview({...row,store:7})
+  expect(resolve).toBeUndefined()
+  const delayed=w.vm.preview(row)
+  await w.vm.filter('late')
+  resolve(ok({...row,card:{text:'stale'}}))
+  await delayed
+  expect(w.vm.card).toBeNull()
+  request.mockResolvedValueOnce(ok({...row,store:7,card:{text:'wrong store'}}))
+  await w.vm.preview(row)
+  expect(w.vm.card).toBeNull()
+  expect(w.vm.error).toContain('核对')
+  expect(request.mock.calls.every(([c])=>c.method==='get')).toBe(true)
+  w.unmount()
+})
+
+it('restores the scrolling SaaS workspace after opening a product or drilling into reviews',async()=>{
+  request.mockResolvedValueOnce(ok({stores})).mockResolvedValue(ok({rows:[],count:0,badge:0}))
+  const host=document.createElement('main')
+  host.id='workspace-content'
+  document.body.append(host)
+  const w=shallowMount(SalesReviews,{global,attachTo:host})
+  try{
+    await flushPromises()
+    host.scrollTop=670
+    w.vm.showProduct({store_id:3,product:'P',sku:'S'})
+    await flushPromises()
+    expect(host.scrollTop).toBe(0)
+    expect(w.vm.productPage).toMatchObject({stores:'3',key:{product:'P',sku:'S'}})
+    await w.vm.closeProduct()
+    expect(host.scrollTop).toBe(670)
+    w.vm.drill({store_id:3,product:'P'})
+    await flushPromises()
+    host.scrollTop=20
+    await w.vm.back()
+    expect(host.scrollTop).toBe(670)
+  }finally{w.unmount();host.remove()}
 })

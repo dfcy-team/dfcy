@@ -1,11 +1,15 @@
+import re
+from hashlib import sha256
+from time import perf_counter
+
 from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.masterdata.models import StoreMaster
 from apps.permissions.services import check_user_permission
-from .models import ProductReview, ReviewReply, ReviewSettings
-from .alerts import policy_for, risk, detect
+from .models import ProductReview, ReviewEvent, ReviewReply, ReviewSettings
+from .alerts import policy_for, risk, detect, translation
 from . import rules
 from .platforms import client_for, post_reply, lazada_rows, shopee_rows, ReviewUnavailable
 from .rules import ReplyRule, decide_reply
@@ -31,13 +35,32 @@ def may_manage(user, store_id):
 
 
 def decision(review, config, trace=None):
-    if review.replied is not False or hasattr(review, "attempt"):
+    if review.removed_at or review.replied is not False or hasattr(review, "attempt"):
         return "skip", ""
-    if risk(review.stars, review.text, policy_for(config.store))[0]:
+    policy = policy_for(config.store)
+    level, reasons = risk(review.stars, review.text + "\n" + translation(review)[0], policy)
+    if review.stars not in policy["good"] or level:
+        if trace is not None:
+            trace["reason"] = ("命中风险，转人工：" + "、".join(reasons)) if level else "不属于好评，转人工"
         return "manual", ""
-    templates = {t["name"]: t["content"] for t in config.templates if t.get("enabled", True)}
-    rules = [ReplyRule(review.store_id, review.platform, templates[r["template"]], r["stars"],
-                       r["include"], r["exclude"], r["priority"], r["template"]) for r in config.rules if r["enabled"] and r["template"] in templates]
+    templates = {t["name"]: t for t in config.templates if t.get("enabled", True)}
+    rules = []
+    for rule in config.rules:
+        if not rule["enabled"] or review.stars not in rule["stars"]:
+            continue
+        language = rule.get("language")
+        names = dict.fromkeys([rule["template"], *rule.get("alternatives", [])])
+        candidates = [t for name in names if (t := templates.get(name)) and t.get("language")
+                      and (not t.get("site") or t["site"].upper() == config.store.country_code.upper())
+                      and (language is None or t["language"] == language)]
+        if not candidates:
+            # Keep exclusions in force even when a higher priority template is unavailable.
+            candidates = [dict(name="", content="")]
+        seed = f"{review.store_id}:{review.platform}:{review.external_id}:{review.text}:{rule['priority']}"
+        template = candidates[int.from_bytes(sha256(seed.encode()).digest()[:8], "big") % len(candidates)]
+        rules.append(ReplyRule(review.store_id, review.platform, template["content"], rule["stars"],
+                               rule["include"], rule["exclude"], rule["priority"], template["name"],
+                               language or "", rule.get("delay_minutes", 0), rule.get("content_mode", "legacy")))
     return decide_reply(store_id=review.store_id, platform=review.platform, stars=review.stars,
                         text=review.text, replied=review.replied, rules=rules, trace=trace,
                         auto_enabled=bool(config.auto_enabled and config.enabled_since and review.posted >= config.enabled_since))
@@ -52,7 +75,7 @@ def send(review_id, store, user, content=None):
     client = client_for(store)
     with transaction.atomic():
         review = ProductReview.objects.select_for_update().get(pk=review_id, store=store)
-        if review.replied is not False or hasattr(review, "attempt"):
+        if review.removed_at or review.replied is not False or hasattr(review, "attempt"):
             if automatic:
                 return
             raise ValidationError("已回复、不可回复或存在发送记录，请核对平台。")
@@ -60,8 +83,9 @@ def send(review_id, store, user, content=None):
             raise ValidationError("店铺绑定已变更。")
         if automatic:
             config = ReviewSettings.objects.select_for_update().get(store=store)
-            action, content = decision(review, config)
-            if action != "auto" or config.editor_id != user.pk:
+            trace = {}
+            action, content = decision(review, config, trace)
+            if action != "auto" or config.editor_id != user.pk or trace.get("delay_minutes") or review.imported_history:
                 return
         attempt = ReviewReply.objects.create(review=review, operator=user, content=content, automatic=automatic)
     try:
@@ -76,9 +100,35 @@ def send(review_id, store, user, content=None):
     return status
 
 
-def synchronize(config, window=None, metrics=None):
+def video_identity(urls):
+    # Shopee rotates delivery hosts for the same video. Keep the region, path and query.
+    return [re.sub(r"^https://down-(?:aka|bs|tx|ws|zl)-(?=[a-z]{2}\.vod\.susercontent\.com/)",
+                   "https://down-", url) if isinstance(url, str) else url for url in urls or []]
+
+
+def timed_rows(rows, metrics):
+    iterator = iter(rows)
+    metrics.update(read_ms=0, save_ms=0)
+    while True:
+        started = perf_counter()
+        try:
+            row = next(iterator)
+        except StopIteration:
+            return
+        finally:
+            metrics["read_ms"] += (perf_counter() - started) * 1000
+        started = perf_counter()
+        try:
+            yield row
+        finally:
+            metrics["save_ms"] += (perf_counter() - started) * 1000
+
+
+def synchronize(config, window=None, metrics=None, *, event=None):
     metrics = metrics if metrics is not None else {}
     store = config.store
+    changed_products = set()
+    scored = set()
     started = timezone.now()
     client = client_for(store)
     auth = client.authorization
@@ -87,20 +137,58 @@ def synchronize(config, window=None, metrics=None):
     elif window:
         rows = lazada_rows(client, store, None, window=window, metrics=metrics)
     else:
-        rows = lazada_rows(client, store, config.last_sync, metrics=metrics)
+        # The seven-day recheck includes the current increment, so read each product only once.
+        recheck = event and event.data.get("recheck")
+        rows = lazada_rows(client, store, None if recheck else config.last_sync, metrics=metrics)
     policy = policy_for(store)
     count = added = scanned = updated = 0
-    for external_id, values in rows:
-        if not external_id.isdecimal() or not 1 <= values["stars"] <= 5:
+    for external_id, values in timed_rows(rows, metrics):
+        if not external_id.isdecimal() or (values.get("confirmed_removed") is not True and not 1 <= values.get("stars", 0) <= 5):
             raise ReviewUnavailable("平台评论格式异常")
         scanned += 1
-        if window and not window[0] <= values["posted"] < window[1]:
+        if window and ("posted" not in values or not window[0] <= values["posted"] < window[1]):
             continue
+        # Only explicit adapter signals qualify. A missing page or field proves neither event.
+        values = values.copy()
+        removed = values.pop("confirmed_removed", False) is True
+        rating = values.pop("official_rating", ...)
         with transaction.atomic():
+            product = values.get("product")
+            if product and product not in scored and rating is not ...:
+                if rating is not None and (type(rating) not in (int, float) or not 1 <= rating <= 5):
+                    raise ReviewUnavailable("平台累计评分格式异常")
+                ReviewEvent.objects.create(store=store, kind="rating", action="累计评分快照",
+                    status="saved", data=dict(product=product, value=rating, platform=auth.platform))
+                scored.add(product)
+            if removed:
+                prior = ProductReview.objects.select_for_update().filter(store=store, platform=auth.platform,
+                    shop=auth.platform_store_id, external_id=external_id, removed_at=None).first()
+                if prior:
+                    changed_products.add(prior.product)
+                    prior.removed_at = timezone.now()
+                    prior.save(update_fields=["removed_at"])
+                    ReviewEvent.objects.create(store=store, review=prior, kind="removed", action="平台确认删除",
+                                               status="saved")
+                    updated += 1
+                count += 1
+                continue
             review, created = ProductReview.objects.select_for_update().get_or_create(
-                store=store, platform=auth.platform, shop=auth.platform_store_id, external_id=external_id, defaults=values)
+                store=store, platform=auth.platform, shop=auth.platform_store_id, external_id=external_id, defaults={
+                    **values, "first_seen_at": timezone.now(), "imported_history": bool(window) or not config.last_sync})
+            if review.removed_at:
+                count += 1
+                continue
             changed = created or review.stars != values["stars"] or review.text != values.get("text", "")
             if not created:
+                videos_changed = "videos" in values and values["videos"] != review.videos
+                if videos_changed and auth.platform == "shopee":
+                    videos_changed = video_identity(values["videos"]) != video_identity(review.videos)
+                if changed or videos_changed or values.get("images", review.images) != review.images:
+                    ReviewEvent.objects.create(store=store, review=review, kind="revision", action="原评变更",
+                        status="saved", data=dict(text=review.text, stars=review.stars,
+                                                  chinese=translation(review)[0], images=review.images, videos=review.videos))
+                if review.order_ref:
+                    values.pop("order_ref", None)
                 if review.replied is True:
                     values.pop("replied")
                     values.pop("response")
@@ -109,13 +197,24 @@ def synchronize(config, window=None, metrics=None):
                     updated += 1
                 for name, value in values.items():
                     setattr(review, name, value)
+            if event and changed and not review.imported_history:
+                ReviewEvent.objects.create(store=store, actor=event.actor, review=review, kind="source",
+                    action="首次同步" if created else "同步更新", status="saved",
+                    data=dict(task=event.pk, source=event.data.get("source", "manual")))
+            if changed and not window and config.last_sync and not review.imported_history:
+                changed_products.add(review.product)
             if changed:
                 detect(review, policy, historical=bool(window) or not config.last_sync)
             added += int(created)
-        if created and not window and config.auto_enabled and decision(review, config)[0] == "auto" and rules.OUTBOUND_ALLOWED:
+        if created and not review.imported_history and config.auto_enabled and decision(review, config)[0] == "auto" and rules.OUTBOUND_ALLOWED:
             send(review.pk, store, config.editor)
         count += 1
+    if not window and config.last_sync and policy["enabled"]:
+        from .product_alerts import refresh
+        refresh(store, changed_products, timezone.now(), from_sync=True)
     result = dict(read=scanned, added=added, updated=updated, **metrics)
+    result["read_ms"] = round(result["read_ms"], 1)
+    result["save_ms"] = round(result["save_ms"], 1)
     if window:
         ReviewSettings.objects.filter(pk=config.pk).update(status=f"历史同步 {count} 条")
     else:
