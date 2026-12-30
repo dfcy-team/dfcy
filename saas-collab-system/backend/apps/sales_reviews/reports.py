@@ -95,19 +95,24 @@ def report(qs, params, now, user, selected, managed):
     summary["oldest_minutes"] = int((now-oldest).total_seconds()/60) if oldest else None
     owners = qs.filter(store_id__in=managed, issue__isnull=False).filter(
         ~Q(issue__state="resolved") | Q(issue__resolved__gte=start, issue__resolved__lt=end))
+    summary["owners"] = owner_stats(owners, now)
+    return summary
+
+
+def owner_stats(owners, now):
     by_owner = {}
-    for pk, name, state, started, resolved, calendar in owners.values_list(
+    for pk, name, state, started, resolved, calendar, due in owners.values_list(
             "issue__owner_id", "issue__owner__full_name", "issue__state", "issue__started",
-            "issue__resolved", "issue__snapshot__calendar").iterator(chunk_size=500):
+            "issue__resolved", "issue__snapshot__calendar", "issue__due").iterator(chunk_size=500):
         row = by_owner.setdefault(pk, dict(issue__owner_id=pk, issue__owner__full_name=name,
-                                          done=0, active=0, seconds=0))
+                                          done=0, active=0, late=0, seconds=0))
         if state == "resolved":
             row["done"] += 1
             row["seconds"] += elapsed(started, resolved, calendar).total_seconds()
         else:
             row["active"] += 1
-    summary["owners"] = list(by_owner.values())
-    for row in summary["owners"]:
+            row["late"] += int(due <= now)
+    for row in by_owner.values():
         seconds = row.pop("seconds")
         row["minutes"] = round(seconds / (60 * row["done"])) if row["done"] else None
-    return summary
+    return list(by_owner.values())

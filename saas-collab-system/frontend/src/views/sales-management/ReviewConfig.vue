@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { get, post, levels, stamp } from './reviewWorkspace'
 const areas={base:'基础设置',reply:'回复管理',topics:'问题分类',alerts:'预警设置',clock:'处理时限',notice:'飞书通知'}
@@ -22,6 +22,38 @@ const words = s => [...new Set(s.normalize('NFKC').toLowerCase().split(/[,，\n]
 const editable = computed(()=>props.store.manage && props.store.platform !== 'tiktok')
 const references = t => cfg.value.rules.filter(r=>r.template===t.name || r.alternatives?.includes(t.name)).length
 const valid = computed(()=>cfg.value.templates.filter(t=>t.enabled !== false))
+const saved=ref('')
+const dirty=computed(()=>!!cfg.value && JSON.stringify(cfg.value)!==saved.value)
+watch(cfg,()=>{trial.value=null;planned.value=null;copy.value=null},{deep:true,flush:'sync'})
+function protect(event){
+  if(!dirty.value)return
+  event.preventDefault()
+  event.returnValue=''
+}
+onMounted(()=>window.addEventListener('beforeunload',protect))
+onBeforeUnmount(()=>window.removeEventListener('beforeunload',protect))
+let asking=false
+async function leave(){
+  if(asking || busy.value)return false
+  if(!dirty.value)return true
+  asking=true
+  try{
+    try{
+      await ElMessageBox.confirm('当前店铺有未保存配置。关闭弹窗或按 Esc 取消离开。','未保存配置',{
+        distinguishCancelAndClose:true,confirmButtonText:'保存并继续',cancelButtonText:'放弃修改'})
+    }catch(action){
+      if(action!=='cancel')return false
+      cfg.value=JSON.parse(saved.value)
+      return true
+    }
+    try{await submit(false);return !dirty.value}
+    catch(e){ElMessage.error(e.message);return false}
+  }finally{asking=false}
+}
+defineExpose({leave,dirty,busy})
+async function reload(){
+  if(await leave())await load()
+}
 let generation = 0
 async function load(){
   const n=++generation
@@ -33,6 +65,7 @@ async function load(){
   if(n!==generation)return
   data.alerts.event_rules ||= {}
   data.alerts.product_owners ||= {}
+  saved.value=JSON.stringify(data)
   cfg.value=data
 }
 watch(()=>props.store.id,load,{immediate:true})
@@ -93,7 +126,7 @@ async function applyCopy(){
 </script>
 <template>
 <section v-if="cfg" class="rc">
-  <header>{{store.name}} · {{editable?'可管理':'只读'}} · 版本 {{cfg.version}} · {{stamp(cfg.updated)}}</header>
+  <header>{{store.name}} · {{editable?'可管理':'只读'}} · 版本 {{cfg.version}} <b v-if="dirty">未保存</b> · {{stamp(cfg.updated)}}</header>
   <el-form :disabled="!editable || busy" label-position="top">
     <fieldset v-if="editable && cfg.overrides">
       <legend>生效来源 · 选择需要更新的区域</legend>
@@ -267,12 +300,19 @@ async function applyCopy(){
     </template>
     <article v-if="tab!=='templates'">
       <div class="line"><el-input-number v-model="stars" :min="1" :max="5"/> 星
-        <el-input v-model="sample" placeholder="输入试算评价"/><el-button @click="submit(true)">规则试算</el-button></div>
+        <el-input v-model="sample" placeholder="输入试算评价"/><el-button @click="submit(true)">规则试算与最近 120 条预览</el-button></div>
+      <details v-if="trial?.batch" open>
+        <summary>最近 {{trial.batch.rows.length}} 条有效评价 · 自动规则命中 {{trial.batch.hits}} 条 · 拦截 {{trial.batch.rows.length-trial.batch.hits}} 条</summary>
+        <p>按当前草稿模拟评价发表时的规则，仅预览，不补发。</p>
+        <div style="max-height:300px;overflow:auto">
+          <p v-for="r in trial.batch.rows" :key="r.id">#{{r.id}} · {{stamp(r.posted)}} · {{r.stars}} 星 · {{r.reason || (r.template+' · '+r.content)}}</p>
+        </div>
+      </details>
       <p v-if="trial?.trace">{{trial.trace.template ? '命中模板 '+trial.trace.template+' · 优先级 '+trial.trace.priority : trial.trace.reason}}</p>
       <p v-if="trial">{{levels[trial.level] || '无风险'}} · {{trial.reasons.join('、')}} · {{trial.owner || '待分配'}} · {{trial.hours ? trial.hours+' 小时' : '无时限'}} · {{({manual:'转人工',auto:'命中自动规则，已禁发',confirm:'需确认',skip:'不可回复'})[trial.mode]}} · {{trial.suggestion}}</p>
       <p v-for="r in trial?.routes" :key="r.channel+(r.id || r.name)">{{r.name}} · {{r.role}} · {{r.channel}} · {{r.reason}}</p>
     </article>
-    <div class="line"><el-button type="primary" @click="submit(false)">保存配置</el-button><el-button @click="load">重新加载</el-button>
+    <div class="line"><el-button type="primary" @click="submit(false)">保存配置</el-button><el-button @click="reload">重新加载</el-button>
       <template v-if="tab!=='alerts'">
         <el-select v-model="target" placeholder="复制到店铺" @change="copy=null"><el-option v-for="s in stores.filter(s=>s.manage && s.id!==store.id && s.platform!=='tiktok')" :key="s.id" :value="s.id" :label="s.name"/></el-select>
         <el-button :disabled="!target" @click="plan">复制预览</el-button>

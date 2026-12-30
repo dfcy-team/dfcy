@@ -52,3 +52,37 @@ def test_next_reply_skips_two_pages_and_stays_in_order(setup):
         return client.get(BASE, dict(view="list", sort="posted", next_reply=pk)).data["data"]
     assert read(first.pk) == {"id": last.pk, "page": 3}
     assert read(last.pk) == {"id": None, "page": None}
+
+
+def test_completion_uses_issue_creation_cohort_and_owner_drills(setup):
+    client, actor, store, first = setup
+    observed = FRIDAY.replace(day=28, hour=10, minute=30)
+    def case(review, created, closed):
+        review.first_seen_at = FRIDAY
+        review.save()
+        issue = detect(review, dict(DEFAULT, enabled=True, owner=actor.pk, auto_assign=True, calendar=WORK))
+        issue.found = created
+        if closed:
+            issue.state = "resolved"
+            issue.resolved = observed
+        issue.save()
+        return issue
+
+    done = case(first, FRIDAY, True)
+    for key in ("prior", "late"):
+        row = ProductReview.objects.create(store=store, platform="shopee", shop="9", external_id=key,
+                                           posted=FRIDAY-timedelta(days=10), stars=1, replied=False)
+        case(row, FRIDAY if key=="late" else FRIDAY-timedelta(days=1), key=="prior")
+    def read(**extra):
+        params = dict(view="issues", date_field="found", start="2026-12-25", end="2026-12-25", stage="all")
+        with patch("apps.sales_reviews.workspace.timezone.now", return_value=observed+timedelta(days=1)):
+            return client.get(BASE, params | extra).data["data"]
+    cohort = read()["cohort"]
+    assert [cohort[k] for k in ("total", "done", "late")] == [2, 1, 1]
+    assert cohort["owners"][0]["minutes"] == 120
+    assert [r["id"] for r in read(stage="resolved", owner_id=actor.pk)["rows"]] == [first.pk]
+    assert [r["id"] for r in read(stage="late")["rows"]] == [row.pk]
+    done.state, done.resolved, done.started = "assigned", None, observed
+    done.save()
+    assert read()["cohort"]["done"] == 0
+    assert read()["cohort"]["total"] == 2

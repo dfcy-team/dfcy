@@ -57,14 +57,17 @@ def trial_proof(user, store, version, settings, alerts):
     from django.utils.crypto import salted_hmac
     risk = {key: alerts.get(key) for key in ("stars", "good", "negative", "severe")}
     values = [user.pk, store.pk, store.country_code, version, settings["templates"], settings["rules"], risk]
-    return salted_hmac("sales_reviews.trial", json.dumps(values, sort_keys=True), algorithm="sha256").hexdigest()
+    return salted_hmac("sales_reviews.trial.batch120", json.dumps(values, sort_keys=True), algorithm="sha256").hexdigest()
 
 
 def require_trial(user, store, policy, cfg, values, alerts, proof):
     from django.utils.crypto import constant_time_compare
     if not values["auto_enabled"]:
         return
-    if cfg.auto_enabled and values["templates"] == cfg.templates and values["rules"] == cfg.rules:
+    from .alerts import DEFAULT
+    prior = {**DEFAULT, **policy.alerts}
+    unchanged = all(alerts.get(k) == prior.get(k) for k in ("stars", "good", "negative", "severe"))
+    if unchanged and cfg.auto_enabled and values["templates"] == cfg.templates and values["rules"] == cfg.rules:
         return
     expected = trial_proof(user, store, policy.version, values, alerts)
     if not isinstance(proof, str) or not constant_time_compare(expected, proof):

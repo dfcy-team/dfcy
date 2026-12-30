@@ -248,7 +248,13 @@ def next_reply(qs, current, managed):
 def filter_reviews(qs, p, now):
     if p.get("topic"):
         qs = qs.filter(topic_filter(p["topic"], topic_groups(qs)))
-    qs = dated(qs, "first_seen_at" if p.get("date_field") == "first_seen" else "posted", p)
+    field = "first_seen_at" if p.get("date_field") == "first_seen" else "posted"
+    if p.get("view") == "issues" and p.get("date_field") == "found":
+        field = "issue__found"
+        if p.get("owner_id"):
+            owner = p["owner_id"]
+            qs = qs.filter(issue__owner_id=None if owner == "none" else number(owner))
+    qs = dated(qs, field, p)
     if p.get("content") == "videos":
         qs = qs.filter(videos__isnull=False).exclude(videos=[])
     elif p.get("content") == "images":
@@ -767,6 +773,14 @@ def read(request):
             oldest=Min("deadline", filter=Q(deadline__lte=now)))
         oldest = handoff["oldest"]
         handoff["oldest"] = int((now-oldest).total_seconds() // 60) if oldest else None
+    cohort = None
+    if view == "issues" and p.get("date_field") == "found":
+        from .reports import owner_stats
+        qs = qs.filter(store_id__in=managed, issue__historical=False)
+        sample = filter_reviews(qs, p.dict() | {"stage": "all", "owner_id": ""}, now)
+        owners = owner_stats(sample, now)
+        cohort = dict(owners=owners, total=sum(r["active"] + r["done"] for r in owners),
+                      done=sum(r["done"] for r in owners), late=sum(r["late"] for r in owners))
     reply_base = filter_reviews(qs, p.dict() | {"state": ""}, now) if quick_counts is not None and p.get("state") else None
     qs = filter_reviews(qs, p, now).select_related("store__platform", "attempt", "translation", "issue__owner")
     if view == "issues" and p.get("no_receiver") == "1":
@@ -834,7 +848,7 @@ def read(request):
             result["manage_feishu"] = may_configure_feishu(user)
         return result
     return dict(**page(qs, p, lambda rows: serialize_rows(rows, managed)), now=now,
-                handoff=handoff, quick_counts=quick_counts, reply_counts=reply_counts,
+                handoff=handoff, cohort=cohort, quick_counts=quick_counts, reply_counts=reply_counts,
                 badge=priority(all_reviews).exclude(stage="resolved").count())
 
 
@@ -963,6 +977,31 @@ def reuse_translations(store, selected):
     return dict(cached=cached, copied=copied, unavailable=len(digests)-cached-copied)
 
 
+def trial_batch(store, settings):
+    samples = ProductReview.objects.filter(store=store, platform=store.platform.platform_type,
+        removed_at=None).select_related("translation", "attempt").order_by("-posted", "-pk")[:120]
+    config = ReviewSettings(store=store, **settings)
+    rows = []
+    for sample in samples:
+        # Simulate this draft as enabled at publication without making old reviews executable.
+        config.enabled_since = sample.posted
+        trace = {}
+        mode, content = decision(sample, config, trace)
+        if sample.imported_history:
+            reason = "历史导入不参与自动回复"
+        elif sample.replied or getattr(getattr(sample, "attempt", None), "status", None) == "sent":
+            reason = "已回复"
+        elif sample.replied is None:
+            reason = "平台回复状态未知"
+        elif hasattr(sample, "attempt"):
+            reason = "已有回复记录，禁止重复"
+        else:
+            reason = "" if mode == "auto" else trace.get("reason") or "未命中自动规则"
+        rows.append(dict(id=sample.pk, stars=sample.stars, posted=sample.posted, reason=reason,
+                         template=trace.get("template", ""), content="" if reason else content))
+    return dict(rows=rows, hits=sum(not r["reason"] for r in rows))
+
+
 def write(request, store, action):
     d, user = request.data, request.user
     version = sz.IntegerField(min_value=0)
@@ -1086,8 +1125,10 @@ def write(request, store, action):
         if mode == "manual":
             trace.setdefault("reason", "命中风险预警" if level else "无适用的启用模板或规则")
         owner = default_owner(store, alerts)
+        batch = trial_batch(store, settings)
         return dict(level=level, reasons=reasons, mode=mode, suggestion=suggestion, trace=trace, outbound=False,
-                    trial_proof=trial_proof(user, store, d.get("version"), settings, alerts) if mode == "auto" else None,
+                    batch=batch,
+                    trial_proof=trial_proof(user, store, d.get("version"), settings, alerts) if mode == "auto" or batch["hits"] else None,
                     hours=limit_hours(alerts, level, reasons) if level else None,
                     owner=(owner.full_name or owner.username) if owner else "",
                     routes=routes(store, alerts, owner and owner.pk, "首次预警",

@@ -1,6 +1,7 @@
 import { shallowMount, flushPromises, mount } from '@vue/test-utils'
 import { expect, it, vi, beforeEach, afterEach } from 'vitest'
-import ElementPlus from 'element-plus'
+import ReviewConfig from '../src/views/sales-management/ReviewConfig.vue'
+import ElementPlus, { ElMessageBox } from 'element-plus'
 import SalesReviews from '../src/views/sales-management/SalesReviews.vue'
 import ReviewSync from '../src/views/sales-management/ReviewSync.vue'
 import ReviewDetail from '../src/views/sales-management/ReviewDetail.vue'
@@ -29,6 +30,38 @@ it('drills the reply base, handles zero and seeks in the same sorted scope',asyn
   expect(w.vm.detail).toBe(66)
   expect(w.vm.page).toBe(3)
   w.unmount()
+})
+
+it('keeps edits between sections, invalidates trials and supports cancel, discard or save',async()=>{
+  const config=()=>({templates:[],rules:[],version:1,alerts:{}})
+  request.mockResolvedValueOnce(ok(config()))
+  const w=shallowMount(ReviewConfig,{props:{store:stores[0],stores,tab:'templates'},global})
+  await flushPromises()
+  const prompt=vi.spyOn(ElMessageBox,'confirm')
+  try{
+    w.vm.addTemplate()
+    await w.setProps({tab:'rules'})
+    expect(w.vm.dirty).toBe(true)
+    w.vm.trial={trial_proof:'draft',reasons:[]}
+    w.vm.cfg.templates[0].name='edited'
+    await flushPromises()
+    expect(w.vm.trial).toBeNull()
+    const event=new Event('beforeunload',{cancelable:true})
+    window.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+    prompt.mockRejectedValueOnce('close')
+    expect(await w.vm.leave()).toBe(false)
+    expect(w.vm.cfg.templates[0].name).toBe('edited')
+    prompt.mockRejectedValueOnce('cancel')
+    expect(await w.vm.leave()).toBe(true)
+    expect(w.vm.cfg.templates).toEqual([])
+    w.vm.addTemplate()
+    prompt.mockResolvedValueOnce('confirm')
+    request.mockResolvedValueOnce(ok({version:2})).mockResolvedValueOnce(ok(config()))
+    expect(await w.vm.leave()).toBe(true)
+    expect(w.vm.dirty).toBe(false)
+    expect(request.mock.calls.map(([r])=>r.method)).toEqual(['get','post','get'])
+  }finally{prompt.mockRestore();w.unmount()}
 })
 
 const sync = () => shallowMount(ReviewSync,{ props:{ stores, selected:[3,7] },global })

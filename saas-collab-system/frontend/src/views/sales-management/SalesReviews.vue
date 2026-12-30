@@ -1,5 +1,6 @@
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, nextTick, inject } from 'vue'
+import { routerKey } from 'vue-router'
 import { get,post,date,stamp,levels,stages,states,kinds } from './reviewWorkspace'
 import { ElMessageBox, ElMessage } from 'element-plus'
 import { downloadApiFile } from '../../api/request'
@@ -76,6 +77,16 @@ const visibleShops=computed(()=>{
   if(term)return options.value.filter(s=>[s.code,s.name,s.site].join(' ').toLowerCase().includes(term))
   return showAll.value?options.value:options.value.slice(0,10)
 })
+const editor=ref(),alertEditor=ref()
+async function guard(action){
+  const current=alertEditor.value || editor.value
+  if(current?.busy)return
+  if(current?.dirty && !(await current.leave()))return
+  action()
+}
+const router=inject(routerKey,null)
+const removeGuard=router?.beforeEach(()=>alertEditor.value?.leave() ?? editor.value?.leave() ?? true)
+onBeforeUnmount(()=>removeGuard?.())
 function chooseShop(id){
   draft.value=id==null?[]:!multi.value?[id]:draft.value.includes(id)?draft.value.filter(v=>v!==id):[...draft.value,id]
   apply()
@@ -108,6 +119,11 @@ async function nextReview(id){
   const current=detail.value
   await load(false)
   if(detail.value===current && result.value?.rows?.length)detail.value=result.value.rows[0].id
+}
+const cohort=computed(()=>result.value?.cohort)
+function caseDrill(stage,owner){
+  query.value={...query.value,stage,owner_id:owner===null?'none':owner}
+  apply()
 }
 const breakdown=computed(()=>result.value?.reply_counts)
 const seeking=ref(false)
@@ -162,11 +178,11 @@ async function load(reset=true){
 }
 let beforeConfig
 const center=ref(false)
-function logHistory(kind){
+function logHistory(kind){guard(()=>{
   // Keep the drawer's shop scope when leaving single-store settings.
   if(config.value)beforeConfig=null
   change('logs',{kind})
-}
+})}
 function change(key,criteria){
   center.value=false
   sync.value=alerts.value=false
@@ -341,15 +357,15 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
     <el-button :disabled="pending || !selected.length" @click="center=true">飞书预警</el-button>
     <el-button v-if="tab==='list'" type="primary" :disabled="pending || !shops.some(s=>selected.includes(s.id) && s.manage && s.platform!=='tiktok')" @click="sync=true">同步评论</el-button>
   </header>
-  <el-tabs :model-value="sections[tab]?'templates':tab" @tab-click="pane=>change(pane.paneName)">
+  <el-tabs :model-value="sections[tab]?'templates':tab" @tab-click="pane=>guard(()=>change(pane.paneName))">
     <el-tab-pane v-for="(name,key) in tabs" :key="key" :name="key" :label="name+(key==='issues' && badge!=null?' · '+badge:'')"/>
   </el-tabs>
   <div v-if="sections[tab]" class="bar">
-    <el-button v-for="(label,key) in sections" :key="key" :type="tab===key?'primary':''" @click="change(key)">{{label}}</el-button>
+    <el-button v-for="(label,key) in sections" :key="key" :type="tab===key?'primary':''" @click="key==='logs'?guard(()=>change(key)):change(key)">{{label}}</el-button>
   </div>
   <div class="scope-row">
     <span>平台</span>
-    <button v-for="g in ['',...groups]" :key="g" :data-platform="g" :aria-pressed="platform===g" @click="platform=g;platformChanged()">
+    <button v-for="g in ['',...groups]" :key="g" :data-platform="g" :aria-pressed="platform===g" @click="guard(()=>{platform=g;platformChanged()})">
       <i v-if="g" :class="g">{{g==='tiktok'?'♪':g[0].toUpperCase()}}</i>{{brands[g] || g || '全部'}}
     </button>
   </div>
@@ -363,9 +379,9 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
     </div>
   <div class="scope-row">
     <span>店铺</span>
-    <button :aria-pressed="!draft.length" @click="chooseShop(null)">全部</button>
+    <button :aria-pressed="!draft.length" @click="guard(()=>chooseShop(null))">全部</button>
     <button v-for="s in visibleShops" :key="s.id" :data-shop="s.id" :aria-pressed="draft.includes(s.id)"
-      :title="[s.code,s.name,s.site,s.manage?'':'只读'].filter(Boolean).join(' · ')" @click="chooseShop(s.id)">
+      :title="[s.code,s.name,s.site,s.manage?'':'只读'].filter(Boolean).join(' · ')" @click="guard(()=>chooseShop(s.id))">
       {{s.code || s.name}}{{s.manage?'':' · 只读'}}
     </button>
     <small v-if="shops.length && !visibleShops.length">没有匹配的店铺</small>
@@ -399,6 +415,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
     <template v-if="['list','issues'].includes(tab)">
       <el-select v-model="query.date_field" placeholder="买家发表时间">
         <el-option label="买家发表时间" value="posted"/><el-option label="首次同步时间" value="first_seen"/>
+        <el-option v-if="tab==='issues'" label="事项新建时间" value="found"/>
       </el-select>
       <el-input v-model="query.q" clearable placeholder="订单号、商品、SKU、原文或译文"  @keyup.enter="apply"/>
       <template v-if="tab==='issues'">
@@ -406,7 +423,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
         <el-input v-model="query.owner" clearable placeholder="负责人姓名" @keyup.enter="apply"/>
       </template>
     </template>
-    <el-button type="primary" @click="apply">查询</el-button><el-button @click="reset">重置</el-button>
+    <el-button type="primary" @click="apply">查询</el-button><el-button @click="guard(reset)">重置</el-button>
   </div>
   <div v-if="tab==='list' && breakdown && !pending" class="scope-row">
     <b>评论回复率 {{breakdown.denominator?(100*breakdown.sent/breakdown.denominator).toFixed(1)+'%':'—'}}</b>
@@ -425,7 +442,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
     <el-button v-if="!error && !shops.length" @click="initialize">重新加载店铺</el-button>
   </template>
   <template v-else-if="config">
-    <ReviewConfig v-if="selected.length===1 && !pending" :key="tab+store.id" :store="store" :stores="shops" :tab="tab"/>
+    <ReviewConfig v-if="selected.length===1 && !pending" ref="editor" :key="store.id" :store="store" :stores="shops" :tab="tab"/>
     <el-empty v-else description="请选择一家店铺并查询，以查看和维护配置"/>
   </template>
   <section v-else v-loading="loading">
@@ -433,8 +450,25 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       全部授权店铺未结案 {{badge}} · 当前筛选 {{count}}
       <el-button @click="query={stage:'open',mine:'1'};range=[];apply()">我的待办</el-button>
       <el-button @click="reset">全部未结案</el-button>
+      <el-button @click="query={date_field:'found',stage:'all'};range=[date(29),date()];apply()">处理完成率与时长</el-button>
       <el-checkbox v-model="query.no_receiver" true-value="1" false-value="0">可管理店铺 · 无合格飞书接收人</el-checkbox>
     </div>
+    <section v-if="tab==='issues' && cohort && !pending">
+      <div class="scope-row">
+        <b>差评处理完成率 {{cohort.total?(100*cohort.done/cohort.total).toFixed(1)+'%':'—'}}</b>
+        <button @click="caseDrill('all')">期间新建 {{cohort.total}}</button>
+        <button @click="caseDrill('resolved')">同批完成 {{cohort.done}}</button>
+        <button @click="caseDrill('open')">同批在办 {{cohort.total-cohort.done}}</button>
+        <button @click="caseDrill('late')">同批超时 {{cohort.late}}</button>
+      </div>
+      <small>按可管理店铺的事项创建时间归组，排除历史补录。重开仍属原批次，按当前状态和最近周期的工作日历计时。</small>
+      <div class="scope-row" v-for="r in cohort.owners" :key="r.issue__owner_id ?? 'none'">
+        <b>{{r.issue__owner__full_name || (r.issue__owner_id?'员工':'待分配')}} {{r.issue__owner_id}}</b>
+        <button v-for="[key,label,field] in [['resolved','完成','done'],['open','在办','active'],['late','超时','late']]" :key="key"
+          :aria-pressed="query.stage===key && query.owner_id===(r.issue__owner_id ?? 'none')" @click="caseDrill(key,r.issue__owner_id)">{{label}} {{r[field]}}</button>
+        <small>已完成平均处理 {{r.minutes ?? '—'}} 工作分钟</small>
+      </div>
+    </section>
     <div v-if="tab==='issues' && result?.handoff" class="bar">
       <b>主管交班</b><small>当前店铺 · {{query.mine?'本人':'全部'}}未结案 · 不限日期</small>
       <el-button v-for="key in ['unassigned','soon','late','late24']" :key="key"
@@ -530,8 +564,8 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
     <ReviewReport v-if="reportOpen" :shops="shops.filter(s=>selected.includes(s.id))" @product="(key,period)=>{reportOpen=false;showProduct(key,period)}"/>
   </el-drawer>
   <ReviewSync v-if="sync" :stores="shops" :selected="sync===true?selected:[sync.store_id]" :failed="sync===true?undefined:sync" @close="sync=false" @done="load(false)" @logs="logHistory('sync')"/>
-  <el-drawer v-model="alerts" title="差评预警设置" size="min(800px,100%)" destroy-on-close>
-    <ReviewConfig v-if="alerts && store" :store="store" :stores="shops" tab="alerts"/>
+  <el-drawer v-model="alerts" :before-close="done=>guard(done)" title="差评预警设置" size="min(800px,100%)" destroy-on-close>
+    <ReviewConfig ref="alertEditor" v-if="alerts && store" :store="store" :stores="shops" tab="alerts"/>
   </el-drawer>
   <el-dialog :model-value="!!assigning" title="批量指派 · 逐条核对版本" @close="assigning=null">
     <template v-if="assigning">

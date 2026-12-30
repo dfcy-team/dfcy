@@ -1307,8 +1307,20 @@ def test_enable_auto_requires_matching_trial(setup):
     def save():
         return client.post(url+"configure/", data, format="json").status_code
     assert save() == 400 and not ReviewSettings.objects.exists()
+    from apps.sales_reviews.models import ProductReview
+    from datetime import timedelta
+    first = ProductReview.objects.get(store=store)
+    for i in range(121):
+        ProductReview.objects.create(store=store, shop=first.shop, platform=first.platform, external_id=f"trial{i}",
+            posted=first.posted+timedelta(seconds=i+1), text="Great", stars=5 if i != 119 else 1,
+            replied=i == 117, imported_history=i == 118)
     trial = client.post(url+"trial/", data, format="json").data["data"]
     assert trial["mode"] == "auto" and not trial["outbound"]
+    batch = trial["batch"]
+    assert batch["hits"] == 117 and len(batch["rows"]) == 120
+    assert batch["rows"][0]["content"] == "Hello" and batch["rows"][0]["template"] == "hello"
+    assert all(r["reason"] and not r["content"] for r in batch["rows"][1:4])
+    assert not ReviewSettings.objects.exists() and not ReviewReply.objects.exists()
     data["trial_proof"] = trial["trial_proof"]
     data["templates"][0]["content"] = "Changed"
     assert save() == 400
