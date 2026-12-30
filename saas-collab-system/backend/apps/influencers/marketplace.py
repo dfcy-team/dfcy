@@ -19,6 +19,8 @@ from .views import ScopedInfluencerView, DeclaredApplicationPermission
 
 
 class Criteria(serializers.Serializer):
+    no_invite = serializers.BooleanField(default=False)
+    post_rate = serializers.ChoiceField(choices=["", "OK", "GOOD", "BETTER"], default="")
     keyword = serializers.CharField(max_length=100, allow_blank=True, default="")
     categories = serializers.ListField(child=serializers.RegexField(r"^[0-9]{1,20}$"), max_length=20, default=list)
     followers = serializers.IntegerField(min_value=0, max_value=2000000000, default=1000)
@@ -145,6 +147,13 @@ def search(task, filters, cursor):
         body["units_sold_ranges"] = ["UNITS_SOLD_RANGE_1000_AND_ABOVE"]
     if filters["categories"]:
         body["category"] = [{"id": key} for key in filters["categories"]]
+    affiliate = {}
+    if filters.get("no_invite"):
+        affiliate["not_invited_l90_days"] = True
+    if filters.get("post_rate"):
+        affiliate["post_rate"] = filters["post_rate"]
+    if affiliate:
+        body["affiliate_data"] = affiliate
     data = query(task, "/affiliate_seller/202608/marketplace_creators/search", params, body)
     page = data.get("creators")
     if not isinstance(page, list):
@@ -184,8 +193,10 @@ def present(task, draft):
         return {"revision": 0}
     if draft.binding != binding(task):
         return {"revision": draft.revision, "warning": "店铺或商品已变更，重新保存将替换原草稿"}
-    return {"revision": draft.revision, "filters": draft.filters, "plan": draft.plan,
-            "selected": [dict(row, ticket=signed(task, draft.filters, row, "person")) for row in draft.selected],
+    # Old selections were not screened by the platform for these two conditions.
+    filters = {"no_invite": False, "post_rate": "", **draft.filters}
+    return {"revision": draft.revision, "filters": filters, "plan": draft.plan,
+            "selected": [dict(row, ticket=signed(task, filters, row, "person")) for row in draft.selected],
             "updated_at": draft.updated_at}
 
 

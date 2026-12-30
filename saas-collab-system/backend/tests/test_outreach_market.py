@@ -37,12 +37,13 @@ def setup_market(monkeypatch):
 
 def test_search_select_save_no_delivery(setup_market):
     client,url,calls,task = setup_market
-    filters = {"categories":["600154"]}
+    filters = {"categories":["600154"], "no_invite": True, "post_rate": "BETTER"}
     response = client.post(url+"search/",{"filters":filters},format="json")
     assert response.status_code == 200, response.data
     data = response.data["data"]
     assert len(data["items"]) == 1 and data["items"][0]["username"] == "alpha"
     assert calls[0][2]["gmv_ranges"] == ["GMV_RANGE_10000_AND_ABOVE"]
+    assert calls[0][2]["affiliate_data"] == {"not_invited_l90_days": True, "post_rate": "BETTER"}
     assert calls[0][2]["units_sold_ranges"] == ["UNITS_SOLD_RANGE_1000_AND_ABOVE"]
     ticket = data["items"][0]["ticket"]
     context = client.post(url+"load/",{},format="json").data["data"]["context_token"]
@@ -58,6 +59,11 @@ def test_search_select_save_no_delivery(setup_market):
     assert client.post(url+"send/",payload,format="json").status_code == 400
     assert len(calls)==1
     saved = market.OutreachDraft.objects.get(task=task)
+    saved.filters.pop("post_rate")
+    saved.filters.pop("no_invite")
+    legacy = market.present(task, saved)
+    assert legacy["filters"]["post_rate"] == "" and not legacy["filters"]["no_invite"]
+    assert market.decode(task, legacy["filters"], legacy["selected"][0]["ticket"], "person") == saved.selected[0]
     task.external_product_id = "123456789"
     stale = market.present(task, saved)
     assert stale["warning"] and "selected" not in stale

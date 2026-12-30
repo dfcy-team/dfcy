@@ -55,7 +55,7 @@ it('uses only the matching invitation for a read-only search before explicit dra
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm');
   const task = {id:701, store:18, external_product_id:'1737884917968700700'};
-  const fields = {商品ID:task.external_product_id, 任务名:'HY154', 佣金百分百:'7', 广告佣金百分百:'3',
+  const fields = {商品ID:task.external_product_id, 任务名:'HY154', 预计发布率:'优秀', 佣金百分百:'7', 广告佣金百分百:'3',
     邀约有效期:'15', 建联次数:'500', 邀约内容:'Hello', 商品类目:['家电'], GMV:['10K+'], 成交件数:['1000+'],
     粉丝数:'1200', 平均每个视频的播放量:'150', 是否过滤X天内的消息:'30', 过去90天未邀约的达人:'是'};
   const row = {id:869, channel:'invite', store:18, fields};
@@ -74,7 +74,7 @@ it('uses only the matching invitation for a read-only search before explicit dra
     await click('套用并试筛');
     expect(fetchInvitePlans).toHaveBeenCalledWith(18,task.external_product_id);
     expect(outreachMarketplace.mock.calls.map(c => c[1])).toEqual(['load','categories','search']);
-    expect(outreachMarketplace.mock.lastCall[2].filters).toMatchObject({categories:['600942'],followers:1200,views:150});
+    expect(outreachMarketplace.mock.lastCall[2].filters).toMatchObject({categories:['600942'],followers:1200,views:150,no_invite:true,post_rate:'BETTER'});
     expect(document.body.textContent).toContain('不会自动调整佣金');
     await click('配置话术');
     await click('保存草稿');
