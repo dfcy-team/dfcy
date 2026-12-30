@@ -344,8 +344,63 @@ def prepare_intent(task, adapter, source_intent=None):
         slot_id=str(target["timeslot_id"]), reservation_key=f"{task.tenant_id}:{task.store_id}:{target['timeslot_id']}", target=target, source_id=source_id, items=items)
 
 
+def explicit_rejections(intent, writes):
+    # Only a complete, one-to-one receipt can replace a read of an empty activity.
+    if any(key.startswith("adjust:") for key in writes):
+        return False
+    pending = {(row["item_id"], row["model_id"]) for row in intent.items}
+    if not pending or len(pending) != len(intent.items):
+        return False
+    for key, op in writes.items():
+        if not key.startswith("add:"):
+            continue
+        if op.status != "returned" or str(op.payload.get("flash_sale_id")) != intent.platform_id:
+            return False
+        expected = [(str(item["item_id"]), str(model.get("model_id", 0)))
+                    for item in op.payload["items"] for model in item.get("models") or [{}]]
+        refused = [(r["item_id"], r["model_id"]) for r in op.response.get("rejections", [])]
+        if len(expected) != len(set(expected)) or sorted(expected) != sorted(refused) or not pending.issuperset(expected):
+            return False
+        pending.difference_update(expected)
+    return not pending
+
+
+def rejection_reason(reason):
+    if reason == "This item cannot be added as there is insufficient stock.":
+        return "库存不足"
+    if reason == "This item cannot be added as it does not meet the criteria required. Please check the Product Criteria.":
+        return "不符合闪购商品资格，请核对平台商品准入条件"
+    return reason
+
+
+def rejection_summary(results):
+    counts = {}
+    for row in results:
+        if row["state"] == "rejected":
+            reason = row["reason"]
+            counts[reason] = counts.get(reason, 0) + 1
+    return "、".join(f"{reason[:70]} {count} 项" for reason, count in list(counts.items())[:4])
+
+
+def record_rejections(intent, writes, actual):
+    rejected = [row for op in sorted(writes.values(), key=lambda op: op.id) for row in op.response.get("rejections", [])]
+    for row in rejected:
+        row["reason"] = rejection_reason(row["reason"])
+    results = reconcile(intent.items, actual or [], rejected)
+    intent.result["specifications"] = results
+    if actual is None:
+        intent.result["all_rejected"] = True
+        intent.result["failure_reason"] = "全部规格被拒，已跳过：" + rejection_summary(results)
+    intent.save(update_fields=["result", "updated_at"])
+    return results
+
+
 def advance_create(task, intent, adapter):
     if intent.status == "cleaning":
+        if not task.batch.stop_requested and not intent.result.get("all_rejected"):
+            writes = {op.key: op for op in intent.writes.all()}
+            if explicit_rejections(intent, writes):
+                record_rejections(intent, writes, None)
         cleanup(task, intent, adapter, stopped=task.batch.stop_requested)
         return
     if not intent.platform_id:
@@ -439,53 +494,13 @@ def advance_create(task, intent, adapter):
         if operation.key.startswith("adjust:") and operation.status == "prepared":
             write_once(task, intent, operation.key, operation.endpoint, operation.payload, adapter)
             return
-    actual = adapter.items(intent.platform_id)
-    rejected = [row for op in sorted(writes.values(), key=lambda op: op.id) for row in op.response.get("rejections", [])]
-    results = reconcile(intent.items, actual, rejected)
-    intent.result["specifications"] = results
-    intent.save(update_fields=["result", "updated_at"])
+    all_rejected = explicit_rejections(intent, writes)
+    actual = None if all_rejected else adapter.items(intent.platform_id)
+    if actual is None and not all_rejected:
+        raise UnknownWrite("活动商品读取结果未知，继续核对")
+    results = record_rejections(intent, writes, actual)
     if any(row["state"] in {"unknown", "mismatch"} for row in results):
         raise UnknownWrite("仍有未确认或不一致规格，继续核对")
-    stock_keys = {(row["item_id"], row["model_id"]) for row in rejected if row.get("stock_rejected")}
-    current = {(row["item_id"], row["model_id"]): row for row in actual}
-    source_stock = None
-    adjusted_identities = {(row["item_id"], row["model_id"]) for row in intent.result.get("adjustments", [])}
-    adjustments = []
-    adjustment_mode = None
-    for index, row in enumerate(intent.items):
-        identity = row["item_id"], row["model_id"]
-        actual_row = current.get(identity)
-        if identity not in stock_keys or (actual_row and actual_row.get("status") == 1) or f"adjust:{index}" in writes or identity in adjusted_identities:
-            continue
-        if actual_row is None:
-            if source_stock is None:
-                source_stock = {(value["item_id"], value["model_id"]): value for value in adapter.items(intent.source_id)}
-            actual_row = source_stock.get(identity)
-        available = actual_row.get("available_stock") if actual_row else None
-        if type(available) is not int or available < 0:
-            raise UnknownWrite("缺少当前可用库存，保留原记录等待核对")
-        if available < 4:
-            continue
-        adjusted = {**row, "stock": available // 2}
-        updating = identity in current
-        if not updating and any(value["item_id"] == row["item_id"] for value in actual):
-            raise UnknownWrite("已有商品缺少规格，需人工核对")
-        if adjustment_mode is not None and updating != adjustment_mode:
-            continue
-        if len({value[1]["item_id"] for value in adjustments} | {row["item_id"]}) > 5:
-            continue
-        adjustment_mode = updating
-        adjustments.append((index, adjusted, available))
-    if adjustments:
-        for index, adjusted, available in adjustments:
-            row = intent.items[index]
-            intent.result.setdefault("adjustments", []).append({"item_id": row["item_id"], "model_id": row["model_id"],
-                "before": row["stock"], "after": adjusted["stock"], "available": available})
-            intent.items[index] = adjusted
-        intent.save(update_fields=["items", "result", "updated_at"])
-        write_once(task, intent, f"adjust:{adjustments[0][0]}", "update_shop_flash_sale_items" if adjustment_mode else "add_shop_flash_sale_items",
-            {"flash_sale_id": int(intent.platform_id), "items": item_bodies([value[1] for value in adjustments], update=adjustment_mode)}, adapter)
-        return
     for operation in intent.writes.filter(status="submitted", endpoint__in={"add_shop_flash_sale_items", "update_shop_flash_sale_items"}):
         affected = {str(value["item_id"]) for value in operation.payload.get("items", [])}
         if all(value["state"] == "enabled" for value in results if value["item_id"] in affected):
@@ -520,6 +535,8 @@ def cleanup(task, intent, adapter, *, stopped=False):
                 or detail.get("start_time") != intent.target.get("start_time")
                 or detail.get("end_time") != intent.target.get("end_time")):
             raise UnknownWrite("目标活动时段与原意图不一致，禁止清理")
+        if intent.result.get("all_rejected") and (detail.get("item_count") or detail.get("enabled_item_count")):
+            raise UnknownWrite("拒绝回执与活动商品数量不一致，保留活动待核对")
         if not intent.owns_activity or detail["start_time"] <= time.time():
             raise UnknownWrite("活动已开始或创建归属未确认，保留活动并等待人工核对")
         operation = intent.writes.filter(key="cleanup").first()
@@ -597,7 +614,10 @@ def step(task, adapter):
         return advance_action(task, adapter)
     if not active:
         if task.completed >= task.requested:
-            return "succeeded", f"已完成 {task.completed}/{task.requested} 个时段"
+            message = f"已完成 {task.completed}/{task.requested} 个时段"
+            skipped = rejection_summary(row for result in task.intents.filter(status="succeeded").values_list("result", flat=True).iterator(chunk_size=1)
+                                        for row in result.get("specifications", []))
+            return "succeeded", message + ("；已跳过：" + skipped if skipped else "")
         active = prepare_intent(task, adapter)
     elif active.status == "selecting":
         active = prepare_intent(task, adapter, source_intent=active)
@@ -608,7 +628,7 @@ def step(task, adapter):
     if active.status == "failed":
         if not current.batch.stop_requested and task.batch.operation in {"run", "copy"}:
             attempt = active.result.get("execution_attempt", 0)
-            if attempt < 3 and active.absence_evidence.get("absent") and active.target["start_time"] > time.time() + 600:
+            if not active.result.get("all_rejected") and attempt < 3 and active.absence_evidence.get("absent") and active.target["start_time"] > time.time() + 600:
                 Intent.objects.create(tenant_id=task.tenant_id, task=task, store_id=task.store_id,
                     slot_id=active.slot_id, reservation_key=f"{task.tenant_id}:{task.store_id}:{active.slot_id}",
                     target=active.target, source_id=active.source_id, items=active.items,

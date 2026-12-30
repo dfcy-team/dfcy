@@ -187,9 +187,9 @@ def test_price_rejection_does_not_lower_price_and_cleans_only_owned_activity(sho
     assert task.status == "failed"
     assert not fake.created
     intents = list(task.intents.order_by("id"))
-    assert len(intents) == 4 and all(intent.absence_evidence["absent"] for intent in intents)
-    assert sum(endpoint == "add_shop_flash_sale_items" for endpoint, _ in fake.calls) == 4
-    assert sum(endpoint == "delete_shop_flash_sale" for endpoint, _ in fake.calls) == 4
+    assert len(intents) == 1 and all(intent.absence_evidence["absent"] for intent in intents)
+    assert sum(endpoint == "add_shop_flash_sale_items" for endpoint, _ in fake.calls) == 1
+    assert sum(endpoint == "delete_shop_flash_sale" for endpoint, _ in fake.calls) == 1
 
 
 def test_readonly_and_foreign_store_rejected(shop):
@@ -219,8 +219,8 @@ def test_retry_wait_and_manual_item_values():
     assert validate_items([{"item_id": "99", "model_id": "1", "stock": 3, "price": "8.23", "purchase_limit": 0}])[0]["stock"] == 3
 
 
-@pytest.mark.parametrize("available,expected", [(3, None), (4, 2), (5, 2)])
-def test_only_explicit_stock_rejection_adjusts_inventory(shop, available, expected):
+@pytest.mark.parametrize("available", [3, 4, 5])
+def test_explicit_stock_rejection_never_resubmits(shop, available):
     configured(shop)
     user, store, _ = shop
 
@@ -238,9 +238,9 @@ def test_only_explicit_stock_rejection_adjusts_inventory(shop, available, expect
     fake.source[0]["available_stock"] = available
     task = submit(user, request_id="stock", store_ids=[store.id]).tasks.get()
     drain(task, fake, count=16 if available == 3 else 8)
-    assert task.status == ("succeeded" if expected else "failed")
-    assert fake.products.get("20", [{}])[0].get("stock") == expected
-    assert sum(endpoint == "add_shop_flash_sale_items" for endpoint, _ in fake.calls) == (2 if expected else 4)
+    assert task.status == "failed"
+    assert not fake.products and not task.intents.get().writes.filter(key__startswith="adjust:").exists()
+    assert sum(endpoint == "add_shop_flash_sale_items" for endpoint, _ in fake.calls) == 1
 
 
 def test_lost_delete_response_confirms_absence_without_repeating_delete(shop):
@@ -259,9 +259,9 @@ def test_lost_delete_response_confirms_absence_without_repeating_delete(shop):
     drain(task, fake, count=16)
     assert task.status == "failed"
     intents = list(task.intents.order_by("id"))
-    assert len(intents) == 4 and all(intent.absence_evidence["absent"] for intent in intents)
-    assert len([call for call in fake.calls if call[0] == "delete_shop_flash_sale"]) == 4
-    assert len({str(call[1]["flash_sale_id"]) for call in fake.calls if call[0] == "delete_shop_flash_sale"}) == 4
+    assert len(intents) == 1 and all(intent.absence_evidence["absent"] for intent in intents)
+    assert len([call for call in fake.calls if call[0] == "delete_shop_flash_sale"]) == 1
+    assert len({str(call[1]["flash_sale_id"]) for call in fake.calls if call[0] == "delete_shop_flash_sale"}) == 1
 
 
 def test_safe_stop_before_and_after_owned_creation(shop):
@@ -438,13 +438,13 @@ def test_cleanup_releases_slot_but_keeps_previous_intent(shop):
     first = submit(user, request_id="first-rejected", store_ids=[store.id]).tasks.get()
     drain(first, FakeShopee(reject_all=True), count=16)
     old_intents = list(first.intents.order_by("id"))
-    assert len(old_intents) == 4
+    assert len(old_intents) == 1
     old = old_intents[-1]
     assert old.absence_evidence["absent"] and old.reservation_key is None
     second = submit(user, request_id="second-same-slot", store_ids=[store.id]).tasks.get()
     drain(second, FakeShopee())
     assert second.intents.get().slot_id == old.slot_id
-    assert Intent.objects.count() == 5
+    assert Intent.objects.count() == 2
 
 
 def test_latest_store_result_is_independent_of_history_page(shop):
@@ -533,3 +533,56 @@ def test_single_owner_cutover_and_rollback_require_reconciliation(shop, tmp_path
     task.save()
     call_command("flash_sales_owner", owner="legacy", **evidence("legacy"), **common)
     assert TenantControl.objects.get().scheduler_owner == "legacy"
+
+
+def test_all_explicit_rejections_skip_empty_pagination_and_rebuild(shop):
+    user, store, _ = shop
+    configured(shop)
+    task = submit(user, request_id="all-rejected", store_ids=[store.id]).tasks.get()
+
+    class Empty(FakeShopee):
+        def items(self, activity_id):
+            assert str(activity_id) == "10"
+            return self.source
+
+    fake = Empty(reject_all=True)
+    drain(task, fake)
+    assert task.status == "failed" and task.intents.count() == 1
+    assert "近 7 天最低价" in task.message
+    assert task.intents.get().result["specifications"][0]["state"] == "rejected"
+    assert fake.create_count == 1 and not fake.created
+
+
+def test_receipt_requires_exact_unique_coverage():
+    from types import SimpleNamespace
+    from apps.flash_sales.engine import explicit_rejections
+    rows = [{"item_id": "100", "model_id": str(i)} for i in range(1, 100)]
+    intent = SimpleNamespace(items=rows, platform_id="20")
+    op = SimpleNamespace(status="returned", payload={"flash_sale_id": 20, "items": [
+        {"item_id": 100, "models": [{"model_id": n} for n in range(1, 100)]}]},
+        response={"rejections": rows[:]})
+    assert explicit_rejections(intent, {"add:0": op})
+    op.status = "submitted"
+    assert not explicit_rejections(intent, {"add:0": op})
+    op.status = "returned"
+    op.response["rejections"][-1] = rows[0]
+    assert not explicit_rejections(intent, {"add:0": op})
+    op.response["rejections"] = rows[:-1]
+    assert not explicit_rejections(intent, {"add:0": op})
+
+
+def test_old_pagination_failure_shows_receipt_only_in_detail(shop):
+    from apps.flash_sales.views import batch_data
+    user, store, _ = shop
+    configured(shop)
+    task = submit(user, request_id="old-receipt", store_ids=[store.id]).tasks.get()
+    drain(task, FakeShopee(reject_all=True))
+    intent = task.intents.get()
+    intent.result = {"failure_reason": "活动商品分页结果不完整", "message": "历史失败"}
+    intent.save(update_fields=["result"])
+    detail = batch_data(task.batch, [store.pk])["tasks"][0]["intents"][0]
+    assert "近 7 天最低价" in detail["result"]["message"]
+    assert not batch_data(task.batch, [])["tasks"]
+    assert not batch_data(task.batch, [store.pk], include_intents=False)["tasks"][0]["intents"]
+    intent.refresh_from_db()
+    assert intent.result["message"] == "历史失败"

@@ -84,43 +84,37 @@ def test_attention_and_final_summary_are_distinct_and_idempotent(shop):
     assert task.batch.notifications.count() == 1
 
 @pytest.mark.parametrize('limited', [False, True])
-def test_stock_adjustments_are_grouped_and_prepared_payload_survives_cooldown(shop, limited):
+def test_rejected_first_group_continues_with_next_product(shop, limited):
     user, store, _ = shop
     configured(shop)
-    class MultiStock(FakeShopee):
-        def __init__(self):
-            super().__init__()
-            self.source = [{**self.source[0], 'item_id': str(100+n)} for n in range(5)]
-            self.adds = 0
-            self.target_reads = 0
-        def items(self, activity_id):
-            if str(activity_id) != '10':
-                self.target_reads += 1
-            return super().items(activity_id)
+
+    class Grouped(FakeShopee):
         def call(self, endpoint, *, body):
-            if endpoint != 'add_shop_flash_sale_items':
+            if endpoint != "add_shop_flash_sale_items":
                 return super().call(endpoint, body=body)
-            self.adds += 1
-            if self.adds == 1:
+            if body["items"][0]["item_id"] == 100:
                 self.calls.append((endpoint, body))
-                return {'failed_items': [{'item_id': r['item_id'], 'model_id': r['model_id'], 'err_msg': 'insufficient stock'} for r in self.source]}
-            if limited and self.adds == 2:
-                raise RateLimited('synthetic cooldown', retry_after=300)
+                return {"failed_items": [{"item_id": r["item_id"], "model_id": r["model_id"],
+                    "err_msg": "This item cannot be added as there is insufficient stock."} for r in self.source[:5]]}
+            if limited and not getattr(self, "paused", False):
+                self.paused = True
+                raise RateLimited("synthetic cooldown", retry_after=300)
             self.calls.append((endpoint, body))
-            self.products['20'] = [{**r, 'stock': 2, 'status': 1} for r in self.source]
+            self.products["20"] = [{**self.source[-1], "stock": 7, "status": 1}]
             return {}
-    adapter = MultiStock()
-    task = submit(user, request_id='grouped-stock', store_ids=[store.id]).tasks.get()
+
+    adapter = Grouped()
+    adapter.source = [{**adapter.source[0], "item_id": str(100+n)} for n in range(6)]
+    task = submit(user, request_id="grouped-stock", store_ids=[store.id]).tasks.get()
     for _ in range(10):
         due(task, adapter)
-        if task.status == 'succeeded':
+        if task.status == "succeeded":
             break
-    assert task.status == 'succeeded'
-    adjusted = task.intents.get().writes.get(key='adjust:0')
-    assert len(adjusted.payload['items']) == 5
-    assert len(task.intents.get().result['adjustments']) == 5
-    assert adapter.target_reads == 2
-    assert sum(e == 'add_shop_flash_sale_items' for e, _ in adapter.calls) == 2
+    assert task.status == "succeeded" and "库存不足 5 项" in task.message
+    assert task.intents.get().result["enabled_count"] == 1
+    assert adapter.create_count == 1
+    assert [b["items"][0]["item_id"] for e,b in adapter.calls if e == "add_shop_flash_sale_items"] == [100, 105]
+
 
 def test_attention_delivery_does_not_suppress_final_delivery(shop):
     from unittest.mock import Mock
