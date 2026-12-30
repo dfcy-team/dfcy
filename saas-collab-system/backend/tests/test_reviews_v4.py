@@ -1040,6 +1040,15 @@ def test_cross_spu_monitor_recovery_and_revoke(setup):
     assert events.filter(finished=None).count() == 2
     detail = client.get(BASE, params).data["data"]
     assert len({x["anchor"] for x in detail["cross_alerts"] if x["name"] == "集中差评"}) == 2
+    second.alerts["product_limits"]["burst_hours"] = 1
+    second.save()
+    ProductReview.objects.filter(external_id="mon").update(posted=clock.now()-timedelta(hours=2))
+    scan()
+    remaining = events.get(finished=None)
+    assert remaining.store_id == store.pk
+    assert events.filter(store=other, finished__isnull=False).latest("pk").data["recovery"]
+    detail = client.get(BASE, params).data["data"]
+    assert [x["anchor"] for x in detail["cross_alerts"] if x["name"] == "集中差评"] == [store.code]
     actor.is_active = False
     actor.save()
     scan()

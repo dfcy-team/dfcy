@@ -25,7 +25,7 @@ from .worktime import advance, elapsed
 from .exports import export_xlsx
 from .configuration import FIELDS, apply_sections, can_set_defaults, snapshot
 from .models import ReviewDefaults, ReviewMapping
-from .product_alerts import EVENTS, TOPICS, topics, cross_store_preview
+from .product_alerts import EVENTS, TOPICS, topics, cross_store_preview, finish_cross
 from .models import ProductReview, ReviewCase, ReviewEvent, ReviewPolicy, ReviewReply, ReviewSettings
 from .service import READ, MANAGE, stores, decision
 from .tasks import BJ, submit_sync
@@ -984,6 +984,11 @@ class CalendarInput(sz.Serializer):
 
 
 class ProductThresholds(sz.Serializer):
+    burst_hours = sz.IntegerField(min_value=1, max_value=24 * 366, default=24)
+    sustained_days = sz.IntegerField(min_value=1, max_value=366, default=7)
+    rate_days = sz.IntegerField(min_value=1, max_value=366, default=7)
+    topic_days = sz.IntegerField(min_value=1, max_value=366, default=7)
+    drop_days = sz.IntegerField(min_value=1, max_value=366, default=7)
     burst = sz.IntegerField(min_value=1, max_value=100000)
     sustained = sz.IntegerField(min_value=1, max_value=100000)
     samples = sz.IntegerField(min_value=1, max_value=100000)
@@ -1283,7 +1288,8 @@ def write(request, store, action):
                 changes.append(key)
             setattr(policy, key, value)
         if not alerts["enabled"] or set(old["alerts"].get("cross_stores", [])) != peers:
-            ReviewEvent.objects.filter(store=store, kind="cross_alert", finished__isnull=True).update(finished=timezone.now())
+            finish_cross(ReviewEvent.objects.filter(store=store, kind="cross_alert", finished__isnull=True),
+                         timezone.now(), "预警关闭或跨店范围变更")
         policy.editor = user
         policy.version += 1
         policy.save()

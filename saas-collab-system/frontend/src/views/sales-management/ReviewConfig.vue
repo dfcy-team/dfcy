@@ -287,10 +287,13 @@ async function applyCopy(){
       </el-form-item>
       <fieldset v-if="cfg.alerts.product_limits">
         <legend>商品异常预览 · 按店铺和平台商品分别计算</legend>
+        <small>集中差评按最近若干小时滚动计算。其他天数含今天，按北京时间自然日计算。评分下降与前一等长期间比较。</small>
         <div class="line">
-          <el-form-item v-for="[key,label,max] in [['burst','24 小时差评数',100000],['sustained','7 天差评数',100000],
-            ['samples','7 天最低样本量',100000],['percent','差评率高于 %',100],['score','累计评分低于',5],
-            ['drop','较前 7 天下降至少',4],['topic','7 天同类投诉数',100000]]" :key="key" :label="label">
+          <el-form-item v-for="[key,label,max] in [['burst_hours','集中差评窗口（小时）',8784],['burst','集中差评至少（条）',100000],
+            ['sustained_days','持续差评窗口（天）',366],['sustained','持续差评至少（条）',100000],
+            ['rate_days','差评率窗口（天）',366],['samples','差评率最低样本量',100000],['percent','差评率高于 %',100],
+            ['score','累计评分低于',5],['drop_days','评分对比周期（天）',366],['drop','较前期下降至少',4],
+            ['topic_days','同类投诉窗口（天）',366],['topic','同类投诉至少（条）',100000]]" :key="key" :label="label">
             <el-input-number v-model="cfg.alerts.product_limits[key]" :max="max" :min="max<=5?0.01:key==='percent'?0:1"
               :precision="max<=5?2:0" :step="max<=5?0.1:1"/>
           </el-form-item>

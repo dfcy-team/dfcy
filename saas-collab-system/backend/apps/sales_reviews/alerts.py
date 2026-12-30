@@ -26,7 +26,9 @@ SCENE = REVIEW_PREVIEW
 
 def policy_for(store):
     try:
-        return deepcopy({**DEFAULT, **store.reviewpolicy.alerts})
+        policy = deepcopy({**DEFAULT, **store.reviewpolicy.alerts})
+        policy["product_limits"] = {**LIMITS, **policy["product_limits"]}
+        return policy
     except ReviewPolicy.DoesNotExist:
         return deepcopy(DEFAULT)
 

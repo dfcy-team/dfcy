@@ -283,3 +283,28 @@ def test_snapshot_reconciles_ingestion_reports_three_exports_and_previews(setup)
     events = ReviewEvent.objects.filter(kind="alert", status="preview")
     assert set(events.values_list("review_id", flat=True)) == low and events.count() == len(low)
     assert not FeishuDelivery.objects.exists() and not ReviewReply.objects.exists()
+
+
+def test_independent_product_windows_and_saved_limits(setup):
+    from apps.sales_reviews.product_alerts import evaluate
+    client, _, store, row = setup
+    config = client.get(BASE, dict(view="config", store=store.pk)).data["data"]
+    limits = config["alerts"]["product_limits"]
+    limits.update(burst_hours=2, sustained_days=3, rate_days=1, topic_days=5, drop_days=2,
+                  burst=1, sustained=2, samples=2, percent=10, topic=3, drop=0.5)
+    def save():
+        return client.post(f"{BASE}{store.pk}/configure/", config, format="json")
+    limits["burst_hours"] = 0
+    assert save().status_code == 400
+    limits["burst_hours"] = 2
+    assert save().status_code == 200
+    saved = client.get(BASE, dict(view="config", store=store.pk)).data["data"]["alerts"]
+    assert saved["product_limits"]["rate_days"] == 1
+    samples = [(FRIDAY-timedelta(hours=2),1,"broken"), (FRIDAY-timedelta(days=1),1,"broken"),
+               (FRIDAY-timedelta(days=3),5,""), (FRIDAY-timedelta(days=4),1,"broken")]
+    hits = evaluate(samples, FRIDAY, saved)
+    assert ("集中差评","") not in hits and ("差评率异常","") not in hits
+    assert hits["持续差评",""]["count"] == 2 and hits["同类投诉","破损"]["count"] == 3
+    assert hits["评分下降",""]["drop"] == 4
+    hits = evaluate(samples + [(FRIDAY,1,"")], FRIDAY, saved)
+    assert hits["集中差评",""]["count"] == 1 and hits["差评率异常",""]["samples"] == 2

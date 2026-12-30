@@ -10,12 +10,12 @@ const reason=computed(()=>{
   if(!rule)return '旧预览没有规则快照，不能按当前规则还原'
   const v=rule.limits
   return {
-    集中差评:'24 小时内差评至少 '+v.burst+' 条',
-    持续差评:'7 天内差评至少 '+v.sustained+' 条',
-    差评率异常:'至少 '+v.samples+' 条，差评率超过 '+v.percent+'%',
+    集中差评:(v.burst_hours ?? 24)+' 小时内差评至少 '+v.burst+' 条',
+    持续差评:(v.sustained_days ?? 7)+' 天内差评至少 '+v.sustained+' 条',
+    差评率异常:(v.rate_days ?? 7)+' 天内至少 '+v.samples+' 条，差评率超过 '+v.percent+'%',
     低评分:'累计评分低于 '+v.score,
-    评分下降:'近 7 天较前 7 天下降至少 '+v.drop,
-    同类投诉:topic+' 至少 '+v.topic+' 条'
+    评分下降:'近 '+(v.drop_days ?? 7)+' 天较前一等长期间下降至少 '+v.drop,
+    同类投诉:(v.topic_days ?? 7)+' 天内 '+topic+' 至少 '+v.topic+' 条'
   }[action]
 })
 let sequence=0
