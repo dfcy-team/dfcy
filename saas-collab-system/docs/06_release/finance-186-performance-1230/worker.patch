@@ -73,7 +73,47 @@
    .replace("\n   else{const month=f.source_bill_month||f.warehouse_allocation?.month||f.date.slice(0,7);f={...f,source_date:f.source_date||f.date,source_bill_month:month,date:month,month,accounting_basis:'已登记关联订单仓库费用；无正向销售结算时按原账单月计入'};}",'')
 --- a/saas-collab-system/backend/apps/finance/summary_order_ledger.cjs
 +++ b/saas-collab-system/backend/apps/finance/summary_order_ledger.cjs
-@@ -286,30 +286,39 @@
+@@ -31,15 +31,27 @@
+   const [id,component,sales_weight,quantity_weight,product_link_id,basis]=row;
+   return {id,component,sales_weight,quantity_weight,product_link_id,product_link_basis:decode(basis)};
+  }
++ const pending=Buffer.allocUnsafe(65536);
++ let used=0;
++ function flush(){
++  if(!used)return;
++  if(fs.writeSync(fd,pending,0,used,size-used)!==used)throw Error('Incomplete SKU group write');
++  used=0;
++ }
+  function write(value){
+   const bytes=serialize(value),offset=size;
+   if(size+bytes.length>192*1024*1024)throw Error('SKU group spool exceeds limit');
+-  const written=fs.writeSync(fd,bytes,0,bytes.length,size);
+-  if(written!==bytes.length)throw Error('Incomplete SKU group write');
+-  size+=written;
+-  return [offset,written];
++  if(used+bytes.length>pending.length)flush();
++  if(bytes.length>pending.length){
++   if(fs.writeSync(fd,bytes,0,bytes.length,size)!==bytes.length)throw Error('Incomplete SKU group write');
++  }else{
++   bytes.copy(pending,used);used+=bytes.length;
++  }
++  size+=bytes.length;
++  return [offset,bytes.length];
+  }
+  function read(offset,length){
++  flush();
+   const buffer=Buffer.allocUnsafe(length);
+   if(fs.readSync(fd,buffer,0,length,offset)!==length)throw Error('Incomplete SKU group read');
+   return deserialize(buffer);
+@@ -58,6 +70,7 @@
+   return result;
+  }
+  function members(offsets){
++  flush();
+   const index=offsets instanceof Uint32Array?offsets:Uint32Array.from(offsets);
+   return {
+    get 0(){return lifetime&&index.length?restoreMember(index[0],index[1]):undefined;},
+@@ -286,30 +299,39 @@
   for(const {ids}of groups.values())for(const id of ids)wanted.add(id);
   const source=new Map();
   if(wanted.size)for(const f of originals)if(wanted.has(f.source_id))source.set(f.source_id,f);
@@ -125,7 +165,37 @@
    base.adjustments=adjustments.map(f=>dated(local(f)));
   }
   if(!s.lowHeap||type!=='month'){
-@@ -467,9 +476,15 @@
+@@ -329,13 +351,28 @@
+  };
+  let index=lookup;
+  if(s.lowHeap&&s.ledgerCheckpoint&&facts.locate&&facts.restore){
++  // Keep a bounded serialized copy of the first matching cost only.
++  // For oversized sets retain the original immutable location lookup.
++  let remaining=4*1024*1024;
+   for(const row of facts)if(eligible(row)){
+    const location=facts.locate(row);
+    if(!Number.isSafeInteger(location))throw Error('SKU cost source has no ledger location');
+-   indexRow(row,location);
++   const key=orderKey(row);
++   if(lookup.has(key))continue;
++   if(remaining>0){
++    const bytes=serialize(row.cost_calculation.components);
++    if(bytes.length<=remaining){
++     remaining-=bytes.length;
++     lookup.set(key,bytes);
++     continue;
++    }
++    remaining=0;
++   }
++   lookup.set(key,location);
+   }
+   index={get(key){
+    const location=lookup.get(key);
++   if(Buffer.isBuffer(location))return deserialize(location);
+    return location===undefined?undefined:facts.restore(location).cost_calculation.components;
+   }};
+  }else if(s.lowHeap&&s.ledgerCheckpoint&&facts.batches&&facts.readChunk){
+@@ -467,9 +504,15 @@
     pending:!item||!component.sku_id||!item.product_link_id||amount==null||f.status==='pending'||!!component.reasons?.length,hierarchy_basis:reason,
     allocation_notes:{[f.kind]:reason}};
   }
@@ -141,7 +211,7 @@
    const selected=f.external_order_id?items(f):[];
    if(f.kind==='product_cost'&&f.cost_calculation?.components?.length){
     const components=f.cost_calculation.components,values=components.map(component=>{
-@@ -485,13 +500,15 @@
+@@ -485,13 +528,15 @@
     if(target!=null&&target!==known)yield member(f,null,fixed(target-known),'成本折算尾差／原成本未细分部分，保留该订单待分摊');
    }else{
     if(gapsOnly){
@@ -159,7 +229,7 @@
     }
     for(const part of allocateItems(f,selected))yield member(f,part.item,part.amount,part.reason);
    }
-@@ -568,6 +585,33 @@
+@@ -568,6 +613,33 @@
   }
   return ranked.sort((a,b)=>a.key.localeCompare(b.key)).map(entry=>entry.g);
  }
@@ -193,7 +263,7 @@
  function groupLinks(s,sku,facts){
   const compact=!!(s.lowHeap&&s.c.__NATIVE_LINK_AMOUNTS);
   s.c.__NATIVE_LINK_COMPACT=compact;
-@@ -587,9 +631,10 @@
+@@ -587,9 +659,10 @@
   }
   const spill=compact&&facts.locate?spillSkuMembers(facts):null;
   if(spill)s.c.__NATIVE_LINK_STORE_MEMBER=(part,member)=>spill.append(part.members,member);
@@ -236,3 +306,107 @@
      else:
          result = query(derived, calculation)
      result.update(direct_query=True, source_read_at=info['read_at'], source_read_ms=info['read_ms'],
+--- a/saas-collab-system/backend/apps/finance/summary_native.cjs
++++ b/saas-collab-system/backend/apps/finance/summary_native.cjs
+@@ -213,7 +213,12 @@
+  const first=mode==='finance'?opMap:finMap,second=mode==='finance'?finMap:opMap;
+  return {base:keys.map(key=>first.get(key)||second.get(key)),opMap,finMap};
+ }
+-function selectedItemFacts(ledger,select,project){
++function selectedItemFacts(ledger,select,project,issueContext){
++ // One bit per selected ledger position within a chunk. A missing bit
++ // always reads the original fact, including after the memory cap.
++ const clean=new Map();
++ let issue=false,rememberClean=!!issueContext;
++ const probe={add(){issue=true;}};
+  const positions=new WeakMap();
+  const cache=new Map(),chunkStride=65536;
+  let cachedChunk=-1,cachedRows;
+@@ -223,10 +228,24 @@
+     for(const [index,row] of rows.entries()){
+      if(!select(row))continue;
+      const fact=project(row);
++     if(rememberClean&&index<256&&chunk<32768){
++      issue=false;
++      appendIssues(issueContext,probe,fact);
++      if(!issue){
++       let bits=clean.get(chunk);
++       if(!bits)clean.set(chunk,bits=new Uint8Array(32));
++       bits[index>>3]|=1<<(index&7);
++      }
++     }
+      positions.set(fact,chunk*chunkStride+index);
+      yield fact;
+     }
+    }
++   rememberClean=false;
++  },
++  issueFree(position){
++   const offset=position%chunkStride;
++   return offset<256&&(clean.get(Math.floor(position/chunkStride))?.[offset>>3]&(1<<(offset&7)));
+   },
+   locate(fact){return positions.get(fact);},
+   restore(position){
+@@ -296,9 +315,12 @@
+   }
+   if(ledger.batches&&(view==='sku'||view==='product_link')){
+    const project=filters.report_currency==='CNY'?f=>reportingFact(f,s.reportingRates):f=>f;
+-   const selected=selectedItemFacts(ledger,select,project),inputs=(s.segmentedItemInputs||=new WeakMap());
++   const selected=selectedItemFacts(ledger,select,project,s),inputs=(s.segmentedItemInputs||=new WeakMap());
+    const prior=s.queries.get(JSON.stringify(catalog?[view,filters,otherMode,scope,true]:[view,filters,otherMode,scope])),previous=prior&&inputs.get(prior);
+-   if(!catalog&&previous&&sameSelectedFacts(selected,previous.selected)&&
++   // Identical frozen ledgers were shared above. Distinct lazy indexes
++   // have separate readers and cannot prove equivalent cost evidence.
++   const lazyCosts=s.lowHeap&&s.ledgerCheckpoint&&ledger.readChunk&&previous?.ledger.readChunk;
++   if(!catalog&&previous&&!lazyCosts&&sameSelectedFacts(selected,previous.selected)&&
+       isDeepStrictEqual(costIndex(s,ledger),costIndex(s,previous.ledger)))return prior;
+    const catalogTerm=catalog&&view==='sku'?(filters.sku||'').toLowerCase():null;
+    const groups=groupSkuFacts(s,selected,ledger,scope==='product'&&view==='sku'?'product':'store',view==='product_link',catalogTerm);
+@@ -402,10 +424,28 @@
+  for(const component of components)for(const reason of component.reasons||[])reasons.add(String(reason));
+  if(f.statistics_date_reason)reasons.add(f.statistics_date_reason);
+ }
+-function fieldIssues(s,g,kind,sku){
++function fieldIssues(s,g,kind,sku,byGroup){
++ // Each spilled member can require a ledger chunk decode. Scan once per
++ // visible group, retaining only the first eight distinct reasons per field.
++ if(sku&&g&&byGroup){
++  if(!byGroup.has(g)){
++   const fields=new Map();
++   for(const entry of groupMemberRows(g)){
++    if(entry._evidence?.issueFree?.(entry._fact))continue;
++    const f=entry.fact;
++    if(!f)continue;
++    let reasons=fields.get(f.kind);
++    if(!reasons)fields.set(f.kind,reasons=new Set());
++    if(reasons.size<8)appendIssues(s,reasons,f);
++   }
++   byGroup.set(g,fields);
++  }
++  const reasons=byGroup.get(g).get(kind);
++  if(reasons?.size)return [...reasons].slice(0,8);
++ }
+  const aggregate=!sku&&g?.cells[kind]?.aggregate;
+  const reasons=new Set(aggregate?.reasons||[]);
+- if(!aggregate){
++ if(!aggregate&&!(sku&&g&&byGroup)){
+   const entries=sku&&g?groupMemberRows(g):g?.cells[kind]?.entries||[];
+   for(const entry of entries){
+    const f=sku?entry.fact:entry;
+@@ -659,6 +699,7 @@
+    return{key,edit_block_reason:flowEditBlock(s,g),participation:participation?{supported:participation.supported,excluded:participation.excluded,reason:participation.reason}:null,edit_key:g.ledger_key,identity:{country:s.countries[g.country]||g.country,store:String(g.store_id||''),shop:g.store_code||'国家公共费用',currency:converted.currency,order:g.external_order_id||''},date:flowDate(g)||'待归期',date_basis:g.period_date_basis||g.statistics_date_basis||'',accounting_date:g.date,accounting_month:String(g.month||g.date).slice(0,7),source_bill_month:g.source_bill_month,date_reason:g.statistics_date_reason||'',kind:g.kind,label:s.labels[g.kind]||g.kind,mode:g.ledger_ad_mode||g.ledger_record?.mode||'both',mode_label:inclusion?.mode_label,conversion:converted.conversion,amount:converted.amount,original_amount:converted.original_amount,original_currency:converted.original_currency,source_id:g.source_id,flow_type:g.source_proof?.transaction_type||g.source_proof?.type||s.labels[g.kind]||g.kind,status:flowStatus(g,inclusion,converted.conversion)||(participation?.excluded?'已排除（原额保留）':g.ledger_disabled?'已禁用':g.status==='reference'?'仅核对，不计入':attribution?'待归属订单（不计入正式汇总）':g.ledger_added?'新增费用':g.ledger_adjusted?'已修改':g.status==='pending'||g.amount==null?'待核／缺汇率':!flowDate(g)?'待归期':g.allocation_readonly?'规则分摊（只读）':'正常'),source:g.source,description:[inclusion?.reason,participation?.change?.reason,attribution,g.description,g.allocation_reason,g.period_date_basis,g.statistics_date_reason].filter(Boolean).join('；'),editable:can,added:!!g.ledger_added,disabled:!!g.ledger_disabled,record:g.ledger_record||null};
+   }
+   const operation=opMap?opMap.get(key):g,finance=finMap?finMap.get(key):g,values={},partial={},field_issues={};
++  const byGroup=sku&&!input.export_rows_only?new Map():null;
+   const storeIdentity=identity(s,g,view);
+   const originalCurrency=originalCurrencies?originalCurrencies.get(storeIdentity.store):storeIdentity.currency;
+   const absence=readAbsence&&s.confirmedAbsences[[storeIdentity.store,filters.month,originalCurrency].join('|')];
+@@ -686,7 +727,7 @@
+    if(missingIssues&&!group?.cells?.[sourceKind]){
+     if(!missingIssues.has(sourceKind))missingIssues.set(sourceKind,fieldIssues(s,group,sourceKind,sku));
+     field_issues[kind]=missingIssues.get(sourceKind);
+-   }else field_issues[kind]=fieldIssues(s,group,sourceKind,sku);
++   }else field_issues[kind]=fieldIssues(s,group,sourceKind,sku,byGroup);
+    if(values[kind]==null&&!group?.cells?.[sourceKind]){
+     const missing={adjustment:'缺本期完整订单调整来源或无发生凭证',
+      shop_adjustment:'缺本期完整店铺调整及相关钱包账单来源或无发生凭证',

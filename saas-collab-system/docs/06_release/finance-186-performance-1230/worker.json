@@ -5,10 +5,14 @@
   ],
   "summary_order_ledger.cjs": [
     "139e1c6f2bb414a7338b601aea79e13ae2482e735517b51874b897cfda16e924",
-    "e56769bacd0e4506d80f25455ba3f0c2debc48a5f37e33cadbf225fa5c8cf35b"
+    "9cd5611fe37355fa7876e282e3c5c8ace89981c36c4b8e5dd63f765078eb5c7a"
   ],
   "summary_read_query.py": [
     "8336687e40c179ed32f8dd5153c25213d3060ecc3f908d8ae6f511f5b9bfd1ce",
     "11ba26465cbbc556dc9d24b87abcc6ad4ebe809e22d9d5c9ffbb80dbbb6f6f8c"
+  ],
+  "summary_native.cjs": [
+    "471e0514b1d47473a76d0bb64bf65b1684b1aa384b2cbe183035cfb50527797e",
+    "dab9f283d976a6db032f27794a5ac331c1a046afe1a126ada6c6a109329c84a3"
   ]
 }
