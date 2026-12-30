@@ -575,6 +575,17 @@ class OutreachTask(StateMachineTenantModel):
         })
 
 
+class OutreachDraft(models.Model):
+    task = models.OneToOneField(OutreachTask, primary_key=True, on_delete=models.CASCADE)
+    binding = models.JSONField()
+    revision = models.PositiveIntegerField(default=0)
+    filters = models.JSONField()
+    plan = models.JSONField()
+    selected = models.JSONField()
+    editor_id = models.PositiveBigIntegerField()
+    updated_at = models.DateTimeField()
+
+
 class OutreachCycleSnapshot(TenantValidatedModel):
     task = models.ForeignKey(OutreachTask, on_delete=models.PROTECT, related_name="cycle_snapshots")
     store = models.ForeignKey(StoreMaster, on_delete=models.PROTECT)
