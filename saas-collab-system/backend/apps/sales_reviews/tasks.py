@@ -18,10 +18,18 @@ def finish(event, status, **data):
     event.save(update_fields=["finished", "status", "data"])
 
 
-def submit_sync(config, actor, *, window=None, reuse=False, slot=None):
+def submit_sync(config, actor, *, window=None, reuse=False, slot=None, retry=None):
+    if config.store.platform.platform_type not in ("shopee", "lazada"):
+        raise ValidationError("TikTok Shop 卖家评论接口尚未核实")
     with transaction.atomic():
         cfg = ReviewSettings.objects.select_for_update().get(pk=config.pk)
         events = ReviewEvent.objects.filter(store_id=cfg.store_id, kind="sync")
+        if retry is not None:
+            last = events.order_by("-pk").first()
+            dates = [d.isoformat() for d in window] if window else []
+            if (not last or last.pk != retry or last.status != "failed"
+                    or last.data.get("window", []) != dates):
+                raise ValidationError("同步记录或范围已变化，请刷新后确认最新状态")
         current = events.filter(status__in=["queued", "running", "unknown"]).order_by("-pk").first()
         if current:
             return dict(task=current.pk, state=current.status)
@@ -29,6 +37,11 @@ def submit_sync(config, actor, *, window=None, reuse=False, slot=None):
             return dict(state="duplicate")
         data = dict(source="scheduled" if slot else "history" if window else "manual",
                     window=[d.isoformat() for d in window] if window else [], last=cfg.last_sync and cfg.last_sync.isoformat())
+        if slot:
+            policy = getattr(config.store, "reviewpolicy", None)
+            hours = policy.alerts.get("recheck_hours") if policy else None
+            data["recheck"] = bool(hours and not events.filter(status="success", data__recheck=True,
+                finished__gt=timezone.now()-timedelta(hours=hours)).exists())
         if (reuse and not window and config.store.platform.platform_type == "lazada" and cfg.last_sync
                 and cfg.status.startswith("已同步 ") and timedelta(0) <= timezone.now()-cfg.last_sync < timedelta(minutes=5)):
             event = events.create(store_id=cfg.store_id, actor=actor, kind="sync", action="复用", status="reused",
@@ -45,15 +58,50 @@ def submit_sync(config, actor, *, window=None, reuse=False, slot=None):
 
 
 @shared_task
+def scan_product_alerts():
+    from django.db.models import F, Q, OuterRef, Subquery
+    from django.db.models.functions import Coalesce
+    from .models import ReviewPolicy
+    from .product_alerts import refresh
+    now = timezone.now()
+    midnight = now.astimezone(BJ).replace(hour=0, minute=0, second=0, microsecond=0)
+    due = ReviewPolicy.objects.filter(alerts__enabled=True, store__status="active").filter(
+        Q(product_checked_at__isnull=True) | Q(product_checked_at__lt=F("updated")) |
+        Q(product_checked_at__lt=max(midnight, now - timedelta(minutes=5))))
+    failures = ReviewEvent.objects.filter(kind="scan_error", finished=None)
+    due = due.exclude(store_id__in=failures.filter(created__gt=now-timedelta(minutes=1)).values("store_id"))
+    last_error = failures.filter(store_id=OuterRef("store_id")).values("created")[:1]
+    due = due.annotate(attempted=Coalesce(Subquery(last_error), F("product_checked_at")))
+    for policy in due.select_related("store").order_by(F("attempted").asc(nulls_first=True), "pk")[:20]:
+        key = f"scan_error:{policy.store_id}"
+        try:
+            refresh(policy.store, (), now, scheduled=True)
+        except Exception:
+            # Leave the success watermark intact. Do not log raw platform or tenant data.
+            ReviewEvent.objects.update_or_create(unique_key=key, defaults=dict(store_id=policy.store_id,
+                kind="scan_error", action="商品预警重算", status="failed", data={"reason":"重算失败，下轮重试"}))
+            ReviewEvent.objects.filter(unique_key=key).update(created=now)
+        else:
+            failures.filter(unique_key=key).update(finished=now, unique_key=None, status="saved")
+
+
+@shared_task
 def dispatch_review_sync():
     from .alerts import scan_due
     from .service import may_manage
     now = timezone.now().astimezone(BJ)
-    for cfg in ReviewSettings.objects.filter(scheduled=True).select_related("store__reviewpolicy", "editor"):
+    for cfg in ReviewSettings.objects.filter(scheduled=True, store__platform__platform_type__in=("shopee", "lazada")).select_related("store__reviewpolicy", "editor"):
         policy = getattr(cfg.store, "reviewpolicy", None)
-        if policy and (now.hour - policy.hour) % policy.interval:
-            continue
-        slot = f"schedule:{cfg.pk}:{now:%Y%m%d%H}"
+        if policy and policy.sync_minutes:
+            minutes = policy.sync_minutes
+            start = now.replace(minute=now.minute - now.minute % minutes, second=0, microsecond=0)
+            slot = f"schedule:{cfg.pk}:{start:%Y%m%d%H%M}"
+            if cfg.last_sync and cfg.last_sync >= start:
+                continue
+        else:
+            if policy and (now.hour - policy.hour) % policy.interval:
+                continue
+            slot = f"schedule:{cfg.pk}:{now:%Y%m%d%H}"
         if ReviewEvent.objects.filter(unique_key=slot).exists():
             continue
         if not may_manage(cfg.editor, cfg.store_id):
@@ -63,6 +111,8 @@ def dispatch_review_sync():
         except ValidationError:
             continue
     scan_due()
+    from .reports import mark_reports
+    mark_reports(now)
 
 
 @shared_task
@@ -97,7 +147,7 @@ def sync_reviews(pk, actor_id=None, event_id=None):
     metrics = {}
     try:
         window = [datetime.fromisoformat(v) for v in event.data.get("window", [])]
-        result = synchronize(config, window=window or None, metrics=metrics)
+        result = synchronize(config, window=window or None, metrics=metrics, event=event)
         finish(event, "success", **result)
         return
     except ReviewUnavailable as error:

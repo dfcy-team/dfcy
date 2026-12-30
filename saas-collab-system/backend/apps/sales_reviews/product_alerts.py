@@ -1,0 +1,246 @@
+"""Local product anomaly previews, never a delivery queue."""
+from collections import Counter, defaultdict
+from datetime import timedelta
+from fractions import Fraction
+
+from django.db import transaction
+
+from .models import ProductReview, ReviewEvent, ReviewPolicy
+from .rules import _normalize
+from .worktime import BJ
+
+EVENTS = ("新增差评", "严重投诉", "集中差评", "持续差评", "差评率异常", "低评分", "评分下降", "同类投诉")
+LIMITS = dict(burst=3, sustained=5, samples=10, percent=10, score=4.5, drop=0.3, topic=3)
+TOPICS = {"破损": ("破损", "broken", "damaged"), "包装": ("包装", "packaging"),
+          "质量": ("质量", "defective", "poor quality"), "错发": ("错发", "wrong item"),
+          "缺件": ("缺件", "missing parts"), "物流": ("物流", "late delivery")}
+
+
+def topics(text, policy, corrected=None):
+    if corrected is not None:
+        return set(corrected.strip().splitlines())
+    value = _normalize(text or "")
+    return {key for key, terms in policy.get("topic_rules", TOPICS).items() if any(_normalize(term) in value for term in terms)}
+
+
+class SampleCounts:
+    """Keep counts per product, never retain entire reviews during an alert sweep."""
+
+    def __init__(self):
+        self.total = self.points = self.recent = self.recent_points = 0
+        self.previous = self.previous_points = self.low = self.burst = 0
+        self.topics = Counter()
+
+    def add(self, now, start, source, posted, stars, text, correction=None):
+        if posted > now or not 1 <= stars <= 5:
+            return
+        self.total += 1
+        self.points += stars
+        if posted >= start:
+            self.recent += 1
+            self.recent_points += stars
+            self.topics.update(topics(text, source, correction))
+            if stars in source["stars"]:
+                self.low += 1
+                self.burst += posted > now - timedelta(hours=24)
+        elif posted >= start - timedelta(days=7):
+            self.previous += 1
+            self.previous_points += stars
+
+
+def week_start(now):
+    return now.astimezone(BJ).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=6)
+
+
+def evaluate(samples, now, policy):
+    start = week_start(now)
+    counts = SampleCounts()
+    for sample in samples:
+        counts.add(now, start, policy, *sample)
+    return anomalies(counts, policy)
+
+
+def anomalies(samples, policy):
+    limits = {**LIMITS, **policy.get("product_limits", {})}
+    total, points, low, burst = samples.total, samples.points, samples.low, samples.burst
+    recent, recent_points = samples.recent, samples.recent_points
+    previous, previous_points = samples.previous, samples.previous_points
+    hits = {}
+    if burst >= limits["burst"]:
+        hits["集中差评", ""] = dict(count=burst)
+    if low >= limits["sustained"]:
+        hits["持续差评", ""] = dict(count=low)
+    if recent >= limits["samples"] and 100 * low > limits["percent"] * recent:
+        hits["差评率异常", ""] = dict(count=low, samples=recent)
+    if total and Fraction(points, total) < Fraction(str(limits["score"])):
+        hits["低评分", ""] = dict(points=points, samples=total, source="有效评价加权")
+    if recent and previous:
+        delta = Fraction(previous_points, previous) - Fraction(recent_points, recent)
+        if delta >= Fraction(str(limits["drop"])):
+            hits["评分下降", ""] = dict(drop=float(delta), samples=recent, previous=previous)
+    for name, count in samples.topics.items():
+        if count >= limits["topic"]:
+            hits["同类投诉", name] = dict(count=count)
+    return {key: value for key, value in hits.items()
+            if policy.get("event_rules", {}).get(key[0], {}).get("enabled", True)}
+
+
+def signature(cfg):
+    return ({**LIMITS, **cfg.get("product_limits", {})}, cfg.get("event_rules", {}),
+            cfg.get("product_owners", {}), cfg["owner"], cfg["supervisor"], sorted(cfg["recipients"]))
+
+
+def cross_store_preview(scope, now):
+    from .alerts import DEFAULT
+    scope = scope.filter(removed_at=None).exclude(imported_history=True)
+    shops = set(scope.order_by().values_list("store_id", flat=True).distinct())
+    if len(shops) < 2:
+        return []
+    from .service import MANAGE, stores
+    configs = ReviewPolicy.objects.filter(store_id__in=shops).select_related("editor", "store").order_by("store_id")
+    policies = {p.store_id: {**DEFAULT, **p.alerts} for p in configs}
+    matched = [p for p in configs if set(policies[p.store_id]["cross_stores"]) == shops - {p.store_id}]
+    rules = []
+    if matched:
+        if not all(policies.get(key, DEFAULT)["enabled"] for key in shops):
+            return []
+        for anchor in matched:
+            cfg = policies[anchor.store_id]
+            if any(signature(cfg) == signature(other) for _, other in rules):
+                continue
+            if stores(anchor.editor, MANAGE).filter(pk__in=shops).distinct().count() == len(shops):
+                rules.append((anchor.store.code, cfg))
+    else:
+        rules.append(("试算", policies.get(min(shops), DEFAULT)))
+    rows = scope.values_list("store_id", "posted", "stars", "text", "corrected_topics").iterator()
+    counts = SampleCounts()
+    start = week_start(now)
+    for shop, *sample in rows:
+        counts.add(now, start, policies.get(shop, DEFAULT), *sample)
+    return [dict(name=name, topic=topic, anchor=anchor, **evidence)
+            for anchor, cfg in rules for (name, topic), evidence in anomalies(counts, cfg).items()]
+
+
+@transaction.atomic
+def refresh(store, changed, now, *, scheduled=False, from_sync=False):
+    from .alerts import DEFAULT, routes
+    policy = ReviewPolicy.objects.select_for_update().filter(store=store).first()
+    if not policy or not policy.alerts.get("enabled"):
+        return
+    settings = {**DEFAULT, **policy.alerts}
+    if scheduled:
+        refresh_cross(policy, settings, now)
+    active = ReviewEvent.objects.filter(store=store, kind="product_alert", finished__isnull=True)
+    existing = {(e.data["product"], e.action, e.data["topic"]): e for e in active}
+    changed = set(changed)
+    checked = policy.product_checked_at
+    if scheduled or not checked or policy.updated > checked or checked.astimezone(BJ).date() != now.astimezone(BJ).date():
+        # Revisit dormant products on window rollover or rule change, never import-only history.
+        changed.update(ProductReview.objects.filter(store=store, imported_history=False, removed_at=None)
+                       .values_list("product", flat=True).distinct())
+    products = (changed | {key[0] for key in existing}) - {""}
+    def batches():
+        keys = sorted(products)
+        for start in range(0, len(keys), 100):
+            samples = defaultdict(SampleCounts)
+            week = week_start(now)
+            rows = ProductReview.objects.filter(
+                store=store, product__in=keys[start:start + 100], removed_at=None
+            ).exclude(imported_history=True).values_list(
+                "product", "posted", "stars", "text", "corrected_topics")
+            for product, *sample in rows.iterator():
+                samples[product].add(now, week, settings, *sample)
+            yield from samples.items()
+
+    routing = {}
+    for product, reviews in batches():
+        for (name, topic), evidence in anomalies(reviews, settings).items():
+            if existing.pop((product, name, topic), None) or product not in changed:
+                continue
+            rule = settings.get("event_rules", {}).get(name, {})
+            owner = settings.get("product_owners", {}).get(product) or settings.get("owner")
+            if (owner, name) not in routing:
+                targets = dict(settings, recipients=rule.get("recipients", settings["recipients"]))
+                routing[owner, name] = routes(store, targets, owner, name)
+            ReviewEvent.objects.create(store=store, kind="product_alert", action=name, status="preview",
+                data=dict(product=product, topic=topic, version=policy.version, routes=routing[owner, name], **evidence))
+    if existing:
+        active.filter(pk__in=[event.pk for event in existing.values()]).update(finished=now)
+    if not from_sync:
+        ReviewPolicy.objects.filter(pk=policy.pk).update(product_checked_at=max(checked, now) if checked else now)
+
+
+def refresh_cross(policy, settings, now):
+    """Run under the anchor policy lock. Never place aggregate data in single-store logs."""
+    from apps.products.models import ProductSKU
+    from .alerts import DEFAULT, eligible, routes
+    from .service import MANAGE, stores
+    from .workspace import mapped_products
+    active = ReviewEvent.objects.filter(store=policy.store, kind="cross_alert", finished__isnull=True)
+    peers = set(settings["cross_stores"])
+    if not peers:
+        active.update(finished=now)
+        return
+    ids = peers | {policy.store_id}
+    shops = stores(policy.editor, MANAGE).filter(tenant_id=policy.store.tenant_id, pk__in=ids).exclude(
+        platform__platform_type="tiktok").in_bulk()
+    configs = ReviewPolicy.objects.filter(store_id__in=ids, alerts__enabled=True).select_related("editor")
+    policies = {p.store_id: {**DEFAULT, **p.alerts} for p in configs}
+    if set(shops) != ids or set(policies) != ids:
+        active.update(finished=now)
+        return
+    # Equivalent reciprocal rules share the lowest authorized anchor, independent of scan order.
+    for candidate in configs:
+        if candidate.store_id >= policy.store_id:
+            continue
+        other = policies[candidate.store_id]
+        if (set(other["cross_stores"]) == ids - {candidate.store_id}
+                and signature(other) == signature(settings)
+                and stores(candidate.editor, MANAGE).filter(pk__in=ids).distinct().count() == len(ids)):
+            active.update(finished=now)
+            return
+    scope = ProductReview.objects.filter(store_id__in=ids, removed_at=None).exclude(imported_history=True)
+    mapping = mapped_products(scope)
+    skus = dict(ProductSKU.objects.filter(pk__in=mapping.values(), tenant_id=policy.store.tenant_id)
+                .values_list("pk", "spu_id"))
+    groups = defaultdict(SampleCounts)
+    week = week_start(now)
+    members = defaultdict(set)
+    rows = scope.values_list("store_id", "product", "sku", "posted", "stars", "text", "corrected_topics")
+    for shop, product, sku, *sample in rows.iterator():
+        spu = skus.get(mapping.get((shop, product, sku)))
+        if spu:
+            groups[spu].add(now, week, policies[shop], *sample)
+            members[spu].add(shop)
+    existing = {(e.data["spu"], e.action, e.data["topic"]): e for e in active}
+    allowed = {}
+
+    def authorized(pk):
+        if pk and pk not in allowed:
+            allowed[pk] = all(eligible(shop, pk) for shop in shops.values())
+        return pk if pk and allowed[pk] else None
+
+    routing = {}
+    for spu, samples in groups.items():
+        if len(members[spu]) < 2:
+            continue
+        for (name, topic), evidence in anomalies(samples, settings).items():
+            owner = authorized(settings.get("product_owners", {}).get(f"spu:{spu}") or settings["owner"])
+            if (owner, name) not in routing:
+                rule = settings.get("event_rules", {}).get(name, {})
+                recipients = [pk for pk in rule.get("recipients", settings["recipients"]) if authorized(pk)]
+                targets = dict(settings, supervisor=authorized(settings["supervisor"]) or authorized(policy.store.leader_id),
+                               recipients=recipients)
+                routing[owner, name] = routes(policy.store, targets, owner, name, fallback_leader=False)
+            data = dict(spu=spu, stores=sorted(ids), topic=topic, version=policy.version,
+                        routes=routing[owner, name], **evidence)
+            previous = existing.pop((spu, name, topic), None)
+            if previous:
+                if previous.data != data:
+                    previous.data = data
+                    previous.save(update_fields=["data"])
+            else:
+                ReviewEvent.objects.create(store=policy.store, kind="cross_alert", action=name,
+                                           status="preview", data=data)
+    if existing:
+        active.filter(pk__in=[e.pk for e in existing.values()]).update(finished=now)

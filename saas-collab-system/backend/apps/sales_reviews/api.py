@@ -19,11 +19,16 @@ class Template(serializers.Serializer):
     enabled = serializers.BooleanField(default=True)
     name = serializers.CharField(max_length=60)
     language = serializers.CharField(max_length=30)
+    site = serializers.CharField(max_length=10, required=False, allow_blank=True)
     content = serializers.CharField(max_length=500)
 
 
 class Rule(serializers.Serializer):
+    content_mode = serializers.ChoiceField(choices=["text", "empty", "all"], required=False)
     template = serializers.CharField(max_length=60)
+    alternatives = serializers.ListField(child=serializers.CharField(max_length=60), max_length=99, required=False)
+    language = serializers.CharField(max_length=30, required=False, allow_blank=True)
+    delay_minutes = serializers.IntegerField(min_value=0, max_value=1440, required=False)
     stars = serializers.ListField(child=serializers.IntegerField(min_value=4, max_value=5), allow_empty=False)
     include = serializers.ListField(child=serializers.CharField(max_length=80), max_length=100)
     exclude = serializers.ListField(child=serializers.CharField(max_length=80), max_length=100)
@@ -40,11 +45,30 @@ class SettingsInput(serializers.Serializer):
     def validate(self, data):
         names = {t["name"] for t in data["templates"]}
         live = {t["name"] for t in data["templates"] if t.get("enabled", True)}
-        if len(names) != len(data["templates"]) or any(r["template"] not in live for r in data["rules"]):
+        if len(names) != len(data["templates"]) or any(not {r["template"], *r.get("alternatives", [])} <= live for r in data["rules"]):
             raise ValidationError("模板名须唯一，规则须引用有效模板。")
-        if data["auto_enabled"] and not any(r["enabled"] and 5 in r["stars"] for r in data["rules"]):
-            raise ValidationError("请先启用五星回复规则。")
+        if data["auto_enabled"] and not any(r["enabled"] and r["stars"] for r in data["rules"]):
+            raise ValidationError("请先启用好评回复规则。")
         return data
+
+
+def trial_proof(user, store, version, settings, alerts):
+    import json
+    from django.utils.crypto import salted_hmac
+    risk = {key: alerts.get(key) for key in ("stars", "good", "negative", "severe")}
+    values = [user.pk, store.pk, store.country_code, version, settings["templates"], settings["rules"], risk]
+    return salted_hmac("sales_reviews.trial", json.dumps(values, sort_keys=True), algorithm="sha256").hexdigest()
+
+
+def require_trial(user, store, policy, cfg, values, alerts, proof):
+    from django.utils.crypto import constant_time_compare
+    if not values["auto_enabled"]:
+        return
+    if cfg.auto_enabled and values["templates"] == cfg.templates and values["rules"] == cfg.rules:
+        return
+    expected = trial_proof(user, store, policy.version, values, alerts)
+    if not isinstance(proof, str) or not constant_time_compare(expected, proof):
+        raise ValidationError("请先用当前配置试算并命中自动规则，再保存。")
 
 
 class Filters(serializers.Serializer):
@@ -65,7 +89,9 @@ class Reviews(APIView):
     def get(self, request, store_id=None):
         if "view" in request.query_params:
             from .workspace import read
-            return success_response(read(request))
+            from django.http import HttpResponse
+            result = read(request)
+            return result if isinstance(result, HttpResponse) else success_response(result)
         visible = stores(request.user, READ)
         if store_id is None:
             managed = set(stores(request.user, MANAGE).values_list("pk", flat=True))
@@ -77,7 +103,7 @@ class Reviews(APIView):
         filters = Filters(data=request.query_params)
         filters.is_valid(raise_exception=True)
         f = filters.validated_data
-        qs = ProductReview.objects.filter(store=store).select_related("attempt__operator")
+        qs = ProductReview.objects.filter(store=store, removed_at=None).select_related("attempt__operator")
         beijing = ZoneInfo("Asia/Shanghai")
         if "start" in f:
             qs = qs.filter(posted__gte=datetime.combine(f["start"], time.min, beijing))
@@ -121,13 +147,15 @@ class Reviews(APIView):
             with transaction.atomic():
                 config, _ = ReviewSettings.objects.select_for_update().get_or_create(store=store, defaults={"editor": request.user})
                 data = serializer.validated_data
+                policy, _ = ReviewPolicy.objects.select_for_update().get_or_create(store=store, defaults={"editor": request.user})
+                from .alerts import DEFAULT
+                require_trial(request.user, store, policy, config, data, {**DEFAULT, **policy.alerts}, request.data.get("trial_proof"))
                 if data["auto_enabled"] and not config.auto_enabled:
                     config.enabled_since = timezone.now()
                 config.editor = request.user
                 for key, value in data.items():
                     setattr(config, key, value)
                 config.save()
-                policy, _ = ReviewPolicy.objects.select_for_update().get_or_create(store=store, defaults={"editor": request.user})
                 policy.version += 1
                 policy.editor = request.user
                 policy.save()
@@ -136,7 +164,7 @@ class Reviews(APIView):
             return success_response()
         if action == "sync":
             config, _ = ReviewSettings.objects.get_or_create(store=store, defaults={"editor": request.user})
-            return success_response(submit_sync(config, request.user, reuse=request.data.get("reuse_recent") is True))
+            return success_response(submit_sync(config, request.user, reuse=request.data.get("reuse_recent") is True, retry=request.data.get("retry")))
         if action == "reply":
             pk = serializers.IntegerField(min_value=1).run_validation(request.data.get("id"))
             content = serializers.CharField(max_length=500).run_validation(request.data.get("content"))
