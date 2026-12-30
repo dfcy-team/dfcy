@@ -502,6 +502,11 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": 60.0,
         "args": (),
     },
+    "dispatch-archive-gmv": {
+        "task": "influencers.dispatch_archive_gmv",
+        "schedule": crontab(minute="*/15"),
+        "options": {"queue": "celery", "expires": 180},
+    },
     "dispatch-daily-affiliate-order-attribution-refreshes": {
         "task": "influencers.dispatch_daily_affiliate_order_attribution_refreshes",
         # Celery runs in UTC; 19:00 UTC is 03:00 the next day in Asia/Shanghai.

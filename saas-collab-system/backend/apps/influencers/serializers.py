@@ -225,6 +225,12 @@ class InfluencerPublicSerializer(InfluencerSerializer):
 
         data = super().to_representation(instance)
         region = getattr(instance, "_verified_market", None)
+        if hasattr(instance, "_net_gmv"):
+            data["archive_gmv"] = None if instance._net_gmv is None else {
+                "amount_cny": format(instance._net_gmv, ".4f"),
+                "orders": instance._net_orders,
+                "updated_at": instance._gmv_updated.isoformat(),
+            }
         if data.get("profile") is not None:
             data["profile"]["market_source"] = "tiktok_verified" if region else "archive"
             if region:
