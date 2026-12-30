@@ -92,3 +92,22 @@ def test_history_and_payload(monkeypatch):
     assert body["creator_user_open_ids"] == ["one"]
     assert body["free_sample_rule"] == {"has_free_sample":True, "is_sample_approval_exempt":False}
     assert body["products"] == [{"id":"42","target_commission_rate":1500}]
+    d.send(None,task,person,"invite",dict(plan,invite_message="",rate=1500,ads_rate=300,
+                                         email="test@example.com",expires=1988888888,free_sample=True))
+    assert post.call_args.args[3]["products"][0]["shop_ads_commission_rate"] == 300
+
+
+def test_low_rate_is_preserved_in_draft_but_never_dispatched(monkeypatch):
+    from rest_framework.exceptions import ValidationError
+    from apps.influencers.marketplace import Plan
+
+    plan = Plan(data=dict(channel="invite", limit=500, message="Hello", days=30, rate=700, ads_rate=300))
+    assert plan.is_valid(), plan.errors
+    assert (plan.data["rate"], plan.data["ads_rate"]) == (700, 300)
+    monkeypatch.setattr(d, "approved", lambda token: True)
+    monkeypatch.setattr(d, "checked", Mock(return_value=Mock(plan=plan.data, selected=[{}])))
+    client = Mock()
+    monkeypatch.setattr(d, "client_for", client)
+    with pytest.raises(ValidationError, match="10%"):
+        d.deliver(None, None, "test")
+    client.assert_not_called()

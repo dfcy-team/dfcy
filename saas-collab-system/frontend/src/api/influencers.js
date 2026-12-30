@@ -4,7 +4,11 @@ import { influencerMocks } from '../mock/influencers';
 const API_ROOT = '/api/internal/influencers';
 export const fetchCrmPage = (page, channel) => requestApi({ method: 'get', url: `${API_ROOT}/outreach-crm/`, params: { page, channel } });
 export const saveCrmRow = data => requestApi({ method: 'post', url: `${API_ROOT}/outreach-crm/`, data });
+export const fetchInvitePlans = (store, product) => requestApi({
+  method: 'get', url: `${API_ROOT}/outreach-crm/`, params: { channel: 'invite', store, product }, timeout: 30000
+});
 export const outreachMarketplace = (id, action, data) => requestApi({
+  ...(action === 'search' && data?.filters?.no_invite ? { timeout: 60000 } : {}),
   method: 'post', url: `${API_ROOT}/outreach-tasks/${id}/marketplace/${action}/`, data,
 });
 
