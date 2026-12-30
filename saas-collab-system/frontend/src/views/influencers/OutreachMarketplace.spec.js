@@ -10,10 +10,11 @@ vi.mock('../../api/influencers', () => ({ outreachMarketplace: vi.fn() }));
 it('keeps one selection across pages and saves a draft without sending', async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   const person = { uid: 'one', username: 'alice', ticket: 'signature', categories: ['1'] };
+  const context = crypto.randomUUID();
   outreachMarketplace.mockImplementation(async (_, action) => ({
     success: true,
     data: {
-      load: { revision: 0, context_token: 'context' },
+      load: { revision: 0, context_token: context },
       categories: [{ id: '1', label: '家纺布艺' }],
       search: { items: [person], cursor: 'next', scanned: 20 },
       save: { revision: 1 },
@@ -43,7 +44,7 @@ it('keeps one selection across pages and saves a draft without sending', async (
     await click('保存草稿');
     expect(outreachMarketplace.mock.calls.map(call => call[1])).toEqual(['load', 'categories', 'search', 'search', 'save']);
     expect(outreachMarketplace.mock.lastCall[2].selected).toEqual(['signature']);
-    expect(outreachMarketplace.mock.lastCall[2].context_token).toBe('context');
+    expect(outreachMarketplace.mock.lastCall[2].context_token).toBe(context);
   } finally {
     wrapper.unmount();
     vi.unstubAllGlobals();
