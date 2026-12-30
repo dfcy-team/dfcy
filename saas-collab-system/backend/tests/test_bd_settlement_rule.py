@@ -83,6 +83,50 @@ def sample_context():
     return SimpleNamespace(tenant=tenant, user=user, sample=sample)
 
 
+def test_bundle_fills_only_when_no_eligible_single_product_sample(sample_context):
+    from copy import copy
+    from apps.influencers.attribution import _eligible_candidate, _group_sample_candidates
+
+    single = sample_context.sample
+    bundle = copy(single)
+    bundle.product_id = "P-1,P-2"
+    bundle.sampled_at = instant(8, 2)
+    order = fact(sample_context.tenant)
+    for single_month, expected in ((7, single), (9, bundle)):
+        single.sampled_at = instant(single_month, 1)
+        samples = [bundle, single]
+        for candidates in (samples, _group_sample_candidates(samples, product_required=True)):
+            assert _eligible_candidate(candidates, order, product_required=True) is expected
+
+
+def test_strict_multiple_product_ids_are_exact_and_idempotent(sample_context):
+    from apps.influencers.attribution import _eligible_candidate, _group_sample_candidates
+
+    tenant, sample = sample_context.tenant, sample_context.sample
+    sample.product_id = "123, 456，789, 456, "
+    QuerySet.update(BdSampleAttributionSnapshot.objects.filter(pk=sample.pk), product_id=sample.product_id)
+    orders = [fact(tenant, name=f"order-{i}", product_id=pid)
+              for i, pid in enumerate(("123", "456", "789", "45", "4560"))]
+    groups = _group_sample_candidates([sample], product_required=True)
+    assert len(groups) == 3
+    assert all(len(rows) == 1 for _, rows in groups.values())
+    for candidates in ([sample], groups):
+        assert [_eligible_candidate(candidates, order, product_required=True) for order in orders] == [
+            sample, sample, sample, None, None,
+        ]
+        blank = SimpleNamespace(creator_username_normalized="creator-account", shop_abbr="store-affiliate",
+                                product_id="", data_time=instant())
+        assert _eligible_candidate(candidates, blank, product_required=True) is None
+    from apps.influencers.tasks import dispatch_daily_affiliate_order_attribution_refreshes_task
+    assert dispatch_daily_affiliate_order_attribution_refreshes_task.queue == "celery"
+    for _ in range(2):
+        result = refresh_affiliate_order_attributions_task(tenant.pk, order_ids=[o.pk for o in orders])
+        assert result["strict_product_match"] == "single_then_exact_bundle_v1"
+    for mode, expected in (("fallback", orders), ("strict", orders[:3])):
+        rows = BdOrderAttributionSnapshot.objects.filter(tenant=tenant, rule=mode)
+        assert sorted(rows.values_list("order_snapshot_id", flat=True)) == sorted(o.pk for o in expected)
+
+
 def attribution(context, order, *, version=None):
     return BdOrderAttributionSnapshot.objects.create(
         tenant=context.tenant, order_snapshot=order, sample_attribution=context.sample,
@@ -170,10 +214,35 @@ def test_missing_does_not_erase_known_status(sample_context, incoming):
     tenant = sample_context.tenant
     upsert(tenant, csv_values(settlement_status="SETTLED"))
     assert upsert(tenant, csv_values(**incoming))[0] == "noop"
-    assert upsert(tenant, csv_values(**incoming, export_time="2026-08-17T12:00:00+00:00"))[0] == "updated"
+    original = AffiliateOrderSnapshot.objects.get(tenant=tenant)
+    assert upsert(tenant, csv_values(**incoming, export_time="2026-08-17T12:00:00+00:00"))[0] == "noop"
     order = AffiliateOrderSnapshot.objects.get(tenant=tenant)
     assert order.settlement_status == SETTLED and order.order_status == "delivered"
-    assert AffiliateOrderRevision.objects.get(tenant=tenant).after_values["settlement_status"] == SETTLED
+    assert order.updated_at == original.updated_at
+    assert order.source_updated_at > original.source_updated_at
+    assert not AffiliateOrderRevision.objects.filter(tenant=tenant).exists()
+
+
+def test_delta_retries_both_modes_and_skips_redelivery(sample_context, monkeypatch):
+    from apps.influencers import tasks
+    tenant = sample_context.tenant
+    fact(tenant, name="untouched")
+    row = fact(tenant, name="new")
+    calls = []
+
+    def refresh(**kwargs):
+        calls.append((kwargs["attribution"], kwargs["order_ids"]))
+        if len(calls) == 2:
+            raise RuntimeError("retry")
+        return {"deleted": 0}
+
+    monkeypatch.setattr(tasks, "refresh_order_attributions", refresh)
+    tasks.mark_affiliate_changes(tenant, [row.pk, row.pk])
+    with pytest.raises(RuntimeError, match="retry"):
+        refresh_affiliate_order_attributions_task.run(tenant.pk, incremental=True)
+    assert refresh_affiliate_order_attributions_task.run(tenant.pk, incremental=True)["orders"] == 1
+    assert refresh_affiliate_order_attributions_task.run(tenant.pk, incremental=True)["orders"] == 0
+    assert calls == [("strict", [row.pk]), ("fallback", [row.pk])] * 2
 
 
 def test_stale_and_unknown_are_rejected_without_writes(sample_context):

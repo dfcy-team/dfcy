@@ -58,6 +58,32 @@ beforeEach(() => {
 });
 
 describe('editable task number and sample type', () => {
+  it('completes selected eligible follow-ups only, preserving each version', async () => {
+    const wrapper = render(SampleFulfillmentList);
+    await flushPromises();
+    wrapper.vm.rows = [sample, { ...sample, id: 24, version: 8 },
+      { ...sample, id: 25, status: 'completed' }, { ...sample, id: 26, is_deleted: true }, { ...sample, id: 27 }];
+    wrapper.vm.selectedSamples = wrapper.vm.rows.slice(0, 4);
+    await wrapper.vm.completeSelectedSamples();
+    expect(writes().map(c => c.url.split('/').at(-2))).toEqual(['23', '24']);
+    expect(writes().map(c => c.headers['If-Match'])).toEqual(['"5"', '"8"']);
+    expect(writes().every(c => c.data.status === 'completed' && c.data.confirm_terminal)).toBe(true);
+    wrapper.unmount();
+  });
+  it('searches multiple exact creator handles without falling back to all rows', async () => {
+    const wrapper = render(SampleFulfillmentList);
+    await flushPromises();
+    wrapper.vm.creatorDraft = '@Alice，alice\nBOB.2';
+    wrapper.vm.applyCreatorSearch();
+    await flushPromises();
+    const last = () => request.mock.calls.map(([c]) => c).findLast(c => c.url.endsWith('/sample-fulfillments/')).params;
+    expect(last().creator_handles).toBe('alice,bob.2');
+    expect(wrapper.vm.listFailed).toBe(true);
+    expect(wrapper.vm.rows).toEqual([]);
+    wrapper.vm.resetFilters();
+    await flushPromises();
+    expect(last().creator_handles).toBeUndefined();
+  });
   it('passes exact order text only and rejects responses without the exact filter', async () => {
     const wrapper = render(SampleFulfillmentList);
     await flushPromises();

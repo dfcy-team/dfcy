@@ -1371,6 +1371,21 @@ class BdOrderAttributionSnapshot(TenantValidatedModel):
         ]
 
 
+class CreatorProductStyle(TenantValidatedModel):
+    influencer = models.ForeignKey(Influencer, on_delete=models.CASCADE)
+    store = models.ForeignKey(StoreMaster, on_delete=models.CASCADE)
+    product_id = models.CharField(max_length=160)
+    style = models.CharField(max_length=120, blank=True)
+    version = models.PositiveIntegerField(default=1)
+    tenant_relation_fields = ("influencer", "store")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["tenant", "influencer", "store", "product_id"],
+                                    name="uniq_creator_store_product_style"),
+        ]
+
+
 class InfluencerProfile(TenantValidatedModel):
     """Extended, tenant-scoped business profile for an influencer."""
 

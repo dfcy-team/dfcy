@@ -1,16 +1,44 @@
 from collections import Counter
+import hashlib
+from pathlib import Path
+import tempfile
 from types import SimpleNamespace as Obj
 import textwrap
 import unittest
 from unittest.mock import MagicMock, patch
 
+import bd_only
 from bd_only import INSERT, PROTECT
+
+
+class Candidate(unittest.TestCase):
+    def test_upgrade_replaces_both_blocks_without_overwriting_source(self):
+        runner = (b"def scan():\n" + bd_only.PENDING_831 + b"    for sale in recent:\n"
+                  + bd_only.SELECT + b"\n            pass\n"
+                  + b"def create():\n    if not planned:\n" + INSERT.splitlines(keepends=True)[0]
+                  + b"        return 'old', None\n" + bd_only.ANCHOR)
+        with tempfile.TemporaryDirectory() as folder:
+            source, module, target = (Path(folder) / name for name in ("runner", "module", "candidate"))
+            source.write_bytes(runner)
+            module.write_bytes(b"# fixture\n")
+            with patch.multiple(bd_only, BD_831=hashlib.sha256(runner).hexdigest(),
+                                MODULES={"sample_reconcile.py": hashlib.sha256(module.read_bytes()).hexdigest()}):
+                bd_only.prepare(source, module, target)
+                self.assertEqual(source.read_bytes(), runner)
+                self.assertEqual(target.read_bytes().count(bd_only.PENDING), 1)
+                self.assertEqual(target.read_bytes().count(INSERT), 1)
+                self.assertNotIn(b"return 'old'", target.read_bytes())
+                with self.assertRaises(FileExistsError):
+                    bd_only.prepare(source, module, target)
+                source.write_bytes(runner + b"# drift\n")
+                with self.assertRaises(ValueError):
+                    bd_only.prepare(source, module, Path(folder) / "unexpected")
 
 
 class Nightly(unittest.TestCase):
     def run_case(self, count=1, apply=True, verified="refreshed_bd", exact=False, product="p",
-                 status="pending", **changes):
-        row = Obj(pk=4, owner_id=5, status=status, shipped_at=None, outreach_task_id=3,
+                 status="pending", deadline=44, mixed=False, **changes):
+        row = Obj(pk=4, owner_id=5, status=status, shipped_at=None, outreach_task_id=3, video_deadline_at=deadline,
                   items=MagicMock(), is_deleted=False, source="manual", link_type="DRJL",
                   influencer_id=10, external_product_id=product, sample_sent_at=-86400)
         row.items.all.return_value = [Obj(**dict(dict(quantity=1, warehouse_id=7,
@@ -19,13 +47,19 @@ class Nightly(unittest.TestCase):
         query.filter.return_value.order_by.return_value = [row] * count
         module = MagicMock()
         module.reconcile_verified.return_value = verified
+        module._bd_deadline.return_value = 44
+        facts = (5, 3, None, -86400, deadline, None)
         env = dict(Counter=Counter, sample_query=query, SampleFulfillment=MagicMock(),
-                   bd_facts=MagicMock(return_value="facts"), verify_bd=MagicMock(),
+                   bd_facts=MagicMock(return_value=facts), verify_bd=MagicMock(),
                    matches=[row]*count if exact else [],
                    tenant=1, store=2, creator=Obj(handle="creator", pk=10), owner=Obj(pk=6),
-                   warehouse=Obj(pk=7), checked=[({"quantity": 1}, Obj(pk=8))],
+                   warehouse=Obj(pk=7), checked=[({"quantity": 1, "sku": "WH-A"}, Obj(pk=8))],
                    row=dict(product="p", warehouse_source=True, quantity=1, order="order"),
                    sent_at=1, shipped_at=2, apply=apply)
+        if mixed:
+            row.items.all.return_value.append(Obj(quantity=1, warehouse_id=7, sku_id=9, requested_sku="WH-B"))
+            env["checked"].append(({"quantity": 1, "sku": "WH-B"}, Obj(pk=9)))
+            env["row"]["quantity"] = 2
         body = textwrap.indent(textwrap.dedent(INSERT.decode()), "    ")
         with patch.dict("sys.modules", {"apps.influencers.sample_reconcile": module}):
             exec("def check():\n" + body + "    return 'original',None", env)
@@ -38,7 +72,7 @@ class Nightly(unittest.TestCase):
                 "sample_order_no", "source", "link_type", "status__in"})
             self.assertIn(status, query.filter.call_args.kwargs["status__in"])
         if apply and result == "refreshed_bd":
-            env["verify_bd"].assert_called_once_with(row, "facts", "order", "shipped", 2)
+            env["verify_bd"].assert_called_once_with(row, facts[:4] + (44, None), "order", "shipped", 2)
         else:
             env["verify_bd"].assert_not_called()
         return result, module.reconcile_verified
@@ -48,6 +82,21 @@ class Nightly(unittest.TestCase):
         self.assertEqual(self.run_case(exact=True)[1].call_args.kwargs["sent_at"], 1)
         for args in (dict(count=2), dict(product="other")):
             self.run_case(exact=True, **args)[1].assert_not_called()
+
+    def test_typed_sku_needs_matching_order_and_outbound_code(self):
+        self.assertEqual(self.run_case(exact=True, deadline=None)[0], "refreshed_bd")
+        self.assertEqual(self.run_case(exact=True, requested_sku=" wh-a ")[0], "refreshed_bd")
+        for exact, sku in [(False, "WH-A"), (True, "WH-B")]:
+            result, call = self.run_case(exact=exact, requested_sku=sku)
+            self.assertEqual(result, "sample_conflict")
+            call.assert_not_called()
+
+    def test_mixed_sku_lines_must_match_independently(self):
+        self.assertEqual(self.run_case(exact=True, requested_sku="WH-A", mixed=True)[0], "refreshed_bd")
+        for exact, typed in [(True, "WH-B"), (False, "WH-A"), (True, None)]:
+            result, call = self.run_case(exact=exact, requested_sku=typed, mixed=True)
+            self.assertEqual(result, "sample_conflict")
+            call.assert_not_called()
 
     def test_no_match_preserves_creation(self):
         self.assertEqual(self.run_case(0)[0], "original")

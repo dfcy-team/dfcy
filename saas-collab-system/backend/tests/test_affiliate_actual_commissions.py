@@ -116,13 +116,14 @@ def test_legacy_absent_columns_cannot_erase_known_commissions_even_with_newer_ex
     assert order.row_hash == old_hash
     incoming = csv_values(settlement_status="SETTLED", export_time="2026-08-17T12:00:00+00:00")
     incoming.pop("estimated_commission_base")
-    assert upsert(tenant, incoming)[0] == "updated"
+    business_time, observed = order.updated_at, order.source_updated_at
+    assert upsert(tenant, incoming)[0] == "noop"
     order.refresh_from_db()
     assert order.actual_paid_commission == Decimal("1.2345") and order.actual_paid_shop_ads_commission == Decimal("0")
     assert order.estimated_commission_base == Decimal("100")
-    revision = AffiliateOrderRevision.objects.get(tenant=tenant)
-    assert revision.before_values[ADS_FIELD] == revision.after_values[ADS_FIELD] == "0"
-    assert revision.before_values["actual_paid_commission"] == revision.after_values["actual_paid_commission"] == "1.2345"
+    assert order.updated_at == business_time and order.source_updated_at > observed
+    assert order.row_hash != old_hash
+    assert not AffiliateOrderRevision.objects.filter(tenant=tenant).exists()
 
 
 def test_stale_fill_and_foreign_tenant_cannot_modify_local_commissions(sample_context):

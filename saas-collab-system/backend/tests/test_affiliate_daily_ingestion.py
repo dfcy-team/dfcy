@@ -111,6 +111,14 @@ def test_complete_day_writes_three_independent_amounts_and_repeat_is_noop(trial)
     assert row.settlement_status == "\u5df2\u7ed3\u7b97" and row.fully_returned == "\u5426"
     trial.run.started_at += timedelta(days=1)
     assert write(trial, fetch(trial))[0]["action"] == "skipped"
+    original = row.updated_at
+    observation = row.source_updated_at
+    row.refresh_from_db()
+    assert row.updated_at == original and row.source_updated_at >= observation
+    from apps.influencers.tasks import refresh_affiliate_order_attributions_task
+    assert refresh_affiliate_order_attributions_task.run(trial.job.tenant_id)["orders"] == 1
+    assert write(trial, fetch(trial))[0]["action"] == "skipped"
+    assert refresh_affiliate_order_attributions_task.run(trial.job.tenant_id)["orders"] == 0
     assert not AffiliateOrderRevision.objects.exists()
 
 
@@ -224,7 +232,7 @@ def test_post_commit_refresh_outbox_retries_broker_and_marks_only_after_task_com
         assert module.dispatch_pending_affiliate_refreshes() == 0
     with patch("apps.influencers.tasks.refresh_affiliate_order_attributions_task.run", return_value={"status": "completed"}) as refresh:
         assert refresh_affiliate_ingestion_day.run(trial.run.pk, DAY.isoformat())["status"] == "completed"
-        refresh.assert_called_once_with(tenant_id=trial.job.tenant_id, order_ids=[AffiliateOrderSnapshot.objects.get().pk])
+        refresh.assert_called_once_with(tenant_id=trial.job.tenant_id, incremental=True)
     trial.run.refresh_from_db()
     assert not trial.run.masked_log["affiliate_refresh_pending"]
     assert refresh_affiliate_ingestion_day.run(trial.run.pk, DAY.isoformat()) == {"status": "not_pending"}
@@ -451,7 +459,7 @@ def test_next_page_merges_latest_acked_day_and_pending_ids(trial):
     trial.run.refresh_from_db()
     progress = trial.run.masked_log["affiliate_refresh"]
     assert not progress[DAY.isoformat()]["pending"]
-    assert progress["2026-08-17"] == {"ids": [2, 3], "generation": 2, "pending": True}
+    assert progress["2026-08-17"] == {"ids": [2, 3], "generation": 2, "pending": True, "incremental": True}
 
 
 def test_all_framework_run_saves_use_locked_log_merge():
