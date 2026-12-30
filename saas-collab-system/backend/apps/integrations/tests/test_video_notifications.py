@@ -44,6 +44,27 @@ def sample(**kwargs):
     }, **kwargs)
 
 
+class SummaryTests(TransactionTestCase):
+    def test_summary(self):
+        from apps.integrations.video_notice_contract import REQUIRED, render, validate
+
+        body = {k: v for k, v in sample().items() if k in REQUIRED}
+        body.update(shop_code="SUMMARY", event_type="video_summary", note="请核对原计划", test=True,
+                    items=[dict(owner="42", handle="test_a", shop="TKKJ3PH", product="123",
+                                post=str(n), vid=f"test-{n}", type="gmv_not_collected" if n > 1
+                                else "temporary_error") for n in range(1, 7)])
+        validate(body)
+        for label in ("测试", "请核对原计划", "作品 ID 1", "菲律宾跨境3号店｜商品 123｜@test_a 5 条"):
+            self.assertIn(label, render(body))
+        for change in ({"owner": "43"}, {"post": "2"}, {"handle": "other"}):
+            with self.assertRaises(NoticeError):
+                validate(dict(body, items=[dict(body["items"][0], **change), *body["items"][1:]]))
+        for change in ({"note": "https://example.com"}, {"open_id": "x"}, {"test": "true"}):
+            with self.assertRaises(NoticeError):
+                validate(dict(body, **change))
+        self.assertNotIn("补挂", render(dict(body, phase="resolved")))
+
+
 class Fixture:
     def setUp(self):
         super().setUp()
