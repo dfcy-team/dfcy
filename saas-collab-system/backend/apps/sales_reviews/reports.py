@@ -1,11 +1,11 @@
 """Read-time reports. Scheduled markers contain no message or executable payload."""
 from datetime import timedelta
 
-from django.db.models import Avg, Count, F, Min, Q
+from django.db.models import Avg, Count, Min, Q
 from rest_framework.exceptions import ValidationError
 
 from .models import ProductReview, ReviewEvent, ReviewPolicy
-from .worktime import BJ
+from .worktime import BJ, elapsed
 
 
 def bounds(now, period):
@@ -95,11 +95,19 @@ def report(qs, params, now, user, selected, managed):
     summary["oldest_minutes"] = int((now-oldest).total_seconds()/60) if oldest else None
     owners = qs.filter(store_id__in=managed, issue__isnull=False).filter(
         ~Q(issue__state="resolved") | Q(issue__resolved__gte=start, issue__resolved__lt=end))
-    summary["owners"] = []
-    for row in owners.values("issue__owner_id","issue__owner__full_name").annotate(
-            done=Count("pk",filter=Q(issue__state="resolved")), active=Count("pk",filter=~Q(issue__state="resolved")),
-            duration=Avg(F("issue__resolved")-F("issue__started"))):
-        duration = row.pop("duration")
-        row["minutes"] = round(duration.total_seconds()/60) if duration is not None else None
-        summary["owners"].append(row)
+    by_owner = {}
+    for pk, name, state, started, resolved, calendar in owners.values_list(
+            "issue__owner_id", "issue__owner__full_name", "issue__state", "issue__started",
+            "issue__resolved", "issue__snapshot__calendar").iterator(chunk_size=500):
+        row = by_owner.setdefault(pk, dict(issue__owner_id=pk, issue__owner__full_name=name,
+                                          done=0, active=0, seconds=0))
+        if state == "resolved":
+            row["done"] += 1
+            row["seconds"] += elapsed(started, resolved, calendar).total_seconds()
+        else:
+            row["active"] += 1
+    summary["owners"] = list(by_owner.values())
+    for row in summary["owners"]:
+        seconds = row.pop("seconds")
+        row["minutes"] = round(seconds / (60 * row["done"])) if row["done"] else None
     return summary

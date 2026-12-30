@@ -109,6 +109,31 @@ async function nextReview(id){
   await load(false)
   if(detail.value===current && result.value?.rows?.length)detail.value=result.value.rows[0].id
 }
+const breakdown=computed(()=>result.value?.reply_counts)
+const seeking=ref(false)
+async function seekReply(){
+  if(seeking.value || pending.value || !detail.value || tab.value!=='list')return
+  const current=detail.value,n=generation
+  seeking.value=true
+  try{
+    const target=await get({...listParams(),next_reply:current})
+    if(n!==generation || current!==detail.value || pending.value)return
+    if(!target.id)return ElMessage.info('当前筛选范围没有下一条待回复评价')
+    if(page.value!==target.page){
+      page.value=target.page
+      await load(false)
+      if(generation!==n+1 || current!==detail.value || pending.value)return
+    }
+    if(result.value?.rows?.some(r=>r.id===target.id))detail.value=target.id
+    else ElMessage.warning('列表已变化，请刷新后重试')
+  }catch(e){if(n===generation && current===detail.value)ElMessage.error(e.message)}
+  finally{seeking.value=false}
+}
+function listParams(){
+  const params={view:tab.value==='products'?'stats':tab.value,stores:selected.value.join(','),page:page.value,...query.value}
+  if(range.value?.length)Object.assign(params,{start:range.value[0],end:range.value[1]})
+  return params
+}
 let generation=0, timer
 async function load(reset=true){
   const n=++generation
@@ -122,10 +147,9 @@ async function load(reset=true){
   result.value=null
   loading.value=false
   if(config.value || !selected.value.length)return
-  const params={view:tab.value==='products'?'stats':tab.value,stores:selected.value.join(','),page:page.value,...query.value}
+  const params=listParams()
   if(tab.value==='stats')params.overview='1'
   if(tab.value==='list')params.quick_counts='1'
-  if(range.value?.length)Object.assign(params,{start:range.value[0],end:range.value[1]})
   loading.value=true
   try{
     const data=await get(params)
@@ -384,6 +408,14 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
     </template>
     <el-button type="primary" @click="apply">查询</el-button><el-button @click="reset">重置</el-button>
   </div>
+  <div v-if="tab==='list' && breakdown && !pending" class="scope-row">
+    <b>评论回复率 {{breakdown.denominator?(100*breakdown.sent/breakdown.denominator).toFixed(1)+'%':'—'}}</b>
+    <button v-for="[key,label] in [['sent','已回复'],['reply_base','可回复或已回复'],['open','待回复'],['restricted','受限'],['unknown','状态未知']]"
+      :key="key" :data-state="key" :aria-pressed="query.state===key" @click="query.state=query.state===key?'':key;apply()">
+      {{label}} {{breakdown[key==='reply_base'?'denominator':key]}}
+    </button>
+    <small>已回复 ÷ 可回复或已回复，统计不受回复状态筛选影响</small>
+  </div>
   <el-alert v-if="selected.some(id=>shops.some(s=>s.id===id && s.platform==='tiktok'))" type="info" title="TikTok Shop 商品评价接口尚未核实，暂不可同步或回复" :closable="false"/>
   <el-alert v-if="error" type="error" :title="error" :closable="false"/>
   <el-button v-if="error" @click="shops.length?load(false):initialize()">重试</el-button>
@@ -493,7 +525,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
     <el-pagination v-if="tab!=='stats' && count" :disabled="pending" v-model:current-page="page" :total="count" :page-size="30" layout="total,prev,pager,next" @current-change="load(false)"/>
   </section>
   <ReviewAlerts v-if="center" :shops="shops.filter(s=>selected.includes(s.id))" :remaining="remaining" @close="center=false" @history="logHistory"/>
-  <ReviewDetail v-if="detail" :id="detail" :next-id="nextId" :has-next-page="hasNextPage" @close="detail=null" @next="nextReview" @changed="load(false)"/>
+  <ReviewDetail v-if="detail" :id="detail" :next-id="nextId" :has-next-page="hasNextPage" :can-seek-reply="tab==='list' && !pending && !seeking" @seek="seekReply" @close="detail=null" @next="nextReview" @changed="load(false)"/>
   <el-drawer v-model="reportOpen" size="min(960px,100%)" title="日报与周报 · 仅预览" destroy-on-close>
     <ReviewReport v-if="reportOpen" :shops="shops.filter(s=>selected.includes(s.id))" @product="(key,period)=>{reportOpen=false;showProduct(key,period)}"/>
   </el-drawer>

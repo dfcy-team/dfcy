@@ -5,8 +5,8 @@ const drafts=new Map()
 import ReviewCard from './ReviewCard.vue'
 import { ref, watch, onBeforeUnmount, nextTick } from 'vue'
 import { get, post, stamp, stages, actions, allowed, levels, states } from './reviewWorkspace'
-const props=defineProps({ id:Number, nextId:Number, hasNextPage:Boolean })
-const emit=defineEmits(['close','next','changed'])
+const props=defineProps({ id:Number, nextId:Number, hasNextPage:Boolean, canSeekReply:Boolean })
+const emit=defineEmits(['close','next','changed','seek'])
 const categories=ref([]), brokenVideos=ref([])
 const row=ref(), text=ref(''), note=ref(''), owner=ref(null), busy=ref(false), preview=ref(false)
 const restored=ref(false)
@@ -171,6 +171,7 @@ async function follow(operation,afterId){
       <el-button :disabled="!text.trim()" @click="preview=true">预览</el-button>
       <el-button disabled>确认发送（禁发）</el-button>
     </article>
+    <el-button v-if="canSeekReply" @click="mayLeave() && emit('seek')">下一条待回复</el-button>
     <el-button :disabled="!nextId && !hasNextPage" @click="mayLeave() && emit('next',nextId)">下一条</el-button>
     <h3>操作与通知轨迹</h3>
     <p v-for="e in row.events" :key="e.id">{{stamp(e.created)}} · {{e.actor}} · {{e.action}} · {{states[e.status]}} <span v-if="e.data.task">同步记录 #{{e.data.task}}</span> {{e.data.note}} <span v-if="e.action==='修正问题分类'">{{e.data.previous?.join('、')}} → {{e.data.topics?.join('、')}}</span> <span v-if="e.kind==='revision'">{{e.data.stars}} 星 · {{e.data.text}} {{e.data.chinese}} · {{e.data.image_count}} 图 {{e.data.video_count}} 视频</span> {{e.data.channel}} {{e.data.role}} {{e.data.name}} {{e.data.reason}}</p>

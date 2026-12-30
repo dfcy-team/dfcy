@@ -56,7 +56,7 @@ onBeforeUnmount(()=>revision++)
     <h3>全部在办 {{data.open}} · 超时 {{data.overdue}}</h3>
     <p v-if="data.oldest_minutes!=null">最长超时 {{data.oldest_minutes}} 分钟（自然时间）</p>
     <h3>负责人处理情况</h3>
-    <p v-for="r in data.owners" :key="r.issue__owner_id">{{r.issue__owner__full_name || (r.issue__owner_id?'员工':'待分配')}} {{r.issue__owner_id}} · 本期解决 {{r.done}} · 在办 {{r.active}} · 平均处理 {{r.minutes ?? '—'}} 分钟</p>
+    <p v-for="r in data.owners" :key="r.issue__owner_id">{{r.issue__owner__full_name || (r.issue__owner_id?'员工':'待分配')}} {{r.issue__owner_id}} · 本期解决 {{r.done}} · 在办 {{r.active}} · 平均处理 {{r.minutes ?? '—'}} 工作分钟</p>
     <h3>异常商品</h3>
     <p v-for="p in data.abnormal" :key="p.store_id+'-'+p.product"><el-button link @click="emit('product',{store_id:p.store_id,product:p.product},[data.start,data.end])">{{p.product}} · {{p.labels.join('、')}}</el-button></p>
   </article>

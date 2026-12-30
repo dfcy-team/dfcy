@@ -10,6 +10,27 @@ vi.mock('../src/api/request', () => ({ requestApi: request }))
 const ok = data => ({ success: true, data })
 const stores = [{ id:3, platform:'lazada', manage:true, name:'A' }, { id:7, platform:'shopee', manage:false, name:'B' }]
 const global = { plugins:[ElementPlus] }
+it('drills the reply base, handles zero and seeks in the same sorted scope',async()=>{
+  const rows=[{id:1,images:[],manage:true}]
+  const data={rows,count:66,reply_counts:{denominator:0,sent:0,open:0,unknown:1,restricted:0}}
+  request.mockResolvedValueOnce(ok({stores})).mockResolvedValue(ok(data))
+  const w=shallowMount(SalesReviews,{global})
+  await flushPromises()
+  w.vm.change('list')
+  await flushPromises()
+  expect(w.text()).toContain('评论回复率 —')
+  await w.get('[data-state="reply_base"]').trigger('click')
+  await flushPromises()
+  expect(request.mock.lastCall[0].params.state).toBe('reply_base')
+  w.vm.detail=1
+  request.mockResolvedValueOnce(ok({id:66,page:3})).mockResolvedValueOnce(ok({...data,rows:[{id:66}]}))
+  await w.vm.seekReply()
+  expect(request.mock.calls.at(-2)[0].params).toMatchObject({next_reply:1,state:'reply_base',stores:'3,7'})
+  expect(w.vm.detail).toBe(66)
+  expect(w.vm.page).toBe(3)
+  w.unmount()
+})
+
 const sync = () => shallowMount(ReviewSync,{ props:{ stores, selected:[3,7] },global })
 beforeEach(()=>{request.mockReset()})
 afterEach(()=>vi.useRealTimers())

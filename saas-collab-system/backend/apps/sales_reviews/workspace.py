@@ -209,6 +209,26 @@ def topic_filter(name, groups):
     return condition
 
 
+ANSWERED = Q(replied=True) | Q(attempt__status="sent")
+OPENABLE = Q(replied=False, attempt__isnull=True, removed_at=None)
+UNKNOWN_REPLY = (Q(replied__isnull=True) | Q(attempt__status="unknown")) & ~ANSWERED
+RESTRICTED = ~ANSWERED & ~OPENABLE & ~UNKNOWN_REPLY
+
+
+def next_reply(qs, current, managed):
+    # Keep the list ordering (including its tie breaker), not just the current page.
+    found = False
+    rows = qs.values_list("pk", "store_id", "platform", "replied", "attempt__pk")
+    for index, (pk, store, platform, replied, attempt) in enumerate(rows.iterator(chunk_size=500)):
+        if pk == current:
+            found = True
+        elif found and store in managed and platform in ("shopee", "lazada") and replied is False and not attempt:
+            return dict(id=pk, page=index // 30 + 1)
+    if not found:
+        raise ValidationError("当前评价已不在筛选范围，请刷新列表")
+    return dict(id=None, page=None)
+
+
 def filter_reviews(qs, p, now):
     if p.get("topic"):
         qs = qs.filter(topic_filter(p["topic"], topic_groups(qs)))
@@ -257,13 +277,13 @@ def filter_reviews(qs, p, now):
         from django.db.models.functions import SHA256
         qs = qs.filter(Q(order_ref=word) | Q(sku__icontains=word) | Q(text__icontains=word) | Q(product__icontains=word) |
                        Q(translation__chinese__icontains=word, translation__source_digest=SHA256("text")) | names)
-    openable = Q(replied=False, attempt__isnull=True, removed_at=None)
-    answered = Q(replied=True) | Q(attempt__status="sent")
+    openable, answered = OPENABLE, ANSWERED
     conditions = {"auto": Q(attempt__status="sent", attempt__automatic=True),
                   "manual": Q(attempt__status="sent", attempt__automatic=False),
                   "unanswered": Q(replied=False) & ~answered, "open": openable, "sent": answered,
                   "failed": Q(attempt__status__in=["unknown", "pending", "rejected"]),
-                  "blocked": ~answered & ~openable, "unknown": Q(replied__isnull=True) & ~answered}
+                  "blocked": ~answered & ~openable, "unknown": UNKNOWN_REPLY, "restricted": RESTRICTED,
+                  "reply_base": answered | openable}
     if p.get("state") in conditions:
         qs = qs.filter(conditions[p["state"]])
     if p.get("view") == "issues":
@@ -731,6 +751,7 @@ def read(request):
             oldest=Min("deadline", filter=Q(deadline__lte=now)))
         oldest = handoff["oldest"]
         handoff["oldest"] = int((now-oldest).total_seconds() // 60) if oldest else None
+    reply_base = filter_reviews(qs, p.dict() | {"state": ""}, now) if quick_counts is not None and p.get("state") else None
     qs = filter_reviews(qs, p, now).select_related("store__platform", "attempt", "translation", "issue__owner")
     if view == "issues" and p.get("no_receiver") == "1":
         missing = []
@@ -741,6 +762,14 @@ def read(request):
             if not blocked and not receivers:
                 missing.append(review.pk)
         qs = qs.filter(pk__in=missing)
+    if view == "list" and p.get("next_reply"):
+        return next_reply(qs, number(p["next_reply"]), managed)
+    reply_counts = None
+    if quick_counts is not None:
+        reply_counts = (qs if reply_base is None else reply_base).order_by().aggregate(sent=Count("pk", filter=ANSWERED),
+            open=Count("pk", filter=OPENABLE), restricted=Count("pk", filter=RESTRICTED),
+            unknown=Count("pk", filter=UNKNOWN_REPLY))
+        reply_counts["denominator"] = reply_counts["sent"] + reply_counts["open"]
     qs = qs.annotate(notes=Count("events", filter=Q(events__action="内部备注")),
                      notifications=Count("events", filter=Q(events__kind="alert")))
     if view in ("list", "issues") and p.get("export") == "xlsx":
@@ -789,7 +818,8 @@ def read(request):
             result["manage_feishu"] = may_configure_feishu(user)
         return result
     return dict(**page(qs, p, lambda rows: serialize_rows(rows, managed)), now=now,
-                handoff=handoff, quick_counts=quick_counts, badge=priority(all_reviews).exclude(stage="resolved").count())
+                handoff=handoff, quick_counts=quick_counts, reply_counts=reply_counts,
+                badge=priority(all_reviews).exclude(stage="resolved").count())
 
 
 class CalendarInput(sz.Serializer):
