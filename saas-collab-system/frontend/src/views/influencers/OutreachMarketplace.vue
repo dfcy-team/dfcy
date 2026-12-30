@@ -9,6 +9,16 @@
         <strong>已选 {{ selected.size }} / {{ plan.limit }} 人</strong>
       </header>
       <el-alert v-if="error" type="error" :title="error" :closable="false" />
+      <div v-if="ready" class="bar">
+        <el-button :disabled="busy" @click="loadPlans">读取同店同商品邀请函</el-button>
+        <el-select v-if="plans.length" v-model="chosen" style="width:310px" placeholder="选择 CRM 计划">
+          <el-option v-for="r in plans" :key="r.id" :value="r.id"
+            :label="(r.fields.任务名 || '邀请函') + ' · #' + r.id + ' · ' + (r.fields.佣金百分百 || '—') + '%'" />
+        </el-select>
+        <el-button v-if="chosen" :disabled="busy" @click="applyPlan">套用并试筛</el-button>
+      </div>
+      <el-alert v-if="ready && plan.channel !== 'im' && plan.rate != null && plan.rate < 1000"
+        type="warning" :closable="false" title="低于创建接口 10% 的定向佣金下限，可试筛和保存，不能发送。不会自动调整佣金。" />
       <el-tabs v-if="ready" v-model="tab">
         <el-tab-pane label="筛选达人" name="search">
           <div class="filters">
@@ -25,6 +35,10 @@
             <label v-for="(name, key) in numbers" :key="key">{{ name }}
               <el-input-number v-model="filters[key]" :min="0" :max="key === 'skip' ? 1000 : 2000000000" :precision="0" controls-position="right" />
             </label>
+            <label>预计发布率<el-select v-model="filters.post_rate">
+              <el-option v-for="(label, key) in postRates" :key="key" :value="key" :label="label" />
+            </el-select></label>
+            <div><el-checkbox v-model="filters.no_invite">90 天内未邀约</el-checkbox></div>
             <div><el-checkbox v-model="filters.gmv">GMV 10K+</el-checkbox>
               <el-checkbox v-model="filters.sales">成交 1,000 件+</el-checkbox></div>
           </div>
@@ -34,7 +48,9 @@
             <el-button v-if="cursor" @click="search(true)">下一页</el-button>
             <span>平台已查 {{ scanned }} 人 · 本页符合 {{ rows.length }} 人</span>
           </div>
-          <p class="note">按店铺查找，排除已识别的黑名单账号。修改筛选会清空当前选择。预计发布率和历史联络等条件需在下一步核对。</p>
+          <p v-if="filters.no_invite" class="note">平台筛选后再核对同店同商品近 90 天邀请明细（缓存 3 分钟）。本页排除已邀约 {{ excluded }} 人。</p>
+          <p class="note">聊天记录另行核对。修改筛选会清空当前选择。</p>
+          <p v-if="legacyCriteria" class="note">旧草稿仅记录了人工条件：预计发布率 {{ plan.posting || '不限' }}，90 天未邀约 {{ plan.no_invite ? '是' : '否' }}。请在上方设置后重新筛选。</p>
           <el-table :data="rows" max-height="340" :empty-text="scanned ? '本页没有符合条件的达人，可继续翻页' : '点击查找达人，获取 TikTok 实时结果'">
             <el-table-column width="48"><template #default="{ row }">
               <el-checkbox :model-value="selected.has(row.uid)" :aria-label="row.username"
@@ -57,7 +73,8 @@
           </div>
           <label>建联话术<el-input v-model="plan.message" type="textarea" :rows="4" maxlength="2000" show-word-limit placeholder="填写本次建联话术" /></label>
           <div v-if="plan.channel !== 'im'" class="filters">
-            <label>定向佣金率 (%)<el-input-number v-model="commissionRate" :min="10" :max="100" :precision="2" /></label>
+            <label>定向佣金率 (%)<el-input-number v-model="commissionRate" :min="0" :max="100" :precision="2" /></label>
+            <label>广告佣金率 (%)<el-input-number v-model="adsRate" :min="0" :max="100" :precision="2" /></label>
             <label>邀请到期时间（本机时区）<el-date-picker v-model="expiry" type="datetime" /></label>
             <label>店铺联系邮箱<el-input v-model="plan.email" /></label>
             <label>邀请话术（留空沿用建联话术）<el-input v-model="plan.invite_message" type="textarea" maxlength="500" /></label>
@@ -74,13 +91,11 @@
             <el-collapse-item title="待人工核对的条件（仅保存，不参与自动筛选）">
               <div class="filters">
                 <label>过滤近几天的消息<el-input-number v-model="plan.days" :min="0" :max="365" :precision="0" /></label>
-                <label>预计发布率<el-input v-model="plan.posting" maxlength="30" /></label>
                 <label>内容类型<el-select v-model="plan.content"><el-option value="all" label="全部" />
                   <el-option value="video" label="视频" /><el-option value="live" label="直播" /></el-select></label>
                 <label>平均佣金率低于（%）<el-input-number v-model="plan.commission" :min="0" :max="100" :precision="2" placeholder="不限" /></label>
                 <label>互动率不低于（%）<el-input-number v-model="plan.engagement" :min="0" :max="100" :precision="2" placeholder="不限" /></label>
-                <div><el-checkbox v-model="plan.no_invite">90 天内未邀约</el-checkbox>
-                  <el-checkbox v-model="plan.brand">品牌合作</el-checkbox></div>
+                <div><el-checkbox v-model="plan.brand">品牌合作</el-checkbox></div>
               </div>
             </el-collapse-item>
           </el-collapse>
@@ -94,7 +109,7 @@
             <span>{{ r.reason || r.receipt }}</span><small>{{ r.request_id }}</small>
           </div>
           <p v-if="deliveries.some(r => r.status === 'retry')" class="note">仅预检失败或明确限流可重试，首次等待 2 分钟，再次等待 4 分钟，最多共 3 次。</p>
-          <el-button v-if="allowed" type="danger" :disabled="busy || !unchanged" @click="deliver">单人试发 / 重试</el-button>
+          <el-button v-if="allowed" type="danger" :disabled="busy || !unchanged || (plan.channel !== 'im' && !(plan.rate >= 1000))" @click="deliver">单人试发 / 重试</el-button>
         </el-tab-pane>
       </el-tabs>
     </div>
@@ -112,19 +127,27 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { outreachMarketplace } from '../../api/influencers';
+import { outreachMarketplace, fetchInvitePlans } from '../../api/influencers';
 
 const props = defineProps({ task: { type: Object, required: true } });
-const defaults = () => ({ keyword: '', categories: [], followers: 1000, gmv: true, sales: true, views: 100, live: 0, gender: '', skip: 0 });
+const postRates = { '':'全部', OK:'一般', GOOD:'良好', BETTER:'优秀' };
+const defaults = () => ({ no_invite:false, post_rate:'', keyword: '', categories: [], followers: 1000, gmv: true, sales: true, views: 100, live: 0, gender: '', skip: 0 });
 const initial = () => ({ limit: 500, channel: 'im', message: '', message2: '', product2: '', days: 30, no_invite: false,
-  invite_message: '', email: '', rate: null, expires: null, free_sample: false,
+  invite_message: '', email: '', rate: null, ads_rate: null, expires: null, free_sample: false,
   posting: '优秀', commission: null, engagement: null, content: 'all', brand: false, image: '' });
 const filters = reactive(defaults());
+const excluded = ref(0);
+const legacyCriteria = ref(false);
 const plan = reactive(initial());
 const numbers = { followers: '粉丝数至少', views: '每条视频平均播放至少', live: '每场直播观看至少', skip: '排除前几名' };
 const visible = ref(false), busy = ref(false), ready = ref(false), tab = ref('search'), error = ref('');
 const categories = ref([]), rows = ref([]), cursor = ref(''), scanned = ref(0);
 const selected = reactive(new Map());
+const plans = ref([]), chosen = ref(null);
+const adsRate = computed({
+  get: () => plan.ads_rate == null ? undefined : plan.ads_rate / 100,
+  set: value => { plan.ads_rate = value == null ? null : Math.round(value * 100); },
+});
 const states = { checking: '核验中', sending: '发送中，请勿重复', accepted: '平台已受理', unknown: '待核验', skipped: '已跳过', retry: '可稍后重试', failed: '重试已停止' };
 const approval = ref(''), allowed = ref(false), deliveries = ref([]), snapshot = ref('');
 const commissionRate = computed({
@@ -157,6 +180,8 @@ let revision = 0, contextToken = '';
 function count(value) { return value == null ? '未提供' : Number(value).toLocaleString('zh-CN'); }
 function categoryName(id) { return categories.value.find(c => c.id === id)?.label || id; }
 function reset() {
+  excluded.value = 0;
+  legacyCriteria.value = false;
   selected.clear();
   rows.value = [];
   cursor.value = '';
@@ -176,6 +201,8 @@ async function run(fn) {
   finally { busy.value = false; }
 }
 function open() {
+  chosen.value = null;
+  plans.value = [];
   visible.value = true;
   tab.value = 'search';
   ready.value = false;
@@ -187,6 +214,8 @@ function open() {
     revision = draft.revision;
     Object.assign(filters, defaults(), draft.filters);
     Object.assign(plan, initial(), draft.plan);
+    legacyCriteria.value = !!draft.plan && ((!filters.no_invite && plan.no_invite)
+      || (!filters.post_rate && !!plan.posting && plan.posting !== '全部'));
     for (const key of ['commission', 'engagement']) if (plan[key] != null) plan[key] = Number(plan[key]);
     for (const row of draft.selected || []) selected.set(row.uid, row);
     snapshot.value = fingerprint();
@@ -200,13 +229,72 @@ function open() {
 function loadCategories(show) {
   if (show && !categories.value.length) run(async () => { categories.value = await call('categories'); });
 }
-function search(next) {
+function loadPlans() {
   run(async () => {
+    chosen.value = null;
+    plans.value = [];
+    const { store, external_product_id: product } = props.task;
+    if (!store || !product) throw new Error('任务缺少店铺或商品 ID');
+    const res = await fetchInvitePlans(store, product);
+    if (!res.success) throw new Error(res.message);
+    plans.value = res.data.items.filter(r => r.channel === 'invite' && r.store === store && r.fields.商品ID === product);
+    if (!plans.value.length) throw new Error('没有同店同商品的邀请函计划');
+    if (plans.value.length === 1) chosen.value = plans.value[0].id;
+    if (res.data.more) ElMessage.info('仅列出最近 200 条');
+  });
+}
+function applyPlan() {
+  run(async () => {
+    const f = plans.value.find(r => r.id === chosen.value)?.fields;
+    if (!f || !f.邀约内容?.trim() || f.邀约内容.length > 500 || !/^[1-9]\d{0,3}$/.test(f.邀约有效期)
+        || !/^[1-9]\d{0,2}$/.test(f.建联次数) || +f.建联次数 > 500) throw new Error('请核对邀约内容（最多500字）、有效期与计划人数');
+    const rate = v => {
+      if (!/^\d{1,3}(\.\d{1,2})?$/.test(v) || +v > 100) throw new Error('请核对 CRM 佣金');
+      return Math.round(+v * 100);
+    };
+    const ids = (f.商品类目 || []).map(name => {
+      const label = name === '家电' ? '家用电器' : name;
+      const matches = categories.value.filter(c => c.label === label || c.label === name);
+      if (matches.length !== 1) throw new Error('请核对店铺类目：' + name);
+      return matches[0].id;
+    });
+    if ((f.GMV || []).some(x => x !== '10K+') || (f.成交件数 || []).some(x => x !== '1000+')
+        || f.粉丝性别 || f.互动率 || f.品牌合作) throw new Error('该计划含暂不支持自动套用的条件，请手动配置');
+    const postRate = Object.keys(postRates).find(key => postRates[key] === (f.预计发布率 || '全部'));
+    if (postRate === undefined) throw new Error('请核对预计发布率：' + f.预计发布率);
+    const next = { ...initial(), channel:'invite', limit:+f.建联次数, message:f.邀约内容,
+      rate:rate(f.佣金百分百), ads_rate:f.广告佣金百分百 ? rate(f.广告佣金百分百) : null,
+      days:Number(f.是否过滤X天内的消息 || 0), no_invite:f.过去90天未邀约的达人 === '是',
+      posting:f.预计发布率 || '', content:({'视频数据':'video','直播数据':'live'})[f.内容类型] || 'all',
+      commission:f['平均佣金率（小于多少）']?.endsWith('%') ? parseFloat(f['平均佣金率（小于多少）']) : null,
+      expires:Math.floor(Date.now()/1000) + Number(f.邀约有效期)*86400 };
+    try {
+      await ElMessageBox.confirm('将替换当前编辑内容并清空已选达人，仅查询候选，不保存、不发送。请另行核对邮箱及免费样品设置。', '套用邀请函');
+    } catch { return; }
+    reset();
+    Object.assign(filters, defaults(), {no_invite:next.no_invite, post_rate:postRate, categories:ids, followers:Number(f.粉丝数 || 0),
+      views:Number(f.平均每个视频的播放量 || 0), live:Number(f.平均每场直播的观看人数 || 0),
+      gmv:!!f.GMV?.length, sales:!!f.成交件数?.length});
+    Object.assign(plan,next);
+    approval.value = '';
+    allowed.value = false;
+    tab.value = 'search';
+    await queryPage(false);
+  });
+}
+function search(next) {
+  run(() => queryPage(next));
+}
+async function queryPage(next) {
+    rows.value = [];
+    excluded.value = 0;
+    const criteria = JSON.stringify(filters);
     const result = await call('search', { filters, cursor: next ? cursor.value : '' });
+    if (criteria !== JSON.stringify(filters)) return;
+    excluded.value = result.excluded || 0;
     rows.value = result.items;
     scanned.value = result.scanned;
     cursor.value = result.cursor;
-  });
 }
 function toggle(row) {
   if (selected.has(row.uid)) selected.delete(row.uid);
@@ -220,6 +308,10 @@ function save() {
   if (!plan.message.trim()) return ElMessage.warning('请填写建联话术');
   if (!plan.limit || selected.size > plan.limit) return ElMessage.warning('请核对计划人数上限');
   run(async () => {
+    if (!legacyCriteria.value) {
+      plan.no_invite = filters.no_invite;
+      plan.posting = postRates[filters.post_rate];
+    }
     const draft = await call('save', { context_token: contextToken, revision, filters, plan, selected: Array.from(selected.values(), x => x.ticket) });
     revision = draft.revision;
     ElMessage.success('草稿已保存，尚未发送');
