@@ -1267,6 +1267,18 @@ class AffiliateOrderRevision(TenantValidatedModel):
         ]
 
 
+class ArchiveGmvSnapshot(models.Model):
+    """Rebuildable aggregate. Never replace imported or manually saved profile values."""
+
+    # The creator is the tenant boundary. Do not store a second, independently writable tenant ID.
+    influencer = models.OneToOneField(Influencer, on_delete=models.CASCADE, related_name="archive_gmv",
+                                      primary_key=True)
+    handle_digest = models.CharField(max_length=64)
+    amount_cny = models.DecimalField(max_digits=20, decimal_places=4, null=True)
+    order_count = models.PositiveBigIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
 class AffiliateImportState(TenantValidatedModel):
     """Tenant/source cursor and short-lived lease for a repeatable import job."""
 

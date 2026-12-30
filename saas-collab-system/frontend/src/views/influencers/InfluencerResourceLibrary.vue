@@ -63,7 +63,12 @@
         <el-table-column label="市场 / 赛道" min-width="145"><template #default="{ row }"><b>{{ profileValue(row, 'market') }}</b><small>{{ displayValue(row.category) }}</small></template></el-table-column>
         <el-table-column label="首次合作" min-width="115"><template #default="{ row }">{{ formatDate(row.profile?.first_cooperation_at) }}</template></el-table-column>
         <el-table-column label="合作表现" min-width="125"><template #default="{ row }"><b>{{ formatCount(row.profile?.cooperation_count) }} 次合作</b><small>{{ formatCount(row.profile?.fulfilled_cooperation_count) }} 次履约</small></template></el-table-column>
-        <el-table-column label="历史 GMV" min-width="125"><template #default="{ row }"><b>{{ formatMoney(row.profile?.historical_gmv) }}</b><small>{{ formatCount(row.profile?.historical_orders) }} 个订单</small></template></el-table-column>
+        <el-table-column label="历史 GMV" min-width="145">
+          <template #default="{ row }">
+            <b>{{ archiveMoney(row) }}</b>
+            <small>{{ formatCount(row.archive_gmv?.orders ?? row.profile?.historical_orders) }} 个订单{{ row.archive_gmv ? ' · 联盟净额' : '' }}</small>
+          </template>
+        </el-table-column>
         <el-table-column label="履约率" min-width="95"><template #default="{ row }">{{ formatRate(row.profile?.fulfillment_rate) }}</template></el-table-column>
         <el-table-column label="合作状态" width="110"><template #default="{ row }"><el-tag size="small" :type="cooperationTag(row.cooperation_status)">{{ cooperationLabel(row.cooperation_status) }}</el-tag></template></el-table-column>
         <el-table-column label="档案状态" min-width="155"><template #default="{ row }"><el-tag size="small" :type="row.is_blacklisted ? 'danger' : (row.status === 'active' ? (hasPlatformIdentity(row) ? 'success' : 'warning') : 'info')">{{ archiveStateLabel(row) }}</el-tag></template></el-table-column>
@@ -197,7 +202,7 @@
         <h3>内容能力</h3>
         <el-descriptions :column="2" border><el-descriptions-item label="内容赛道">{{ displayValue(detail.category) }}</el-descriptions-item><el-descriptions-item label="内容类型">{{ listValue(detail.profile?.content_types) }}</el-descriptions-item><el-descriptions-item label="粉丝数">{{ formatCount(detail.follower_count) }}</el-descriptions-item><el-descriptions-item label="平均视频播放">{{ formatCount(detail.profile?.average_video_views) }}</el-descriptions-item><el-descriptions-item label="平均直播观看">{{ formatCount(detail.profile?.average_live_views) }}</el-descriptions-item><el-descriptions-item label="主页信息">{{ displayValue(detail.profile?.profile_url) }}</el-descriptions-item></el-descriptions>
         <h3>合作表现</h3>
-        <el-descriptions :column="2" border><el-descriptions-item label="合作状态">{{ cooperationLabel(detail.cooperation_status) }}</el-descriptions-item><el-descriptions-item label="首次合作">{{ formatDate(detail.profile?.first_cooperation_at) }}</el-descriptions-item><el-descriptions-item label="合作次数">{{ formatCount(detail.profile?.cooperation_count) }}</el-descriptions-item><el-descriptions-item label="商品合作次数">{{ formatCount(detail.profile?.product_cooperation_count) }}</el-descriptions-item><el-descriptions-item label="完成合作次数">{{ formatCount(detail.profile?.completed_cooperation_count) }}</el-descriptions-item><el-descriptions-item label="完成履约次数">{{ formatCount(detail.profile?.fulfilled_cooperation_count) }}</el-descriptions-item><el-descriptions-item label="履约率">{{ formatRate(detail.profile?.fulfillment_rate) }}</el-descriptions-item><el-descriptions-item label="内容完成率">{{ formatRate(detail.profile?.content_completion_rate) }}</el-descriptions-item><el-descriptions-item label="历史 GMV">{{ formatMoney(detail.profile?.historical_gmv) }}</el-descriptions-item><el-descriptions-item label="历史订单数">{{ formatCount(detail.profile?.historical_orders) }}</el-descriptions-item><el-descriptions-item label="档案备注" :span="2">{{ displayValue(detail.profile?.profile_notes) }}</el-descriptions-item></el-descriptions>
+        <el-descriptions :column="2" border><el-descriptions-item label="合作状态">{{ cooperationLabel(detail.cooperation_status) }}</el-descriptions-item><el-descriptions-item label="首次合作">{{ formatDate(detail.profile?.first_cooperation_at) }}</el-descriptions-item><el-descriptions-item label="合作次数">{{ formatCount(detail.profile?.cooperation_count) }}</el-descriptions-item><el-descriptions-item label="商品合作次数">{{ formatCount(detail.profile?.product_cooperation_count) }}</el-descriptions-item><el-descriptions-item label="完成合作次数">{{ formatCount(detail.profile?.completed_cooperation_count) }}</el-descriptions-item><el-descriptions-item label="完成履约次数">{{ formatCount(detail.profile?.fulfilled_cooperation_count) }}</el-descriptions-item><el-descriptions-item label="履约率">{{ formatRate(detail.profile?.fulfillment_rate) }}</el-descriptions-item><el-descriptions-item label="内容完成率">{{ formatRate(detail.profile?.content_completion_rate) }}</el-descriptions-item><el-descriptions-item label="历史 GMV">{{ archiveMoney(detail) }}</el-descriptions-item><el-descriptions-item label="历史订单数">{{ formatCount(detail.archive_gmv?.orders ?? detail.profile?.historical_orders) }}</el-descriptions-item><el-descriptions-item label="档案备注" :span="2">{{ displayValue(detail.profile?.profile_notes) }}</el-descriptions-item><el-descriptions-item v-if="detail.archive_gmv" label="联盟净额">待结算与已结算订单，扣除已确认退款，按订单日汇率折算。最近变动：{{ formatDate(detail.archive_gmv.updated_at) }}</el-descriptions-item></el-descriptions>
         <h3>推荐与合作资源</h3>
         <el-descriptions :column="2" border><el-descriptions-item label="推荐商品">{{ historyValue('recommended_product') }}</el-descriptions-item><el-descriptions-item label="合作店铺">{{ historyValue('partnered_shops') }}</el-descriptions-item><el-descriptions-item label="主要类目" :span="2">{{ listValue(detail.profile?.historical_performance?.top_categories) }}</el-descriptions-item></el-descriptions>
         <h3>API 视频关联（已核对）</h3>
@@ -308,6 +313,9 @@ const profileValue = (row, field) => displayValue(row?.profile?.[field]);
 const listValue = (value) => displayValue(Array.isArray(value) ? value.join('、') : value);
 const formatCount = (value) => Number.isFinite(Number(value)) ? Number(value).toLocaleString('zh-CN') : '—';
 const formatMoney = (value) => Number.isFinite(Number(value)) ? `$${Number(value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—';
+const archiveMoney = (row) => row.archive_gmv
+  ? '¥' + Number(row.archive_gmv.amount_cny).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  : (Number(row.profile?.historical_gmv) ? formatMoney(row.profile.historical_gmv) + ' · 原档案' : '—');
 const formatRate = (value) => Number.isFinite(Number(value)) ? `${(Number(value) * 100).toFixed(1)}%` : '—';
 const formatDecimal = (value) => Number.isFinite(Number(value)) ? Number(value).toFixed(4) : '—';
 const formatDate = (value) => value ? new Date(value).toLocaleDateString('zh-CN') : '—';
@@ -321,7 +329,7 @@ const creatorStatusLabel = (status) => ({ matched: '账号和地区一致', hand
 async function load() {
   const requestId = ++listRequestId;
   loading.value = true; listError.value = '';
-  const params = { page: page.value, page_size: pageSize.value, include_nickname_id: 'true', ordering: filters.ordering, ...(filters.search.trim() ? { search: filters.search.trim() } : {}), ...(filters.profile_notes.trim() ? { profile_notes: filters.profile_notes.trim() } : {}), ...(filters.status ? { status: filters.status } : {}), ...(filters.platform ? { platform: filters.platform } : {}), ...(filters.cooperation_status ? { cooperation_status: filters.cooperation_status } : {}), ...(filters.level ? { level: filters.level } : {}), ...(filters.market.trim() ? { market: filters.market.trim() } : {}), ...(filters.tier.trim() ? { tier: filters.tier.trim() } : {}), ...(filters.is_blacklisted ? { is_blacklisted: filters.is_blacklisted } : {}) };
+  const params = { page: page.value, page_size: pageSize.value, include_nickname_id: 'true', gmv_snapshot: 'true', ordering: filters.ordering, ...(filters.search.trim() ? { search: filters.search.trim() } : {}), ...(filters.profile_notes.trim() ? { profile_notes: filters.profile_notes.trim() } : {}), ...(filters.status ? { status: filters.status } : {}), ...(filters.platform ? { platform: filters.platform } : {}), ...(filters.cooperation_status ? { cooperation_status: filters.cooperation_status } : {}), ...(filters.level ? { level: filters.level } : {}), ...(filters.market.trim() ? { market: filters.market.trim() } : {}), ...(filters.tier.trim() ? { tier: filters.tier.trim() } : {}), ...(filters.is_blacklisted ? { is_blacklisted: filters.is_blacklisted } : {}) };
   if (deletedOnly.value) params.deleted_only = 'true';
   const response = appliedContact.value
     ? await searchInfluencersByContact(params, appliedContact.value)
@@ -503,7 +511,7 @@ async function openDetail(row) {
   }
   const profileJob = (async () => {
     try {
-      const response = await fetchInfluencer(row.id, { include_relations: 'false', include_nickname_id: 'true' });
+      const response = await fetchInfluencer(row.id, { include_relations: 'false', include_nickname_id: 'true', gmv_snapshot: 'true' });
       if (!current()) return;
       if (!response?.success) { detailError.value = response?.message || '达人详情加载失败'; return; }
       detail.value = { ...detail.value, ...response.data, contacts: detail.value.contacts, blacklist_history: detail.value.blacklist_history };
