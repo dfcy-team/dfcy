@@ -1,4 +1,5 @@
 from django.urls import path
+from .marketplace import MarketplaceView
 from .sample_import import SampleImportConfirmView, SampleImportPreviewView
 from .requirement_feedback import (
     InfluencerRequirementContentView, InfluencerRequirementDocumentView, InfluencerRequirementImageView,
@@ -72,6 +73,7 @@ urlpatterns = [
     path("sample-warehouse-options/", SampleWarehouseOptionsView.as_view(), name="sample-warehouse-options"),
     path("outreach-product-match/", OutreachProductMatchView.as_view(), name="outreach-product-match"),
     path("outreach-tasks/<int:pk>/", OutreachTaskDetailView.as_view(), name="outreach-task-detail"),
+    path("outreach-tasks/<int:pk>/marketplace/<str:action>/", MarketplaceView.as_view(), name="outreach-marketplace"),
     path("outreach-tasks/<int:pk>/restore/", OutreachTaskRestoreView.as_view(), name="outreach-task-restore"),
     path("outreach-tasks/<int:pk>/progress/", OutreachTaskProgressView.as_view(), name="outreach-task-progress"),
     path("outreach-tasks/<int:pk>/targets/", OutreachTargetCollectionView.as_view(), name="outreach-target-collection"),

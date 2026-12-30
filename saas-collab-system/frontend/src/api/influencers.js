@@ -2,6 +2,9 @@ import { requestApi, requestWithMockFallback } from './request';
 import { influencerMocks } from '../mock/influencers';
 
 const API_ROOT = '/api/internal/influencers';
+export const outreachMarketplace = (id, action, data) => requestApi({
+  method: 'post', url: `${API_ROOT}/outreach-tasks/${id}/marketplace/${action}/`, data,
+});
 
 export const OUTREACH_STATUS_LABELS = Object.freeze({
   pending: '待开始',

@@ -403,6 +403,7 @@
         <template v-else-if="detailTask">
           <el-alert v-if="detailError" class="drawer-alert" type="warning" :closable="false" :title="detailError" />
           <div class="drawer-actions">
+            <OutreachMarketplace v-if="canManage && detailTask.marketplace_available" :key="detailTask.id" :task="detailTask" />
             <el-button v-if="!detailTask.is_deleted" :disabled="!canManage" @click="openEdit(detailTask)">修改</el-button>
             <el-button v-if="!detailTask.is_deleted" type="danger" plain :disabled="!canManage" @click="removeTask(detailTask)">删除</el-button>
             <el-button v-if="detailTask.is_deleted" type="primary" :disabled="!canManage" @click="restoreTask(detailTask)">恢复任务</el-button>
@@ -483,6 +484,7 @@
 
 <script setup>
 import OutreachSendCounts from './OutreachSendCounts.vue';
+import OutreachMarketplace from './OutreachMarketplace.vue';
 import OutreachCoreMetrics from './OutreachCoreMetrics.vue';
 import { useDuplicateSampleWarning } from '../../composables/useDuplicateSampleWarning';
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';

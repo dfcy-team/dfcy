@@ -112,7 +112,7 @@ def api(task):
 
     def request(path, query, body):
         time.sleep(0.4)
-        options = {"method": "POST", "body": body} if body else {"method": "GET"}
+        options = {"method": "POST", "body": body} if body is not None else {"method": "GET"}
         return client._request(path, query={"shop_cipher": auth.shop_cipher, **query}, **options)["data"]
 
     return request

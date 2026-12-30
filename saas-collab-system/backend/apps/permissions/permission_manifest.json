@@ -30471,6 +30471,29 @@
       "risk": "normal"
     },
     {
+      "route": "api/internal/influencers/outreach-tasks/<int:pk>/marketplace/<str:action>/",
+      "method": "OPTIONS",
+      "action": "exempt",
+      "permission_code": null,
+      "policy": "framework_options_exemption",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "influencers"
+    },
+    {
+      "route": "api/internal/influencers/outreach-tasks/<int:pk>/marketplace/<str:action>/",
+      "method": "POST",
+      "action": "create",
+      "permission_code": "influencers.outreach.manage",
+      "policy": "catalog_permission",
+      "permission_classes": [
+        "DeclaredApplicationPermission"
+      ],
+      "owner": "influencers",
+      "risk": "normal"
+    },
+    {
       "route": "api/internal/influencers/outreach-tasks/<int:pk>/progress/",
       "method": "GET",
       "action": "read",
@@ -56513,5 +56536,5 @@
       "guard_source_sha256": "148124358e1e5f51bc819151bcdd3a8f6c4d8d38dba258ce5cca5709f4bf92a0"
     }
   ],
-  "catalog_hash": "97b62b2112618c376ad33e73d763e20932af16db071533904c38eb924714fb92"
+  "catalog_hash": "4d85f5606849ba8eb996355f354a19e41a77d279224e229c081f9df6fc25090b"
 }
