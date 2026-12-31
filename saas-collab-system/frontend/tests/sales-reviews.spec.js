@@ -933,3 +933,21 @@ it('records a receipt check without retrying delivery or reply',async()=>{
     expect(posts[0].data).toEqual({id:24,kind:'delivery',note:'核对记录'})
   }finally{prompt.mockRestore();w.unmount()}
 })
+
+it('requires an explicit export grant for every selected store before confirmation',async()=>{
+  request.mockResolvedValueOnce(ok({stores:[{...stores[0],can_export:true},stores[1]]}))
+    .mockResolvedValue(ok({rows:[],count:1}))
+  const w=shallowMount(SalesReviews,{global})
+  await flushPromises()
+  const confirm=vi.spyOn(ElMessageBox,'confirm').mockRejectedValue('cancel')
+  try{
+    for(const ids of [[],[3,7],[3,99]]){
+      w.vm.selected=ids
+      await w.vm.exportCurrent()
+      expect(confirm).not.toHaveBeenCalled()
+    }
+    w.vm.selected=[3]
+    await w.vm.exportCurrent()
+    expect(confirm).toHaveBeenCalledOnce()
+  }finally{confirm.mockRestore();w.unmount()}
+})

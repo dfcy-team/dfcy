@@ -486,3 +486,7 @@ def test_ordinary_review_manual_topics_check_stale_edits_and_no_queue(setup):
     assert ReviewEvent.objects.filter(action="修正问题分类").count() == 2
     assert not ReviewEvent.objects.filter(kind="alert").exclude(status="preview").exists()
     assert not ReviewReply.objects.exists()
+
+def test_export_without_view_does_not_fall_back_to_store_options(setup):
+    client, _, _, _ = setup
+    assert client.get(BASE, {"export": "xlsx"}).status_code == 400

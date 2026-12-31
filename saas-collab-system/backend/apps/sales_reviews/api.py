@@ -90,6 +90,8 @@ class Reviews(APIView):
     write_permission_code = MANAGE
 
     def get(self, request, store_id=None):
+        if "export" in request.query_params and "view" not in request.query_params:
+            raise ValidationError("请指定可导出的评论视图。")
         if "view" in request.query_params:
             from .workspace import read
             from django.http import HttpResponse
