@@ -201,14 +201,15 @@ async function follow(operation,afterId){
 }
 </script>
 <template>
-<el-drawer :model-value="true" size="min(800px,100%)" title="评价详情与跟进" :before-close="done=>mayLeave() && done()" @close="emit('close')">
+<el-drawer modal-class="review-preview-mask" :model-value="true" size="min(680px,100%)" title="评价详情与跟进" :before-close="done=>mayLeave() && done()" @close="emit('close')">
   <p v-if="unavailable">详情暂不可用，请核对访问权限。<el-button @click="retry">重试</el-button></p>
   <p v-if="changed">跟进状态已变更，请核对最新内容。<el-button @click="changed=false">已核对</el-button></p>
   <section v-if="row" class="detail">
-    <div id="review-product" class="product-head">
+    <section class="summary-card">
+    <div id="review-product" class="product-head" :class="{unpictured:!row.picture}">
       <el-image v-if="row.picture" :src="row.picture" fit="contain" style="width:64px;height:64px"/>
       <div><h3>{{row.title || row.product}} · {{row.sku}}</h3>
-        <small>{{row.name}} · {{row.site}} · {{row.stars}} 星 · {{stamp(row.posted)}}</small>
+        <small>{{row.name}} · {{row.site}} · {{row.stars}} 星</small>
     <p>关联订单 ·
       <a v-if="row.order_id" :href="'/sales-management/orders?review_order='+row.order_id" target="_blank" rel="noopener">查看订单 {{row.linked_order}} · {{row.order_status}}</a>
       <span v-else>{{row.order_reason || '未关联可见订单'}}</span>
@@ -219,10 +220,8 @@ async function follow(operation,afterId){
       {{restored?'已恢复本次会话的草稿':'离开后在本次页面会话保留草稿'}} · 刷新页面后清除
       <el-button link @click="discardDraft">丢弃草稿</el-button>
     </p>
-    <p>首次同步 {{stamp(row.first_seen_at)}} {{row.imported_history?'历史补录':''}} · {{row.reply_state}}</p>
-    <p v-if="row.removed_at">平台已确认删除 · {{stamp(row.removed_at)}} · 仅保留历史快照</p>
-    <p>{{row.topics?.join('、') || '未分类'}} · {{row.issue?.reasons?.join('、') || '无跟进风险'}}</p>
-    <div class="original"><b>买家原评</b>
+    <div class="original">
+    <div class="review-rating"><b>买家原评</b><span :aria-label="row.stars+' 星'">{{'★'.repeat(row.stars || 0)}}</span><time>{{stamp(row.posted)}}</time></div>
     <blockquote id="review-detail">{{row.text || '仅评分'}}</blockquote>
     <p>{{row.chinese?'中文译文 · '+row.chinese:row.translation}}</p>
     <p v-if="row.manage && row.platform!=='tiktok' && row.text?.trim() && (!row.chinese || row.translation_enabled) && !row.removed_at">
@@ -234,6 +233,11 @@ async function follow(operation,afterId){
       <video v-else :src="src" controls preload="none" style="max-width:100%;max-height:320px" @error="brokenVideos.push(src)"/>
     </template>
     <el-image v-for="(src,i) in row.images" :key="src" :src="src" :preview-src-list="row.images" :initial-index="i" preview-teleported style="width:74px;height:74px"><template #error>图片失效</template></el-image>
+    </div>
+    </section>
+    <div class="review-context">    <p>首次同步 {{stamp(row.first_seen_at)}} {{row.imported_history?'历史补录':''}} · {{row.reply_state}}</p>
+    <p v-if="row.removed_at">平台已确认删除 · {{stamp(row.removed_at)}} · 仅保留历史快照</p>
+    <p>{{row.topics?.join('、') || '未分类'}} · {{row.issue?.reasons?.join('、') || '无跟进风险'}}</p>
     </div>
     <nav class="detail-tabs" aria-label="评价操作">
       <button v-for="label in ['回复','处理','历史']" :key="label" :aria-pressed="panel===label" @click="panel=label">{{label}}</button>
@@ -250,12 +254,12 @@ async function follow(operation,afterId){
         <el-option v-for="code in languages" :key="code" :value="code" :label="({en:'英语',fil:'菲律宾语',ms:'马来语',id:'印尼语',vi:'越南语',th:'泰语'})[code] || code"/>
       </el-select>
       <el-button v-for="t in templates" :key="t.name" @click="text=t.content;preview=false">{{t.name}} · {{t.language}} · {{t.site || '通用站点'}}</el-button>
-      <fieldset><legend>内部校对</legend>
+      <fieldset class="draft-internal"><legend>内部校对</legend>
       <el-input v-model="sourceDraft" type="textarea" placeholder="中文草稿，仅供内部校对" maxlength="500"/>
       <el-button v-if="row.translation_enabled" :disabled="busy || !sourceDraft.trim() || !language" @click="translateDraft">翻译为选定买家语言</el-button>
       <small v-else>机器翻译尚未授权。请手工填写并核对下方买家可见文本，中文草稿不会自动带入。</small>
       </fieldset>
-      <fieldset><legend>买家可见回复</legend>
+      <fieldset class="draft-public"><legend>买家可见回复</legend>
       <el-input v-model="text" type="textarea" :rows="4" maxlength="500" show-word-limit @input="preview=false"/>
       </fieldset>
       <blockquote v-if="preview">买家可见文本 · {{text}}</blockquote>
@@ -321,15 +325,18 @@ async function follow(operation,afterId){
     </div>
   </section>
   <template #footer v-if="row">
+    <div class="detail-actions">
+    <small v-if="panel==='回复' && preview && !confirmation?.outbound">本次仅预览，未发送</small>
 <el-button v-if="panel==='回复' && row.manage && row.platform!=='tiktok' && !row.removed_at && row.replied===false && !row.attempt" :disabled="!text.trim() || busy" @click="prepareReply">预览</el-button>
     <el-button v-if="canSeekReply" @click="mayLeave() && emit('seek')">下一条待回复</el-button>
     <el-button :disabled="!nextId && !hasNextPage" @click="mayLeave() && emit('next',nextId)">下一条</el-button>
+    </div>
   </template>
 </el-drawer>
 </template>
 <style scoped>
 .product-head{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;align-items:center}
-.product-head>div:last-child{grid-column:2}
+.product-head>div:last-child{min-width:0}
 .product-head h3,.detail p{margin:5px 0}
 .original,.product-head{padding:10px 14px;background:#f5f8fc;border-radius:8px}
 .detail-tabs{display:flex;gap:16px;border-bottom:1px solid #dbe5ef}
@@ -337,9 +344,27 @@ async function follow(operation,afterId){
 .detail-tabs button[aria-pressed=true]{color:#135fc0;border-bottom:2px solid currentColor}
 .detail fieldset{margin:12px 0;padding:8px 14px;border:1px solid #dbe5ef;border-radius:8px;min-width:0}
 .detail legend{font-weight:600;color:#294861}
-.detail article{padding:14px 18px;margin:16px 0;border:1px solid #dbe5ef;border-radius:10px}
+.detail article{padding:10px 0;margin:0}
+.detail{font-size:13px;line-height:1.5;color:#183459;overflow-wrap:anywhere}
+.summary-card{border-radius:8px;border:1px solid #dce5f1;background:#f5f8fc}
+.product-head.unpictured{grid-template-columns:1fr}
+.product-head{border-bottom:1px solid #e0e8f2}
+.review-rating,.detail-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.review-rating span{color:#df8c12}
+.review-rating time,.detail-actions small{margin-left:auto;font-size:12px;color:#64778b}
+.detail-actions small{margin:0 auto 0 0}
+.detail-actions .el-button{margin:0}
+.review-context{display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px;color:#64778b;font-size:12px;padding:6px 0}
+.detail .original blockquote{margin:4px 0;background:none;padding:0}
+.original>p:first-of-type{color:#255cc3}
+.detail .draft-internal{background:#f8fafc}
+.detail .draft-public{border-color:#a8c5fb}
+.detail .draft-public legend{color:#1b55b1}
+.detail-tabs button{font-weight:600;font-size:13px}
+.detail :deep(.el-select){width:min(260px,100%)}
+.detail .el-textarea{margin:4px 0}
 .detail h3{font-size:16px;overflow-wrap:anywhere}
 .detail blockquote{margin:10px 0;background:#f4f7fa;white-space:pre-wrap;overflow-wrap:anywhere;padding:12px}
 .detail a{margin-right:14px;color:#1469ce}
-.detail .el-textarea{margin:12px 0}
+
 </style>

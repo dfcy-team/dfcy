@@ -1,0 +1,93 @@
+import assert from 'node:assert/strict'
+import { resolve } from 'node:path'
+import { mkdir } from 'node:fs/promises'
+import { createServer } from 'vite'
+import { pathToFileURL } from 'node:url'
+
+const { chromium } = await import(pathToFileURL(resolve(process.argv[2], 'playwright-core/index.mjs')))
+const output = process.argv[3]
+await mkdir(output, { recursive: true })
+const server = await createServer({
+  optimizeDeps: { entries: ['tests/reviews-visual/entry.js'] },
+  server: { host: '127.0.0.1', port: 0, hmr: false },
+  plugins: [{
+    name: 'isolated-reviews-test',
+    enforce: 'pre',
+    resolveId(id, importer) {
+      if (id === '../../api/request' && /\/(SalesReviews\.vue|reviewWorkspace\.js)/.test(importer || '')) {
+        return resolve('tests/reviews-visual/fixtures.js').replaceAll('\\', '/')
+      }
+    },
+    configureServer(s) {
+      s.middlewares.use((req, res, next) => {
+        if (req.url !== '/sales-management/reviews') return next()
+        res.setHeader('Content-Type', 'text/html; charset=utf-8')
+        res.end('<div id="app"></div><script type="module" src="/tests/reviews-visual/entry.js"></script>')
+      })
+    }
+  }]
+})
+await server.listen()
+const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN })
+try {
+  const origin = server.resolvedUrls.local[0]
+  const page = await browser.newPage({ viewport: { width: 1920, height: 1040 } })
+  const errors = []
+  page.on('pageerror', e => errors.push(e.message))
+  await page.route('**/*', route => {
+    const req = route.request()
+    if (!req.url().startsWith(origin) || req.method() !== 'GET' || new URL(req.url()).pathname.startsWith('/api/')) return route.abort()
+    return route.continue()
+  })
+  page.setDefaultTimeout(15000)
+  const capture = async name => {
+    await page.screenshot({ path: output + '/' + name + '.png', animations: 'disabled' })
+    assert.deepEqual(errors, [])
+  }
+  await page.goto(origin + 'sales-management/reviews')
+  await page.locator('.metrics strong').first().waitFor()
+  await page.locator('#tab-list').click()
+  const rows = page.locator('.el-table__row:visible')
+  await rows.nth(1).waitFor()
+  await capture('list')
+  assert.equal(await rows.first().locator('td').count(), 6)
+  const title = rows.first().locator('.review-title')
+  assert.ok((await title.getAttribute('title')).length > 100)
+  assert.ok((await title.boundingBox()).height <= 48)
+  await page.getByPlaceholder('搜索店铺编码或名称').focus()
+  await page.locator('.shop-options').waitFor()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Escape')
+  await page.locator('.shop-options').waitFor({ state: 'hidden' })
+  const box = await rows.nth(1).boundingBox()
+  assert.ok(box.y + box.height <= 1040)
+  await rows.first().locator('td:last-child button').click()
+  await page.locator('.draft-public textarea').waitFor()
+  await capture('detail')
+  assert.equal(await page.locator('.draft-internal textarea').count(), 1)
+  assert.equal(await page.getByRole('button', { name: '预览', exact: true }).isDisabled(), true)
+  assert.ok(Math.abs((await page.locator('.el-drawer:visible').boundingBox()).width - 680) <= 2)
+  await page.keyboard.press('Escape')
+  await page.locator('.el-drawer:visible').waitFor({ state: 'hidden' })
+  await page.locator('#tab-products').click()
+  await page.locator('.product-link').first().click()
+  await page.getByRole('tab', { name: '评价分析', exact: true }).click()
+  await page.locator('.comparison-grid').waitFor()
+  await capture('analysis')
+  assert.equal(await page.locator('.scores article').count(), 4)
+  const grid = page.locator('.comparison-grid > section')
+  const pos = await grid.evaluateAll(els => els.map(el => el.offsetTop))
+  assert.equal(pos.length, 4)
+  assert.ok(pos[0] === pos[1] && pos[1] < pos[2] && pos[2] === pos[3])
+  for (const name of ['买家评价', '差评与售后']) {
+    await page.getByRole('tab', { name, exact: true }).click()
+    await page.locator('.buyer-row').first().waitFor()
+    assert.equal(await page.locator('.persistent-summary:visible').count(), 1)
+  }
+  await page.getByRole('button', { name: '返回原页面' }).click()
+  await page.locator('.product-link').first().waitFor()
+  assert.deepEqual(errors, [])
+} finally {
+  await browser.close()
+  await server.close()
+}

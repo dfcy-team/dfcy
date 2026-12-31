@@ -549,15 +549,14 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
 
 <template>
 <ReviewProduct v-if="productPage" :scope="productPage" @filter="filterProduct" @mapped="load(false)" @back="closeProduct"/>
-<main v-show="!productPage" ref="reviewsRoot" class="reviews" :class="{compactIssues:tab==='issues'}">
+<main v-show="!productPage" ref="reviewsRoot" class="reviews" :class="{compactIssues:tab==='issues',catalog:['list','products'].includes(tab)}">
   <header><h2>评论管理</h2><span>{{deliverySummary}}</span>
-    <el-button v-if="['list','products','issues'].includes(tab)" :disabled="pending || busy || loading || !count || !canExport" :title="canExport?'':'部分店铺未获评论导出权限'" @click="exportCurrent">导出 Excel</el-button>
+    <el-button v-if="tab==='issues'" :disabled="pending || busy || loading || !count || !canExport" :title="canExport?'':'部分店铺未获评论导出权限'" @click="exportCurrent">导出 Excel</el-button>
     <el-button :disabled="pending || !selected.length" @click="reportOpen=true">日报与周报</el-button>
     <el-button v-if="!pending && result?.notification_gaps" type="warning" plain @click="logHistory('delivery')">
       飞书未通知或待核查 {{result.notification_gaps}} 条
     </el-button>
     <el-button :disabled="pending || !selected.length" @click="center=true">飞书预警</el-button>
-    <el-button v-if="tab==='list'" type="primary" :disabled="pending || !shops.some(s=>selected.includes(s.id) && s.manage && s.platform!=='tiktok')" @click="sync=true">同步评论</el-button>
   </header>
   <el-tabs :model-value="sections[tab]?'templates':tab" @tab-click="pane=>guard(()=>change(pane.paneName==='templates'?'rules':pane.paneName))">
     <el-tab-pane v-for="(name,key) in tabs" :key="key" :name="key" :label="name+(key==='issues' && badge!=null?' · '+badge:'')"/>
@@ -568,6 +567,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
   <component :is="tab==='logs'?ElDialog:'div'"
     v-bind="tab==='logs'?{modelValue:true,title:'操作日志与回执',width:'min(1440px,96%)',alignCenter:true,onClose:closeLogs}:{}">
     <div :class="{'log-panel':tab==='logs'}">
+  <div :class="{filters:['list','products'].includes(tab)}">
   <div class="scope-row">
     <span>平台</span>
     <button v-for="g in ['',...groups]" :key="g" :data-platform="g" :aria-label="brands[g] || g || '全部平台'" :aria-pressed="platform===g" @click="guard(()=>{platform=g;platformChanged()})">
@@ -669,6 +669,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
   <details v-if="selected.some(id=>shops.some(s=>s.id===id && s.platform==='tiktok'))" class="platform-note">
     <summary>TikTok Shop · 暂不可同步或回复</summary>商品评价接口尚未核实，仅支持查看已有数据。
   </details>
+  </div>
   <el-alert v-if="error" type="error" :title="error" :closable="false"/>
   <el-button v-if="error" @click="shops.length?load(false):initialize()">重试</el-button>
   <p v-if="shopsLoading && !shops.length">正在加载店铺…</p>
@@ -733,7 +734,9 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       <el-button :disabled="pending || selected.length!==1" @click="alerts=true">单店预警设置</el-button>
       <small>角标含未建单的历史低星，完成率仅统计实际工单</small>
     </div>
-    <div v-if="tab==='list' || (tab==='issues' && checked.length)" class="review-tools">
+    <section v-if="['list','products'].includes(tab)" class="result-head">
+      <h3>{{tab==='list'?'评论记录':'商品评价'}} <strong>{{pending?'—':count}}</strong></h3>
+      <small>{{tab==='list'?'条评价':'个分组'}}</small>
   <div v-if="tab==='list' && breakdown && !pending" class="scope-row reply-summary">
     <b>评论回复率 {{breakdown.denominator?(100*breakdown.sent/breakdown.denominator).toFixed(1)+'%':'—'}}</b>
     <button v-for="[key,label] in [['sent','已回复'],['reply_base','可回复或已回复'],['open','待回复'],['restricted','受限'],['unknown','状态未知']]"
@@ -743,11 +746,17 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
     <details><summary>统计口径</summary>已回复 ÷ 可回复或已回复，统计不受回复状态筛选影响</details>
   </div>
 
+      <span class="spacer"></span>
+      <el-button v-if="tab==='list'" :disabled="pending" @click="result?.rows.filter(r=>r.manage && !r.removed_at && !r.issue && r.replied===false && !r.attempt && r.platform!=='tiktok').forEach(r=>table.toggleRowSelection(r,true))">选择可操作项</el-button>
+    <el-button :disabled="pending || busy || loading || !count || !canExport" :title="canExport?'':'部分店铺未获评论导出权限'" @click="exportCurrent">导出 Excel</el-button>
+    <el-button v-if="tab==='list'" type="primary" :disabled="pending || !shops.some(s=>selected.includes(s.id) && s.manage && s.platform!=='tiktok')" @click="sync=true">同步评论</el-button>
+    </section>
+    <div v-if="['list','issues'].includes(tab) && checked.length" class="review-tools">
       <template v-if="checked.length">本页已选 {{checked.length}} 条，翻页或切店清空
         <el-button link @click="table.clearSelection()">取消选择</el-button>
       </template>
       <el-button :disabled="pending" v-if="tab==='issues' && checked.length" @click="assignDialog">批量指派</el-button>
-      <el-button v-if="tab==='list'" :disabled="pending" @click="result?.rows.filter(r=>r.manage && !r.removed_at && !r.issue && r.replied===false && !r.attempt && r.platform!=='tiktok').forEach(r=>table.toggleRowSelection(r,true))">选择可操作项</el-button>
+
       <el-button v-if="tab==='list' && checked.length" :disabled="pending" :loading="busy" @click="translateSelected()">批量补译（优先复用同店缓存）</el-button>
       <el-button v-if="tab==='list' && checked.some(r=>r.translation==='翻译失败')" :disabled="pending || busy" @click="translateSelected(true)">仅重试失败项</el-button>
       <el-button :disabled="pending" v-if="checked.length" :loading="busy" @click="preview">批量回复预览（{{checked.length}}）</el-button>
@@ -807,7 +816,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
           <p>{{stages[i.state]}} · {{i.notes}} 备注</p><small>{{i.notifications}} 条预警预览</small>
         </template>
       </el-table-column>
-      <el-table-column :label="tab==='list'?'商品信息':'商品与店铺'" min-width="215">
+      <el-table-column :label="tab==='list'?'商品信息':'商品与店铺'" :min-width="tab==='list'?300:215">
         <template #default="{row:r}">
           <el-image class="product-thumb" v-if="r.picture" :src="r.picture" fit="cover" :preview-src-list="[r.picture]" preview-teleported/>
           <el-button class="review-title" :title="r.title || r.product" link type="primary" v-if="r.product" :disabled="pending" @click="showProduct({store_id:r.store,product:r.product})">{{r.title || r.product}}</el-button>
@@ -815,7 +824,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
           <small v-if="r.first_seen_at"> · 首次同步 {{stamp(r.first_seen_at)}} {{r.imported_history?'历史导入':''}}</small></template>
         </template>
       </el-table-column>
-      <el-table-column label="买家评价与中文" min-width="280">
+      <el-table-column label="买家评价与中文" :min-width="tab==='list'?535:280">
         <template #default="{row:r}">
           <b class="stars">{{'★'.repeat(r.stars)}}</b>
           <small>{{({good:'好评',neutral:'中评',low:'差评'})[r.sentiment]}} · {{r.topics?.join('、') || '未分类'}}</small>
@@ -827,7 +836,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
           <el-image v-for="(src,i) in r.images" :key="src" :src="src" :preview-src-list="r.images" :initial-index="i" preview-teleported><template #error>失效</template></el-image>
         </template>
       </el-table-column>
-      <el-table-column v-if="tab==='list'" label="店铺与时间" min-width="175">
+      <el-table-column v-if="tab==='list'" label="店铺与时间" min-width="205">
         <template #default="{row:r}"><small>{{r.platform}} · {{r.site}} · {{r.name}} {{r.manage?'':'只读'}}</small><p>{{stamp(r.posted)}}</p>
           <small v-if="r.first_seen_at"> · 首次同步 {{stamp(r.first_seen_at)}} {{r.imported_history?'历史导入':''}}</small>
         </template>
@@ -840,7 +849,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
           <small v-else-if="tab==='list'">无需跟进</small>
         </template>
       </el-table-column>
-      <el-table-column label="操作" fixed="right" width="105"><template #default="{row}"><el-button type="primary" link @click="detail=row.id">{{!row.manage?'查看':tab==='issues'?'跟进':'详情 / 预览'}}</el-button></template></el-table-column>
+      <el-table-column label="操作" fixed="right" :width="tab==='list'?145:105"><template #default="{row}"><el-button type="primary" link @click="detail=row.id">{{!row.manage?'查看':tab==='issues'?'跟进':'详情 / 预览'}}</el-button></template></el-table-column>
     </el-table>
     <el-pagination v-if="tab!=='stats' && count" :disabled="pending" v-model:current-page="page" :total="count" :page-size="30" layout="total,prev,pager,next" @current-change="load(false)"/>
   </section>
@@ -934,4 +943,36 @@ header span{margin-right:auto}
 .el-pagination{justify-content:end;margin-top:16px}
 .reviews :deep(.el-tabs__nav-wrap:after){height:1px}
 .reviews :deep(.el-table th){background:#f3f6fa;color:#465a70}
+
+.catalog{background:#f3f6fb;padding:0 0 14px;color:#172942;--el-color-primary:#285be7;font:13px/1.55 "Microsoft YaHei UI","Microsoft YaHei",Arial,sans-serif;font-variant-numeric:tabular-nums}
+.filters{color:#12325c}
+.catalog header{background:white;padding:6px 15px;margin:0}
+.catalog h2{font-size:16px}
+.catalog :deep(.el-tabs__header){background:white;padding:0 16px;margin-bottom:12px}
+.filters,.result-head{background:white;border:1px solid #d6e2f4;border-radius:8px}
+.filters{padding:6px 15px 11px;font-size:12px}
+.filters .scope-row{font-size:12px;padding-left:80px;min-height:28px}
+.filters .scope-row>span{top:5px}
+.filters .scope-row button{font:inherit}
+.filters .scope-row button[data-shop]:not(:focus-visible){max-width:95px}
+.filters .scope-row [aria-pressed=true]{font-weight:600;color:#205bc1;background:#e8f1ff}
+.filters .logo-frame{width:86px;height:26px}
+.filters .logo-frame i{transform:translate(-50%,-50%) scale(calc(var(--scale)*.8))}
+.filters .review-tools{gap:7px;margin:7px 0 0}
+.catalog :deep(.el-button:not(.is-link)),.filters :deep(.el-input__wrapper),.filters :deep(.el-select__wrapper),.filters :deep(.el-date-editor){font-size:12px;min-height:30px;height:30px}
+.filters .shop-search{width:min(175px,100%)}
+.filters .shop-options{right:auto;left:0;max-width:65vw}
+.result-head{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin-top:14px;padding:12px 18px;border-bottom:0;border-radius:8px 8px 0 0}
+.result-head .reply-summary{font-size:12px;gap:2px}
+.result-head h3{font-size:15px;margin:0}
+.result-head strong{color:#255ccc}
+.spacer{flex:1}
+.result-head + .review-tools{margin:0;padding:0 18px 8px;background:white}
+.catalog :deep(.el-table){font-size:13px;--el-table-header-bg-color:#f5f8fc;--el-table-border-color:#e9eef5}
+.catalog :deep(th.el-table__cell .cell){font-size:12px;font-weight:500;color:#566982}
+.catalog :deep(.el-table td.el-table__cell){padding:11px 0}
+.catalog :deep(.cell){font-size:13px;line-height:20px;overflow-wrap:anywhere}
+.catalog .review-title{font-weight:600;color:#173557}
+@media(max-width:1100px){.filters{padding:6px}.filters .scope-row{padding-left:66px}.filters .shop-options{left:auto;right:0}}
+.reviews :deep(.review-preview-mask){background:#10233f60}
 </style>

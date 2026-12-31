@@ -122,7 +122,7 @@ const drillDay=d=>emit('drill',{start:d.date,end:d.date,...(star.value?{stars:st
     </div>
     </template>
   </section>
-  <div v-if="productsOnly">展开方式
+  <div v-if="productsOnly" class="dimensions">展开方式
     <el-radio-group :model-value="dimension || 'sku'" @change="v=>emit('dimension',v)">
       <el-radio-button value="sku">SKU</el-radio-button><el-radio-button value="product">平台商品</el-radio-button><el-radio-button value="shop">店铺</el-radio-button>
     </el-radio-group>
@@ -148,22 +148,37 @@ const drillDay=d=>emit('drill',{start:d.date,end:d.date,...(star.value?{stars:st
       <el-button :title="r.title" class="product-link" link type="primary" @click="emit('product',productFilter(r))">
         <span class="product-caption">{{r.title}}</span><small>{{r.code || [r.variants?.[0]?.shop,r.product_key,r.sku_key].filter(Boolean).join(' / ') || '未关联'}}</small>
       </el-button></div></template></el-table-column>
+    <el-table-column align="right" label="累计评分" min-width="130"><template #default="{row}">
+      <b>{{(row.official ?? row.all_avg)?.toFixed(2) ?? '—'}}</b><small class="rating-source">{{row.official!=null?'平台官方累计':'已同步评价加权'}}</small>
+    </template></el-table-column>
+    <el-table-column align="right" v-for="[field,name] in [['week_avg','近7天'],['month_avg','近30天']]" :key="field" :label="name">
+      <template #default="{row}">{{row[field]?.toFixed(2) ?? '—'}}</template>
+    </el-table-column>
+    <el-table-column align="right" label="较前7天"><template #default="{row}">
+      <span :class="{gain:row.change>0,loss:row.change<0}">{{row.change>0?'+':''}}{{row.change?.toFixed(2) ?? '—'}}</span>
+    </template></el-table-column>
     <el-table-column align="right" label="评价数"><template #default="{row:r}">
       <el-button link type="primary" @click="emit('drill',productFilter(r))">{{r.total}}</el-button>
     </template></el-table-column>
-    <el-table-column align="right" label="累计评分" min-width="130"><template #default="{row}">{{(row.official ?? row.all_avg)?.toFixed(2) ?? '—'}}<small>{{row.official?'平台官方累计':'已同步评价加权'}}</small></template></el-table-column>
-    <el-table-column align="right" label="近7天 / 30天" min-width="130"><template #default="{row}">{{row.week_avg?.toFixed(2) ?? '—'}} / {{row.month_avg?.toFixed(2) ?? '—'}}</template></el-table-column>
-    <el-table-column align="right" label="较前7天"><template #default="{row}">{{row.change?.toFixed(2) ?? '—'}}</template></el-table-column>
-    <el-table-column label="异常"><template #default="{row}">{{row.labels?.join(' · ') || '—'}}</template></el-table-column>
-    <el-table-column label="评分"><template #default="{row}">{{row.avg?.toFixed(2) ?? '—'}}</template></el-table-column>
-    <el-table-column label="好评率"><template #default="{row}">{{rate(row.good,row.valid)}}</template></el-table-column>
-    <el-table-column align="right" label="差评率"><template #default="{row}">{{rate(row.low,row.valid)}}</template></el-table-column>
-    <el-table-column label="低星"><template #default="{row:r}">
-      <el-button link @click="emit('drill',{metric:'low',...(productFilter(r))})">{{r.low}}</el-button>
-    </template></el-table-column><el-table-column prop="unanswered" label="未回复"/>
+    <el-table-column align="right" label="低星 / 差评率" min-width="126"><template #default="{row:r}">
+      <el-button link @click="emit('drill',{metric:'low',...(productFilter(r))})">{{r.low}} / {{rate(r.low,r.valid)}}</el-button>
+    </template></el-table-column>
+    <el-table-column label="异常" min-width="245"><template #default="{row}">
+      <span v-for="label in row.labels" :key="label" class="risk-chip">{{label}}</span><span v-if="!row.labels?.length">—</span>
+    </template></el-table-column>
+    <el-table-column label="期间评分" align="right"><template #default="{row}">{{row.avg?.toFixed(2) ?? '—'}}</template></el-table-column>
+    <el-table-column label="好评率" align="right"><template #default="{row}">{{rate(row.good,row.valid)}}</template></el-table-column>
+    <el-table-column prop="unanswered" label="未回复" align="right"/>
+    <el-table-column label="操作" fixed="right" width="75"><template #default="{row}">
+      <el-button link type="primary" @click="emit('product',productFilter(row))">详情</el-button>
+    </template></el-table-column>
   </el-table>
 </template>
 <style scoped>
+.rating-source{display:block;font-size:11px;color:#64778b}
+.risk-chip{display:inline-block;padding:2px 7px;margin:2px 4px 2px 0;font-size:12px;color:#99580e;background:#fff3e2;border-radius:4px}
+.gain{color:#087952}.loss{color:#c13c32}
+.dimensions{display:inline-flex;align-items:center;gap:8px;margin:6px 12px}
 .product-cell{display:flex;gap:8px;align-items:center}
 .product-cell .el-image{flex:none}
 .product-cell .product-link{min-width:0;height:auto}
