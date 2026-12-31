@@ -653,11 +653,10 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       </template>
     </template>
     <template v-if="tab==='products'">
-      <el-input v-model="query.product_search" placeholder="商品名称、内部编码、平台商品或 SKU" clearable @keyup.enter="apply"/>
+      <el-input class="product-search" v-model="query.product_search" placeholder="商品名称、内部编码、平台商品或 SKU" clearable @keyup.enter="apply"/>
       <el-select :model-value="query.anomalies?.split(',').filter(Boolean) || []" multiple clearable placeholder="同时命中的异常" @change="v=>{query.anomalies=v.join(',');apply()}">
         <el-option v-for="label in result?.anomaly_types" :key="label" :label="label" :value="label"/>
       </el-select>
-      <span v-if="!pending">共 {{count}} 个商品分组</span>
     </template>
     <template v-if="tab==='logs'">
         <el-select v-model="query.kind" clearable placeholder="操作类型"><el-option v-for="(label,key) in kinds" :key="key" :value="key" :label="label"/></el-select>
@@ -735,8 +734,8 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       <small>角标含未建单的历史低星，完成率仅统计实际工单</small>
     </div>
     <section v-if="['list','products'].includes(tab)" class="result-head">
-      <h3>{{tab==='list'?'评论记录':'商品评价'}} <strong>{{pending?'—':count}}</strong></h3>
-      <small>{{tab==='list'?'条评价':'个分组'}}</small>
+      <h3>{{tab==='list'?'评论记录':'商品评价　共'}} <strong>{{pending?'—':count}}</strong></h3>
+      <small>{{tab==='list'?'条评价':'个商品组'}}</small>
   <div v-if="tab==='list' && breakdown && !pending" class="scope-row reply-summary">
     <b>评论回复率 {{breakdown.denominator?(100*breakdown.sent/breakdown.denominator).toFixed(1)+'%':'—'}}</b>
     <button v-for="[key,label] in [['sent','已回复'],['reply_base','可回复或已回复'],['open','待回复'],['restricted','受限'],['unknown','状态未知']]"
@@ -747,6 +746,17 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
   </div>
 
       <span class="spacer"></span>
+      <template v-if="tab==='products'">
+        <el-select aria-label="商品分组" :model-value="query.group || 'spu'" @change="value=>{query.group=value;apply()}">
+          <el-option v-for="[value,label] in [['spu','内部 SPU'],['sku','内部 SKU'],['platform','平台商品'],['unmapped','未关联']]" :key="value" :value="value" :label="label"/>
+        </el-select>
+        <el-select aria-label="商品排序" v-model="query.sort" placeholder="默认排序" clearable @change="apply">
+          <el-option v-for="[value,label] in [['avg','低评分优先'],['low','低星数优先'],['rate','差评率优先'],['volume','评价数优先']]" :key="value" :value="value" :label="label"/>
+        </el-select>
+        <el-select aria-label="展开方式" v-model="dimension">
+          <el-option value="sku" label="展开 SKU"/><el-option value="product" label="展开平台商品"/><el-option value="shop" label="展开店铺"/>
+        </el-select>
+      </template>
       <el-button v-if="tab==='list'" :disabled="pending" @click="result?.rows.filter(r=>r.manage && !r.removed_at && !r.issue && r.replied===false && !r.attempt && r.platform!=='tiktok').forEach(r=>table.toggleRowSelection(r,true))">选择可操作项</el-button>
     <el-button :disabled="pending || busy || loading || !count || !canExport" :title="canExport?'':'部分店铺未获评论导出权限'" @click="exportCurrent">导出 Excel</el-button>
     <el-button v-if="tab==='list'" type="primary" :disabled="pending || !shops.some(s=>selected.includes(s.id) && s.manage && s.platform!=='tiktok')" @click="sync=true">同步评论</el-button>
@@ -762,12 +772,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       <el-button :disabled="pending" v-if="checked.length" :loading="busy" @click="preview">批量回复预览（{{checked.length}}）</el-button>
     </div>
     <template v-if="['stats','products'].includes(tab)">
-      <el-radio-group v-if="tab==='products'" :model-value="query.group || 'spu'" @change="value=>{query.group=value;apply()}">
-        <el-radio-button value="spu">内部 SPU</el-radio-button><el-radio-button value="sku">内部 SKU</el-radio-button>
-        <el-radio-button value="platform">平台商品</el-radio-button><el-radio-button value="unmapped">未关联</el-radio-button>
-      </el-radio-group>
-      <el-radio-group v-if="tab==='products'" v-model="query.sort" @change="apply"><el-radio-button value="avg">低评分优先</el-radio-button><el-radio-button value="low">低星数优先</el-radio-button><el-radio-button value="rate">差评率优先</el-radio-button><el-radio-button value="volume">评价数优先</el-radio-button></el-radio-group>
-      <ReviewStats v-if="tab==='stats'?result?.trend:result?.products" :products-only="tab==='products'" :expanded-keys="expandedProducts" :dimension="dimension" @expand="keys=>expandedProducts=keys" @dimension="key=>dimension=key" @history="logHistory('product_alert')" :data="result" @drill="drill" @topic-products="topicProducts" @problems="shopProblems" @product="showProduct"/>
+      <ReviewStats v-if="tab==='stats'?result?.trend:result?.products" :products-only="tab==='products'" :expanded-keys="expandedProducts" :dimension="dimension" @expand="keys=>expandedProducts=keys" @history="logHistory('product_alert')" :data="result" @drill="drill" @topic-products="topicProducts" @problems="shopProblems" @product="showProduct"/>
     </template>
     <template v-else-if="tab==='logs'">
       <el-table max-height="48vh" :data="result?.rows || []">
@@ -824,9 +829,9 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
           <small v-if="r.first_seen_at"> · 首次同步 {{stamp(r.first_seen_at)}} {{r.imported_history?'历史导入':''}}</small></template>
         </template>
       </el-table-column>
-      <el-table-column label="买家评价与中文" :min-width="tab==='list'?535:280">
+      <el-table-column label="买家评价与中文" :min-width="tab==='list'?488:280">
         <template #default="{row:r}">
-          <b class="stars">{{'★'.repeat(r.stars)}}</b>
+          <b class="stars">{{'★'.repeat(r.stars)}}<span v-if="tab==='list'">{{'★'.repeat(Math.max(0,5-r.stars))}}</span></b>
           <small>{{({good:'好评',neutral:'中评',low:'差评'})[r.sentiment]}} · {{r.topics?.join('、') || '未分类'}}</small>
           <el-tag v-if="tab==='list' && r.issue" type="warning">{{levels[r.issue.level]}}</el-tag>
           <p :class="{clamp:r.text.length>80 && !expanded.includes(r.id)}">{{r.text || '仅评分'}}</p>
@@ -841,7 +846,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
           <small v-if="r.first_seen_at"> · 首次同步 {{stamp(r.first_seen_at)}} {{r.imported_history?'历史导入':''}}</small>
         </template>
       </el-table-column>
-      <el-table-column label="回复与处理状态" min-width="175">
+      <el-table-column label="回复与处理状态" :min-width="tab==='list'?222:175">
         <template #default="{row:r}">
           {{r.reply_state}} · {{r.reply_method || r.reply_reason || '仅预览'}}
           <p v-if="r.response" class="clamp" :title="r.response">{{r.response}}</p>
@@ -951,10 +956,10 @@ header span{margin-right:auto}
 .catalog :deep(.el-tabs__header){background:white;padding:0 16px;margin-bottom:12px}
 .filters,.result-head{background:white;border:1px solid #d6e2f4;border-radius:8px}
 .filters{padding:6px 15px 11px;font-size:12px}
-.filters .scope-row{font-size:12px;padding-left:80px;min-height:28px}
+.filters .scope-row{font-size:12px;padding-left:80px;min-height:31px}
 .filters .scope-row>span{top:5px}
 .filters .scope-row button{font:inherit}
-.filters .scope-row button[data-shop]:not(:focus-visible){max-width:95px}
+.filters .scope-row button[data-shop]:not(:focus-visible){max-width:80px}
 .filters .scope-row [aria-pressed=true]{font-weight:600;color:#205bc1;background:#e8f1ff}
 .filters .logo-frame{width:86px;height:26px}
 .filters .logo-frame i{transform:translate(-50%,-50%) scale(calc(var(--scale)*.8))}
@@ -964,6 +969,8 @@ header span{margin-right:auto}
 .filters .shop-options{right:auto;left:0;max-width:65vw}
 .result-head{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin-top:14px;padding:12px 18px;border-bottom:0;border-radius:8px 8px 0 0}
 .result-head .reply-summary{font-size:12px;gap:2px}
+.result-head .el-select{width:144px}
+.filters .product-search{flex:1;min-width:min(330px,100%)}
 .result-head h3{font-size:15px;margin:0}
 .result-head strong{color:#255ccc}
 .spacer{flex:1}
@@ -972,6 +979,9 @@ header span{margin-right:auto}
 .catalog :deep(th.el-table__cell .cell){font-size:12px;font-weight:500;color:#566982}
 .catalog :deep(.el-table td.el-table__cell){padding:11px 0}
 .catalog :deep(.cell){font-size:13px;line-height:20px;overflow-wrap:anywhere}
+.catalog :deep(.product-metrics td.el-table__cell){padding:8px 0}
+.catalog .stars{color:#ed9c22;letter-spacing:1px;margin-right:8px}
+.catalog .stars span{color:#dce3ee}
 .catalog .review-title{font-weight:600;color:#173557}
 @media(max-width:1100px){.filters{padding:6px}.filters .scope-row{padding-left:66px}.filters .shop-options{left:auto;right:0}}
 .reviews :deep(.review-preview-mask){background:#10233f60}

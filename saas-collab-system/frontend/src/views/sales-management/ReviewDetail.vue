@@ -68,6 +68,7 @@ async function confirmReply(){
 const restored=ref(false),cacheHint=ref(''),language=ref(''),sourceDraft=ref('')
 const languages=computed(()=>[...new Set(['en','fil','ms','id','vi','th',...(row.value?.templates || []).map(t=>t.language)])])
 const templates=computed(()=>(row.value?.templates || []).filter(t=>!language.value || t.language===language.value))
+const chosenTemplate = computed(()=>templates.value.find(t=>t.content===text.value)?.content)
 async function translateDraft(){
   const current=row.value, source=sourceDraft.value, target=language.value
   if(!current?.translation_enabled || !source.trim() || !target || busy.value)return
@@ -249,11 +250,14 @@ async function follow(operation,afterId){
         <template v-if="row.suggestion_trace?.template">建议模板 {{row.suggestion_trace.template}} · 优先级 {{row.suggestion_trace.priority}}</template>
         <template v-else>{{row.suggestion_trace?.reason || '暂无匹配建议'}}</template>
       </p>
-      <p v-if="!templates.length">当前站点和语言下没有可用模板。</p>
+      <div class="template-pickers">
       <el-select v-model="language" clearable placeholder="买家语言 · 全部模板" @change="preview=false">
         <el-option v-for="code in languages" :key="code" :value="code" :label="({en:'英语',fil:'菲律宾语',ms:'马来语',id:'印尼语',vi:'越南语',th:'泰语'})[code] || code"/>
       </el-select>
-      <el-button v-for="t in templates" :key="t.name" @click="text=t.content;preview=false">{{t.name}} · {{t.language}} · {{t.site || '通用站点'}}</el-button>
+        <el-select aria-label="回复模板" :disabled="!templates.length" :placeholder="templates.length?'选择匹配模板':'当前站点和语言暂无模板'" :model-value="chosenTemplate" @change="value=>{text=value;preview=false}">
+          <el-option v-for="(t,i) in templates" :key="i" :value="t.content" :label="[t.name,t.language,t.site || '通用站点'].join(' · ')"/>
+        </el-select>
+      </div>
       <fieldset class="draft-internal"><legend>内部校对</legend>
       <el-input v-model="sourceDraft" type="textarea" placeholder="中文草稿，仅供内部校对" maxlength="500"/>
       <el-button v-if="row.translation_enabled" :disabled="busy || !sourceDraft.trim() || !language" @click="translateDraft">翻译为选定买家语言</el-button>
@@ -335,6 +339,7 @@ async function follow(operation,afterId){
 </el-drawer>
 </template>
 <style scoped>
+.template-pickers{display:grid;grid-template-columns:2fr 3fr;gap:10px;margin:10px 0}
 .product-head{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;align-items:center}
 .product-head>div:last-child{min-width:0}
 .product-head h3,.detail p{margin:5px 0}
@@ -346,7 +351,9 @@ async function follow(operation,afterId){
 .detail legend{font-weight:600;color:#294861}
 .detail article{padding:10px 0;margin:0}
 .detail{font-size:13px;line-height:1.5;color:#183459;overflow-wrap:anywhere}
-.summary-card{border-radius:8px;border:1px solid #dce5f1;background:#f5f8fc}
+.summary-card{border-radius:8px;border:1px solid #dce5f1;background:white}
+.summary-card .original{background:#f7f9fd;padding:12px 15px}
+.summary-card .original blockquote{margin:6px 0}
 .product-head.unpictured{grid-template-columns:1fr}
 .product-head{border-bottom:1px solid #e0e8f2}
 .review-rating,.detail-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}

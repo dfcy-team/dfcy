@@ -2,7 +2,7 @@
 import ReviewFormula from './ReviewFormula.vue'
 import { computed, ref } from 'vue'
 const props = defineProps({ data: Object, productsOnly: Boolean, trendOnly: Boolean, expandedKeys:Array, dimension:String })
-const emit = defineEmits(['drill','product','expand','dimension','history','problems','topicProducts'])
+const emit = defineEmits(['drill','product','expand','history','problems','topicProducts'])
 const allTopics=ref(false)
 const identity=row=>JSON.stringify(productFilter(row))
 const anomaly=ref('')
@@ -122,12 +122,7 @@ const drillDay=d=>emit('drill',{start:d.date,end:d.date,...(star.value?{stars:st
     </div>
     </template>
   </section>
-  <div v-if="productsOnly" class="dimensions">展开方式
-    <el-radio-group :model-value="dimension || 'sku'" @change="v=>emit('dimension',v)">
-      <el-radio-button value="sku">SKU</el-radio-button><el-radio-button value="product">平台商品</el-radio-button><el-radio-button value="shop">店铺</el-radio-button>
-    </el-radio-group>
-  </div>
-  <el-table v-if="productsOnly" :row-key="identity" :expand-row-keys="expandedKeys" @expand-change="(_,rows)=>emit('expand',rows.map(identity))" :data="data.products.rows" empty-text="当前范围暂无商品评价">
+  <el-table class="product-metrics" v-if="productsOnly" :row-key="identity" :expand-row-keys="expandedKeys" @expand-change="(_,rows)=>emit('expand',rows.map(identity))" :data="data.products.rows" empty-text="当前范围暂无商品评价">
     <el-table-column type="expand">
       <template #default="{row}">
         <el-table :data="grouped(row)">
@@ -142,43 +137,43 @@ const drillDay=d=>emit('drill',{start:d.date,end:d.date,...(star.value?{stars:st
         </el-table>
       </template>
     </el-table-column>
-    <el-table-column label="商品 / SKU" min-width="240"><template #default="{row:r}">
+    <el-table-column label="商品 / SPU" min-width="272"><template #default="{row:r}">
       <div class="product-cell">
       <el-image v-if="r.picture" :src="r.picture" fit="contain" style="width:44px;height:44px"/>
       <el-button :title="r.title" class="product-link" link type="primary" @click="emit('product',productFilter(r))">
-        <span class="product-caption">{{r.title}}</span><small>{{r.code || [r.variants?.[0]?.shop,r.product_key,r.sku_key].filter(Boolean).join(' / ') || '未关联'}}</small>
+        <span class="product-caption">{{r.title || r.product_key || r.variants?.[0]?.product || '暂无商品名称'}}</span><small>{{r.code || [r.variants?.[0]?.shop,r.product_key,r.sku_key].filter(Boolean).join(' / ') || '未关联'}}</small>
       </el-button></div></template></el-table-column>
-    <el-table-column align="right" label="累计评分" min-width="130"><template #default="{row}">
-      <b>{{(row.official ?? row.all_avg)?.toFixed(2) ?? '—'}}</b><small class="rating-source">{{row.official!=null?'平台官方累计':'已同步评价加权'}}</small>
+    <el-table-column label="累计评分" min-width="149"><template #default="{row}">
+      <b>{{(row.official ?? row.all_avg)?.toFixed(2) ?? '—'}}</b> <small>期间 {{row.avg?.toFixed(2) ?? '—'}}</small><small class="rating-source">{{row.official!=null?'平台官方累计':'已同步评价加权'}}</small>
     </template></el-table-column>
-    <el-table-column align="right" v-for="[field,name] in [['week_avg','近7天'],['month_avg','近30天']]" :key="field" :label="name">
+    <el-table-column min-width="99" v-for="[field,name] in [['week_avg','近 7 天'],['month_avg','近 30 天']]" :key="field" :label="name">
       <template #default="{row}">{{row[field]?.toFixed(2) ?? '—'}}</template>
     </el-table-column>
-    <el-table-column align="right" label="较前7天"><template #default="{row}">
+    <el-table-column label="7 天变化" min-width="100"><template #default="{row}">
       <span :class="{gain:row.change>0,loss:row.change<0}">{{row.change>0?'+':''}}{{row.change?.toFixed(2) ?? '—'}}</span>
     </template></el-table-column>
-    <el-table-column align="right" label="评价数"><template #default="{row:r}">
+    <el-table-column label="新增评价" min-width="108"><template #default="{row:r}">
       <el-button link type="primary" @click="emit('drill',productFilter(r))">{{r.total}}</el-button>
+      <small class="rating-source">未回复 {{r.unanswered}}</small>
     </template></el-table-column>
-    <el-table-column align="right" label="低星 / 差评率" min-width="126"><template #default="{row:r}">
+    <el-table-column label="差评数 / 率" min-width="144"><template #default="{row:r}">
       <el-button link @click="emit('drill',{metric:'low',...(productFilter(r))})">{{r.low}} / {{rate(r.low,r.valid)}}</el-button>
+      <small class="rating-source">好评率 {{rate(r.good,r.valid)}}</small>
     </template></el-table-column>
-    <el-table-column label="异常" min-width="245"><template #default="{row}">
+    <el-table-column label="异常" min-width="320"><template #default="{row}">
       <span v-for="label in row.labels" :key="label" class="risk-chip">{{label}}</span><span v-if="!row.labels?.length">—</span>
     </template></el-table-column>
-    <el-table-column label="期间评分" align="right"><template #default="{row}">{{row.avg?.toFixed(2) ?? '—'}}</template></el-table-column>
-    <el-table-column label="好评率" align="right"><template #default="{row}">{{rate(row.good,row.valid)}}</template></el-table-column>
-    <el-table-column prop="unanswered" label="未回复" align="right"/>
     <el-table-column label="操作" fixed="right" width="75"><template #default="{row}">
       <el-button link type="primary" @click="emit('product',productFilter(row))">详情</el-button>
     </template></el-table-column>
   </el-table>
 </template>
 <style scoped>
-.rating-source{display:block;font-size:11px;color:#64778b}
+.product-metrics small{font-size:11px;color:#64778b}
+.product-metrics .product-caption{font-weight:600;color:#173557}
+.rating-source{display:block;line-height:16px;font-size:11px;color:#64778b}
 .risk-chip{display:inline-block;padding:2px 7px;margin:2px 4px 2px 0;font-size:12px;color:#99580e;background:#fff3e2;border-radius:4px}
 .gain{color:#087952}.loss{color:#c13c32}
-.dimensions{display:inline-flex;align-items:center;gap:8px;margin:6px 12px}
 .product-cell{display:flex;gap:8px;align-items:center}
 .product-cell .el-image{flex:none}
 .product-cell .product-link{min-width:0;height:auto}

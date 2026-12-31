@@ -44,6 +44,9 @@ function historyChanged(){
 }
 const base={...props.scope.key,stores:props.scope.stores,start:props.scope.range[0],end:props.scope.range[1]}
 const title=computed(()=>data.value?.products.rows[0])
+const allDates=ref(false)
+const recentDates=computed(()=>[...(data.value?.trend || [])].filter(d=>d.total>0).sort((a,b)=>String(b.date).localeCompare(String(a.date))).slice(0,7))
+const masterLinks=computed(()=>[...new Map((title.value?.variants || []).filter(v=>v.master_id).map(v=>[v.master_id,v.internal])).entries()])
 const score=n=>n==null?'—':n.toFixed(2)
 let revision=0
 async function load(){
@@ -78,25 +81,36 @@ onBeforeUnmount(()=>revision++)
 </script>
 <template>
 <main class="product-review">
-  <el-button @click="$emit('back')">返回原页面</el-button>
+  <div class="product-actions">
+    <el-button link type="primary" @click="$emit('back')">返回原页面</el-button>
+    <a v-if="masterLinks.length===1" :href="'/products/master/'+masterLinks[0][0]" target="_blank" rel="noopener">商品管理 ↗</a>
+    <details v-else-if="masterLinks.length"><summary>商品管理</summary>
+      <a v-for="[id,label] in masterLinks" :key="id" :href="'/products/master/'+id" target="_blank" rel="noopener">{{label}} ↗</a>
+    </details>
+    <small v-else>暂无可访问的关联商品档案</small>
+  </div>
   <p v-if="base.topic">问题分类 · {{base.topic}} · 评价样本限此分类，平台官方累计评分按商品展示。</p>
   <el-alert v-if="error" type="error" :title="error" :closable="false"/>
   <el-button v-if="error" @click="load">重试</el-button>
   <template v-if="data">
     <section class="persistent-summary" :class="{pictured:title?.picture}">
-      <div v-if="title?.picture"><el-image :src="title.picture" fit="contain" style="width:84px;height:84px"/>
+      <div v-if="title?.picture"><el-image :src="title.picture" fit="contain" style="width:86px;height:86px"/>
       </div><div class="identity">
-  <h2 :title="title?.title">商品评价详情 · {{title?.title || base.product || title?.code}}</h2>
+        <h2 :title="title?.title">{{title?.title || base.product || title?.code}}</h2>
+      <p>{{title?.code || base.product || '未关联'}}　{{[...new Set(title?.variants?.map(v=>v.sku).filter(Boolean))].slice(0,5).join(' / ')}}</p>
+      <span v-for="label in title?.labels" :key="label" class="product-risk">{{label}}</span>
+      <details><summary>评分来源 · {{data.rating?.source || '已同步评价加权'}}</summary>
   <p>{{scope.range.join(' 至 ')}} · 北京时间 · 仅在当前授权范围内统计</p>
-      <p>商品编码 · {{title?.code || base.product || '未关联'}}</p>
+
       <p>累计评分来源 · {{data.rating?.source || '已同步评价加权'}} · {{data.rating?.at?'采集于 '+stamp(data.rating.at):'计算于 '+stamp(data.as_of)}} · 期间评分按有效原评加权</p>
       <details v-if="data.rating_history?.length"><summary>平台评分快照</summary>
         <p v-for="point in data.rating_history" :key="point.at">{{stamp(point.at)}} · {{point.source}} · {{point.value ?? '官方值不可用'}}</p>
       </details>
       <small v-else>暂无可用的单店官方累计评分，当前为系统统计。</small>
+      </details>
       <p v-for="item in data.abnormal" :key="item.store_id+item.product">{{item.product}} · {{item.labels.join('、')}}</p>
       </div>
-      <div class="scores"><article v-for="[key,name] in [['lifetime','累计'],['week','近 7 天'],['month','近 30 天']]" :key="key">
+      <div class="scores"><article v-for="[key,name] in [['lifetime',data.rating?.value!=null?'平台累计评分':'系统累计评分'],['week','近 7 天'],['month','近 30 天']]" :key="key">
         {{name}} <strong>{{score(key==='lifetime' ? data.rating?.value ?? data[key].avg : data[key].avg)}}</strong> 已同步 {{data[key].valid}} 条
         <span v-if="key!=='lifetime'"> · 前期 {{score(data[key].previous)}}</span>
       </article>
@@ -107,15 +121,26 @@ onBeforeUnmount(()=>revision++)
       <el-tab-pane v-for="name in ['商品概览','评价分析','买家评价','差评与售后']" :key="name" :name="name" :label="name"/>
     </el-tabs>
     <template v-if="tab==='商品概览'">
-      <details open>
-        <summary>每日星级分布 · 点击数量查看原评</summary>
-        <el-table :data="data.trend" max-height="350">
-          <el-table-column prop="date" label="日期"/><el-table-column prop="total" label="评价量"/>
+      <div class="product-actions">
+        <h3>历史评分与新增评价<small>{{allDates?'所选期间全部日期':'最近 7 个有记录的日期'}} · 已同步评价计算</small></h3>
+        <el-button link type="primary" @click="allDates=!allDates">{{allDates?'最近 7 个有记录的日期':'全部日期'}}</el-button>
+      </div>
+      <el-table :data="allDates?data.trend:recentDates" :max-height="allDates?420:undefined">
+          <el-table-column label="日期" min-width="200"><template #default="{row}">
+            <el-button link type="primary" :disabled="!row.total" @click="change('买家评价',{start:row.date,end:row.date})">{{row.date}}</el-button>
+          </template></el-table-column>
+          <el-table-column prop="total" label="评价量"/>
+          <el-table-column label="均分"><template #default="{row}">{{score(row.avg)}}</template></el-table-column>
           <el-table-column v-for="star in 5" :key="star" :label="star+' 星'"><template #default="{row}">
             <el-button link :disabled="!row.stars?.[star]" @click="change('买家评价',{start:row.date,end:row.date,stars:star})">{{row.stars?.[star] || 0}}</el-button>
           </template></el-table-column>
-        </el-table>
-      </details>
+      </el-table>
+      <h3>商品异常记录</h3>
+      <small>当前筛选范围 · 按店铺或 SPU 聚合。历史记录仅供查看。</small>
+      <div class="rule-links">
+        <el-button v-for="e in [...(data.cross_history || []),...(data.history || [])].slice(0,6)" :key="e.id" @click="evidence=e.id">{{e.action}} · 查看规则</el-button>
+        <el-button link type="primary" @click="change('差评与售后')">全部历史与售后</el-button>
+      </div>
       <section v-if="base.spu && scope.stores.includes(',')">
         <el-switch v-model="cross" active-text="按当前授权店铺跨店试算 SPU 预警" @change="data=null;load()"/>
         <p v-if="cross">按各店差评定义试算，优先使用范围匹配的监控店阈值，否则使用所选店铺中 ID 最小店铺的阈值。历史仅显示已授权范围的监控预览。</p>
@@ -140,39 +165,52 @@ onBeforeUnmount(()=>revision++)
     </template>
     <template v-else-if="tab==='评价分析'">
       <div class="comparison-grid">
-        <section class="shop-breakdown">
-      <h3>平台与店铺小计</h3>
-      <section v-for="group in data.by_platform" :key="group.platform">
-        <el-button link type="primary" @click="change('买家评价',{product_platform:group.platform})">
-          {{group.platform}} · {{group.total}} 条 · 均分 {{score(group.avg)}}
-        </el-button>
-        <el-button v-for="shop in data.by_store.filter(s=>s.platform===group.platform)" :key="shop.store_id"
-          link @click="change('买家评价',{store_id:shop.store_id})">{{shop.store__code}} · {{shop.total}} 条 · 均分 {{score(shop.avg)}}</el-button>
-      </section>
-          <p v-if="!data.by_platform?.length">暂无可比较的店铺样本</p>
+        <section>
+          <h3>平台与店铺</h3>
+          <table><tbody>
+            <tr v-for="shop in data.by_store" :key="shop.store_id">
+              <td><button @click="change('买家评价',{store_id:shop.store_id})">{{shop.platform}} · {{shop.store__code}}</button></td>
+              <td>{{shop.total}} 条</td><td>{{score(shop.avg)}} 分<small>期间均分 · 已同步评价</small></td>
+            </tr>
+          </tbody></table>
+          <p v-if="!data.by_store?.length">暂无可比较的店铺样本</p>
+          <div class="platform-totals">
+            <button v-for="group in data.by_platform" :key="group.platform" @click="change('买家评价',{product_platform:group.platform})">{{group.platform}} 小计 · {{group.total}} 条 · {{score(group.avg)}} 分</button>
+          </div>
         </section>
         <section>
-      <h3>规格比较</h3>
-      <el-table :data="data.comparison">
-        <el-table-column prop="platform" label="平台"/><el-table-column prop="store__code" label="店铺"/>
-        <el-table-column label="规格"><template #default="{row}">{{row.sku || '未知规格'}}</template></el-table-column><el-table-column label="评分"><template #default="{row}">{{score(row.avg)}}</template></el-table-column>
-        <el-table-column label="评价数"><template #default="{row}"><el-button link @click="change('买家评价',{store_id:row.store_id,product:row.product,sku:row.sku})">{{row.total}}</el-button></template></el-table-column>
-      </el-table>
+          <h3>SKU</h3>
+          <table><tbody>
+            <tr v-for="r in data.comparison" :key="JSON.stringify([r.store_id,r.product,r.sku])">
+              <td><button @click="change('买家评价',{store_id:r.store_id,product:r.product,sku:r.sku})">{{r.sku || '未知规格'}}</button><small>{{r.platform}} · {{r.store__code}} · {{r.product}}</small></td>
+              <td>{{r.total}} 条</td><td>{{score(r.avg)}} 分</td>
+            </tr>
+          </tbody></table>
+          <p v-if="!data.comparison?.length">暂无规格数据</p>
         </section>
-        <section>
-          <h3>问题分类</h3>
-          <el-button v-for="(count,topic) in data.topics" :key="topic" link @click="change('买家评价',{topic})">{{topic}} · {{count}}</el-button>
-          <p v-if="!Object.keys(data.topics || {}).length">当前范围暂无已识别问题</p>
-        </section>
-        <section>
-      <h3>投诉关键词</h3><p><el-button v-for="(count,word) in data.keywords" :key="word" link type="primary"
-        @click="change('买家评价',{keyword:word})">{{word}} · {{count}}</el-button></p>
-          <p v-if="!Object.keys(data.keywords || {}).length">当前范围暂无投诉关键词</p>
+        <section v-for="[name,field,items] in [['问题分类','topic',data.topics],['高频投诉关键词','keyword',data.keywords]]" :key="field">
+          <h3>{{name}}</h3>
+          <table><tbody>
+            <tr v-for="[label,count] in Object.entries(items || {}).sort((a,b)=>b[1]-a[1])" :key="label">
+              <td><button @click="change('买家评价',{[field]:label})">{{label}}</button></td><td>{{count}} 条</td>
+              <td><button @click="change('买家评价',{[field]:label})">查看原评</button></td>
+            </tr>
+          </tbody></table>
+          <p v-if="!Object.keys(items || {}).length">当前范围暂无{{name}}</p>
         </section>
       </div>
       <ReviewStats trend-only :data="data" @drill="q=>change(q.stage?'差评与售后':'买家评价',q)" @product="q=>change('买家评价',q)"/>
     </template>
     <template v-else>
+      <div class="buyer-tools">
+      <h3>{{tab==='买家评价'?'买家评价':'历史差评、售后及预警记录'}}</h3>
+      <el-switch v-if="tab==='差评与售后'" v-model="allHistory" active-text="全部历史" inactive-text="所选期间"
+        @change="page=1;load()"/>
+      <p v-if="filter.keyword">命中关键词 · {{filter.keyword}}</p>
+      <el-input v-model="filter.q" clearable placeholder="原文或译文" @keyup.enter="page=1;load()"/>
+      <el-button v-if="tab==='买家评价'" @click="emit('filter',{...base,...filter})">在评论列表筛选这些评价</el-button>
+      <el-button @click="page=1;load()">查询</el-button><el-button @click="change(tab)">重置</el-button>
+      </div>
       <template v-if="tab==='差评与售后'">
         <details>
           <summary>商品预警历史 · 仅预览（当前页 {{(data.history?.length || 0)+(data.cross_history?.length || 0)}} 条）</summary>
@@ -184,20 +222,16 @@ onBeforeUnmount(()=>revision++)
         <div v-if="data.cross_total>50">跨店记录<el-pagination v-model:current-page="crossPage" :page-size="50" :total="data.cross_total" layout="total,prev,pager,next" @current-change="historyChanged"/></div>
         </details>
       </template>
-      <el-switch v-if="tab==='差评与售后'" v-model="allHistory" active-text="全部历史" inactive-text="所选期间"
-        @change="page=1;load()"/>
-      <p v-if="filter.keyword">命中关键词 · {{filter.keyword}}</p>
-      <el-input v-model="filter.q" clearable placeholder="原文或译文" @keyup.enter="page=1;load()"/>
-      <el-button v-if="tab==='买家评价'" @click="emit('filter',{...base,...filter})">在评论列表筛选这些评价</el-button>
-      <el-button @click="page=1;load()">查询</el-button><el-button @click="change(tab)">重置</el-button>
       <section class="buyer-reviews">
         <el-empty v-if="rows && !rows.count" description="当前条件没有买家评价"/>
         <div v-for="row in rows?.rows" :key="row.id" class="buyer-row">
           <div>
-            <b>{{row.stars}} 星 · {{row.name}} · {{stamp(row.posted)}}</b>
-            <small> {{row.sku || '未知规格'}} · 负责人 {{row.issue?.owner_name || '—'}}</small>
+            <b>{{row.name}}　{{row.sku || '未知规格'}}</b>　<span class="rating-stars" :aria-label="row.stars+' 星'">{{'★'.repeat(row.stars || 0)}}</span>　{{stamp(row.posted)}}
+            <small v-if="row.issue"> 负责人 {{row.issue?.owner_name || '—'}}</small>
             <p>{{row.text || '仅评分'}}</p>
             <p v-if="row.text">中文 · {{row.chinese || row.translation || '暂无译文'}}</p>
+          </div>
+          <div v-if="row.images?.length || row.videos?.length" class="buyer-media">
             <el-image v-for="(src,i) in row.images" :key="src" :src="src" :preview-src-list="row.images" :initial-index="i" preview-teleported fit="cover">
               <template #error>图片失效</template>
             </el-image>
@@ -222,30 +256,44 @@ onBeforeUnmount(()=>revision++)
 <style scoped>
 .comparison-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:14px}
 @media(max-width:950px){.comparison-grid{grid-template-columns:1fr}}
-.shop-breakdown section{display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:8px 0;border-bottom:1px solid #e1e8f2}
-.shop-breakdown :deep(.el-button){margin:0}
-.comparison-grid>section{min-width:0;border:1px solid #dbe5ef;padding:12px;border-radius:8px}
-.persistent-summary{display:grid;grid-template-columns:minmax(0,1fr) minmax(480px,45%);align-items:center;gap:16px;padding:12px 0;overflow-wrap:anywhere}
-.persistent-summary.pictured{grid-template-columns:84px minmax(0,1fr) minmax(480px,45%)}
+.comparison-grid>section{min-width:0;border:1px solid #e1e8f2;padding:12px 14px;border-radius:6px;background:#f8faff}
+.comparison-grid table{border-collapse:collapse;width:100%;table-layout:fixed}
+.comparison-grid td{padding:7px 6px;border-bottom:1px solid #e9eef5}
+.comparison-grid td:nth-child(2){width:19%}
+.comparison-grid td:last-child{width:39%}
+.comparison-grid button{font:inherit;background:none;border:0;color:#285be7;cursor:pointer;overflow-wrap:anywhere;text-align:left}
+.product-review small{display:block;font-size:12px;font-weight:400;color:#708198}
+.rating-stars{color:#ca8010;letter-spacing:1px}
+.product-actions,.rule-links,.platform-totals{display:flex;gap:9px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+.product-actions a{display:inline-block;padding:5px 10px;border:1px solid #d4deeb;border-radius:5px;text-decoration:none;color:inherit}
+.rule-links,.platform-totals{justify-content:flex-start;margin:10px 0}
+.product-risk{background:#fff3e2;color:#ac600e;font-size:12px;padding:2px 7px;border-radius:4px;margin-right:4px}
+.persistent-summary{display:grid;grid-template-columns:minmax(0,1fr) minmax(480px,32%);align-items:center;gap:16px;padding:12px 0;overflow-wrap:anywhere}
+.persistent-summary.pictured{grid-template-columns:86px minmax(0,1fr) minmax(480px,32%)}
 .identity{color:#566982;font-size:12px}
 .identity h2{color:#12325c}
 .product-review :deep(.el-table){font-size:13px;--el-table-header-bg-color:#f5f8fc}
 .product-review :deep(.el-table th){font-size:12px;font-weight:500}
 .product-review h3{font-size:14px;margin:6px 0 10px}
 .persistent-summary p{margin:4px 0}
-@media(max-width:1150px){.persistent-summary,.persistent-summary.pictured{grid-template-columns:1fr}.persistent-summary.pictured{grid-template-columns:84px 1fr}.scores{grid-column:1/-1}}
+@media(max-width:1150px){.persistent-summary,.persistent-summary.pictured{grid-template-columns:1fr}.persistent-summary.pictured{grid-template-columns:86px 1fr}.scores{grid-column:1/-1}}
 
 .product-review h2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin:8px 0;font-size:18px}
-.buyer-row{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:8px;border-top:1px solid #dce4ec;padding:14px 0}
+.buyer-tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
+.buyer-tools h3{margin:0 auto 0 0}
+.buyer-tools .el-input{width:200px}
+.buyer-row .buyer-media{flex:0 1 auto;max-width:35%}
+.buyer-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;border-top:1px solid #dce4ec;padding:10px 0;min-height:88px;box-sizing:border-box}
 .buyer-row>div{flex:1 1 340px;min-width:0}
 .buyer-row aside{font-size:12px;color:#566982}
-.buyer-row p{white-space:pre-wrap;margin:5px 0}
+.buyer-row p{white-space:pre-wrap;margin:2px 0}
 .buyer-row .el-image{width:62px;height:62px;margin-right:6px}
-.product-review summary{cursor:pointer;padding:10px 0}
+.product-review summary{cursor:pointer;padding:4px 0}
+.product-review .identity summary{padding:1px 0}
 .product-review{padding:17px 19px;background:white;border:1px solid #e1e8f2;border-radius:8px;font:13px/1.55 "Microsoft YaHei UI","Microsoft YaHei",Arial,sans-serif;--el-color-primary:#285be7;color:#20334a;overflow-wrap:anywhere}
 .scores{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;font-size:12px;color:#566982}
 .scores article{background:white;padding:0}
-.scores strong{display:block;font-size:26px;color:#132c48;margin:4px 0}
+.scores strong{display:block;font:600 28px/1.5 Arial;color:#172942;margin:4px 0}
 @media(max-width:600px){.scores{grid-template-columns:repeat(2,1fr)}}
 article{flex:1;padding:10px;background:#f5f8fd;border-radius:8px}
 strong{font-size:24px;margin:0 10px}

@@ -994,3 +994,20 @@ it('keeps the same product and score source on all four detail tabs',async()=>{
     }
   }finally{w.unmount()}
 })
+
+it('drills the newest seven nonempty product dates without mutating the full series',async()=>{
+  const trend=Array.from({length:10},(_,i)=>({date:'2026-12-'+(10+i),total:i===8?0:1}))
+  const period={avg:4,valid:9}
+  request.mockResolvedValueOnce(ok({products:{rows:[]},trend,comparison:[],by_platform:[],lifetime:period,week:period,month:period}))
+  const w=shallowMount(ReviewProduct,{props:{scope:{stores:'3',range:['2026-12-01','2026-12-30'],key:{product:'A'}}},global})
+  try{
+    await flushPromises()
+    expect(w.vm.recentDates.map(r=>r.date.slice(-2))).toEqual(['19','17','16','15','14','13','12'])
+    expect(w.vm.data.trend.map(r=>r.total)).toEqual([1,1,1,1,1,1,1,1,0,1])
+    request.mockResolvedValueOnce(ok({rows:[],count:0}))
+    const {date}=w.vm.recentDates[0]
+    w.vm.change('买家评价',{start:date,end:date,stars:2})
+    await flushPromises()
+    expect(request.mock.calls.at(-1)[0].params).toMatchObject({product:'A',stores:'3',start:date,end:date,stars:2,page:1})
+  }finally{w.unmount()}
+})
