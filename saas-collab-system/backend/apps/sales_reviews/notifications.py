@@ -1,25 +1,48 @@
-"""Only fresh events can register a one-shot post-commit callback. No outbox replay."""
+"""Only fresh, unattempted alerts can recover. Ambiguous attempts are terminal."""
 
 from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
-from apps.integrations.feishu_delivery import FeishuMessageService, card, REVIEW_PREVIEW
+from apps.integrations.feishu_delivery import FeishuMessageService as MessageService, card, REVIEW_PREVIEW
 from apps.integrations.models import FeishuConfigRule, FeishuConnection, FeishuIdentity
 from . import rules
 from .delivery import current_activation, eligible_since
 from .models import ReviewDefaults, ReviewEvent, ReviewPolicy
 
 
+class BeforeDispatchError(Exception):
+    """Authentication failed before any message request."""
+
+
+class Disabled(Exception):
+    pass
+
+
+class FeishuMessageService(MessageService):
+    def __init__(self, still_valid):
+        super().__init__()
+        self.still_valid = still_valid
+
+    def _tenant_token(self, connection):
+        try:
+            token = super()._tenant_token(connection)
+        except Exception as exc:
+            raise BeforeDispatchError from exc
+        if not self.still_valid():
+            raise Disabled
+        return token
+
+
 def on_new_event(event, channel, recipients):
     if not rules.OUTBOUND_ALLOWED or not event.data.get("in_window"):
         return
     for pk in set(recipients) - {None}:
-        # Only creation can register a callback. This audit row has no consumer or retry path.
-        record, created = ReviewEvent.objects.get_or_create(unique_key=f"review-delivery:{event.pk}:{pk}",
+        # No legacy preview or ambiguous receipt is eligible for recovery.
+        _, created = ReviewEvent.objects.get_or_create(unique_key=f"review-delivery:{event.pk}:{pk}",
             defaults=dict(store=event.store, review_id=event.review_id, actor_id=pk, kind="delivery",
-                action=event.action, status="unknown", data=dict(source=event.pk, channel=channel,
-                    reason="未取得投递回执，请人工核查，禁止重发")))
+                action=event.action, status="unattempted", data=dict(source=event.pk, channel=channel,
+                    reason="尚未通知，等待投递前复核")))
         if created:
             transaction.on_commit(lambda pk=pk: _deliver(event.pk, channel, pk), robust=True)
 
@@ -36,6 +59,8 @@ def _allowed(event, channel, pk):
     if event.kind == "alert":
         from .alerts import phase
         issue = event.review.issue
+        if event.review.removed_at or ("当前负责人" in info.get("role", "") and issue.owner_id != pk):
+            return False
         if channel == "timeout" or event.action == "首次预警":
             if phase(issue, timezone.now())[0] != event.action:
                 return False
@@ -66,8 +91,39 @@ def _allowed(event, channel, pk):
             and any(r["id"] == pk and r["channel"] == "feishu" for r in info["routes"]))
 
 
-@transaction.atomic
+def recover_notifications():
+    pending = ReviewEvent.objects.filter(kind="delivery", status="unattempted", finished=None)
+    if not rules.OUTBOUND_ALLOWED:
+        for row in pending.iterator(chunk_size=100):
+            pending.filter(pk=row.pk).update(status="skipped", finished=timezone.now(),
+                data={**row.data, "reason": "系统保护已关闭外发，不补发"})
+        return
+    for row in pending.order_by("pk")[:100]:
+        # Reports are tied to the original schedule, never recover missed periods.
+        if row.data["channel"] not in ("alert", "timeout"):
+            if row.created.replace(second=0, microsecond=0) == timezone.now().replace(second=0, microsecond=0):
+                continue
+            pending.filter(pk=row.pk).update(status="skipped", finished=timezone.now(),
+                data={**row.data, "reason": "错过报告发送时点，不补发"})
+            continue
+        try:
+            _deliver(row.data["source"], row.data["channel"], row.actor_id)
+        except Exception:
+            # A committed claim stays unknown even if the transport or result write crashed.
+            continue
+
+
 def _deliver(event_id, channel, pk):
+    key = f"review-delivery:{event_id}:{pk}"
+    pending = ReviewEvent.objects.filter(unique_key=key, kind="delivery", status="unattempted", finished=None)
+    # Commit the claim before I/O. A crash during dispatch must never make a send retryable.
+    if not pending.update(status="unknown"):
+        return
+    _dispatch(event_id, channel, pk)
+
+
+@transaction.atomic
+def _dispatch(event_id, channel, pk):
     from .alerts import eligible
     key = f"review-delivery:{event_id}:{pk}"
     record = ReviewEvent.objects.select_for_update().filter(unique_key=key, kind="delivery",
@@ -80,6 +136,15 @@ def _deliver(event_id, channel, pk):
         record.status = "skipped"
         record.finished = timezone.now()
         record.save(update_fields=["data", "status", "finished"])
+
+    def unavailable():
+        failures = record.data.get("failures", 0) + 1
+        record.data["failures"] = failures
+        if failures >= 3 or channel not in ("alert", "timeout"):
+            return skip("飞书暂不可用，未通知，请人工跟进")
+        record.status = "unattempted"
+        record.data["reason"] = "飞书暂不可用，未通知，等待复核"
+        record.save(update_fields=["status", "data"])
 
     event = ReviewEvent.objects.select_related("store", "review").get(pk=event_id)
     store = event.store
@@ -108,6 +173,19 @@ def _deliver(event_id, channel, pk):
     identity = FeishuIdentity.objects.filter(tenant_id=store.tenant_id, user_id=pk, status="active").first()
     if not connection or not connection.app_id or not connection.app_secret_ref or not identity or not identity.open_id:
         return skip("飞书连接或人员绑定不可用")
+    def still_valid():
+        if (not rules.OUTBOUND_ALLOWED
+                or not FeishuConnection.objects.filter(pk=connection.pk, enabled=True, app_id=connection.app_id,
+                                                       app_secret_ref=connection.app_secret_ref).exists()
+                or not FeishuIdentity.objects.filter(pk=identity.pk, status="active", user_id=pk,
+                                                     open_id=identity.open_id).exists()
+                or not any(pk in rule.config.get("recipient_user_ids", []) for rule in subscriptions.all())):
+            return False
+        current = ReviewEvent.objects.select_related("store", "review").get(pk=event_id)
+        return (current.status == "preview" and _allowed(current, channel, pk)
+                and all((since := current_activation(shop, channel)) and since < current.created
+                        and eligible(shop, pk) for shop in shops))
+
     path = "/sales-management/reviews"
     if event.review_id:
         path += f"?review={event.review_id}&store={store.pk}"
@@ -117,13 +195,21 @@ def _deliver(event_id, channel, pk):
     try:
         content = card("评论管理 · " + event.action, body, path)
     except (ValueError, ValidationError):
-        return skip("飞书卡片入口未配置")
+        return unavailable()
     try:
-        receipt = FeishuMessageService().send(connection, identity.open_id, "interactive", content, key)
+        if not still_valid():
+            return skip("发送前权限、开关或事件状态变化")
+        receipt = FeishuMessageService(still_valid).send(connection, identity.open_id, "interactive", content, key)
+    except BeforeDispatchError:
+        return unavailable()
+    except Disabled:
+        return skip("发送前权限、开关或事件状态变化")
     except Exception:
         receipt = None
     if receipt:
         record.status = "sent"
         record.data.pop("reason", None)
+    else:
+        record.data["reason"] = "结果未知，请核查回执，禁止重发"
     record.finished = timezone.now()
     record.save(update_fields=["status", "data", "finished"])

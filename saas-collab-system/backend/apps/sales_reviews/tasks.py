@@ -115,6 +115,8 @@ def dispatch_review_sync():
     scan_due()
     from .reports import mark_reports
     mark_reports(now)
+    from .notifications import recover_notifications
+    recover_notifications()
 
 
 @shared_task(max_retries=0)

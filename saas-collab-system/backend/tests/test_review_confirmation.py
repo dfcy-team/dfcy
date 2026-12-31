@@ -133,14 +133,12 @@ def test_translation_is_scoped_cached_and_recoverable(shop, historical, settings
     assert provider.translate_general.call_args.kwargs["TargetLanguage"] == "en"
 
 
-@pytest.mark.parametrize("condition", ["normal", "revoked", "disabled", "ambiguous", "history", 30, 60, 90, 300, "resolved", "reopened"])
-@patch("apps.sales_reviews.rules.OUTBOUND_ALLOWED", True)
-def test_fresh_event_only_and_one_attempt(shop, condition, django_capture_on_commit_callbacks, settings):
+@pytest.fixture
+def notice(shop, settings):
     settings.FEISHU_SYSTEM_BASE_URL = "https://example.invalid"
     from apps.integrations.models import FeishuConfigRule, FeishuConnection, FeishuIdentity
     from apps.sales_reviews.alerts import DEFAULT, SCENE, detect
     from apps.sales_reviews.models import ReviewEvent, ReviewPolicy
-    from apps.sales_reviews.notifications import _deliver
     user, store, *_ = shop
     grant(user, MANAGE)
     enable_test_channel(user, store, "alert")
@@ -154,7 +152,20 @@ def test_fresh_event_only_and_one_attempt(shop, condition, django_capture_on_com
         enabled=True, config={"scene": SCENE, "recipient_user_ids": [user.pk]})
     row = ProductReview.objects.create(store=store, platform="shopee", shop="1", external_id="121",
         product="7", stars=1, posted=timezone.now(), first_seen_at=timezone.now(),
-        imported_history=condition=="history", text="sample", replied=False)
+        imported_history=False, text="sample", replied=False)
+    return user, store, row, cfg
+
+
+@pytest.mark.parametrize("condition", ["normal", "revoked", "disabled", "ambiguous", "history", 30, 60, 90, 300, "resolved", "reopened"])
+@patch("apps.sales_reviews.rules.OUTBOUND_ALLOWED", True)
+def test_fresh_event_only_and_one_attempt(notice, condition, django_capture_on_commit_callbacks, settings):
+    from apps.sales_reviews.alerts import detect
+    from apps.sales_reviews.models import ReviewEvent, ReviewPolicy
+    from apps.sales_reviews.notifications import _deliver
+    user, store, row, cfg = notice
+    if condition == "history":
+        row.imported_history = True
+        row.save()
     with patch("apps.sales_reviews.notifications.FeishuMessageService") as service:
         send = service.return_value.send
         if condition == "ambiguous":
@@ -208,3 +219,153 @@ def test_verify_unknown_receipt_without_resend(shop, historical, kind):
         assert client.get(BASE, {"view":"logs","kind":"receipt"}).data["data"]["count"] == 1
         post.assert_not_called()
         feishu.assert_not_called()
+
+
+@pytest.mark.parametrize("scenario", ["crash", "offline", "race", "closed", "30min", "2h", "owner", "unknown", "protection"])
+@patch("apps.sales_reviews.rules.OUTBOUND_ALLOWED", True)
+def test_notification_recovery(notice, django_capture_on_commit_callbacks, scenario):
+    from apps.sales_reviews import notifications as n
+    from apps.sales_reviews.alerts import detect
+    from apps.sales_reviews.models import ReviewEvent, ReviewPolicy
+    user, store, row, cfg = notice
+    with django_capture_on_commit_callbacks(execute=False) as callbacks:
+        issue = detect(row, cfg)
+    record = ReviewEvent.objects.get(kind="delivery")
+    assert record.status == "unattempted"
+    assert len(callbacks) == 1
+    now = timezone.now()
+    if scenario == "owner":
+        issue.owner = None
+        issue.state = "unassigned"
+        issue.save()
+    if scenario == "unknown":
+        ReviewEvent.objects.filter(pk=record.pk).update(status="unknown")
+    if scenario in ("30min", "2h"):
+        now += timedelta(minutes=30 if scenario=="30min" else 120)
+    with patch.object(n, "FeishuMessageService") as service, patch.object(timezone, "now", return_value=now):
+        send = service.return_value.send
+        if scenario == "offline":
+            with patch.object(n, "card", side_effect=ValueError()):
+                n.recover_notifications()
+            record.refresh_from_db()
+            assert record.status == "unattempted" and "未通知" in record.data["reason"]
+            send.assert_not_called()
+            now += timedelta(minutes=3)
+            timezone.now.return_value = now
+        if scenario == "closed":
+            from apps.integrations.feishu_delivery import card
+            def close_after_check(*args):
+                ReviewPolicy.objects.filter(store=store).update(delivery={})
+                return card(*args)
+            service.return_value.send.side_effect = AssertionError
+            with patch.object(n, "card", side_effect=close_after_check):
+                n.recover_notifications()
+        if scenario == "race":
+            send.side_effect = lambda *a, **kw: (n.recover_notifications(), "receipt")[1]
+        if scenario == "protection":
+            with patch.object(n.rules, "OUTBOUND_ALLOWED", False):
+                n.recover_notifications()
+        n.recover_notifications()
+        callbacks[0]()
+        n.recover_notifications()
+        record.refresh_from_db()
+        if scenario in ("crash","race","30min","offline"):
+            send.assert_called_once()
+            assert record.status == "sent"
+        else:
+            send.assert_not_called()
+            assert record.status == ("unknown" if scenario=="unknown" else "skipped")
+
+
+@patch("apps.sales_reviews.rules.OUTBOUND_ALLOWED", True)
+def test_workday_timeout_recovery_and_dedup(notice, django_capture_on_commit_callbacks):
+    from apps.sales_reviews.alerts import detect, scan_due
+    from apps.sales_reviews.models import ReviewPolicy, ReviewEvent
+    from apps.sales_reviews.notifications import recover_notifications
+    from tests.test_reviews_v4 import FRIDAY, WORK
+    user, store, row, cfg = notice
+    cfg["calendar"] = WORK
+    row.first_seen_at = row.posted = FRIDAY
+    row.save()
+    ReviewPolicy.objects.filter(store=store).update(alerts=cfg, delivery={
+        "timeout": {"enabled": True, "since": (FRIDAY-timedelta(days=1)).isoformat()}})
+    store.refresh_from_db()
+    with patch("apps.sales_reviews.notifications.FeishuMessageService") as service, patch.object(
+            timezone, "now", return_value=FRIDAY) as clock:
+        with django_capture_on_commit_callbacks(execute=False):
+            issue = detect(row, cfg)
+            assert issue.due.weekday() == 0
+            clock.return_value = FRIDAY + timedelta(days=1)
+            scan_due()
+            assert not ReviewEvent.objects.filter(kind="delivery").exists()
+            clock.return_value = issue.due
+            scan_due()
+            scan_due()
+        recover_notifications()
+        recover_notifications()
+        service.return_value.send.assert_called_once()
+        assert ReviewEvent.objects.get(kind="delivery", status="sent").action == "到期升级"
+
+
+@patch("apps.sales_reviews.rules.OUTBOUND_ALLOWED", True)
+def test_auth_failure_and_last_gate(notice, django_capture_on_commit_callbacks, shop):
+    from apps.sales_reviews import notifications as n
+    from apps.sales_reviews.alerts import detect
+    from apps.sales_reviews.models import ReviewEvent, ReviewPolicy
+    user, store, row, cfg = notice
+    with django_capture_on_commit_callbacks(execute=False):
+        detect(row, cfg)
+    http = Mock()
+    def disable(*args):
+        ReviewPolicy.objects.filter(store=store).update(delivery={})
+        return "fixture"
+    with patch.object(n.MessageService, "_tenant_token", side_effect=[TimeoutError()]) as auth, patch(
+            "apps.integrations.feishu_identity_service.PlatformHttpClient", return_value=http), patch(
+            "apps.integrations.feishu_identity_service.get_custody_backend"):
+        n.recover_notifications()
+        assert ReviewEvent.objects.get(kind="delivery").status == "unattempted"
+        assert shop[2].get(BASE, {"initial":"1"}).data["data"]["overview"]["notification_gaps"] == 1
+        auth.side_effect = disable
+        n.recover_notifications()
+        assert ReviewEvent.objects.get(kind="delivery").status == "skipped"
+        http.request.assert_not_called()
+
+
+@pytest.mark.django_db(transaction=True)
+@patch("apps.sales_reviews.rules.OUTBOUND_ALLOWED", True)
+def test_two_workers_claim_one_delivery(notice):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from django.db import connections
+    from apps.sales_reviews import notifications as n
+    from apps.sales_reviews.alerts import detect
+    from apps.sales_reviews.models import ReviewEvent
+    user, store, row, cfg = notice
+    with patch.object(n.transaction, "on_commit"):
+        detect(row, cfg)
+    event = ReviewEvent.objects.get(kind="alert")
+    entered, released = Event(), Event()
+    original = n._dispatch
+
+    def pause(*args):
+        entered.set()
+        assert released.wait(10)
+        original(*args)
+
+    def consume():
+        try:
+            n._deliver(event.pk, "alert", user.pk)
+        finally:
+            connections.close_all()
+
+    with patch.object(n, "_dispatch", side_effect=pause), patch.object(
+            n, "FeishuMessageService") as service, ThreadPoolExecutor(2) as workers:
+        first = workers.submit(consume)
+        try:
+            assert entered.wait(10)
+            workers.submit(consume).result(timeout=10)
+        finally:
+            released.set()
+        first.result(timeout=10)
+        service.return_value.send.assert_called_once()
+        assert ReviewEvent.objects.get(kind="delivery").status == "sent"
