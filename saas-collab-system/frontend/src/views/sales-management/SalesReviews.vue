@@ -269,6 +269,16 @@ async function load(reset=true){
 }
 let beforeConfig
 const center=ref(false), evidence=ref(null)
+async function checkReceipt(row){
+  let answer
+  try{
+    answer=await ElMessageBox.prompt('请先到原平台或飞书核对，再登记结果。记录不会更改原始回执或重发。','核查回执 #'+Math.abs(row.id),
+      {inputPattern:/^.{1,200}$/,inputErrorMessage:'请填写 1 至 200 字核查结果',confirmButtonText:'登记核查'})
+  }catch{return}
+  await post(row.store_id,'check-receipt',{id:Math.abs(row.id),kind:row.kind,note:answer.value})
+  ElMessage.success('已登记，请在回执核查日志查看')
+  await load(false)
+}
 function logHistory(kind){guard(()=>{
   // Keep the drawer's shop scope when leaving single-store settings.
   if(config.value)beforeConfig=null
@@ -731,7 +741,9 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
         <template v-else><p v-for="(v,k) in row.data" :key="k">{{k}} · {{v}}</p></template></template></el-table-column>
         <el-table-column label="开始时间" min-width="170"><template #default="{row}">{{stamp(row.created)}}</template></el-table-column>
         <el-table-column prop="store" label="店铺"/><el-table-column prop="actor" label="操作人"/><el-table-column prop="action" label="事件"/>
-        <el-table-column label="结果"><template #default="{row}">{{states[row.status] || row.status}} {{row.data.reason}}
+        <el-table-column label="结果"><template #default="{row}">{{row.kind==='delivery' && row.status==='sent'?'已投递':states[row.status] || row.status}} {{row.data.reason}}
+          <span v-if="row.checked">已核查 · {{row.checked}}</span>
+          <el-button v-else-if="row.status==='unknown' && ['delivery','reply'].includes(row.kind) && shops.some(s=>s.id===row.store_id && s.manage)" link type="primary" @click="checkReceipt(row)">核查回执 #{{Math.abs(row.id)}}</el-button>
           <template v-if="row.kind==='product_alert' && row.data.product">
             {{row.data.product}} {{row.data.topic}} · {{row.finished?'已恢复':'仍命中'}}
             <span v-if="row.data.count"> · {{row.data.count}} 条</span>

@@ -811,6 +811,13 @@ def read(request):
                      finished=e.finished, cycle=e.cycle, data=log_data(e) if e.store_id in managed else {})
                 for e in items]
 
+    def with_checks(rows):
+        pending = {f"review-check:{r['kind']}:{abs(r['id'])}": r for r in rows
+                   if r["status"] == "unknown" and r["kind"] in ("reply", "delivery") and r["store_id"] in managed}
+        for entry in ReviewEvent.objects.filter(kind="receipt", store_id__in=managed, unique_key__in=pending):
+            pending[entry.unique_key]["checked"] = log_data(entry)["note"]
+        return rows
+
     if view == "logs":
         events = dated(events, "created", p).exclude(Q(kind="report") & ~Q(actor=user) & ~Q(data__scope="store"))
         for key in ("kind", "status"):
@@ -821,7 +828,7 @@ def read(request):
         if p.get("reason"):
             events = events.filter(store_id__in=managed, data__reason__icontains=p["reason"])
         if p.get("reason") or p.get("kind") not in (None, "", "reply"):
-            return page(events, p, logs)
+            return page(events, p, lambda items: with_checks(logs(items)))
         replies = dated(ReviewReply.objects.filter(review__store_id__in=selected), "created", p)
         if p.get("actor"):
             replies = replies.filter(Q(operator__full_name__icontains=p["actor"]) | Q(operator__username__icontains=p["actor"]))
@@ -841,7 +848,7 @@ def read(request):
                     actor=redact(a.operator.full_name or a.operator.username), kind="reply", action="自动回复" if a.automatic else "人工回复",
                     status=a.status, created=a.created, finished=None, cycle=0,
                     data={"content": redact(a.content)} if shop.pk in managed else {})
-            return [rows[kind, pk] for _, kind, pk in keys if (kind, pk) in rows]
+            return with_checks([rows[kind, pk] for _, kind, pk in keys if (kind, pk) in rows])
         return page(timeline, p, render)
     if view == "task":
         return logs([get_object_or_404(events, pk=number(p.get("task")), kind="sync")])[0]
@@ -1180,6 +1187,24 @@ def trial_batch(store, settings):
 def write(request, store, action):
     d, user = request.data, request.user
     version = sz.IntegerField(min_value=0)
+    if action == "check-receipt":
+        kind = sz.ChoiceField(choices=["delivery", "reply"]).run_validation(d.get("kind"))
+        pk = number(d.get("id"))
+        note = sz.CharField(max_length=200).run_validation(d.get("note"))
+        with transaction.atomic():
+            if kind == "delivery":
+                row = get_object_or_404(ReviewEvent.objects.select_for_update(), pk=pk, store=store,
+                                        kind=kind, status="unknown")
+            else:
+                row = get_object_or_404(ReviewReply.objects.select_for_update(), pk=pk,
+                                        review__store=store, status="unknown")
+            _, created = ReviewEvent.objects.get_or_create(unique_key=f"review-check:{kind}:{pk}",
+                defaults=dict(store=store, actor=user, review_id=row.review_id, kind="receipt",
+                    status="saved", action="核查飞书回执" if kind == "delivery" else "核查买家回复",
+                    data=dict(source=pk, channel=kind, note=redact(note))))
+            if not created:
+                raise ValidationError("已登记核查结果，请查看回执核查日志")
+        return dict(checked=True)
     if action == "translate-draft":
         from .translation import translate
         row = get_object_or_404(ProductReview, store=store, pk=number(d.get("id")), removed_at=None, replied=False)
