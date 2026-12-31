@@ -172,6 +172,8 @@ def test_reservation_preview_and_import_keep_original_and_actual_ids(context):
     ('MISSING001', '', 'missing_order', False),
 ])
 def test_store_edit_cannot_turn_missing_order_into_a_match(context, original, shop, status, valid):
+    from tests.test_sales_management import grant
+    grant(context[1], 'finance.warehouse_fees.edit')
     job = parsed(context, original, shop=shop)
     response = context[0].post(URL + str(job.pk) + '/', {'operation': 'edit', 'version': job.version,
         'rows': [{'number': 1, 'changes': {'store_id': context[2].pk}}], 'reason': '人工核对归属'}, format='json')

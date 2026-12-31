@@ -103,3 +103,50 @@ def run_platform_wallet_sync(pk, *, scheduled=False):
         summary={'results': results}, running_until=None, lease=None,
         last_error_code='PARTIAL_OR_FAILED' if state in {'partial', 'failed'} else '')
     return {'status': state}
+
+@shared_task(acks_late=True, soft_time_limit=1740, time_limit=1800)
+def process_warehouse_bill(pk, version, operation):
+    from .warehouse_bill_uploads import process_job
+    process_job(pk, version, operation)
+
+
+@shared_task(acks_late=True, soft_time_limit=1740, time_limit=1800)
+def process_warehouse_fee_batch(pk, number):
+    from .warehouse_bill_plans import run_batch
+    run_batch(pk, number)
+
+
+@shared_task(acks_late=True, soft_time_limit=780, time_limit=840)
+def reconcile_actual_orders():
+    from rest_framework.exceptions import APIException
+    from .warehouse_fee_models import WarehouseFee
+    from .warehouse_fee_services import operate, content
+    from .warehouse_bill_matching import LocalOrderLookup
+    from .warehouse_actual import MATCHED
+
+    changed = skipped = cursor = 0
+    pending = WarehouseFee.objects.filter(status='registered', kind='order', order__isnull=True,
+        source__actual_v15=True, source__order_unlinked=True, amount__gt=0).select_related('created_by')
+    while True:
+        rows = list(pending.filter(pk__gt=cursor).order_by('pk')[:500])
+        if not rows:
+            return {'changed': changed, 'skipped': skipped}
+        cursor = rows[-1].pk
+        tenants = {}
+        for row in rows:
+            if row.created_by.tenant_id == row.tenant_id and row.created_by.is_active:
+                tenants.setdefault(row.tenant_id, []).append(row)
+            else:
+                skipped += 1
+        for fees in tenants.values():
+            lookup = LocalOrderLookup(fees[0].created_by, [(content(f), f.source) for f in fees])
+            for fee in fees:
+                status = lookup.resolve(content(fee), fee.source)['status']
+                if status not in MATCHED | {'ambiguous','country_conflict','store_conflict','booking_order_missing'}:
+                    continue
+                try:
+                    linked = operate(fee.created_by, fee.pk, 'link', fee.version, reason='系统定时复核正式订单')
+                except APIException:
+                    skipped += 1
+                else:
+                    changed += int(linked.version != fee.version)

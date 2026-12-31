@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "catalog_hash": "9a38084afd025391973f54bd2da151cb5d73167847698e48ac887643900afaaa",
+  "catalog_hash": "d1183183241e4eb6510245f83d9cbbe3035d90ed8b3a4a079774d165a5e677af",
   "references": [
     {
       "file": "src/components/HistorySyncBatches.vue",
@@ -128,7 +128,15 @@
     },
     {
       "file": "src/components/WarehouseBillUpload.vue",
+      "permission_code": "finance.warehouse_fees.create"
+    },
+    {
+      "file": "src/components/WarehouseBillUpload.vue",
       "permission_code": "finance.warehouse_fees.edit"
+    },
+    {
+      "file": "src/components/WarehouseBillUpload.vue",
+      "permission_code": "finance.warehouse_fees.export"
     },
     {
       "file": "src/components/WarehouseBillUpload.vue",
@@ -1827,5 +1835,5 @@
       "permission_code": "workflow.exceptions.view"
     }
   ],
-  "surface_hash": "a0386c5cd9820df8637cf6e84f64ae4e9062d94def5dd897c4aeb85003ddb4fc"
+  "surface_hash": "1c3cd3c94262e978e2fad2927be79b80c433dea434a25f92c46ba71edb6cca7d"
 }

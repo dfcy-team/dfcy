@@ -72,7 +72,10 @@ def scoped(user, action='view'):
 
 
 def values_allowed(user, action, values, store):
-    configs = scope_configs(user, action)
+    return in_scope(scope_configs(user, action), values, store)
+
+
+def in_scope(configs, values, store):
     if configs is None:
         return True
     dimensions = {'store_ids': values.get('store_id'), 'warehouse_ids': values['warehouse_id'],
@@ -117,7 +120,8 @@ class FeeInput(serializers.Serializer):
         adjustment = self.context.get('settlement_adjustment') and value['kind'] == 'other'
         if not adjustment and (value['warehouse_id'] is None or value['amount'] <= 0):
             raise ValidationError('普通处理费须指定仓库，且金额必须大于0；结算差额由账单统一计算。')
-        if value['kind'] == 'order' and (not value['store_id'] or not value['external_order_id']):
+        if value['kind'] == 'order' and (not value['external_order_id'] or
+                (not value['store_id'] and not self.context.get('allow_unmatched'))):
             raise ValidationError('订单处理费必须填写店铺和平台订单号。')
         if value['kind'] == 'other' and (value['store_id'] or value['external_order_id']):
             raise ValidationError('仓库其他处理费归属国家，不填写店铺或订单。')
@@ -134,8 +138,8 @@ class FeeInput(serializers.Serializer):
         return value
 
 
-def validate_input(user, data, action):
-    serializer = FeeInput(data=data)
+def validate_input(user, data, action, *, allow_unmatched=False):
+    serializer = FeeInput(data=data, context={'allow_unmatched': allow_unmatched})
     serializer.is_valid(raise_exception=True)
     value = dict(serializer.validated_data)
     country = value['country']
@@ -194,14 +198,23 @@ def log(row, user, action, before=None, reason=''):
 
 @transaction.atomic
 def create_fee(user, data, *, action='create', source=None, preview=False):
-    value, key = validate_input(user, data, action)
+    from .warehouse_fee_registration import simple_source
+    simple = simple_source(source)
+    from .warehouse_actual import unlinked_allowed
+    approved = unlinked_allowed(source)
+    value, key = validate_input(user, data, action, allow_unmatched=simple or approved)
+    if simple:
+        key = hash_value(['cny_simple', *(value[k] for k in ['kind', 'country', 'warehouse_id', 'bill_month', 'reference'])])
     if value['reference'].startswith('SETTLEMENT:'):
         raise ValidationError('结算差额编号由原账单统一维护，不能手动新增。')
     if source and source.get('type') == 'warehouse_original_xlsx' and source.get('sha256'):
         if WarehouseFee.objects.filter(tenant=user.tenant, source__sha256=source['sha256']).exclude(
                 bill_number=value['bill_number']).exclude(status='void').exists():
             raise ValidationError('同一原账单已按其他名称登记，不能改名后重复导入。')
-    WarehouseMaster.objects.select_for_update().get(pk=value['warehouse_id'], tenant=user.tenant)
+    if not preview:
+        from apps.tenants.models import Tenant
+        Tenant.objects.select_for_update().get(pk=user.tenant_id)
+        WarehouseMaster.objects.select_for_update().get(pk=value['warehouse_id'], tenant=user.tenant)
     existing = WarehouseFee.objects.filter(tenant=user.tenant, business_key=key).select_related('store', 'warehouse').first()
     if existing:
         if existing.content_hash != hash_value(value) or existing.status == 'void':
@@ -209,8 +222,17 @@ def create_fee(user, data, *, action='create', source=None, preview=False):
         if not scoped(user, action).filter(pk=existing.pk).exists():
             raise PermissionDenied('已有费用不在当前权限范围内。')
         return existing, False
+    if value['kind'] == 'order' and WarehouseFee.objects.filter(tenant=user.tenant, kind='order',
+            bill_month=value['bill_month'], warehouse_id=value['warehouse_id'],
+            source__billing_document=value['reference']).exclude(status='void').exists():
+        raise StateConflict('该交易凭证已由原始账单处理，请核对原记录。')
+    if WarehouseFee.objects.filter(tenant=user.tenant,bill_number=value['bill_number'],bill_month=value['bill_month'],
+            warehouse_id=value['warehouse_id'],reference=value['reference']).exists():
+        raise StateConflict('相同账单凭证已存在，不能通过修改归属或单号重复新增。')
     order_id, match_status = match_order(user, value)
-    if value['kind'] == 'order' and match_status != 'matched' and (
+    if simple and source.get('matching', {}).get('status') == 'ambiguous':
+        match_status = 'ambiguous'
+    if not simple and not approved and value['kind'] == 'order' and match_status != 'matched' and (
             action == 'import' or source and source.get('type') == 'warehouse_original_xlsx'):
         raise ValidationError('订单处理费必须唯一关联本地销售订单；未关联或有歧义的记录保留待核对，不导入。')
     if preview:
@@ -236,9 +258,21 @@ def operate(user, pk, operation, expected_version, *, changes=None, reason=''):
     if type(expected_version) is not int or expected_version != row.version:
         raise StateConflict('费用版本已变化，请刷新后重新核对。')
     before = representation(row)
+    from .warehouse_fee_registration import simple_source, resolve_number
+    from .warehouse_actual import unlinked_allowed
+    approved = unlinked_allowed(row.source)
+    simple = simple_source(row.source)
     from .warehouse_bill_settlement import managed, refresh_for_fee
     if managed(row.source):
         raise ValidationError('结算差额由账单统一重算，不能作为独立费用编辑或作废。')
+    from .warehouse_refunds import check_credit, reserved
+    credit = row.source.get('type') == 'warehouse_refund'
+    if credit and operation not in {'register', 'void'}:
+        raise ValidationError('退费继承原费用依据，不能直接修改。')
+    if operation in {'correct', 'void'} and not credit and reserved(row):
+        raise ValidationError('存在关联退费，须先独立复核，不能直接更正或作废。')
+    if row.source.get('type') == 'warehouse_file_supplement' and operation != 'register':
+        raise ValidationError('原文件补差依据不可直接编辑或作废，请核对原文件版本。')
     if operation in {'correct', 'edit'}:
         required_status = 'registered' if operation == 'correct' else 'draft'
         if row.status != required_status:
@@ -247,26 +281,51 @@ def operate(user, pk, operation, expected_version, *, changes=None, reason=''):
             raise ValidationError('请填写更正原因。')
         if not isinstance(changes, dict) or not changes or set(changes) - EDIT_FIELDS:
             raise ValidationError('只能修改金额、结算币种、日期、换汇信息和备注。')
-        value, _ = validate_input(user, {**content(row), **changes}, permission)
+        if simple or row.source.get('registration_mode') in {'cny_original_v1','file_settlement_v2'}:
+            editable = {'amount', 'occurred_on', 'note'}
+            changes = {k: v for k, v in changes.items() if k in editable or v != before.get(k)}
+            if not changes or set(changes) - editable:
+                raise ValidationError('本批登记固定使用CNY，只能调整金额、日期和备注。')
+            if ('amount' in changes and not reason.strip() and
+                    FeeInput().fields['amount'].run_validation(changes['amount']) != row.amount):
+                raise ValidationError('调整金额须填写原因，原登记金额会保留。')
+        value, _ = validate_input(user, {**content(row), **changes}, permission, allow_unmatched=simple or approved)
         for key, value_part in value.items():
             setattr(row, key, value_part)
         row.content_hash = hash_value(value)
     elif operation == 'register':
+        from .warehouse_file_registration import registration_guard
+        registration_guard(user, row)
         if row.status != 'draft':
             raise StateConflict('只能确认草稿费用；已登记不代表已付款。')
-        validate_input(user, content(row), permission)
+        if credit:
+            check_credit(user, row)
+        else:
+            validate_input(user, content(row), permission, allow_unmatched=simple or approved)
         row.status = 'registered'
     elif operation == 'void':
-        if row.status != 'registered' or not str(reason).strip():
-            raise ValidationError('只能作废已登记费用，且须填写原因。')
+        if not (row.status == 'registered' or (credit and row.status == 'draft')) or not str(reason).strip():
+            raise ValidationError('只能作废已登记费用或退费草稿，且须填写原因。')
         row.status = 'void'
     elif operation == 'link':
         if row.kind != 'order' or row.status == 'void':
             raise StateConflict('当前费用不能关联订单。')
+        if approved and row.status == 'registered':
+            from .warehouse_actual import reconcile_order
+            reconcile_order(user, row)
+            if row.source == before['source'] and row.order_id == before['order_id']:
+                return row
+        elif simple:
+            value = content(row)
+            row.order_id, row.match_status = resolve_number(user, value, row.source)
+            validate_input(user, value, permission, allow_unmatched=True)
+            row.store_id, row.external_order_id = value['store_id'], value['external_order_id']
+            row.content_hash = hash_value(value)
+        else:
+            row.order_id, row.match_status = match_order(user, content(row))
+    if row.status == 'registered' and row.kind == 'order' and not credit and not (approved and operation == 'link'):
         row.order_id, row.match_status = match_order(user, content(row))
-    if row.status == 'registered' and row.kind == 'order':
-        row.order_id, row.match_status = match_order(user, content(row))
-        if row.match_status != 'matched':
+        if row.match_status != 'matched' and not (approved and row.match_status == 'unmatched'):
             raise ValidationError('订单处理费必须唯一关联本地销售订单；未关联或有歧义的记录保留待核对，不能登记。')
     row.version += 1
     row.save()

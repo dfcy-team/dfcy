@@ -23,7 +23,7 @@ from .views import (
 )
 from .import_views import finance_imports
 from .warehouse_fee_views import fee_endpoint
-from .warehouse_bill_views import bill_endpoint
+from .warehouse_bill_views import bill_endpoint, WarehouseFormatRuleView
 from .ledger_views import finance_ledger
 from .platform_wallet_api import WalletOverview, WalletWithdrawals, WalletSchedule, WalletManualSync
 
@@ -60,7 +60,7 @@ urlpatterns = [
     path('warehouse-fees/batch-register/', fee_endpoint('batch-register', write='register', methods=['post', 'options'])),
     path('warehouse-fees/<int:pk>/', fee_endpoint(methods=['get', 'head', 'options'])),
     *[path(f'warehouse-fees/<int:pk>/{operation}/', fee_endpoint(operation, write=permission, methods=['post', 'options']))
-      for operation, permission in [('register', 'register'), ('void', 'void'), ('correct', 'edit'), ('edit', 'edit'), ('link', 'edit')]],
+      for operation, permission in [('refund', 'create'), ('register', 'register'), ('void', 'void'), ('correct', 'edit'), ('edit', 'edit'), ('link', 'edit')]],
     path("health/", health, name="finance-health"),
     path("analytics/overview/", finance_analytics_overview, name="finance-analytics-overview"),
     path("analytics/reconciliation/", finance_analytics_reconciliation, name="finance-analytics-reconciliation"),
@@ -97,4 +97,9 @@ urlpatterns = [
         resolve_reconciliation_exception,
         name="finance-reconciliation-exception-resolve",
     ),
+]
+
+urlpatterns += [
+    path('warehouse-fees/format-rules/', WarehouseFormatRuleView.as_view()),
+    path('warehouse-fees/original-bills/<uuid:pk>/format-preview/', bill_endpoint('format-preview')),
 ]

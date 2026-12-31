@@ -3,7 +3,7 @@ import io
 from pathlib import Path
 
 from django.db import transaction
-from django.db.models import Count, Sum
+from django.db.models import Count, Sum, Q
 from django.http import HttpResponse
 from rest_framework import serializers
 from rest_framework.exceptions import NotFound, ValidationError
@@ -18,7 +18,7 @@ from .warehouse_fee_services import CURRENCIES, PREFIX, create_fee, operate, rep
 
 
 def filtered(user, params, action='view'):
-    rows = scoped(user, action).select_related('store', 'warehouse')
+    rows = scoped(user, action).select_related('store__platform', 'warehouse', 'order')
     for field, choices in {'kind': ['order', 'other'], 'status': ['draft', 'registered', 'void'],
                            'match_status': ['matched', 'unmatched', 'ambiguous', 'not_applicable']}.items():
         value = params.get(field)
@@ -36,8 +36,23 @@ def filtered(user, params, action='view'):
         if params.get(field):
             rows = rows.filter(**{field: serializers.IntegerField(min_value=1).run_validation(params[field])})
     if params.get('order_number'):
-        rows = rows.filter(external_order_id=params['order_number'])
+        rows = rows.filter(Q(external_order_id=params['order_number']) | Q(source__original_order_id=params['order_number'])
+                           | Q(order__external_order_id=params['order_number']))
+    if params.get('attribution'):
+        rows = rows.filter(source__attribution=params['attribution'])
+    if params.get('platform'):
+        rows = rows.filter(Q(store__platform__platform_type=params['platform']) |
+                           Q(store__isnull=True, source__platform=params['platform']))
+    if params.get('flag'):
+        flag = serializers.ChoiceField(choices=['cancelled','refund','return','return_received','return_review','return_pending','cross_warehouse','default','manual','unlinked','link_review']).run_validation(params['flag'])
+        rows = rows.filter(source__flags__icontains=f'"{flag}"')
     return rows
+
+
+def order_fields(row):
+    linked = row.order_id and row.order.store_id == row.store_id and row.order.tenant_id == row.tenant_id
+    return {'formal_order_number': row.order.external_order_id if linked else '',
+            'platform': row.store.platform.platform_type if row.store_id else row.source.get('platform', '')}
 
 
 def options(user):
@@ -60,7 +75,7 @@ def options(user):
     currencies = [c for c in CURRENCIES if configs is None or any('currencies' not in cfg or c in cfg['currencies'] for cfg in configs)]
     return {'countries': [{'code': code, 'name': name} for code, name in dict((site.country_code, site.name) for site in sites).items()],
             'warehouses': [{'id': wh.pk, 'code': wh.code, 'name': wh.name, 'country': wh.country_code} for wh in warehouses],
-            'stores': [{'id': store.pk, 'code': store.code, 'name': store.name, 'country': store.country_code} for store in stores],
+            'stores': [{'id': store.pk, 'code': store.code, 'name': store.name, 'country': store.country_code, 'platform': store.platform.platform_type, 'status': store.status} for store in stores],
             'currencies': currencies}
 
 
@@ -82,6 +97,13 @@ class WarehouseFeeView(APIView):
             return response
         if self.operation == 'imports':
             batches = WarehouseFeeImportBatch.objects.filter(tenant=request.user.tenant, imported_by=request.user).order_by('-pk')[:50]
+            if scope_configs(request.user, 'import') is not None:
+                ids = {r['id'] for b in batches for r in b.results if r.get('id')}
+                allowed = set(scoped(request.user, 'import').filter(pk__in=ids).values_list('pk', flat=True))
+                for batch in batches:
+                    batch.results = [r for r in batch.results if r.get('id') in allowed]
+                    batch.file_name = ''
+                batches = [b for b in batches if b.results]
             return success_response({'results': [{'id': b.pk, 'kind': b.kind, 'file_name': b.file_name,
                 'created_at': b.created_at, 'results': b.results} for b in batches]})
         rows = filtered(request.user, request.query_params, 'export' if self.operation == 'export' else 'view')
@@ -89,15 +111,28 @@ class WarehouseFeeView(APIView):
             row = rows.filter(pk=pk).first()
             if not row:
                 raise NotFound('费用不存在或不在授权范围。')
-            return success_response(representation(row, audit=True))
+            detail = {**representation(row, audit=True), **order_fields(row)}
+            parent = row.source.get('parent_id') or row.pk
+            related = Q(pk=parent) | Q(source__type='warehouse_refund', source__parent_id=parent)
+            if row.order_id:
+                related |= Q(order_id=row.order_id)
+            fees = scoped(request.user).filter(related).exclude(pk=row.pk).select_related('warehouse')
+            detail['related_fees'] = [
+                dict(id=f.pk, reference=f.reference, bill_month=f.bill_month, status=f.status,
+                     warehouse=f.warehouse.code if f.warehouse_id else '', amount=str(f.amount), currency=f.currency)
+                for f in fees.order_by('pk')]
+            return success_response(detail)
         if self.operation == 'export':
             if rows.count() > 10000:
                 raise ValidationError('导出最多10000条，请缩小月份或国家范围。')
             content = io.StringIO(newline=''); writer = csv.writer(content)
-            writer.writerow(['登记ID', '费用类型', '国家', '仓库', '店铺', '平台订单号', '账单编号', '账单月份', '费用项目', '来源费用编号', '金额', '币种', '状态', '关联状态'])
+            writer.writerow(['登记ID', '费用类型', '国家', '仓库', '店铺', '平台订单号', '账单编号', '账单月份', '费用项目', '来源费用编号', '金额', '币种', '状态', '关联状态', '原始单号', '归属方式', '风险标记', '原费用', '平台'])
             for row in rows.order_by('pk').iterator():
-                values = [row.pk, row.kind, row.country, row.warehouse.code if row.warehouse_id else '待分配', row.store.code if row.store else '', row.external_order_id,
-                          row.bill_number, row.bill_month, row.fee_item, row.reference, str(row.amount), row.currency, row.status, row.match_status]
+                fields = order_fields(row)
+                values = [row.pk, row.kind, row.country, row.warehouse.code if row.warehouse_id else '待分配', row.store.code if row.store else '', fields['formal_order_number'],
+                          row.bill_number, row.bill_month, row.fee_item, row.reference, row.amount, row.currency, row.status, row.match_status,
+                          row.source.get('original_order_id') or row.external_order_id, row.source.get('attribution', ''),
+                          ','.join(row.source.get('flags', [])), row.source.get('parent_id', ''), fields['platform']]
                 writer.writerow(["'" + x if isinstance(x, str) and x.lstrip().startswith(('=', '+', '-', '@')) else x for x in values])
             response = HttpResponse('\ufeff' + content.getvalue(), content_type='text/csv; charset=utf-8')
             response['Content-Disposition'] = 'attachment; filename="warehouse_fees.csv"'
@@ -106,13 +141,26 @@ class WarehouseFeeView(APIView):
         size = serializers.IntegerField(min_value=1, max_value=100).run_validation(request.query_params.get('page_size', 20))
         summaries = [{'currency': s['currency'], 'amount': str(s['amount']), 'count': s['count']} for s in
                      rows.filter(status='registered').values('currency').annotate(amount=Sum('amount'), count=Count('pk')).order_by('currency')]
-        return success_response({'count': rows.count(), 'results': [representation(row) for row in rows.order_by('-pk')[(page-1)*size:page*size]],
+        return success_response({'count': rows.count(), 'results': [{**representation(row), **order_fields(row)} for row in rows.order_by('-pk')[(page-1)*size:page*size]],
                                  'registered_totals': summaries, 'status_counts': list(rows.values('status').annotate(count=Count('pk')))})
 
     def post(self, request, pk=None):
         if self.operation == 'import':
+            selected = None
+            if 'selected' in request.data:
+                import json
+                try:
+                    selected = json.loads(request.data['selected'])
+                except (ValueError, TypeError) as exc:
+                    raise ValidationError('选择行格式无效。') from exc
+                if not isinstance(selected, list):
+                    raise ValidationError('请选择预览行。')
             return success_response(import_fees(request.user, request.data.get('kind'), request.FILES.get('file'),
-                confirm=request.data.get('confirm') == 'true', expected_hash=request.data.get('sha256', ''), valid_only=request.data.get('valid_only') == 'true'))
+                pasted=request.data.get('pasted'), selected=selected, confirm=request.data.get('confirm') == 'true', expected_hash=request.data.get('sha256', ''), valid_only=request.data.get('valid_only') == 'true'))
+        if self.operation == 'refund':
+            from .warehouse_refunds import refund_draft
+            refund, created = refund_draft(request.user, pk, request.data)
+            return success_response(representation(refund), status=201 if created else 200)
         if self.operation == 'batch-register':
             targets = request.data.get('targets')
             if not isinstance(targets, list) or not 1 <= len(targets) <= 100:

@@ -462,6 +462,11 @@ CELERY_TASK_ROUTES = {
     "apps.integrations.tasks.refresh_due_integration_credentials": {"queue": "credential-refresh"},
 }
 CELERY_BEAT_SCHEDULE = {
+    'reconcile-actual-warehouse-orders': {
+        'task': 'apps.finance.tasks.reconcile_actual_orders',
+        'schedule': 900.0,
+        'options': {'queue': 'warehouse-fees', 'expires': 840},
+    },
     'dispatch-finance-summary-calculations': {
         'task': 'apps.finance.summary_jobs.dispatch_calculations',
         'schedule': 30.0,

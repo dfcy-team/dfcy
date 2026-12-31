@@ -111,3 +111,61 @@ class WarehouseBillFormatRule(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=['tenant', 'warehouse', 'name'], name='uniq_wh_bill_format_name')]
+
+
+class WarehouseBillRevision(models.Model):
+    upload = models.ForeignKey(WarehouseBillUpload, on_delete=models.CASCADE, related_name='revisions')
+    version = models.PositiveIntegerField()
+    options = models.JSONField()
+    baseline = models.JSONField()
+    summary = models.JSONField(default=dict)
+    counts = models.JSONField(default=dict)
+    state = models.CharField(max_length=16, default='building')
+    created_at = models.DateTimeField(auto_now_add=True)
+    decided_at = models.DateTimeField(null=True)
+    decided_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.PROTECT)
+    reason = models.CharField(max_length=500, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['upload', 'version'], name='uniq_fee_revision')]
+
+
+class WarehouseBillRevisionPage(models.Model):
+    revision = models.ForeignKey(WarehouseBillRevision, on_delete=models.CASCADE, related_name='pages')
+    number = models.PositiveIntegerField()
+    payload = models.BinaryField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['revision', 'number'], name='uniq_fee_revision_page')]
+
+
+class WarehouseBillPlan(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    tenant = models.ForeignKey('tenants.Tenant', on_delete=models.PROTECT)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    state = models.CharField(max_length=16, default='preview')
+    snapshot = models.JSONField()
+    scope_hash = models.CharField(max_length=64)
+    cursor = models.PositiveIntegerField(default=1)
+    done = models.PositiveIntegerField(default=0)
+    done_amount = models.DecimalField(max_digits=24, decimal_places=6, default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class WarehouseBillBatch(models.Model):
+    plan = models.ForeignKey(WarehouseBillPlan, on_delete=models.CASCADE, related_name='parts')
+    number = models.PositiveIntegerField()
+    upload = models.ForeignKey(WarehouseBillUpload, on_delete=models.PROTECT)
+    version = models.PositiveIntegerField()
+    selection = models.JSONField()
+    amount = models.DecimalField(max_digits=24, decimal_places=6)
+    completed_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['plan', 'number'], name='uniq_wh_fee_batch')]
+
+
+class WarehouseTemuPolicy(models.Model):
+    tenant = models.OneToOneField('tenants.Tenant', on_delete=models.CASCADE)
+    active = models.BooleanField(default=True)
+    version = models.PositiveIntegerField(default=1)
