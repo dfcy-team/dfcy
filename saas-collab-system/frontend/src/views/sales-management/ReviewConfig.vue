@@ -14,7 +14,7 @@ async function locate(area){
   emit('section',target)
   await nextTick()
   const node=root.value?.querySelector('[data-area="'+area+'"]')
-  node?.scrollIntoView?.({block:'center'})
+  if(area.startsWith('rule-'))node?.scrollIntoView?.({block:'nearest'})
   node?.focus?.({preventScroll:true})
 }
 const globalMode=ref(false)

@@ -6,7 +6,7 @@ import ReviewCard from './ReviewCard.vue'
 import { ElMessageBox, ElMessage } from 'element-plus'
 import { ref, computed, watch, onBeforeUnmount, nextTick } from 'vue'
 import { get, post, stamp, stages, actions, allowed, levels, states } from './reviewWorkspace'
-const props=defineProps({ id:Number, nextId:Number, hasNextPage:Boolean, canSeekReply:Boolean })
+const props=defineProps({ id:Number, followFirst:Boolean, nextId:Number, hasNextPage:Boolean, canSeekReply:Boolean })
 const emit=defineEmits(['close','next','changed','seek'])
 const categories=ref([]), brokenVideos=ref([])
 const rosterPending=ref(null)
@@ -23,6 +23,7 @@ async function loadStaff(open){
     if(rosterPending.value===current.id)rosterPending.value=null
   }
 }
+const panel=ref('回复')
 const row=ref(), text=ref(''), note=ref(''), owner=ref(null), busy=ref(false), preview=ref(false)
 const confirmation=ref(null)
 watch([text,preview,()=>props.id],()=>{confirmation.value=null},{flush:'sync'})
@@ -123,7 +124,7 @@ function mayLeave(){
 const changed=ref(false), unavailable=ref(false)
 let generation=0
 async function load(){
-  if(row.value?.id!==props.id){keepDraft();brokenVideos.value=[]}
+  if(row.value?.id!==props.id){panel.value=props.followFirst?"处理":"回复";keepDraft();brokenVideos.value=[]}
   const n=++generation
   cacheHint.value=sourceDraft.value=language.value=''
   changed.value=unavailable.value=false
@@ -148,6 +149,7 @@ async function load(){
   const focus=new URLSearchParams(location.search)
   if(Number(focus.get('review'))===props.id){
     const target={product:'product',detail:'detail'}[focus.get('focus')] || 'follow'
+    if(target==='follow'){panel.value='处理';await nextTick()}
     document.getElementById('review-'+target)?.scrollIntoView?.({block:'start'})
   }
 }
@@ -203,8 +205,16 @@ async function follow(operation,afterId){
   <p v-if="unavailable">详情暂不可用，请核对访问权限。<el-button @click="retry">重试</el-button></p>
   <p v-if="changed">跟进状态已变更，请核对最新内容。<el-button @click="changed=false">已核对</el-button></p>
   <section v-if="row" class="detail">
-    <h3 id="review-product">{{row.title || row.product}} · {{row.sku}}</h3>
-    <p>{{row.name}} · {{row.site}} · {{row.stars}} 星 · {{stamp(row.posted)}}</p>
+    <div id="review-product" class="product-head">
+      <el-image v-if="row.picture" :src="row.picture" fit="contain" style="width:64px;height:64px"/>
+      <div><h3>{{row.title || row.product}} · {{row.sku}}</h3>
+        <small>{{row.name}} · {{row.site}} · {{row.stars}} 星 · {{stamp(row.posted)}}</small>
+    <p>关联订单 ·
+      <a v-if="row.order_id" :href="'/sales-management/orders?review_order='+row.order_id" target="_blank" rel="noopener">查看订单 {{row.linked_order}} · {{row.order_status}}</a>
+      <span v-else>{{row.order_reason || '未关联可见订单'}}</span>
+    </p>
+      </div>
+    </div>
     <p v-if="row.manage && (restored || note || sourceDraft || text!==(row.suggestion || ''))">
       {{restored?'已恢复本次会话的草稿':'离开后在本次页面会话保留草稿'}} · 刷新页面后清除
       <el-button link @click="discardDraft">丢弃草稿</el-button>
@@ -212,6 +222,7 @@ async function follow(operation,afterId){
     <p>首次同步 {{stamp(row.first_seen_at)}} {{row.imported_history?'历史补录':''}} · {{row.reply_state}}</p>
     <p v-if="row.removed_at">平台已确认删除 · {{stamp(row.removed_at)}} · 仅保留历史快照</p>
     <p>{{row.topics?.join('、') || '未分类'}} · {{row.issue?.reasons?.join('、') || '无跟进风险'}}</p>
+    <div class="original"><b>买家原评</b>
     <blockquote id="review-detail">{{row.text || '仅评分'}}</blockquote>
     <p>{{row.chinese?'中文译文 · '+row.chinese:row.translation}}</p>
     <p v-if="row.manage && row.platform!=='tiktok' && row.text?.trim() && (!row.chinese || row.translation_enabled) && !row.removed_at">
@@ -223,10 +234,39 @@ async function follow(operation,afterId){
       <video v-else :src="src" controls preload="none" style="max-width:100%;max-height:320px" @error="brokenVideos.push(src)"/>
     </template>
     <el-image v-for="(src,i) in row.images" :key="src" :src="src" :preview-src-list="row.images" :initial-index="i" preview-teleported style="width:74px;height:74px"><template #error>图片失效</template></el-image>
-    <p>关联订单 ·
-      <a v-if="row.order_id" :href="'/sales-management/orders?review_order='+row.order_id" target="_blank" rel="noopener">查看订单 {{row.linked_order}} · {{row.order_status}}</a>
-      <span v-else>{{row.order_reason || '未关联可见订单'}}</span>
-    </p>
+    </div>
+    <nav class="detail-tabs" aria-label="评价操作">
+      <button v-for="label in ['回复','处理','历史']" :key="label" :aria-pressed="panel===label" @click="panel=label">{{label}}</button>
+    </nav>
+    <div v-show="panel==='回复'">
+    <article v-if="row.manage && row.platform!=='tiktok' && !row.removed_at && row.replied===false && !row.attempt">
+      <h3>人工回复预览</h3>
+      <p>适用站点 {{row.site || '未提供'}} ·
+        <template v-if="row.suggestion_trace?.template">建议模板 {{row.suggestion_trace.template}} · 优先级 {{row.suggestion_trace.priority}}</template>
+        <template v-else>{{row.suggestion_trace?.reason || '暂无匹配建议'}}</template>
+      </p>
+      <p v-if="!templates.length">当前站点和语言下没有可用模板。</p>
+      <el-select v-model="language" clearable placeholder="买家语言 · 全部模板" @change="preview=false">
+        <el-option v-for="code in languages" :key="code" :value="code" :label="({en:'英语',fil:'菲律宾语',ms:'马来语',id:'印尼语',vi:'越南语',th:'泰语'})[code] || code"/>
+      </el-select>
+      <el-button v-for="t in templates" :key="t.name" @click="text=t.content;preview=false">{{t.name}} · {{t.language}} · {{t.site || '通用站点'}}</el-button>
+      <fieldset><legend>内部校对</legend>
+      <el-input v-model="sourceDraft" type="textarea" placeholder="中文草稿，仅供内部校对" maxlength="500"/>
+      <el-button v-if="row.translation_enabled" :disabled="busy || !sourceDraft.trim() || !language" @click="translateDraft">翻译为选定买家语言</el-button>
+      <small v-else>机器翻译尚未授权。请手工填写并核对下方买家可见文本，中文草稿不会自动带入。</small>
+      </fieldset>
+      <fieldset><legend>买家可见回复</legend>
+      <el-input v-model="text" type="textarea" :rows="4" maxlength="500" show-word-limit @input="preview=false"/>
+      </fieldset>
+      <blockquote v-if="preview">买家可见文本 · {{text}}</blockquote>
+      <el-button type="primary" :disabled="busy || changed || !confirmation?.outbound || !confirmation?.proof"
+        @click="confirmReply">{{confirmation?.historical?'确认单条历史回复':'确认单条回复'}}</el-button>
+      <p v-if="confirmation">{{confirmation.historical?'历史评价仅限员工主动单条确认，不会自动补发。':''}}
+        {{!confirmation.enabled?'人工回复已关闭，仅可预览':!confirmation.outbound?'系统保护中，仅可预览':'发送前将再次核对平台状态'}}</p>
+    </article>
+      <p v-else>{{row.reply_state}} · {{row.reply_reason || (row.manage?'当前评价不可直接回复':'仅有查看权限')}}</p>
+    </div>
+    <div v-show="panel==='处理'">
     <p>关联售后 · {{row.after_reason}}
       <a v-for="item in row.after_cases" :key="item.id" :href="'/sales-management/returns?review_case='+encodeURIComponent(item.source_key)" target="_blank" rel="noopener">
         查看售后 {{item.source_key}} · {{({pending:'待回仓',partial:'部分回仓',received:'已回仓',not_required:'无需回仓'})[item.return_status] || '待确认'}}
@@ -234,8 +274,6 @@ async function follow(operation,afterId){
     </p>
     <p>原平台商品 · {{row.product ? '当前站点的商品数据仅含标识，未提供可核验的商品地址' : '评价未关联平台商品标识'}}</p>
     <p>原平台订单 · {{row.order_reason || (row.order_id ? '已关联内部订单，未提供获授权的卖家后台地址' : '未关联可见订单')}}</p>
-    <p>{{row.reply_state}} · {{row.response || '无历史回复'}}</p>
-    <p v-if="row.receipt">{{row.receipt.automatic?'自动':'人工'}} · {{row.receipt.operator}} · {{stamp(row.receipt.created)}} · {{row.receipt.status}} · {{row.receipt.content}}</p>
           <div v-if="row.manage && row.topic_options?.length">
             <b>商品问题</b>
             <el-select v-model="categories" multiple filterable :disabled="row.issue?.state==='resolved'" placeholder="可选多个问题">
@@ -274,42 +312,29 @@ async function follow(operation,afterId){
       </template>
     </article>
     <ReviewCard v-if="row.card" :row="row"/>
-    <article v-if="row.manage && row.platform!=='tiktok' && !row.removed_at && row.replied===false && !row.attempt">
-      <h3>人工回复预览</h3>
-      <p>适用站点 {{row.site || '未提供'}} ·
-        <template v-if="row.suggestion_trace?.template">建议模板 {{row.suggestion_trace.template}} · 优先级 {{row.suggestion_trace.priority}}</template>
-        <template v-else>{{row.suggestion_trace?.reason || '暂无匹配建议'}}</template>
-      </p>
-      <p v-if="!templates.length">当前站点和语言下没有可用模板。</p>
-      <el-select v-model="language" clearable placeholder="买家语言 · 全部模板" @change="preview=false">
-        <el-option v-for="code in languages" :key="code" :value="code" :label="({en:'英语',fil:'菲律宾语',ms:'马来语',id:'印尼语',vi:'越南语',th:'泰语'})[code] || code"/>
-      </el-select>
-      <el-button v-for="t in templates" :key="t.name" @click="text=t.content;preview=false">{{t.name}} · {{t.language}} · {{t.site || '通用站点'}}</el-button>
-      <fieldset><legend>内部校对</legend>
-      <el-input v-model="sourceDraft" type="textarea" placeholder="中文草稿，仅供内部校对" maxlength="500"/>
-      <el-button v-if="row.translation_enabled" :disabled="busy || !sourceDraft.trim() || !language" @click="translateDraft">翻译为选定买家语言</el-button>
-      <small v-else>机器翻译尚未授权。请手工填写并核对下方买家可见文本，中文草稿不会自动带入。</small>
-      </fieldset>
-      <fieldset><legend>买家可见回复</legend>
-      <el-input v-model="text" type="textarea" :rows="4" maxlength="500" show-word-limit @input="preview=false"/>
-      </fieldset>
-      <blockquote v-if="preview">买家可见文本 · {{text}}</blockquote>
-      <el-button :disabled="!text.trim() || busy" @click="prepareReply">预览</el-button>
-      <el-button type="primary" :disabled="busy || changed || !confirmation?.outbound || !confirmation?.proof"
-        @click="confirmReply">{{confirmation?.historical?'确认单条历史回复':'确认单条回复'}}</el-button>
-      <p v-if="confirmation">{{confirmation.historical?'历史评价仅限员工主动单条确认，不会自动补发。':''}}
-        {{!confirmation.enabled?'人工回复已关闭，仅可预览':!confirmation.outbound?'系统保护中，仅可预览':'发送前将再次核对平台状态'}}</p>
-    </article>
+    </div>
+    <div v-show="panel==='历史'">
+    <p>{{row.reply_state}} · {{row.response || '无历史回复'}}</p>
+    <p v-if="row.receipt">{{row.receipt.automatic?'自动':'人工'}} · {{row.receipt.operator}} · {{stamp(row.receipt.created)}} · {{row.receipt.status}} · {{row.receipt.content}}</p>
     <h3>操作与通知轨迹</h3>
     <p v-for="e in row.events" :key="e.id">{{stamp(e.created)}} · {{e.actor}} · {{e.action}} · {{states[e.status]}} <span v-if="e.data.task">同步记录 #{{e.data.task}}</span> {{e.data.note}} <span v-if="e.action==='修正问题分类'">{{e.data.previous?.join('、')}} → {{e.data.topics?.join('、')}}</span> <span v-if="e.kind==='revision'">{{e.data.stars}} 星 · {{e.data.text}} {{e.data.chinese}} · {{e.data.image_count}} 图 {{e.data.video_count}} 视频</span> {{e.data.channel}} {{e.data.role}} {{e.data.name}} {{e.data.reason}}</p>
+    </div>
   </section>
   <template #footer v-if="row">
+<el-button v-if="panel==='回复' && row.manage && row.platform!=='tiktok' && !row.removed_at && row.replied===false && !row.attempt" :disabled="!text.trim() || busy" @click="prepareReply">预览</el-button>
     <el-button v-if="canSeekReply" @click="mayLeave() && emit('seek')">下一条待回复</el-button>
     <el-button :disabled="!nextId && !hasNextPage" @click="mayLeave() && emit('next',nextId)">下一条</el-button>
   </template>
 </el-drawer>
 </template>
 <style scoped>
+.product-head{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;align-items:center}
+.product-head>div:last-child{grid-column:2}
+.product-head h3,.detail p{margin:5px 0}
+.original,.product-head{padding:10px 14px;background:#f5f8fc;border-radius:8px}
+.detail-tabs{display:flex;gap:16px;border-bottom:1px solid #dbe5ef}
+.detail-tabs button{border:0;background:none;padding:10px 16px;cursor:pointer}
+.detail-tabs button[aria-pressed=true]{color:#135fc0;border-bottom:2px solid currentColor}
 .detail fieldset{margin:12px 0;padding:8px 14px;border:1px solid #dbe5ef;border-radius:8px;min-width:0}
 .detail legend{font-weight:600;color:#294861}
 .detail article{padding:14px 18px;margin:16px 0;border:1px solid #dbe5ef;border-radius:10px}

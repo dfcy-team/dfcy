@@ -51,7 +51,7 @@ onBeforeUnmount(()=>{sequence++;clearInterval(timer)})
 </script>
 
 <template>
-<el-drawer :model-value="true" title="预警中心" size="min(1040px,100%)" @close="$emit('close')">
+<el-dialog :model-value="true" title="预警中心" align-center width="min(1360px,96%)" @close="$emit('close')">
   <p>规则试算 · 不发送飞书通知。历史预览不会转成待发消息。</p>
   <div class="actions">
     <a v-if="admin" href="/integrations/feishu?tab=notification" target="_blank" rel="noopener">集成状态</a>
@@ -72,9 +72,9 @@ onBeforeUnmount(()=>{sequence++;clearInterval(timer)})
     <ReviewCard :row="card"/>
   </template>
   <template v-else>
-    <el-table v-loading="loading" :data="data?.rows || []" empty-text="当前范围暂无匹配的预警">
+    <el-table max-height="54vh" v-loading="loading" :data="data?.rows || []" empty-text="当前范围暂无匹配的预警">
       <el-table-column label="店铺 / 评价" min-width="135"><template #default="{row}">{{row.name}} #{{row.id}}</template></el-table-column>
-      <el-table-column label="商品" min-width="145"><template #default="{row}">{{row.title || row.product}} · {{row.stars}} 星</template></el-table-column>
+      <el-table-column label="商品" min-width="145"><template #default="{row}"><details><summary class="alert-title">{{row.title || row.product}}</summary>{{row.title || row.product}}</details>{{row.stars}} 星</template></el-table-column>
       <el-table-column label="负责人" min-width="108"><template #default="{row}">{{row.issue.owner_name || '待分配'}}</template></el-table-column>
       <el-table-column label="时限（北京）" min-width="165"><template #default="{row}">{{remaining(row.issue)}}<br>{{stamp(row.issue.due)}}</template></el-table-column>
       <el-table-column label="接收检查" min-width="126"><template #default="{row}">
@@ -86,9 +86,10 @@ onBeforeUnmount(()=>{sequence++;clearInterval(timer)})
     </el-table>
     <el-pagination v-if="data?.count>30" :current-page="page" :page-size="30" :total="data.count" layout="total, prev, pager, next" @current-change="filter(stage,$event)"/>
   </template>
-</el-drawer>
+</el-dialog>
 </template>
 <style scoped>
+.alert-title{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;cursor:pointer;color:var(--el-color-primary)}
 .actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:14px 0}
 .actions a{color:#1469ce}
 </style>

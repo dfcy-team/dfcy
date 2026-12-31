@@ -208,7 +208,7 @@ onBeforeUnmount(()=>revision++)
     </template>
   </template>
   <ReviewEvidence v-if="evidence" :event="evidence" :stores="base.stores" @close="evidence=null"/>
-  <ReviewDetail v-if="detail" :id="detail" @close="detail=null" @changed="load"/>
+  <ReviewDetail v-if="detail" :id="detail" :follow-first="tab==='差评与售后'" @close="detail=null" @changed="load"/>
 </main>
 </template>
 <style scoped>
