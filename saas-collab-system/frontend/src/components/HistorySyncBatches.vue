@@ -17,6 +17,7 @@
       </div>
       <el-progress :percentage="percent(batch.success_segments + batch.failed_segments, batch.total_segments)" :status="batch.failed_segments ? 'exception' : undefined" />
       <small>分段 {{ batch.success_segments || 0 }} 成功 / {{ batch.failed_segments || 0 }} 失败 / {{ batch.total_segments || 0 }} 总计 · 已获取 {{ batch.fetched_count || 0 }} 条</small>
+      <p v-if="batch.month_close_stage"><small>联盟月结：{{ monthCloseStage(batch.month_close_stage) }}</small></p>
       <div class="shops">
         <div v-for="shop in batch.shops || []" :key="shop.job_id" class="shop"><div><strong>{{ shop.shop_name }} · {{ resourceLabel(shop.resource_type) }}</strong><span>{{ statusText(shop.status) }}</span></div>
           <el-progress :percentage="percent((shop.success_segments || 0) + (shop.failed_segments || 0), shop.total_segments)" :status="shop.failed_segments ? 'exception' : undefined" />
@@ -71,8 +72,19 @@ let loadRequestSequence = 0;
 let unmounted = false;
 function disableFutureDate(date) { return date.getTime() > new Date(`${today}T23:59:59+08:00`).getTime(); }
 const resourceTypes = ['sales_order', 'refund_return', 'settlement_bill'];
-const resourceLabels = { sales_order: '销售订单', refund_return: '退货退款', settlement_bill: '财务流水', advertising_report: '广告报表' };
+const resourceLabels = { sales_order: '销售订单', refund_return: '退货退款', settlement_bill: '财务流水', advertising_report: '广告报表', affiliate_order: '联盟订单' };
 function resourceLabel(value) { return resourceLabels[value] || value || '未知类型'; }
+function monthCloseStage(value) {
+  return ({
+    orders_pending: '联盟订单补采中，等待全部店铺完成',
+    orders_failed: '联盟订单有失败分段，暂不刷新 BD',
+    order_coverage_incomplete: '联盟订单覆盖不完整，暂不刷新 BD',
+    attribution_pending: '联盟订单已完成，待刷新 BD 归属',
+    performance_pending: 'BD 归属已刷新，待复核绩效',
+    performance_incomplete: '绩效已重算，部分来源仍不完整',
+    complete: 'BD 归属已刷新，绩效复核已完成',
+  })[value] || '待核验';
+}
 const eligibleJobs = computed(() => jobs.value.filter(job => job.is_enabled && !job.blocked_reason && resourceTypes.includes(job.resource_type)));
 const missingResourceTypes = computed(() => resourceTypes.filter(type => !eligibleJobs.value.some(job => job.resource_type === type)));
 const validForm = computed(() => form.job_ids.length > 0 && form.job_ids.length <= 100 && form.start_date && form.end_date && form.start_date <= form.end_date && form.end_date <= today);
