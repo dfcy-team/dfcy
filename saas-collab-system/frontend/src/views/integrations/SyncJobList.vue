@@ -138,7 +138,7 @@
               :title="actionAccess(actionConfigs[3]).reason || liveRunReason(row) || '读取平台数据并写入本地数据库'"
               :loading="actionLoading === `run-live:${row.id}`"
               @click.stop="runAction(actionConfigs[3], row)"
-            >执行一次真实同步</el-button>
+            >{{ isLazadaAds(row) ? '同步 / 恢复历史小时' : '执行一次真实同步' }}</el-button>
             <el-button
               v-if="row.environment === 'mock' && actionAccess(actionConfigs[0]).visible"
               link
@@ -506,6 +506,10 @@ function taskBusyReason(row) {
     : '';
 }
 
+function isLazadaAds(row) {
+  return row.platform === 'lazada' && row.resource_type === 'advertising_report' && row.schedule_type === 'cron';
+}
+
 function liveRunReason(row) {
   if (taskBusyReason(row)) return taskBusyReason(row);
   if (!row.is_enabled || row.status === 'disabled') return '任务已停用，请先启用任务。';
@@ -565,6 +569,17 @@ async function runAction(action, row) {
   actionLoading.value = `${action.label}:${row.id}`;
   const actionLabel = { disable: '停用任务', enable: '启用任务', 'run-live': '执行一次真实同步', 'run-mock': '运行模拟任务' }[action.label];
   try {
+    if (action.label === 'run-live' && isLazadaAds(row)) {
+      const { value } = await ElMessageBox.prompt('留空同步今日缺失批次，已完成批次跳过。输入 YYYY-MM-DD 仅用已有快照恢复历史小时数据。', 'Lazada 广告同步', {
+        inputPattern: /^(?:[0-9]{4}-[0-9]{2}-[0-9]{2})?$/, inputErrorMessage: '请填写 YYYY-MM-DD'
+      });
+      actionLoading.value = 'run-live:' + row.id;
+      const result = await runSyncJob(row.id, liveRunKey(row), value);
+      if (!result?.success || !result.data?.accepted) throw new Error(result?.message || '未完成，请查看运行记录');
+      ElMessage.success(result.data.run?.skipped_count ? '已完成该批次，无需重复采集' : '同步完成');
+      await load();
+      return;
+    }
     if (action.confirmMessage) {
       await ElMessageBox.confirm(
         `确认对同步任务“${row.id}”${actionLabel}？${action.confirmMessage}`,

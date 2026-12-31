@@ -67,8 +67,10 @@ def test_cloud_job_requires_explicit_store(context):
             call_command("sync_lazada_ads", "--due")
         call_command("sync_lazada_ads", "--due", "--store", str(auth.store_id))
         sync.assert_not_called()
+        from apps.integrations.lazada_managed import register
         state.enabled = True
         state.save()
+        register(state, 0)
         call_command("sync_lazada_ads", "--due", "--store", str(auth.store_id))
         sync.assert_called_once_with(actor, auth.pk, date(2026, 12, 12))
 
@@ -173,6 +175,8 @@ def test_history_command_waits_for_late_window_and_skips_completed_day(context):
         tenant=actor.tenant, store=auth.store, actor=actor, authorization=auth, enabled=True,
         published={"days": ["2026-12-12"], "stores": [shop]})
 
+    from apps.integrations.lazada_managed import register
+    register(LazadaAdsState.objects.get(store=auth.store), 0)
     def fetch(*, name, payload, **kwargs):
         assert name == "smax_ad_metrics"
         assert payload["attributionType"] == 2 and payload["useRtTable"]
