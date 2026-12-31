@@ -6,7 +6,8 @@ import { get, post, levels, stamp, deliveryLabels } from './reviewWorkspace'
 const areas={base:'基础设置',reply:'回复管理',topics:'问题分类',alerts:'预警设置',clock:'处理时限',notice:'飞书通知'}
 const emit=defineEmits(['section','history','saved'])
 const root=ref(null)
-const activeArea=ref('')
+const props = defineProps({ store:Object, stores:Array, tab:String, navigate:Boolean, defaultsOnly:Boolean, initialArea:String })
+const activeArea=ref(props.initialArea || '')
 const area=computed(()=>props.tab==='templates'?'reply':props.tab==='rules'?(activeArea.value==='reply'?'reply':'base'):['topics','clock','notice'].includes(activeArea.value)?activeArea.value:'alerts')
 async function locate(area){
   activeArea.value=area==='rules' || area.startsWith('rule-')?'reply':area
@@ -31,7 +32,6 @@ async function copySections(confirm){
   }finally{busy.value=false}
 }
 const newTopic=ref(''), productKey=ref(''), productOwner=ref(null)
-const props = defineProps({ store:Object, stores:Array, tab:String, navigate:Boolean, defaultsOnly:Boolean })
 const cfg = ref(), busy = ref(false), sample = ref(''), stars = ref(5), trial = ref(), target = ref(), copy = ref()
 const words = s => [...new Set(s.normalize('NFKC').toLowerCase().split(/[,，\n]/).map(v=>v.trim().replace(/\s+/g,' ')).filter(Boolean))]
 const editable = computed(()=>props.store.manage && props.store.platform !== 'tiktok')
@@ -95,7 +95,7 @@ async function leave(){
     catch(e){ElMessage.error(e.message);return false}
   }finally{asking=false}
 }
-defineExpose({leave,dirty,busy})
+defineExpose({leave,dirty,busy,area})
 async function reload(){
   if(await leave())await load()
 }
@@ -495,6 +495,8 @@ async function applyCopy(){
 </section>
 </template>
 <style scoped>
+.rc nav{display:flex;flex-wrap:wrap;gap:6px;padding:8px 0}
+.rc nav .el-button{margin:0;white-space:normal;height:auto}
 .rc article{padding:16px;border:1px solid #dae3ed;border-radius:10px;margin:14px 0}
 .line{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:14px 0}
 .line .el-input,.line .el-select{width:220px}

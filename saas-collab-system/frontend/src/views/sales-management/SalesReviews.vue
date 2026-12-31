@@ -5,7 +5,7 @@ import ReviewCoverage from './ReviewCoverage.vue'
 import { ref, computed, onBeforeMount, onMounted, onBeforeUnmount, nextTick, inject } from 'vue'
 import { routerKey } from 'vue-router'
 import { get,post,date,stamp,levels,stages,states,kinds,deliveryLabels } from './reviewWorkspace'
-import { ElMessageBox, ElMessage } from 'element-plus'
+import { ElDialog, ElMessageBox, ElMessage } from 'element-plus'
 import { downloadApiFile } from '../../api/request'
 import ReviewAlerts from './ReviewAlerts.vue'
 import ReviewConfig from './ReviewConfig.vue'
@@ -281,12 +281,37 @@ async function checkReceipt(row){
   ElMessage.success('已登记，请在回执核查日志查看')
   await load(false)
 }
+const restoredArea=ref()
+let logOrigin
+function closeLogs(){
+  if(tab.value!=='logs')return
+  const origin=logOrigin
+  logOrigin=null
+  if(!origin)return change('rules')
+  if(origin.selected.some(id=>!shops.value.some(s=>s.id===id))){
+    change('rules')
+    notice.value='店铺权限已变更，请重新选择范围'
+    return
+  }
+  platform.value=origin.platform
+  draft.value=origin.draft
+  selected.value=origin.selected
+  multi.value=origin.multi
+  range.value=origin.range
+  searchShop.value=''
+  change(origin.tab,origin.query)
+  beforeConfig=origin.beforeConfig
+  restoredArea.value=origin.area
+}
 function logHistory(kind){guard(()=>{
   // Keep the drawer's shop scope when leaving single-store settings.
+  if(tab.value!=='logs')logOrigin={tab:tab.value,area:editor.value?.area,query:{...query.value},range:range.value?.slice(),
+    platform:platform.value,draft:[...draft.value],selected:[...selected.value],multi:multi.value,beforeConfig}
   if(config.value)beforeConfig=null
   change('logs',{kind})
 })}
 function change(key,criteria){
+  restoredArea.value=undefined
   center.value=false
   sync.value=alerts.value=false
   detail.value=assigning.value=null
@@ -537,9 +562,12 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
   <el-tabs :model-value="sections[tab]?'templates':tab" @tab-click="pane=>guard(()=>change(pane.paneName==='templates'?'rules':pane.paneName))">
     <el-tab-pane v-for="(name,key) in tabs" :key="key" :name="key" :label="name+(key==='issues' && badge!=null?' · '+badge:'')"/>
   </el-tabs>
-  <div v-if="sections[tab]" class="bar">
-    <el-button @click="guard(()=>change(tab==='logs'?'rules':'logs'))">{{tab==='logs'?'返回设置':'操作日志'}}</el-button>
+  <div v-if="config" class="log-entry">
+    <el-button @click="logHistory()">操作日志</el-button>
   </div>
+  <component :is="tab==='logs'?ElDialog:'div'"
+    v-bind="tab==='logs'?{modelValue:true,title:'操作日志与回执',width:'min(1440px,96%)',alignCenter:true,onClose:closeLogs}:{}">
+    <div :class="{'log-panel':tab==='logs'}">
   <div class="scope-row">
     <span>平台</span>
     <button v-for="g in ['',...groups]" :key="g" :data-platform="g" :aria-label="brands[g] || g || '全部平台'" :aria-pressed="platform===g" @click="guard(()=>{platform=g;platformChanged()})">
@@ -631,6 +659,11 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       </el-select>
       <span v-if="!pending">共 {{count}} 个商品分组</span>
     </template>
+    <template v-if="tab==='logs'">
+        <el-select v-model="query.kind" clearable placeholder="操作类型"><el-option v-for="(label,key) in kinds" :key="key" :value="key" :label="label"/></el-select>
+        <el-input v-model="query.actor" placeholder="操作人" clearable/><el-input v-model="query.reason" placeholder="失败原因" clearable/>
+        <el-select v-model="query.status" clearable placeholder="状态"><el-option v-for="(label,key) in states" :key="key" :value="key" :label="label"/></el-select>
+    </template>
     <el-button type="primary" @click="apply">查询</el-button><el-button @click="guard(reset)">重置</el-button>
   </div>
   <details v-if="selected.some(id=>shops.some(s=>s.id===id && s.platform==='tiktok'))" class="platform-note">
@@ -648,7 +681,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       <el-button link type="primary" @click="guard(recheckAccess)">重新核对权限</el-button>
     </p>
     <p v-if="checkingAccess">正在核对权限…</p>
-    <ReviewConfig v-else-if="configStore && !pending" ref="editor" navigate @section="key=>change(key)" @history="logHistory"
+    <ReviewConfig v-else-if="configStore && !pending" ref="editor" :initial-area="restoredArea" navigate @section="key=>change(key)" @history="logHistory"
       :key="[globalShop?'defaults':configStore.id,accessVersion].join(':')" :store="configStore" :defaults-only="!!globalShop"
       :stores="shops" :tab="tab" @saved="refreshScope"/>
     <el-empty v-else :description="allStores && !canSetDefaults?'没有全局设置权限，请选择单店查看配置':'请选择单店，或切回全部平台、全部店铺维护全局默认'"/>
@@ -728,12 +761,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       <ReviewStats v-if="tab==='stats'?result?.trend:result?.products" :products-only="tab==='products'" :expanded-keys="expandedProducts" :dimension="dimension" @expand="keys=>expandedProducts=keys" @dimension="key=>dimension=key" @history="logHistory('product_alert')" :data="result" @drill="drill" @topic-products="topicProducts" @problems="shopProblems" @product="showProduct"/>
     </template>
     <template v-else-if="tab==='logs'">
-      <div class="bar">
-        <el-select v-model="query.kind" clearable placeholder="操作类型"><el-option v-for="(label,key) in kinds" :key="key" :value="key" :label="label"/></el-select>
-        <el-input v-model="query.actor" placeholder="操作人" clearable/><el-input v-model="query.reason" placeholder="失败原因" clearable/>
-        <el-select v-model="query.status" clearable placeholder="状态"><el-option v-for="(label,key) in states" :key="key" :value="key" :label="label"/></el-select>
-      </div>
-      <el-table :data="result?.rows || []">
+      <el-table max-height="48vh" :data="result?.rows || []">
         <el-table-column type="expand"><template #default="{row}"><ReviewCoverage v-if="row.kind==='sync'" :data="row.data"/><p>结束 {{stamp(row.finished)}} · 周期 {{row.cycle || '—'}}</p><template v-if="row.kind==='alert' && row.status==='preview'">
           <p>{{row.data.channel}} · {{row.data.role}} {{row.data.name}} · {{row.data.reason}}</p>
           <ReviewCard v-if="row.data.card" :history="row.data.card"/>
@@ -816,6 +844,8 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
     </el-table>
     <el-pagination v-if="tab!=='stats' && count" :disabled="pending" v-model:current-page="page" :total="count" :page-size="30" layout="total,prev,pager,next" @current-change="load(false)"/>
   </section>
+  </div>
+  </component>
   <ReviewAlerts v-if="center" :shops="shops.filter(s=>selected.includes(s.id))" :remaining="remaining" @close="center=false" @history="logHistory"/>
   <ReviewEvidence v-if="evidence" :event="evidence" :stores="selected.join(',')" @close="evidence=null"/>
   <ReviewDetail v-if="detail" :id="detail" :follow-first="tab==='issues'" :next-id="nextId" :has-next-page="hasNextPage" :can-seek-reply="tab==='list' && !pending && !seeking" @seek="seekReply" @close="detail=null" @next="nextReview" @changed="load(false)"/>
@@ -880,6 +910,8 @@ summary{cursor:pointer}
 .shop-options [role=option]{padding:4px 10px;overflow-wrap:anywhere;cursor:pointer}
 .shop-options .active{background:#eef6ff}
 .shop-options [aria-selected=true]{color:#1266bb;font-weight:600}
+.log-entry{display:flex;justify-content:flex-end}
+.log-panel{max-height:78vh;overflow:auto}
 .reviews{padding:12px 16px;color:#25384d;background:white;font-size:14px;line-height:1.55}
 header,.bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:8px}
 header h2{font-size:21px;margin:0}
