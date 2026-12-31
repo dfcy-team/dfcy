@@ -72,6 +72,8 @@ const globalShop=computed(()=>canSetDefaults.value && allStores.value
   ? shops.value.find(s=>s.manage && s.platform!=='tiktok') : null)
 const configStore=computed(()=>globalShop.value || (selected.value.length===1?store.value:null))
 const currentShops=computed(()=>shops.value.filter(s=>selected.value.includes(s.id)))
+const canExport=computed(()=>selected.value.length>0 && currentShops.value.length===selected.value.length &&
+  currentShops.value.every(s=>s.can_export===true))
 const management=computed(()=>currentShops.value.filter(s=>s.manage && s.platform!=='tiktok').length)
 const readonlyReasons=computed(()=>[...new Set(currentShops.value.map(s=>s.readonly_reason).filter(Boolean))].join('、'))
 const checkingAccess=ref(false), accessVersion=ref(0)
@@ -420,6 +422,7 @@ function progress(i){
   return Math.min(100,Math.max(0,Math.floor(100*(now.value-start)/(Date.parse(i.due)-start))))
 }
 async function exportCurrent(){
+  if(!canExport.value)return
   const n=generation
   const params=new URLSearchParams({view:tab.value==='products'?'stats':tab.value,stores:selected.value.join(','),export:'xlsx'})
   for(const [key,value] of Object.entries(query.value))if(value!=null)params.set(key,value)
@@ -428,7 +431,7 @@ async function exportCurrent(){
   try{
     await ElMessageBox.confirm(name+' · '+selected.value.length+' 家店铺 · '+(range.value?.join(' 至 ') || '不限日期')+' · 当前筛选共 '+count.value+' 条，下载时重新核验权限。','导出 Excel')
   }catch{return}
-  if(n!==generation || pending.value)return
+  if(n!==generation || pending.value || !canExport.value)return
   busy.value=true
   try{
     const response=await downloadApiFile('/api/internal/sales-management/reviews/?'+params.toString(),name+'.xlsx')
@@ -523,7 +526,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
 <ReviewProduct v-if="productPage" :scope="productPage" @filter="filterProduct" @mapped="load(false)" @back="closeProduct"/>
 <main v-show="!productPage" ref="reviewsRoot" class="reviews">
   <header><h2>评论管理</h2><span>{{deliverySummary}}</span>
-    <el-button v-if="['list','products','issues'].includes(tab)" :disabled="pending || busy || loading || !count || !currentShops.every(s=>s.can_export)" :title="currentShops.every(s=>s.can_export)?'':'部分店铺未获评论导出权限'" @click="exportCurrent">导出 Excel</el-button>
+    <el-button v-if="['list','products','issues'].includes(tab)" :disabled="pending || busy || loading || !count || !canExport" :title="canExport?'':'部分店铺未获评论导出权限'" @click="exportCurrent">导出 Excel</el-button>
     <el-button :disabled="pending || !selected.length" @click="reportOpen=true">日报与周报</el-button>
     <el-button v-if="!pending && result?.notification_gaps" type="warning" plain @click="logHistory('delivery')">
       飞书未通知或待核查 {{result.notification_gaps}} 条
