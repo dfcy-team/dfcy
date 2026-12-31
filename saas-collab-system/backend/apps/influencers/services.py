@@ -34,6 +34,7 @@ from .models import (
     ImportBatch,
     OutreachTarget,
     OutreachTask,
+    SampleCostShareStore,
     SampleFulfillment,
     SampleItem,
     BdSampleAttributionSnapshot,
@@ -43,7 +44,7 @@ from .models import (
     influencer_identity_queryset,
 )
 from .attribution import create_sample_attribution_snapshot, influencer_account, sync_sample_sku_snapshot
-from .scopes import require_object
+from .scopes import filter_queryset, require_object
 from .bd_config import sample_video_overdue_days
 from .sample_costs import (
     COST_FIELDS, CURRENT_COST_SOURCE, UNMATCHED_COST_SOURCE,
@@ -5306,6 +5307,27 @@ def reassign_sample_influencer(*, user, fulfillment, influencer_id, expected_ver
     return fulfillment
 
 
+def _update_cost_share_stores(user, fulfillment, store_ids):
+    requested = set(store_ids)
+    if fulfillment.store_id in requested:
+        raise ValidationError({"cost_share_store_ids": "主店铺已参与分摊，无需重复关联。"})
+    stores = filter_queryset(user, StoreMaster.objects.all(), "influencers.fulfillment.view")
+    stores = filter_queryset(user, stores, "influencers.fulfillment.manage")
+    stores = stores.filter(status=StatusChoices.ACTIVE)
+    selected = stores.filter(pk__in=requested).in_bulk()
+    if selected.keys() != requested:
+        raise ValidationError({"cost_share_store_ids": "请选择已启用且有权限的店铺。"})
+    # A limited editor must not erase existing links outside their selectable stores.
+    links = fulfillment.cost_share_links.filter(tenant=user.tenant, store_id__in=stores.values("pk"))
+    existing = set(links.values_list("store_id", flat=True))
+    if existing - requested:
+        links.filter(store_id__in=existing - requested).delete()
+    for store_id in sorted(requested - existing):
+        SampleCostShareStore.objects.create(tenant=user.tenant, fulfillment=fulfillment, store=selected[store_id])
+    return sorted(existing), sorted(requested)
+
+
+@transaction.atomic
 def update_sample_fulfillment(
     *,
     user,
@@ -5355,7 +5377,9 @@ def update_sample_fulfillment(
         items_mode = "append"
         item_payloads = append_item_payloads
     has_item_change = item_payloads is not None
-    identity_only = bool(data) and set(data) <= {"fulfillment_no", "type_no", "external_product_id", "sample_sent_at"} and not has_item_change
+    identity_only = bool(data) and set(data) <= {
+        "fulfillment_no", "type_no", "external_product_id", "sample_sent_at", "cost_share_store_ids",
+    } and not has_item_change
     if not data and not has_item_change:
         raise ValidationError({"detail": "At least one editable fulfillment field is required."})
 
@@ -5457,6 +5481,11 @@ def update_sample_fulfillment(
             {"version": "Fulfillment was changed by another request."},
             code="conflict",
         )
+    share_audit = {}
+    if "cost_share_store_ids" in data:
+        previous, current = _update_cost_share_stores(user, fulfillment, data["cost_share_store_ids"])
+        before["cost_share_store_ids"] = previous
+        share_audit["cost_share_store_ids"] = current
     fulfillment.refresh_from_db()
     if auto_ship:
         FulfillmentStatusEvent.objects.create(
@@ -5493,6 +5522,7 @@ def update_sample_fulfillment(
         fulfillment,
         before=before,
         after={
+            **share_audit,
             "fulfillment_no": fulfillment.fulfillment_no,
             "type_no": fulfillment.type_no,
             "external_product_id": fulfillment.external_product_id,

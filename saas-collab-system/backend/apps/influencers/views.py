@@ -43,6 +43,7 @@ from .models import (
     InfluencerUsernameAlias,
     OutreachTarget,
     OutreachTask,
+    SampleCostShareStore,
     SampleFulfillment,
     SampleItem,
     SkuPriceSnapshot,
@@ -1425,7 +1426,15 @@ class SampleFulfillmentOptionsView(ScopedInfluencerView):
         stores = filter_queryset(request.user, stores, self.read_permission_code)
         warehouses = filter_queryset(request.user, warehouses, "influencers.fulfillment.manage")
         warehouses = filter_queryset(request.user, warehouses, self.read_permission_code)
+        extra = {}
+        if request.query_params.get("include_cost_share_stores") == "true":
+            choices = filter_queryset(request.user, stores, "influencers.fulfillment.manage")
+            extra["cost_share_stores"] = [
+                {"id": store.pk, "name": store.name, "platform_name": store.platform.name}
+                for store in choices.select_related("platform")
+            ]
         return success_response({
+            **extra,
             "tasks": [
                 {
                     "id": task.id,
@@ -1731,6 +1740,17 @@ class OutreachTaskStatusView(ScopedInfluencerView):
         return success_response(OutreachTaskSerializer(task, context={"request": request}).data)
 
 
+def _cost_share_links(user):
+    stores = filter_queryset(user, StoreMaster.objects.all(), "influencers.fulfillment.view")
+    return Prefetch(
+        "cost_share_links",
+        queryset=SampleCostShareStore.objects.filter(
+            tenant=user.tenant, store_id__in=stores.values("pk"),
+        ).select_related("store__platform").order_by("store_id"),
+        to_attr="_visible_cost_share_links",
+    )
+
+
 class SampleFulfillmentCollectionView(ScopedInfluencerView):
     permission_classes = [DeclaredApplicationPermission]
     read_permission_code = "influencers.fulfillment.view"
@@ -1762,6 +1782,7 @@ class SampleFulfillmentCollectionView(ScopedInfluencerView):
             "outreach_task", "influencer", "influencer__profile", "store", "owner", "deleted_by"
         ).prefetch_related(
             "items",
+            _cost_share_links(request.user),
             Prefetch(
                 "video_results",
                 queryset=VideoResult.objects.filter(
@@ -2007,6 +2028,7 @@ class SampleFulfillmentDetailView(ScopedInfluencerView):
                 "outreach_task", "influencer", "store", "owner", "deleted_by"
             ).prefetch_related(
                 "items",
+                _cost_share_links(request.user),
                 Prefetch(
                     "video_results",
                     queryset=VideoResult.objects.filter(

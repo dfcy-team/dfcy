@@ -403,6 +403,51 @@ describe('editable task number and sample type', () => {
     wrapper.unmount();
   });
 
+  it('edits multiple participating shops without resubmitting the primary store, SKU or cost', async () => {
+    const shops = [
+      { id: 3, name: 'TK6', platform_name: 'TikTok Shop' },
+      { id: 4, name: 'PH A', platform_name: 'Shopee' },
+      { id: 5, name: 'TK3', platform_name: 'TikTok Shop' }
+    ];
+    const fallback = request.getMockImplementation();
+    request.mockImplementation(c => c.url.endsWith('/sample-fulfillment-options/') && c.params?.include_cost_share_stores
+      ? Promise.resolve({ success: true, data: { cost_share_stores: shops } }) : fallback(c));
+    serverSample = { ...sample, store_name: 'TK6', items: [{ requested_sku: 'old', quantity: 1 }],
+      cost_share_stores: [shops[1]], version: 7 };
+    const wrapper = render(SampleFulfillmentList);
+    await flushPromises();
+    await wrapper.vm.openEdit(sample);
+    const select = wrapper.get('[data-label="关联分摊店铺"] select');
+    expect(select.attributes('multiple')).toBeDefined();
+    expect(select.text()).toContain('Shopee · PH A');
+    expect(select.text()).not.toContain('TK6');
+    expect(wrapper.vm.shareIds).toEqual([4]);
+    wrapper.vm.shareIds = [4, 5];
+    await wrapper.vm.submitEdit();
+    expect(writes()[0].headers['If-Match']).toBe('"7"');
+    expect(writes()[0].data).toEqual({ cost_share_store_ids: [4, 5] });
+    serverSample = { ...serverSample, cost_share_stores: shops.slice(1), version: 8 };
+    await wrapper.vm.openEdit(sample);
+    expect(wrapper.vm.shareIds).toEqual([4, 5]);
+    wrapper.vm.shareIds = [];
+    await wrapper.vm.submitEdit();
+    expect(writes()[1].data).toEqual({ cost_share_store_ids: [] });
+    wrapper.unmount();
+  });
+
+  it('preserves linked shops on unrelated edits if store options are unavailable', async () => {
+    serverSample = { ...sample, cost_share_stores: [{ id: 7, name: 'Existing' }] };
+    const wrapper = render(SampleFulfillmentList);
+    await flushPromises();
+    await wrapper.vm.openEdit(sample);
+    expect(wrapper.get('[data-label="关联分摊店铺"] select').attributes('disabled')).toBeDefined();
+    expect(wrapper.text()).toContain('Existing');
+    wrapper.vm.form.fulfillment_no = 'YPDD00999';
+    await wrapper.vm.submitEdit();
+    expect(writes()[0].data).toEqual({ fulfillment_no: 'YPDD00999' });
+    wrapper.unmount();
+  });
+
   it('uses fresh detail and version instead of the stale list row', async () => {
     serverSample = { ...sample, version: 8, notes: 'Updated by another user' };
     const wrapper = render(SampleFulfillmentList);

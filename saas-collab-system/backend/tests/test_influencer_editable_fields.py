@@ -11,7 +11,7 @@ from apps.influencers.services import (
     soft_delete_outreach_task,
 )
 from apps.tenants.models import Tenant
-from tests.test_influencer_fulfillment import base_records, user_with_permissions
+from tests.test_influencer_fulfillment import base_records, store_for, user_with_permissions
 
 
 pytestmark = pytest.mark.django_db
@@ -50,6 +50,63 @@ def patch_sample(r, payload, *, version=None):
         f"/api/internal/influencers/sample-fulfillments/{r.sample.pk}/", payload,
         format="json", HTTP_IF_MATCH=f'"{r.sample.version if version is None else version}"',
     )
+
+
+def test_sample_multiple_share_stores_are_metadata_only(records, monkeypatch):
+    r = records
+    shopee = store_for(r.tenant, "shopee-ph")
+    shopee.platform.name = "Shopee"
+    shopee.platform.platform_type = "shopee"
+    shopee.platform.save()
+    tk = store_for(r.tenant, "tk-ph")
+    QuerySet.update(SampleFulfillment.objects.filter(pk=r.sample.pk),
+                    sample_order_no="existing", calculated_cost="118.1118")
+    before = SampleFulfillment.objects.values().get(pk=r.sample.pk)
+    monkeypatch.setattr("apps.influencers.services._refresh_existing_sample_costs",
+                        lambda **kwargs: pytest.fail("unexpected cost recalculation"))
+    response = patch_sample(r, {"cost_share_store_ids": [shopee.pk, tk.pk, shopee.pk]})
+    assert response.status_code == 200, response.data
+    links = response.data["data"]["cost_share_stores"]
+    assert [row["id"] for row in links] == [shopee.pk, tk.pk]
+    assert links[0]["platform_name"] == "Shopee"
+    after = SampleFulfillment.objects.values().get(pk=r.sample.pk)
+    assert after["version"] == before["version"] + 1
+    for name in before.keys() - {"version", "updated_at"}:
+        assert before[name] == after[name], name
+    assert SampleFulfillment.objects.filter(tenant=r.tenant).count() == 1
+    url = "/api/internal/influencers/sample-fulfillments/"
+    assert r.client.get(url).data["data"]["results"][0]["cost_share_stores"] == links
+    assert r.client.get(f"{url}{r.sample.pk}/").data["data"]["cost_share_stores"] == links
+    assert patch_sample(r, {"cost_share_store_ids": []}).status_code == 409
+    r.sample.refresh_from_db()
+    assert patch_sample(r, {"fulfillment_no": "YPDD-shared"}).data["data"]["cost_share_stores"] == links
+    r.sample.refresh_from_db()
+    assert patch_sample(r, {"cost_share_store_ids": [tk.pk]}).data["data"]["cost_share_stores"] == links[1:]
+    r.sample.refresh_from_db()
+    assert patch_sample(r, {"cost_share_store_ids": []}).data["data"]["cost_share_stores"] == []
+
+
+def test_sample_share_store_permissions_and_invalid_choices(records):
+    r = records
+    other = Tenant.objects.create(name="Foreign", code="foreign-share")
+    foreign = store_for(other, "foreign")
+    disabled = store_for(r.tenant, "disabled")
+    disabled.status = "inactive"
+    disabled.save()
+    valid = store_for(r.tenant, "active")
+    url = "/api/internal/influencers/sample-fulfillment-options/"
+    opts = r.client.get(url, {"include_cost_share_stores": "true"}).data["data"]
+    assert {row["id"] for row in opts["cost_share_stores"]} == {r.store.pk, valid.pk}
+    for value in ([r.store.pk], [valid.pk, foreign.pk], [disabled.pk], [0], None, "1"):
+        response = patch_sample(r, {"cost_share_store_ids": value})
+        assert response.status_code == 400, response.data
+    assert not r.sample.cost_share_links.exists()
+    assert SampleFulfillment.objects.get(pk=r.sample.pk).version == r.sample.version
+    _, reader = user_with_permissions(r.tenant, "share-reader", "influencers.fulfillment.view")
+    assert reader.get(url, {"include_cost_share_stores": "true"}).data["data"]["cost_share_stores"] == []
+    response = reader.patch(f"/api/internal/influencers/sample-fulfillments/{r.sample.pk}/",
+                            {"cost_share_store_ids": [valid.pk]}, format="json", HTTP_IF_MATCH='"1"')
+    assert response.status_code == 403
 
 
 def test_task_number_edit_retains_ids_sources_samples_and_bd_snapshot(records):
