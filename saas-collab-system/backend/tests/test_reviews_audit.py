@@ -353,6 +353,8 @@ def test_snapshot_reconciles_ingestion_reports_three_exports_and_previews(setup)
     from apps.sales_reviews.models import ReviewEvent, ReviewPolicy, ReviewSettings
     from apps.sales_reviews.tasks import BJ, sync_reviews
     client, actor, store, seed = setup
+    from tests.test_sales_management import grant
+    grant(actor, "sales_management.reviews.export")
     now = timezone.now().astimezone(BJ)
     seed.posted = now - timedelta(days=10)
     seed.first_seen_at = seed.posted

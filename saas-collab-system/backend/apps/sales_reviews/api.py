@@ -11,7 +11,7 @@ from rest_framework.views import APIView
 from apps.common.responses import success_response
 from apps.permissions.api_permissions import DeclaredApplicationPermission
 from .models import ProductReview, ReviewSettings, ReviewPolicy, ReviewEvent
-from .service import READ, MANAGE, stores, may_manage, send, decision, ReviewUnavailable
+from .service import READ, MANAGE, EXPORT, stores, may_manage, send, confirm_preview, decision, ReviewUnavailable
 from .tasks import submit_sync
 
 
@@ -98,6 +98,7 @@ class Reviews(APIView):
         visible = stores(request.user, READ)
         if store_id is None:
             managed = set(stores(request.user, MANAGE).values_list("pk", flat=True))
+            exportable = set(stores(request.user, EXPORT).values_list("pk", flat=True))
             from . import delivery, rules
             from .configuration import can_set_defaults
             from .models import ReviewDefaults
@@ -110,8 +111,9 @@ class Reviews(APIView):
             for s in visible.select_related("reviewpolicy").order_by("name"):
                 supported = s.platform.platform_type != "tiktok"
                 result["stores"].append(dict(id=s.pk, code=s.code, name=s.name, platform=s.platform.platform_type,
-                    site=s.country_code, manage=s.pk in managed,
+                    site=s.country_code, manage=s.pk in managed, can_export=s.pk in exportable,
                     readonly_reason=("" if s.pk in managed else reason) if supported else "平台接口未核实",
+                    delivery_overrides=[k for k, v in delivery.values(getattr(s, "reviewpolicy", None)).items() if v is not None],
                     delivery=delivery.effective(defaults, getattr(s, "reviewpolicy", None)) if supported else {}))
             if request.query_params.get("initial") == "1" and result["stores"]:
                 from .workspace import classified, stats
@@ -188,12 +190,15 @@ class Reviews(APIView):
         if action == "sync":
             config, _ = ReviewSettings.objects.get_or_create(store=store, defaults={"editor": request.user})
             return success_response(submit_sync(config, request.user, reuse=request.data.get("reuse_recent") is True, retry=request.data.get("retry")))
-        if action == "reply":
+        if action in ("reply", "confirm-preview"):
             pk = serializers.IntegerField(min_value=1).run_validation(request.data.get("id"))
             content = serializers.CharField(max_length=500).run_validation(request.data.get("content"))
-            get_object_or_404(ProductReview, pk=pk, store=store)
+            review = get_object_or_404(ProductReview, pk=pk, store=store)
             try:
-                status = send(pk, store, request.user, content)
+                if action == "confirm-preview":
+                    return success_response(confirm_preview(review, request.user, content))
+                proof = request.data.get("proof") if request.data.get("confirmed") is True else ""
+                status = send(pk, store, request.user, content, proof=proof if isinstance(proof, str) else "")
             except ReviewUnavailable as error:
                 raise ValidationError(str(error)) from None
             return success_response({"status": status})

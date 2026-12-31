@@ -712,7 +712,9 @@ def test_three_exports_and_formula_safety(setup):
     from openpyxl import load_workbook
     from tests.test_reviews_v3 import BASE, create_scope
     from apps.sales_reviews.models import ReviewEvent
-    client, _, store, row = setup
+    client, actor, store, row = setup
+    from tests.test_sales_management import grant
+    grant(actor, "sales_management.reviews.export")
     row.product = "=1+1"
     row.text = "=HYPERLINK(1)"
     row.save()

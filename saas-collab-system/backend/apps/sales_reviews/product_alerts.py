@@ -6,6 +6,7 @@ from fractions import Fraction
 from django.db import transaction
 
 from .delivery import activation
+from .notifications import on_new_event
 from .models import ProductReview, ReviewDefaults, ReviewEvent, ReviewPolicy
 from .rules import _normalize
 from .worktime import BJ
@@ -230,9 +231,10 @@ def refresh(store, changed, now, *, scheduled=False, from_sync=False):
                 facts["rule"].update(source=evidence["source"], official=evidence["official"],
                                      collected=evidence["collected"])
             facts["in_window"] = after_activation(facts["members"], [cutoff])
-            ReviewEvent.objects.create(store=store, kind="product_alert", action=name, status="preview",
+            event = ReviewEvent.objects.create(store=store, kind="product_alert", action=name, status="preview",
                 data=dict(product=product, topic=topic, version=policy.version, routes=routing[owner, name],
                           **facts, **evidence))
+            on_new_event(event, "alert", [r["id"] for r in event.data["routes"] if r["channel"] == "feishu"])
     if existing:
         for event in existing.values():
             event.finished = now
@@ -324,7 +326,8 @@ def refresh_cross(policy, settings, now):
             else:
                 data.update(snapshot(samples, name, topic, settings, now))
                 data["in_window"] = after_activation(data["members"], cutoffs)
-                ReviewEvent.objects.create(store=policy.store, kind="cross_alert", action=name,
-                                           status="preview", data=data)
+                event = ReviewEvent.objects.create(store=policy.store, kind="cross_alert", action=name,
+                                                   status="preview", data=data)
+                on_new_event(event, "alert", [r["id"] for r in data["routes"] if r["channel"] == "feishu"])
     if existing:
         finish_cross(list(existing.values()), now, "按当前商品归集、窗口和规则复算已不命中")

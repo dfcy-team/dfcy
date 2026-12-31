@@ -9,7 +9,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from apps.masterdata.models import StoreMaster
 from apps.permissions.services import check_user_permission
 from .models import ProductReview, ReviewEvent, ReviewReply, ReviewSettings
-from .alerts import policy_for, risk, detect, translation
+from .alerts import policy_for, risk, detect, translation, eligible
 from . import rules, delivery
 from .platforms import client_for, post_reply, lazada_rows, shopee_rows, ReviewUnavailable
 from .rules import ReplyRule, decide_reply
@@ -17,13 +17,14 @@ from apps.sales_management.scopes import filter_sales_queryset
 
 READ = "sales_management.reviews.view"
 MANAGE = "sales_management.reviews.manage"
+EXPORT = "sales_management.reviews.export"
 
 
 def stores(user, code):
-    if not user.is_active or (code == MANAGE and user.user_type != "internal") or not check_user_permission(user, code):
+    if not user.is_active or (code in (MANAGE, EXPORT) and user.user_type != "internal") or not check_user_permission(user, code):
         return StoreMaster.objects.none()
     qs = StoreMaster.objects.filter(tenant=user.tenant, status="active", platform__tenant=user.tenant, platform__platform_type__in=["shopee", "lazada", "tiktok"])
-    if code == MANAGE:
+    if code in (MANAGE, EXPORT):
         qs = qs.filter(pk__in=stores(user, READ).order_by().values("pk"))
     return filter_sales_queryset(user, code, qs.select_related("platform"),
                                  {"store_ids": "pk", "platforms": "platform__platform_type", "regions": "country_code"})
@@ -66,7 +67,53 @@ def decision(review, config, trace=None):
                         auto_enabled=bool(config.auto_enabled and config.enabled_since and review.posted >= config.enabled_since))
 
 
-def send(review_id, store, user, content=None):
+def manual_proof(review, user, content, client):
+    from django.utils.crypto import salted_hmac
+    from .models import ReviewDefaults
+    auth = client.authorization
+    defaults = ReviewDefaults.objects.filter(tenant_id=review.store.tenant_id).values_list("version", flat=True).first()
+    fields = (user.pk, user.tenant_id, review.store_id, review.pk, review.external_id, review.shop,
+              review.platform, review.product, review.sku, review.order_ref, review.text, review.stars,
+              review.posted.isoformat(), review.imported_history, review.images, review.videos, review.response,
+              content, auth.pk, auth.platform, auth.platform_store_id, defaults,
+              getattr(getattr(review.store, "reviewpolicy", None), "version", 0),
+              delivery.current_activation(review.store, "manual"))
+    return salted_hmac("reviews.single.confirm", repr(fields), algorithm="sha256").hexdigest()
+
+
+def confirm_preview(review, user, content):
+    from django.core import signing
+    if review.reply_restricted or review.removed_at or review.replied is not False or hasattr(review, "attempt"):
+        raise ValidationError("评价已变化或存在回复记录，请重新加载")
+    enabled = bool(delivery.current_activation(review.store, "manual"))
+    result = dict(historical=not delivery.eligible_since(review.store, "manual", review),
+                  enabled=enabled, outbound=enabled and rules.OUTBOUND_ALLOWED, content=content,
+                  review=review.pk, stars=review.stars, original=review.text, product=review.product)
+    if result["outbound"]:
+        client = client_for(review.store)
+        result["proof"] = signing.dumps(manual_proof(review, user, content, client), salt="reviews.confirm")
+    return result
+
+
+def verify_confirmation(review, user, content, client, proof):
+    from django.core import signing
+    from django.utils.crypto import constant_time_compare
+    try:
+        digest = signing.loads(proof, salt="reviews.confirm", max_age=180)
+    except (signing.BadSignature, TypeError, ValueError, UnicodeError):
+        raise ValidationError("请重新预览并确认单条回复") from None
+    if not constant_time_compare(digest, manual_proof(review, user, content, client)):
+        raise ValidationError("评价、回复、授权或配置已变化，请重新预览")
+
+
+def auto_snapshot(review, config, content):
+    from django.utils.crypto import salted_hmac
+    key = (review.pk, review.store_id, review.text, review.stars, review.posted, review.shop,
+           config.updated, config.editor_id, content, delivery.current_activation(config.store, "auto"))
+    return salted_hmac("reviews.delayed", repr(key), algorithm="sha256").hexdigest()
+
+
+def send(review_id, store, user, content=None, *, proof="", scheduled_snapshot=None):
     if not rules.OUTBOUND_ALLOWED:
         raise PermissionDenied("评论外发关闭，仅可预览")
     automatic = content is None
@@ -74,10 +121,13 @@ def send(review_id, store, user, content=None):
         raise PermissionDenied()
     with transaction.atomic():
         review = ProductReview.objects.select_for_update().get(pk=review_id, store=store)
-        if not delivery.eligible_since(store, "auto" if automatic else "manual", review):
-            if automatic:
-                return
-            raise PermissionDenied("外发未启用或为启用前的评价，仅可预览")
+        if automatic and not delivery.eligible_since(store, "auto", review):
+            return
+        if not automatic:
+            if not proof:
+                raise ValidationError("请先预览并明确确认单条回复")
+            if not delivery.current_activation(store, "manual"):
+                raise PermissionDenied("人工回复已关闭")
         if review.reply_restricted or review.removed_at or review.replied is not False or hasattr(review, "attempt"):
             if automatic:
                 return
@@ -89,11 +139,26 @@ def send(review_id, store, user, content=None):
             config = ReviewSettings.objects.select_for_update().get(store=store)
             trace = {}
             action, content = decision(review, config, trace)
-            if action != "auto" or config.editor_id != user.pk or trace.get("delay_minutes") or review.imported_history:
+            if action != "auto" or config.editor_id != user.pk or review.imported_history:
                 return
+            delay = trace.get("delay_minutes") or 0
+            if delay:
+                from datetime import timedelta
+                due = review.first_seen_at + timedelta(minutes=delay)
+                if (not due <= timezone.now() < due + timedelta(minutes=5)
+                        or scheduled_snapshot != auto_snapshot(review, config, content)):
+                    return
+            elif scheduled_snapshot:
+                return
+        else:
+            verify_confirmation(review, user, content, client, proof)
+        from .platforms import verify_remote
+        verify_remote(client, review)
+        if not eligible(store, user.pk):
+            raise PermissionDenied()
         attempt = ReviewReply.objects.create(review=review, operator=user, content=content, automatic=automatic)
     try:
-        status = post_reply(client, review, content, operator=user, automatic=automatic)
+        status = post_reply(client, review, content, operator=user, automatic=automatic, proof=proof)
     except Exception:
         # An interrupted request may already have taken effect. Never replay it.
         status = "unknown"
@@ -224,8 +289,16 @@ def synchronize(config, window=None, metrics=None, *, event=None):
         if (created and not review.imported_history and config.auto_enabled and rules.OUTBOUND_ALLOWED
                 and not (event and event.data.get("retry_of"))
                 and delivery.eligible_since(store, "auto", review, start=event.created if event else started)
-                and decision(review, config)[0] == "auto"):
-            send(review.pk, store, config.editor)
+                and eligible(store, config.editor_id)):
+            trace = {}
+            mode, content = decision(review, config, trace)
+            if mode == "auto" and trace.get("delay_minutes"):
+                from .tasks import delayed_reply
+                seconds = trace["delay_minutes"] * 60
+                delayed_reply.apply_async(args=[review.pk, store.pk, config.editor_id, auto_snapshot(review, config, content)],
+                                          countdown=seconds, expires=seconds + 300, retry=False, queue="sales-reviews")
+            elif mode == "auto":
+                send(review.pk, store, config.editor)
         count += 1
     if not window and config.last_sync and policy["enabled"]:
         from .product_alerts import refresh

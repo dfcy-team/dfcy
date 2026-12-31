@@ -208,9 +208,12 @@ def record_stage(issue, stage, number=0):
                     due=issue.due.isoformat(), state=issue.state, stage=stage, generated=timezone.now().isoformat())
     for route in routes:
         key = f"alert:{issue.pk}:{issue.cycle}:{stage}:{number}:{route['channel']}:{route['id']}"
-        ReviewEvent.objects.get_or_create(unique_key=key, defaults=dict(
+        event, created = ReviewEvent.objects.get_or_create(unique_key=key, defaults=dict(
             store=issue.review.store, review=issue.review, kind="alert", action=stage,
             cycle=issue.cycle, status="preview", data=dict(route, card=snapshot, delivery_channel=channel, in_window=in_window)))
+        if created and route["channel"] == "feishu":
+            from .notifications import on_new_event
+            on_new_event(event, channel, [route["id"]])
 
 
 def scan_due():

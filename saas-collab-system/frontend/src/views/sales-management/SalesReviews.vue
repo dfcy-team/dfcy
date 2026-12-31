@@ -102,7 +102,7 @@ const deliverySummary=computed(()=>{
     if(count)enabled.push(label+' '+count+'/'+rows.length)
   }
   if(!enabled.length)return '外发关闭 · 买家回复与飞书通知仅可预览'
-  return (transport.value?'外发配置':'仅预览 · 外发保护中')+' · 已设置 '+enabled.join('、')
+  return (transport.value?'外发开关已生效':'仅预览 · 外发保护中')+' · 已设置 '+enabled.join('、')
 })
 function setScopeData(response){
   shops.value=response.stores
@@ -431,17 +431,19 @@ async function translateSelected(failedOnly=false){
   const skipped=checked.value.length-rows.length
   busy.value=true
   try{
-    let cached=0,copied=0,unavailable=0
+    let cached=0,copied=0,unavailable=0,translated=0,failed=0
     for(const id of new Set(rows.map(r=>r.store))){
       if(n!==generation)return
       const result=await post(id,'translate',{ids:rows.filter(r=>r.store===id).map(r=>r.id)})
       cached+=result.cached
       copied+=result.copied
+      translated+=result.translated || 0
+      failed+=result.failed || 0
       unavailable+=result.unavailable
     }
     if(n!==generation)return
-    ElMessage.info('已有译文 '+cached+' 条，复用同店译文 '+copied+' 条，跳过 '+skipped+' 条，暂无获准翻译服务 '+unavailable+' 条')
-    if(copied)await load(false)
+    ElMessage.info('已有译文 '+cached+' 条，复用同店译文 '+copied+' 条，跳过 '+skipped+' 条，新译 '+translated+' 条，未完成 '+unavailable+' 条（其中失败 '+failed+' 条）')
+    if(copied || translated || failed)await load(false)
   }finally{busy.value=false}
 }
 async function preview(recheck=false){
@@ -511,7 +513,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
 <ReviewProduct v-if="productPage" :scope="productPage" @filter="filterProduct" @mapped="load(false)" @back="closeProduct"/>
 <main v-show="!productPage" ref="reviewsRoot" class="reviews">
   <header><h2>评论管理</h2><span>{{deliverySummary}}</span>
-    <el-button v-if="['list','products','issues'].includes(tab)" :disabled="pending || busy || loading || !count" @click="exportCurrent">导出 Excel</el-button>
+    <el-button v-if="['list','products','issues'].includes(tab)" :disabled="pending || busy || loading || !count || !currentShops.every(s=>s.can_export)" :title="currentShops.every(s=>s.can_export)?'':'部分店铺未获评论导出权限'" @click="exportCurrent">导出 Excel</el-button>
     <el-button :disabled="pending || !selected.length" @click="reportOpen=true">日报与周报</el-button>
     <el-button :disabled="pending || !selected.length" @click="center=true">飞书预警</el-button>
     <el-button v-if="tab==='list'" type="primary" :disabled="pending || !shops.some(s=>selected.includes(s.id) && s.manage && s.platform!=='tiktok')" @click="sync=true">同步评论</el-button>
@@ -694,8 +696,8 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       </template>
       <el-button :disabled="pending" v-if="tab==='issues' && checked.length" @click="assignDialog">批量指派</el-button>
       <el-button v-if="tab==='list'" :disabled="pending" @click="result?.rows.filter(r=>r.manage && !r.removed_at && !r.issue && r.replied===false && !r.attempt && r.platform!=='tiktok').forEach(r=>table.toggleRowSelection(r,true))">选择可操作项</el-button>
-      <el-button v-if="tab==='list' && checked.length" :disabled="pending" :loading="busy" @click="translateSelected()">批量补译（仅复用同店缓存）</el-button>
-      <el-button v-if="tab==='list' && checked.some(r=>r.translation==='翻译失败')" :disabled="pending || busy" @click="translateSelected(true)">仅重试失败缓存</el-button>
+      <el-button v-if="tab==='list' && checked.length" :disabled="pending" :loading="busy" @click="translateSelected()">批量补译（优先复用同店缓存）</el-button>
+      <el-button v-if="tab==='list' && checked.some(r=>r.translation==='翻译失败')" :disabled="pending || busy" @click="translateSelected(true)">仅重试失败项</el-button>
       <el-button :disabled="pending" v-if="checked.length" :loading="busy" @click="preview">批量回复预览（{{checked.length}}）</el-button>
     </div>
     <template v-if="['stats','products'].includes(tab)">
@@ -725,7 +727,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
           <p>版本 {{row.data.version}} · 修改前 → 修改后</p>
           <p v-for="(values,field) in row.data.diff" :key="field">{{field}} · {{values[0] ?? '未设置'}} → {{values[1] ?? '未设置'}}</p>
         </template>
-        <p v-else-if="row.kind==='translation' && row.data.cached!=null">已有 {{row.data.cached}} · 复用 {{row.data.copied}} · 无可用译文 {{row.data.unavailable}} · 未调用外部服务</p>
+        <p v-else-if="row.kind==='translation' && row.data.cached!=null">已有 {{row.data.cached}} · 复用 {{row.data.copied}} · 无可用译文 {{row.data.unavailable}} · {{row.data.translated==null?'未调用外部服务':'新译 '+row.data.translated+' · 失败 '+row.data.failed}}</p>
         <template v-else><p v-for="(v,k) in row.data" :key="k">{{k}} · {{v}}</p></template></template></el-table-column>
         <el-table-column label="开始时间" min-width="170"><template #default="{row}">{{stamp(row.created)}}</template></el-table-column>
         <el-table-column prop="store" label="店铺"/><el-table-column prop="actor" label="操作人"/><el-table-column prop="action" label="事件"/>

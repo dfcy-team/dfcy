@@ -68,7 +68,11 @@ def test_single_attempt(shop, status):
                                        stars=5, posted=timezone.now(), replied=False)
     payload = dict(id=row.pk, content="Thanks")
     with patch("apps.sales_reviews.service.client_for") as factory, patch("apps.sales_reviews.service.post_reply") as post:
-        factory.return_value.authorization = Mock(platform_store_id="1", platform="shopee")
+        factory.return_value.authorization = Mock(pk=11, platform_store_id="1", platform="shopee")
+        factory.return_value._request.return_value = {"response":{"more":False, "item_comment_list":[
+            dict(comment_id=12, item_id="", rating_star=5, create_time=int(row.posted.timestamp()))]}}
+        confirmation = client.post(url+"confirm-preview/", payload, format="json").data["data"]
+        payload.update(proof=confirmation["proof"], confirmed=True)
         post.return_value = status
         if status == "unknown":
             post.side_effect = TimeoutError
@@ -138,7 +142,10 @@ def test_reply_receipt(shop, platform, payload, expected):
     row = ProductReview(platform=platform, shop="14", store=store, external_id="27",
                         posted=timezone.now(), first_seen_at=timezone.now(), imported_history=False)
     with patch("apps.sales_reviews.platforms.get_runtime_platform_config", return_value={"api_host": "https://example.invalid"}):
-        assert post_reply(client, row, "Thanks", operator=user, automatic=False) == expected
+        from django.core import signing
+        from apps.sales_reviews.service import manual_proof
+        proof = signing.dumps(manual_proof(row, user, "Thanks", client), salt="reviews.confirm")
+        assert post_reply(client, row, "Thanks", operator=user, automatic=False, proof=proof) == expected
     assert client.http.request.call_count == 1
     assert client.http.request.call_args.kwargs["retry"] is False
 

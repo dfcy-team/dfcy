@@ -49,11 +49,15 @@ def activation(defaults, policy, channel):
     return cutoff
 
 
-def eligible_since(store, channel, review=None, *, start=None):
-    """Fail closed for pre-upgrade records, backfills and pre-activation report periods."""
+def current_activation(store, channel):
     defaults = ReviewDefaults.objects.filter(tenant_id=store.tenant_id).only("delivery").first()
     policy = ReviewPolicy.objects.filter(store=store).only("delivery").first()
-    cutoff = activation(defaults, policy, channel)
+    return activation(defaults, policy, channel)
+
+
+def eligible_since(store, channel, review=None, *, start=None):
+    """Fail closed for pre-upgrade records, backfills and pre-activation report periods."""
+    cutoff = current_activation(store, channel)
     if not cutoff:
         return False
     if channel in ("daily", "weekly"):

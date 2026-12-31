@@ -117,6 +117,19 @@ def dispatch_review_sync():
     mark_reports(now)
 
 
+@shared_task(max_retries=0)
+def delayed_reply(review_id, store_id, editor_id, snapshot):
+    from . import rules
+    from .service import send
+    from .alerts import eligible
+    if not rules.OUTBOUND_ALLOWED:
+        return
+    config = ReviewSettings.objects.select_related("store").filter(
+        store_id=store_id, editor_id=editor_id, auto_enabled=True).first()
+    if config and (actor := eligible(config.store, editor_id)):
+        send(review_id, config.store, actor, scheduled_snapshot=snapshot)
+
+
 @shared_task
 def sync_reviews(pk, actor_id=None, event_id=None):
     from apps.accounts.models import CustomUser

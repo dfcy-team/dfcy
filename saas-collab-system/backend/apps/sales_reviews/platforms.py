@@ -262,13 +262,48 @@ def _lazada_rows(client, store, since, window, metrics):
 
 
 
-def post_reply(client, review, content, *, operator, automatic):
-    from .delivery import eligible_since
+def verify_remote(client, review):
+    """Read only. Missing, changed or ambiguous platform records stop confirmation."""
+    if review.platform == "shopee":
+        for key, row in shopee_rows(client):
+            if key == review.external_id:
+                if (row["replied"] is False and row["product"] == review.product
+                        and row["stars"] == review.stars and row["text"] == review.text
+                        and row["order_ref"] == review.order_ref
+                        and int(row["posted"].timestamp()) == int(review.posted.timestamp())
+                        and row["images"] == review.images and (row["videos"] or []) == (review.videos or [])):
+                    return
+                break
+    elif review.platform == "lazada" and review.external_id.isdecimal():
+        result = client._request("/rest/review/seller/list/v2", {"id_list": json.dumps([int(review.external_id)])})
+        rows = result["data"]["review_list"]
+        if len(rows) == 1:
+            item = rows[0]
+            if (str(item["id"]) == review.external_id and item["review_type"] == "PRODUCT_REVIEW"
+                    and str(item.get("can_reply")).lower() == "true" and not item.get("seller_reply")
+                    and str(item["product_id"]) == review.product and int(item["ratings"]["product_rating"]) == review.stars
+                    and (item.get("review_content") or "") == review.text
+                    and (str(item.get("order_id") or "") or None) == review.order_ref
+                    and datetime.fromtimestamp(int(item["submit_time"])/1000, UTC) == review.posted
+                    and (item.get("review_images") or []) == review.images
+                    and video_urls(item.get("review_videos")) == (review.videos or [])):
+                return
+    raise ReviewUnavailable("平台评价已变化、不可回复或无法核实，请重新同步")
+
+
+def post_reply(client, review, content, *, operator, automatic, proof=""):
+    from .delivery import eligible_since, current_activation
     from .alerts import eligible
     from .rules import OUTBOUND_ALLOWED
     if (not OUTBOUND_ALLOWED or not eligible(review.store, operator.pk)
-            or not eligible_since(review.store, "auto" if automatic else "manual", review)):
+            or not current_activation(review.store, "auto" if automatic else "manual")):
         raise ReviewUnavailable("评论外发关闭")
+    if automatic:
+        if not eligible_since(review.store, "auto", review):
+            raise ReviewUnavailable("历史评价禁止自动回复")
+    else:
+        from .service import verify_confirmation
+        verify_confirmation(review, operator, content, client, proof)
     auth, config = client.authorization, client.config
     client.preflight()
     if (auth.store_id != review.store_id or auth.platform != review.platform or

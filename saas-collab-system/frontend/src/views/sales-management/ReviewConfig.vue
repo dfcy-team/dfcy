@@ -53,6 +53,18 @@ const changedSections=computed(()=>{
 })
 const deliveryDirty=computed(()=>!!saved.value && !!cfg.value &&
   JSON.stringify(cfg.value.delivery)!==JSON.stringify(JSON.parse(saved.value).delivery))
+function stateLabel(value) {
+  if(value==null)return '继承'
+  return value ? (cfg.value.transport_enabled?'已生效':'已配置开启 · 系统保护中') : '关闭'
+}
+function impact(key) {
+  const before=JSON.parse(saved.value).delivery[key]
+  const after=cfg.value.delivery[key]
+  if(before===after)return ''
+  const count=globalMode.value ? (props.stores||[]).filter(s=>s.platform!=='tiktok' && !s.delivery_overrides?.includes(key)).length : 1
+  const label=v=>v==null?'继承':v?'开启':'关闭'
+  return '待保存 '+label(before)+' → '+label(after)+' · 影响 '+count+' 店'
+}
 const dirty=computed(()=>!!cfg.value && JSON.stringify(cfg.value)!==saved.value)
 watch(cfg,()=>{trial.value=null;planned.value=null;copy.value=null},{deep:true,flush:'sync'})
 function protect(event){
@@ -177,7 +189,7 @@ async function applyCopy(){
     <el-radio-button :value="false">单店设置</el-radio-button>
     <el-radio-button :value="true">全局默认</el-radio-button>
   </el-radio-group>
-  <p v-if="globalMode">只更新列出的变更区域，保留各店覆盖。回复规则继承后停用。人员必须在所有受影响店铺有权限。<br>变更区域 {{changedSections.map(k=>areas[k]).join('、') || '无'}}</p>
+  <p v-if="globalMode">只更新列出的变更区域，保留各店覆盖。回复规则继承后停用。人员必须在所有受影响店铺有权限。<br>变更区域 {{changedSections.map(k=>areas[k]).concat(deliveryDirty?['外发开关']:[]).join('、') || '无'}}</p>
   <header>{{globalMode?'全局默认':store.name}} · {{editable?'可管理':'只读'}} · 版本 {{globalMode?cfg.defaults_version:cfg.version}} <b v-if="dirty">未保存</b> · {{stamp(cfg.updated)}}</header>
   <nav v-if="navigate" aria-label="设置区域">
     <el-button v-for="(label,key) in areas" :key="key" link type="primary" @click="locate(key)">
@@ -197,7 +209,7 @@ async function applyCopy(){
   <el-form :disabled="!editable || busy" label-position="top">
     <fieldset v-if="cfg.delivery">
       <legend>外发开关 · {{globalMode?'全局默认':'单店设置'}}</legend>
-      <p>当前仅可预览。设置开启不会发送消息或创建待发任务。首次开启、重新开启和恢复继承均不补发历史内容。</p>
+      <p><template v-if="!cfg.transport_enabled">当前仅可预览。设置开启不会发送消息或创建待发任务。</template>自动任务不补发历史内容。人工回复历史评价需逐条确认。</p>
       <div v-for="(label,key) in deliveryLabels" :key="key" class="line">
         <b>{{label}}</b>
         <el-radio-group :model-value="cfg.delivery[key] ?? 'inherit'" @change="value=>cfg.delivery[key]=value==='inherit'?null:value" :aria-label="label">
@@ -205,7 +217,8 @@ async function applyCopy(){
           <el-radio-button :value="false">关闭</el-radio-button>
           <el-radio-button :value="true">开启</el-radio-button>
         </el-radio-group>
-        <span>{{globalMode?'全局默认':cfg.delivery[key]==null?'继承全局':'单店覆盖'}} · {{(cfg.delivery[key] ?? cfg.delivery_defaults[key])?'已配置开启':'关闭'}}</span>
+        <span>{{globalMode?'全局默认':cfg.delivery[key]==null?'继承全局':'单店覆盖'}} · 已保存 {{stateLabel(JSON.parse(saved).delivery[key] ?? cfg.delivery_defaults[key])}}</span>
+        <strong v-if="deliveryDirty">{{impact(key)}}</strong>
       </div>
     </fieldset>
     <fieldset v-if="editable && cfg.overrides && !globalMode">

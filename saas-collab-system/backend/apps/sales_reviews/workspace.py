@@ -23,12 +23,12 @@ from .alerts import (CHANNEL_EVENTS, DEFAULT, severe_reasons, limit_hours, defau
 from .api import SettingsInput, require_trial, trial_proof
 from .worktime import advance, elapsed
 from .exports import export_xlsx
-from . import delivery
+from . import delivery, rules as delivery_rules
 from .configuration import FIELDS, apply_sections, can_set_defaults, merge, snapshot
 from .models import ReviewDefaults, ReviewMapping
 from .product_alerts import EVENTS, TOPICS, topics, cross_store_preview, finish_cross
 from .models import ProductReview, ReviewCase, ReviewEvent, ReviewPolicy, ReviewReply, ReviewSettings
-from .service import READ, MANAGE, stores, decision
+from .service import READ, MANAGE, EXPORT, stores, decision
 from .tasks import BJ, submit_sync
 from .platforms import client_for, image, ReviewUnavailable
 
@@ -765,6 +765,13 @@ def read(request):
     selected = set(ids(p["stores"].split(","))) if p.get("stores") else scopes
     if selected - scopes:
         raise PermissionDenied()
+    if "export" in p:
+        if (request.method != "GET" or p.getlist("export") != ["xlsx"]
+                or len(p.getlist("view")) != 1 or len(p.getlist("stores")) > 1
+                or view not in ("list", "issues", "stats") or (view == "stats" and p.get("overview") == "1")):
+            raise ValidationError("当前请求不支持评论导出。")
+        if not selected or not selected.issubset(stores(user, EXPORT).values_list("pk", flat=True)):
+            raise PermissionDenied("所选店铺不在评论导出授权范围内。")
     managed = set(stores(user, MANAGE).values_list("pk", flat=True)) & selected
     if view == "evidence":
         event = get_object_or_404(ReviewEvent, pk=number(p.get("event")), store_id__in=selected,
@@ -847,6 +854,7 @@ def read(request):
         data["events"] = EVENTS
         data["channel_events"] = CHANNEL_EVENTS
         defaults = ReviewDefaults.objects.filter(tenant=user.tenant).first()
+        data["transport_enabled"] = delivery_rules.OUTBOUND_ALLOWED
         data["delivery_defaults"] = delivery.values(defaults, global_mode=True)
         data["delivery"] = delivery.values(getattr(shop, "reviewpolicy", None))
         data["defaults_version"] = defaults.version if defaults else 0
@@ -950,6 +958,8 @@ def read(request):
                 raise PermissionDenied()
             return dict(staff=staff(row.store))
         result = serialize_rows([row], managed, True)[0]
+        from .translation import provider
+        result["translation_enabled"] = row.store_id in managed and bool(provider(row.store))
         result["events"] = logs(events.filter(review=row))
         from apps.sales_management.aftersales import READ as after_read
         result.update(linked_order=None, order_id=None, order_status=None, after_cases=[],
@@ -1170,9 +1180,22 @@ def trial_batch(store, settings):
 def write(request, store, action):
     d, user = request.data, request.user
     version = sz.IntegerField(min_value=0)
+    if action == "translate-draft":
+        from .translation import translate
+        row = get_object_or_404(ProductReview, store=store, pk=number(d.get("id")), removed_at=None, replied=False)
+        if hasattr(row, "attempt") or row.reply_restricted:
+            raise ValidationError("评价已不可回复")
+        text = sz.CharField(max_length=500).run_validation(d.get("text"))
+        target = sz.ChoiceField(choices=["en","fil","ms","id","vi","th"]).run_validation(d.get("target"))
+        translated = translate(store, user, text, "zh", target)
+        if len(translated) > 500:
+            raise ValidationError("译文超过平台字数限制，请缩短草稿")
+        return dict(translated=translated)
     if action == "translate":
-        result = reuse_translations(store, ids(d.get("ids")))
-        ReviewEvent.objects.create(store=store, actor=user, kind="translation", action="译文缓存检查",
+        from .translation import fill
+        result = fill(store, user, ids(d.get("ids")), d.get("force") is True)
+        label = "机器翻译" if "translated" in result else "译文缓存检查"
+        ReviewEvent.objects.create(store=store, actor=user, kind="translation", action=label,
                                    status="skipped" if result["unavailable"] else "success", data=result)
         return result
     if action == "mapping":
