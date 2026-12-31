@@ -4,7 +4,8 @@ from datetime import timedelta
 from django.db.models import Avg, Count, Min, Q
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
-from .models import ProductReview, ReviewEvent, ReviewPolicy
+from .delivery import activation
+from .models import ProductReview, ReviewDefaults, ReviewEvent, ReviewPolicy
 from .worktime import BJ, elapsed
 
 
@@ -32,6 +33,7 @@ def mark_reports(now):
             periods.append("weekly")
         if not periods or not eligible(policy.store, policy.editor_id):
             continue
+        defaults = ReviewDefaults.objects.filter(tenant_id=policy.store.tenant_id).first()
         for kind in periods:
             channels = cfg.get("channel_rules", {}).get("日报" if kind=="daily" else "周报", cfg.get("channels", []))
             start, end = bounds(now, kind)
@@ -59,10 +61,20 @@ def mark_reports(now):
                     if scope == "owner":
                         qs = qs.filter(issue__owner=actor)
                     total = qs.count()
-                    ReviewEvent.objects.get_or_create(unique_key=key, defaults=dict(
+                    policies = [policy] if scope == "store" else [
+                        getattr(shop, "reviewpolicy", None) for shop in
+                        stores(actor, MANAGE).exclude(platform__platform_type="tiktok").select_related("reviewpolicy")]
+                    in_window = bool(total and policies and all(
+                        (cutoff := activation(defaults, p, kind)) and start >= cutoff for p in policies))
+                    event, created = ReviewEvent.objects.get_or_create(unique_key=key, defaults=dict(
                         store_id=policy.store_id, actor=actor, kind="report", action="日报" if kind=="daily" else "周报",
-                        status="preview" if total else "skipped", data=dict(scope=scope, total=total, channels=channels,
+                        status="preview" if total else "skipped", data=dict(scope=scope, total=total, channels=channels, in_window=in_window,
+                            store_ids=[policy.store_id] if scope == "store" else sorted(
+                                stores(actor, MANAGE).exclude(platform__platform_type="tiktok").values_list("pk", flat=True)),
                             start=start.date().isoformat(), end=(end.date()-timedelta(days=1)).isoformat())))
+                    if created and "feishu" in channels:
+                        from .notifications import on_new_event
+                        on_new_event(event, kind, [actor.pk])
 
 
 def report(qs, params, now, user, selected, managed):

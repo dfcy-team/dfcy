@@ -64,6 +64,7 @@ class ReviewReply(models.Model):
 
 
 class ReviewDefaults(models.Model):
+    delivery = models.JSONField(default=dict, editable=False)
     tenant = models.OneToOneField("tenants.Tenant", on_delete=models.PROTECT)
     sections = models.JSONField(default=dict)
     version = models.PositiveIntegerField(default=0)
@@ -71,6 +72,7 @@ class ReviewDefaults(models.Model):
 
 
 class ReviewPolicy(models.Model):
+    delivery = models.JSONField(default=dict, editable=False)
     overrides = models.JSONField(null=True, editable=False)
     store = models.OneToOneField("masterdata.StoreMaster", on_delete=models.PROTECT)
     alerts = models.JSONField(default=dict)

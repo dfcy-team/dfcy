@@ -646,6 +646,9 @@ SYNC_DAILY_LANE_CAPACITY = os.getenv("SYNC_DAILY_LANE_CAPACITY", "3")
 SYNC_HISTORY_LANE_CAPACITY = os.getenv("SYNC_HISTORY_LANE_CAPACITY", "2")
 
 # Opt-in observed local09:00 sales snapshots; no report delivery is enabled.
+# Never enable review delivery by inheriting an unrelated integration switch.
+SALES_REVIEWS_DELIVERY_ENABLED = os.getenv("SALES_REVIEWS_DELIVERY_ENABLED", "") == "true"
+
 SALES_NINE_SNAPSHOT_ENABLED = os.getenv("SALES_NINE_SNAPSHOT_ENABLED", "false").lower() == "true"
 SALES_NINE_SNAPSHOT_STORE_IDS = [v.strip() for v in os.getenv("SALES_NINE_SNAPSHOT_STORE_IDS", "").split(",") if v.strip()]
 if SALES_NINE_SNAPSHOT_ENABLED:

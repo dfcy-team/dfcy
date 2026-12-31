@@ -3,6 +3,7 @@ const drafts=new Map()
 </script>
 <script setup>
 import ReviewCard from './ReviewCard.vue'
+import { ElMessageBox, ElMessage } from 'element-plus'
 import { ref, computed, watch, onBeforeUnmount, nextTick } from 'vue'
 import { get, post, stamp, stages, actions, allowed, levels, states } from './reviewWorkspace'
 const props=defineProps({ id:Number, nextId:Number, hasNextPage:Boolean, canSeekReply:Boolean })
@@ -23,17 +24,72 @@ async function loadStaff(open){
   }
 }
 const row=ref(), text=ref(''), note=ref(''), owner=ref(null), busy=ref(false), preview=ref(false)
+const confirmation=ref(null)
+watch([text,preview,()=>props.id],()=>{confirmation.value=null},{flush:'sync'})
+async function prepareReply(){
+  if(!text.value.trim() || busy.value)return
+  const current=row.value, content=text.value.trim()
+  preview.value=true
+  confirmation.value=null
+  busy.value=true
+  try{
+    const check=await post(current.store,'confirm-preview',{id:current.id,content})
+    if(props.id!==current.id || !preview.value || text.value.trim()!==content)return
+    if(check.review!==current.id || check.original!==current.text || check.stars!==current.stars ||
+        check.product!==current.product || check.content!==content){
+      changed.value=true
+      ElMessage.warning('评价内容已变化，请重新加载')
+      return
+    }
+    confirmation.value=check
+  }finally{busy.value=false}
+}
+async function confirmReply(){
+  const current=row.value, check=confirmation.value
+  if(!check?.outbound || !check.proof || busy.value || changed.value || !current.manage)return
+  busy.value=true
+  try{
+    try{
+      await ElMessageBox.confirm([current.name+' · '+current.stars+' 星',current.text || '无文字评价',
+        '公开回复内容：'+check.content,'仅向此条评价回复一次，发送后可能无法撤回。'].join('\n'),
+        check.historical?'确认回复这条历史评价':'确认单条人工回复',
+        {confirmButtonText:'确认公开回复',cancelButtonText:'取消',type:'warning'})
+    }catch{return}
+    if(props.id!==current.id || confirmation.value!==check || text.value.trim()!==check.content)return
+    confirmation.value=null
+    const result=await post(current.store,'reply',{id:current.id,content:check.content,proof:check.proof,confirmed:true})
+    if(result.status==='sent')ElMessage.success('平台已确认回复')
+    else ElMessage.warning('请核对平台回执，不要重复发送')
+    emit('changed')
+    if(props.id===current.id)await load()
+  }finally{busy.value=false}
+}
 const restored=ref(false),cacheHint=ref(''),language=ref(''),sourceDraft=ref('')
 const languages=computed(()=>[...new Set(['en','fil','ms','id','vi','th',...(row.value?.templates || []).map(t=>t.language)])])
 const templates=computed(()=>(row.value?.templates || []).filter(t=>!language.value || t.language===language.value))
+async function translateDraft(){
+  const current=row.value, source=sourceDraft.value, target=language.value
+  if(!current?.translation_enabled || !source.trim() || !target || busy.value)return
+  if(text.value.trim() && !window.confirm('替换当前买家可见草稿？译文仍需人工核对。'))return
+  const previous=text.value
+  busy.value=true
+  try{
+    const result=await post(current.store,'translate-draft',{id:current.id,text:source,target})
+    if(row.value===current && source===sourceDraft.value && target===language.value && previous===text.value){
+      text.value=result.translated
+      preview.value=false
+    }
+  }finally{busy.value=false}
+}
 async function checkCache(){
   const current=row.value
-  if(!current?.manage || busy.value || current.removed_at || current.chinese || !current.text?.trim())return
+  if(!current?.manage || busy.value || current.removed_at || (current.chinese && !current.translation_enabled) || !current.text?.trim())return
   busy.value=true
   const n=++generation
   try{
-    const result=await post(current.store,'translate',{ids:[current.id]})
+    const result=await post(current.store,'translate',{ids:[current.id],...(current.chinese?{force:true}:{})})
     if(n!==generation)return
+    if(result.failed){cacheHint.value='翻译失败，可重试，已有有效译文保留';return}
     if(result.unavailable){cacheHint.value='没有可复用的同店译文，首次翻译尚未授权';return}
     const latest=await get({view:'detail',review:current.id})
     if(n!==generation)return
@@ -158,9 +214,9 @@ async function follow(operation,afterId){
     <p>{{row.topics?.join('、') || '未分类'}} · {{row.issue?.reasons?.join('、') || '无跟进风险'}}</p>
     <blockquote id="review-detail">{{row.text || '仅评分'}}</blockquote>
     <p>{{row.chinese?'中文译文 · '+row.chinese:row.translation}}</p>
-    <p v-if="row.manage && row.platform!=='tiktok' && row.text?.trim() && !row.chinese && !row.removed_at">
-      <el-button link type="primary" :disabled="busy" @click="checkCache">{{row.translation==='翻译失败'?'重试同店缓存':'查找同店译文'}}</el-button>
-      {{cacheHint || '仅核对已有缓存，未授权机器翻译'}}
+    <p v-if="row.manage && row.platform!=='tiktok' && row.text?.trim() && (!row.chinese || row.translation_enabled) && !row.removed_at">
+      <el-button link type="primary" :disabled="busy" @click="checkCache">{{row.translation_enabled?(row.chinese?'重新翻译':'翻译为中文'):row.translation==='翻译失败'?'重试同店缓存':'查找同店译文'}}</el-button>
+      {{cacheHint || (row.translation_enabled?'同店优先复用有效译文':'仅核对已有缓存，未授权机器翻译')}}
     </p>
     <template v-for="src in row.videos" :key="src">
       <p v-if="brokenVideos.includes(src)">视频暂不可用 <el-button link @click="brokenVideos=brokenVideos.filter(url=>url!==src)">重试</el-button></p>
@@ -218,7 +274,7 @@ async function follow(operation,afterId){
       </template>
     </article>
     <ReviewCard v-if="row.card" :row="row"/>
-    <article v-if="row.manage && row.platform!=='tiktok' && !row.removed_at && row.replied===false && !row.attempt && row.issue?.state!=='resolved'">
+    <article v-if="row.manage && row.platform!=='tiktok' && !row.removed_at && row.replied===false && !row.attempt">
       <h3>人工回复预览</h3>
       <p>适用站点 {{row.site || '未提供'}} ·
         <template v-if="row.suggestion_trace?.template">建议模板 {{row.suggestion_trace.template}} · 优先级 {{row.suggestion_trace.priority}}</template>
@@ -230,11 +286,15 @@ async function follow(operation,afterId){
       </el-select>
       <el-button v-for="t in templates" :key="t.name" @click="text=t.content;preview=false">{{t.name}} · {{t.language}} · {{t.site || '通用站点'}}</el-button>
       <el-input v-model="sourceDraft" type="textarea" placeholder="中文草稿，仅供内部校对" maxlength="500"/>
-      <small>机器翻译尚未授权。请手工填写并核对下方买家可见文本，中文草稿不会自动带入。</small>
+      <el-button v-if="row.translation_enabled" :disabled="busy || !sourceDraft.trim() || !language" @click="translateDraft">翻译为选定买家语言</el-button>
+      <small v-else>机器翻译尚未授权。请手工填写并核对下方买家可见文本，中文草稿不会自动带入。</small>
       <el-input v-model="text" type="textarea" :rows="4" maxlength="500" show-word-limit @input="preview=false"/>
       <blockquote v-if="preview">买家可见文本 · {{text}}</blockquote>
-      <el-button :disabled="!text.trim()" @click="preview=true">预览</el-button>
-      <el-button disabled>确认发送（禁发）</el-button>
+      <el-button :disabled="!text.trim() || busy" @click="prepareReply">预览</el-button>
+      <el-button type="primary" :disabled="busy || changed || !confirmation?.outbound || !confirmation?.proof"
+        @click="confirmReply">{{confirmation?.historical?'确认单条历史回复':'确认单条回复'}}</el-button>
+      <p v-if="confirmation">{{confirmation.historical?'历史评价仅限员工主动单条确认，不会自动补发。':''}}
+        {{!confirmation.enabled?'人工回复已关闭，仅可预览':!confirmation.outbound?'系统保护中，仅可预览':'发送前将再次核对平台状态'}}</p>
     </article>
     <el-button v-if="canSeekReply" @click="mayLeave() && emit('seek')">下一条待回复</el-button>
     <el-button :disabled="!nextId && !hasNextPage" @click="mayLeave() && emit('next',nextId)">下一条</el-button>

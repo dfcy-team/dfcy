@@ -3,8 +3,10 @@
 from dataclasses import dataclass
 from unicodedata import normalize
 
+from django.conf import settings
 
-OUTBOUND_ALLOWED = False
+# Independent deployment interlock. Tenant preferences cannot release a preview environment.
+OUTBOUND_ALLOWED = getattr(settings, "SALES_REVIEWS_DELIVERY_ENABLED", False) is True
 
 MANUAL_TERMS = (
     "退款", "投诉", "质量问题", "破损", "差评", "refund", "complaint", "complain",
