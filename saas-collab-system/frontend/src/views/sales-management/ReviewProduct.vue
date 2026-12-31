@@ -79,7 +79,7 @@ onBeforeUnmount(()=>revision++)
 <template>
 <main class="product-review">
   <el-button @click="$emit('back')">返回原页面</el-button>
-  <h2>商品评价详情 · {{title?.title || base.product || title?.code}}</h2>
+  <h2 :title="title?.title">商品评价详情 · {{title?.title || base.product || title?.code}}</h2>
   <p>{{scope.range.join(' 至 ')}} · 北京时间 · 仅在当前授权范围内统计</p>
   <p v-if="base.topic">问题分类 · {{base.topic}} · 评价样本限此分类，平台官方累计评分按商品展示。</p>
   <el-alert v-if="error" type="error" :title="error" :closable="false"/>
@@ -174,13 +174,15 @@ onBeforeUnmount(()=>revision++)
     </template>
     <template v-else>
       <template v-if="tab==='差评与售后'">
-        <h3>商品预警历史 · 仅预览</h3>
+        <details>
+          <summary>商品预警历史 · 仅预览（当前页 {{(data.history?.length || 0)+(data.cross_history?.length || 0)}} 条）</summary>
         <p v-for="e in [...(data.cross_history || []),...(data.history || [])]" :key="e.id">
           {{stamp(e.created)}} · {{e.product || '跨店 SPU'}} · {{e.action}} {{e.topic}} · {{e.finished?'已结束':'仍命中'}}
           <el-button link type="primary" @click="evidence=e.id">命中依据与原评</el-button>
         </p>
         <div v-if="data.history_total>50">单店记录<el-pagination v-model:current-page="historyPage" :page-size="50" :total="data.history_total" layout="total,prev,pager,next" @current-change="historyChanged"/></div>
         <div v-if="data.cross_total>50">跨店记录<el-pagination v-model:current-page="crossPage" :page-size="50" :total="data.cross_total" layout="total,prev,pager,next" @current-change="historyChanged"/></div>
+        </details>
       </template>
       <el-switch v-if="tab==='差评与售后'" v-model="allHistory" active-text="全部历史" inactive-text="所选期间"
         @change="page=1;load()"/>
@@ -188,7 +190,23 @@ onBeforeUnmount(()=>revision++)
       <el-input v-model="filter.q" clearable placeholder="原文或译文" @keyup.enter="page=1;load()"/>
       <el-button v-if="tab==='买家评价'" @click="emit('filter',{...base,...filter})">在评论列表筛选这些评价</el-button>
       <el-button @click="page=1;load()">查询</el-button><el-button @click="change(tab)">重置</el-button>
-      <el-table :data="rows?.rows || []">
+      <section v-if="tab==='买家评价'" class="buyer-reviews">
+        <el-empty v-if="rows && !rows.count" description="当前条件没有买家评价"/>
+        <div v-for="row in rows?.rows" :key="row.id" class="buyer-row">
+          <div>
+            <b>{{row.stars}} 星 · {{row.name}} · {{stamp(row.posted)}}</b>
+            <small> {{row.sku || '未知规格'}} · 负责人 {{row.issue?.owner_name || '—'}}</small>
+            <p>{{row.text || '仅评分'}}</p>
+            <p v-if="row.text">中文 · {{row.chinese || row.translation || '暂无译文'}}</p>
+            <el-image v-for="(src,i) in row.images" :key="src" :src="src" :preview-src-list="row.images" :initial-index="i" preview-teleported fit="cover">
+              <template #error>图片失效</template>
+            </el-image>
+            <el-button v-if="row.videos?.length" link @click="detail=row.id">查看视频 {{row.videos.length}}</el-button>
+          </div>
+          <el-button link type="primary" @click="detail=row.id">查看评价详情</el-button>
+        </div>
+      </section>
+      <el-table v-else :data="rows?.rows || []">
         <el-table-column label="规格"><template #default="{row}">{{row.sku || '未知规格'}}</template></el-table-column>
         <el-table-column label="评价"><template #default="{row}">{{row.stars}} 星 · {{row.text || '仅评分'}}<p>{{row.chinese || row.translation}}</p></template></el-table-column>
         <el-table-column label="图片与视频"><template #default="{row}">
@@ -218,9 +236,14 @@ onBeforeUnmount(()=>revision++)
 .persistent-summary p{margin:4px 0}
 @media(max-width:680px){.persistent-summary{grid-template-columns:1fr}}
 
-.product-review{padding:20px;color:#20334a;overflow-wrap:anywhere}
+.product-review h2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin:8px 0;font-size:18px}
+.buyer-row{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:8px;border-top:1px solid #dce4ec;padding:14px 0}
+.buyer-row p{white-space:pre-wrap;margin:5px 0}
+.buyer-row .el-image{width:62px;height:62px;margin-right:6px}
+.product-review summary{cursor:pointer;padding:10px 0}
+.product-review{padding:12px;color:#20334a;overflow-wrap:anywhere}
 .scores{display:flex;gap:12px;flex-wrap:wrap}
-article{flex:1;padding:18px;background:#f5f8fd;border-radius:8px}
+article{flex:1;padding:10px;background:#f5f8fd;border-radius:8px}
 strong{font-size:24px;margin:0 10px}
 .el-input{max-width:320px;margin:10px}
 </style>
