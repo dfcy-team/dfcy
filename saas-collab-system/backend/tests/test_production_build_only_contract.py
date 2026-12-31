@@ -263,6 +263,7 @@ def test_archive_migrations_cannot_reuse_registered_release():
         "apps/influencers/migrations/0067_outreach_delivery.py",
         "apps/influencers/migrations/0068_outreach_crm.py",
         "apps/influencers/migrations/0069_archive_gmv_snapshot.py",
+        "apps/influencers/migrations/0070_sample_cost_share_store.py",
         "apps/integrations/migrations/0065_influencer_collection_receipts.py",
         "apps/supply_chain/migrations/0053_fee_item_query_projection.py",
         "apps/supply_chain/migrations/0054_contract_history.py",

@@ -727,6 +727,7 @@ class SampleFulfillmentSerializer(serializers.ModelSerializer):
     outreach_task_priority = serializers.CharField(source="outreach_task.priority", read_only=True)
     outreach_at = serializers.DateTimeField(source="_sample_outreach_at", read_only=True)
     store_name = serializers.CharField(source="store.name", read_only=True)
+    cost_share_stores = serializers.SerializerMethodField()
     influencer_name = serializers.SerializerMethodField()
     influencer_display_name = serializers.SerializerMethodField()
     influencer_code = serializers.CharField(source="influencer.code", read_only=True)
@@ -737,6 +738,12 @@ class SampleFulfillmentSerializer(serializers.ModelSerializer):
     video_match_count = serializers.SerializerMethodField()
     video_matches = serializers.SerializerMethodField()
     completion_evidence = serializers.SerializerMethodField()
+
+    def get_cost_share_stores(self, obj):
+        return [
+            {"id": link.store_id, "name": link.store.name, "platform_name": link.store.platform.name}
+            for link in getattr(obj, "_visible_cost_share_links", ())
+        ]
 
     def get_completion_evidence(self, obj):
         if obj.status != 'completed':
@@ -841,7 +848,7 @@ class SampleFulfillmentSerializer(serializers.ModelSerializer):
         fields = (
             "id", "tenant_id", "fulfillment_no", "type_no", "outreach_task", "outreach_task_no", "outreach_task_name", "outreach_task_priority", "outreach_at",
             "outreach_target", "influencer", "influencer_name", "influencer_display_name", "influencer_code",
-            "influencer_handle", "influencer_platform", "store", "store_name", "owner", "owner_name",
+            "influencer_handle", "influencer_platform", "store", "store_name", "cost_share_stores", "owner", "owner_name",
             "source_owner_name_snapshot",
             "product_name_snapshot", "external_product_id", "sample_order_no",
             "link_type", "quick_tags", "sample_sent_at", "shipped_at", "video_deadline_at", "status", "source", "external_id", "version",
@@ -888,6 +895,10 @@ class SampleFulfillmentSerializer(serializers.ModelSerializer):
 class SampleFulfillmentUpdateSerializer(serializers.ModelSerializer):
     """Allow-list for fact edits; lifecycle metadata remains service-owned."""
 
+    cost_share_store_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1, max_value=9223372036854775807),
+        required=False, write_only=True,
+    )
     items = SampleItemSerializer(many=True, required=False)
     fulfillment_no = serializers.CharField(max_length=80, required=False)
     sample_sent_at = serializers.DateTimeField(
@@ -922,6 +933,7 @@ class SampleFulfillmentUpdateSerializer(serializers.ModelSerializer):
             "notes",
             "link_type",
             "quick_tags",
+            "cost_share_store_ids",
             "status",
             "confirm_terminal",
             "items",

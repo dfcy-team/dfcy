@@ -963,6 +963,24 @@ class InfluencerNumberReservation(TenantValidatedModel):
         ]
 
 
+class SampleCostShareStore(TenantValidatedModel):
+    """Extra participating stores only; the sample's primary store owns the order."""
+
+    fulfillment = models.ForeignKey(SampleFulfillment, on_delete=models.CASCADE, related_name="cost_share_links")
+    store = models.ForeignKey(StoreMaster, on_delete=models.PROTECT, related_name="+")
+    tenant_relation_fields = ("fulfillment", "store")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["fulfillment", "store"], name="uniq_sample_share_store"),
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.fulfillment_id and self.store_id == self.fulfillment.store_id:
+            raise ValidationError({"store": "主店铺已参与分摊，无需重复关联。"})
+
+
 class SampleItem(TenantValidatedModel):
     fulfillment = models.ForeignKey(SampleFulfillment, on_delete=models.CASCADE, related_name="items")
     sku = models.ForeignKey(ProductSKU, on_delete=models.PROTECT, null=True, blank=True, related_name="sample_items")

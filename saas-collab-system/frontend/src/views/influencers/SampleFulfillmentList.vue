@@ -152,7 +152,12 @@
           </template>
         </el-table-column>
         <el-table-column prop="store_name" sortable="custom" label="店铺" width="150">
-          <template #default="{ row }">{{ displayValue(row.store_name || row.store) }}</template>
+          <template #default="{ row }">
+            <div>{{ displayValue(row.store_name || row.store) }}</div>
+            <small v-if="row.cost_share_stores?.length" class="share-summary" :title="shareNames(row)">
+              分摊：{{ row.cost_share_stores[0].name }}{{ row.cost_share_stores.length > 1 ? ' 等' + row.cost_share_stores.length + '家关联店' : '' }}
+            </small>
+          </template>
         </el-table-column>
         <el-table-column prop="sku" sortable="custom" label="产品 / SKU / 数量" width="220">
           <template #default="{ row }">
@@ -304,6 +309,15 @@
             <el-input v-else :model-value="inheritedTask ? displayValue(inheritedTask.store_name || inheritedTask.store) : matchedStoreName" readonly />
             <small v-if="productStoreLocked && !inheritedTask" class="field-hint">店铺、国家由商品 ID 匹配，不可手动修改；更换商品 ID 后重新匹配。</small>
           </el-form-item>
+          <el-form-item v-if="editingSample" class="form-span-2" label="关联分摊店铺">
+            <el-select v-model="shareIds" multiple filterable clearable :disabled="!shareOptionsReady"
+              placeholder="可多选其他店铺，如 Shopee、TikTok；不分摊则留空">
+              <el-option v-for="shop in shareOptions" :key="shop.id" :value="shop.id" :label="shareLabel(shop)" />
+            </el-select>
+            <small v-if="!shareOptionsReady" class="field-hint">未读取到可选店铺，请重新打开编辑。原关联保持不变。</small>
+            <small v-else class="field-hint">上方店铺为主店铺，已另选 {{ shareIds.length + fixedShares.length }} 家。仅记录关联，不计算金额。</small>
+            <small v-if="fixedShares.length" class="field-hint">只读保留：{{ fixedShares.map(shareLabel).join('、') }}</small>
+          </el-form-item>
           <el-form-item label="样品订单">
             <el-input v-model="form.sample_order_no" placeholder="可填写样品订单号" />
           </el-form-item>
@@ -389,6 +403,8 @@
           <div><span>关联建联任务编号</span><b>{{ displayValue(detailSample.outreach_task_no) }}</b></div>
           <div><span>达人</span><b>{{ displayValue(sampleInfluencerName(detailSample)) }}</b></div>
           <div><span>送样负责人</span><b>{{ displayValue(detailSample.owner_name || detailSample.owner) }}</b></div>
+          <div><span>主店铺</span><b>{{ displayValue(detailSample.store_name || detailSample.store) }}</b></div>
+          <div v-if="detailSample.cost_share_stores?.length"><span>关联分摊店铺</span><b>{{ shareNames(detailSample) }}</b></div>
           <div><span>样品订单</span><b>{{ displayValue(detailSample.sample_order_no) }}</b></div>
           <div><span>建联类型</span><b>{{ statusLabel(FULFILLMENT_LINK_TYPE_LABELS, detailSample.link_type) }}</b></div>
           <div><span>记录来源</span><b>{{ recordSourceLabel(detailSample) }}</b></div>
@@ -461,6 +477,15 @@ const importVisible = ref(false);
 const detailVisible = ref(false);
 const detailSample = ref(null);
 const editingSample = ref(null);
+const shareOptions = ref([]);
+const shareOptionsReady = ref(false);
+const shareIds = ref([]);
+const shareLabel = (shop) => [shop.platform_name, shop.name].filter(Boolean).join(' · ');
+const shareNames = (row) => (row.cost_share_stores || []).map(shareLabel).join('、');
+const selectableShare = (shop) => shareOptions.value.some((option) => option.id === shop.id);
+const existingShares = computed(() => editingSample.value?.cost_share_stores || []);
+const fixedShares = computed(() => existingShares.value.filter((shop) => !selectableShare(shop)));
+const editableShares = computed(() => existingShares.value.filter(selectableShare).map((shop) => shop.id));
 const replacementVisible = ref(false);
 const replacementSample = ref(null);
 const replacementCreatorId = ref(null);
@@ -1195,7 +1220,7 @@ async function openEdit(row) {
   productLookupPending.value = false;
   const requestId = ++editRequest;
   const [detailResponse, optionResponse, taskOptionResponse] = await Promise.all([
-    fetchSampleFulfillment(row.id), fetchSampleFulfillmentOptions(),
+    fetchSampleFulfillment(row.id), fetchSampleFulfillmentOptions({ include_cost_share_stores: 'true' }),
     fetchOutreachTaskOptions({ include_influencers: 'false' })
   ]);
   if (requestId !== editRequest) return;
@@ -1209,6 +1234,10 @@ async function openEdit(row) {
   warehouseOptions.value = optionResponse.success ? (optionResponse.data?.warehouses || []) : [];
   storeOptions.value = taskOptionResponse.success ? (taskOptionResponse.data?.stores || []) : [];
   editingSample.value = { ...row };
+  const available = optionResponse.data?.cost_share_stores;
+  shareOptionsReady.value = optionResponse.success && Array.isArray(available) && Array.isArray(row.cost_share_stores);
+  shareOptions.value = shareOptionsReady.value ? available.filter((shop) => String(shop.id) !== String(row.store)) : [];
+  shareIds.value = [...editableShares.value];
   Object.assign(form, {
     fulfillment_no: row.fulfillment_no || '',
     type_no: row.type_no || '',
@@ -1344,7 +1373,10 @@ async function submitEdit() {
   if (timestampChanged && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(input)) {
     return ElMessage.warning('请填写有效的送样时间');
   }
+  const sharesChanged = shareOptionsReady.value && (shareIds.value.length !== editableShares.value.length
+    || shareIds.value.some((id) => !editableShares.value.includes(id)));
   const identifiers = {
+    ...(sharesChanged ? { cost_share_store_ids: [...shareIds.value] } : {}),
     ...(timestampChanged ? { sample_sent_at: `${input}+08:00` } : {}),
     ...(form.fulfillment_no.trim() !== editingSample.value.fulfillment_no ? { fulfillment_no: form.fulfillment_no.trim() } : {}),
     ...(form.type_no.trim() && form.type_no.trim() !== (editingSample.value.type_no || '') ? { type_no: form.type_no.trim() } : {})
@@ -1362,7 +1394,7 @@ async function submitEdit() {
     external_product_id: productIds(item.external_product_id).length > 1 ? '' : item.external_product_id || '',
   }));
   const identifierOnly = Object.keys(identifiers).length > 0 && !form.status
-    && form.link_type === editingSample.value.link_type
+    && form.link_type === (editingSample.value.link_type || 'DRJL')
     && form.sample_order_no === (editingSample.value.sample_order_no || '')
     && form.notes === (editingSample.value.notes || '')
     && JSON.stringify(form.quick_tags) === JSON.stringify(editingSample.value.quick_tags || [])
@@ -1371,10 +1403,11 @@ async function submitEdit() {
     saving.value = true;
     const response = await updateSampleFulfillment(editingSample.value.id, identifiers, editingSample.value.version);
     saving.value = false;
-    if (!response.success) return ElMessage.error(formatInfluencerError(response, timestampChanged ? '送样时间修改失败' : '编号修改失败'));
+    if (!response.success) return ElMessage.error(formatInfluencerError(response, sharesChanged ? '关联店铺修改失败' : (timestampChanged ? '送样时间修改失败' : '编号修改失败')));
     visible.value = false;
     detailVisible.value = false;
-    ElMessage.success(timestampChanged ? '送样时间已修改，原关联和成本保持不变' : (identifiers.external_product_id ? '商品 ID 已补录，原 SKU 和成本保持不变' : '编号已修改，原关联和成本保持不变'));
+    if (sharesChanged) ElMessage.success('送样修改已保存，主店铺和成本保持不变');
+    else ElMessage.success(timestampChanged ? '送样时间已修改，原关联和成本保持不变' : (identifiers.external_product_id ? '商品 ID 已补录，原 SKU 和成本保持不变' : '编号已修改，原关联和成本保持不变'));
     await load();
     return;
   }
@@ -1459,6 +1492,7 @@ onMounted(async () => {
 .sample-form { padding: 0 8px; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 18px; }
 .form-span-2 { grid-column: 1 / -1; }
+.share-summary { display: block; color: #0f766e; max-width: 180px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sample-form :deep(.el-form-item) { margin-bottom: 14px; }
 .sample-form :deep(.el-form-item__label) { padding-bottom: 5px; color: #374151; font-weight: 600; }
 .sample-form :deep(.el-select), .sample-form :deep(.el-input), .sample-form :deep(.el-input-number) { width: 100%; }
