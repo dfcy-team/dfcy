@@ -916,3 +916,20 @@ it('refreshes a read-only scope after an authorized management grant',async()=>{
   expect(w.text()).toContain('可管理 2 / 2')
   w.unmount()
 })
+
+it('records a receipt check without retrying delivery or reply',async()=>{
+  request.mockResolvedValueOnce(ok({stores})).mockResolvedValue(ok({rows:[],count:0}))
+  const w=shallowMount(SalesReviews,{global})
+  const prompt=vi.spyOn(ElMessageBox,'prompt').mockRejectedValueOnce('cancel').mockResolvedValue({value:'核对记录'})
+  try{
+    await flushPromises()
+    for(const [id,kind] of [[-42,'reply'],[24,'delivery']]){
+      await w.vm.checkReceipt({id,kind,store_id:3})
+      if(id<0)expect(request.mock.calls.some(([o])=>o.method==='post')).toBe(false)
+    }
+    const posts=request.mock.calls.map(([o])=>o).filter(o=>o.method==='post')
+    expect(posts).toHaveLength(1)
+    expect(posts[0].url).toContain('/3/check-receipt/')
+    expect(posts[0].data).toEqual({id:24,kind:'delivery',note:'核对记录'})
+  }finally{prompt.mockRestore();w.unmount()}
+})

@@ -1049,7 +1049,15 @@ def test_cross_spu_monitor_recovery_and_revoke(setup):
     assert events.get().finished
     second.alerts["enabled"] = True
     second.save()
-    scan()
+    from unittest.mock import patch
+    reopened = {"alert": {"enabled": True, "since": clock.now().isoformat()}}
+    ReviewPolicy.objects.filter(store__in=[store, other]).update(delivery=reopened)
+    with patch("apps.sales_reviews.rules.OUTBOUND_ALLOWED", True), patch(
+            "apps.sales_reviews.notifications.FeishuMessageService") as transport:
+        scan()
+        assert not events.get(finished=None).data["in_window"]
+        assert not ReviewEvent.objects.filter(kind="delivery").exists()
+        transport.assert_not_called()
     assert events.count() == 2
     second.alerts["product_limits"] = {"burst":1,"score":1}
     second.save()
