@@ -6,7 +6,7 @@ import ReviewCard from './ReviewCard.vue'
 import { ElMessageBox, ElMessage } from 'element-plus'
 import { ref, computed, watch, onBeforeUnmount, nextTick } from 'vue'
 import { get, post, stamp, stages, actions, allowed, levels, states } from './reviewWorkspace'
-const props=defineProps({ id:Number, followFirst:Boolean, nextId:Number, hasNextPage:Boolean, canSeekReply:Boolean })
+const props=defineProps({ id:Number, initialPanel:String, followFirst:Boolean, nextId:Number, hasNextPage:Boolean, canSeekReply:Boolean })
 const emit=defineEmits(['close','next','changed','seek'])
 const categories=ref([]), brokenVideos=ref([])
 const rosterPending=ref(null)
@@ -125,7 +125,7 @@ function mayLeave(){
 const changed=ref(false), unavailable=ref(false)
 let generation=0
 async function load(){
-  if(row.value?.id!==props.id){panel.value=props.followFirst?"处理":"回复";keepDraft();brokenVideos.value=[]}
+  if(row.value?.id!==props.id){panel.value=props.initialPanel || (props.followFirst?"处理":"回复");keepDraft();brokenVideos.value=[]}
   const n=++generation
   cacheHint.value=sourceDraft.value=language.value=''
   changed.value=unavailable.value=false
@@ -148,7 +148,7 @@ async function load(){
   note.value=saved?.note || ''
   await nextTick()
   const focus=new URLSearchParams(location.search)
-  if(Number(focus.get('review'))===props.id){
+  if(!props.initialPanel && Number(focus.get('review'))===props.id){
     const target={product:'product',detail:'detail'}[focus.get('focus')] || 'follow'
     if(target==='follow'){panel.value='处理';await nextTick()}
     document.getElementById('review-'+target)?.scrollIntoView?.({block:'start'})
@@ -203,10 +203,16 @@ async function follow(operation,afterId){
 </script>
 <template>
 <el-drawer modal-class="review-preview-mask" :model-value="true" size="min(680px,100%)" title="评价详情与跟进" :before-close="done=>mayLeave() && done()" @close="emit('close')">
+  <template #header="{ titleId, titleClass }">
+    <div class="review-heading">
+      <strong :id="titleId" :class="titleClass">评价详情</strong>
+      <small v-if="row">{{row.name}} · {{row.site}} · {{row.reply_state}}</small>
+    </div>
+  </template>
   <p v-if="unavailable">详情暂不可用，请核对访问权限。<el-button @click="retry">重试</el-button></p>
   <p v-if="changed">跟进状态已变更，请核对最新内容。<el-button @click="changed=false">已核对</el-button></p>
   <section v-if="row" class="detail">
-    <section class="summary-card">
+    <section class="review-summary">
     <div id="review-product" class="product-head" :class="{unpictured:!row.picture}">
       <el-image v-if="row.picture" :src="row.picture" fit="contain" style="width:64px;height:64px"/>
       <div><h3>{{row.title || row.product}} · {{row.sku}}</h3>
@@ -245,8 +251,7 @@ async function follow(operation,afterId){
     </nav>
     <div v-show="panel==='回复'">
     <article v-if="row.manage && row.platform!=='tiktok' && !row.removed_at && row.replied===false && !row.attempt">
-      <h3>人工回复预览</h3>
-      <p>适用站点 {{row.site || '未提供'}} ·
+      <p class="reply-context"><strong>人工回复预览</strong>　适用站点 {{row.site || '未提供'}} ·
         <template v-if="row.suggestion_trace?.template">建议模板 {{row.suggestion_trace.template}} · 优先级 {{row.suggestion_trace.priority}}</template>
         <template v-else>{{row.suggestion_trace?.reason || '暂无匹配建议'}}</template>
       </p>
@@ -331,7 +336,7 @@ async function follow(operation,afterId){
   <template #footer v-if="row">
     <div class="detail-actions">
     <small v-if="panel==='回复' && preview && !confirmation?.outbound">本次仅预览，未发送</small>
-<el-button v-if="panel==='回复' && row.manage && row.platform!=='tiktok' && !row.removed_at && row.replied===false && !row.attempt" :disabled="!text.trim() || busy" @click="prepareReply">预览</el-button>
+    <el-button type="primary" v-if="panel==='回复' && row.manage && row.platform!=='tiktok' && !row.removed_at && row.replied===false && !row.attempt" :disabled="!text.trim() || busy" @click="prepareReply">预览</el-button>
     <el-button v-if="canSeekReply" @click="mayLeave() && emit('seek')">下一条待回复</el-button>
     <el-button :disabled="!nextId && !hasNextPage" @click="mayLeave() && emit('next',nextId)">下一条</el-button>
     </div>
@@ -339,11 +344,19 @@ async function follow(operation,afterId){
 </el-drawer>
 </template>
 <style scoped>
-.template-pickers{display:grid;grid-template-columns:2fr 3fr;gap:10px;margin:10px 0}
+.template-pickers{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:10px;margin:10px 0}
 .product-head{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;align-items:center}
 .product-head>div:last-child{min-width:0}
 .product-head h3,.detail p{margin:5px 0}
-.original,.product-head{padding:10px 14px;background:#f5f8fc;border-radius:8px}
+.review-heading{display:flex;flex-wrap:wrap;gap:8px;align-items:center;color:#172942}
+.review-heading strong{font-size:16px;font-weight:600}
+.review-heading small,.reply-context{font-size:12px;color:#657991}
+.reply-context strong{color:#172942}
+.review-summary{padding:12px 14px}
+.product-head{padding-bottom:10px;background:white}
+.detail .original{border:1px solid #e1e8f2;border-radius:6px;margin:8px 0}
+.detail-actions{justify-content:flex-end;border-top:1px solid #e1e8f2;padding-top:12px}
+.detail-actions .el-button{height:32px;font-size:13px}
 .detail-tabs{display:flex;gap:16px;border-bottom:1px solid #dbe5ef}
 .detail-tabs button{border:0;background:none;padding:10px 16px;cursor:pointer}
 .detail-tabs button[aria-pressed=true]{color:#135fc0;border-bottom:2px solid currentColor}
@@ -351,11 +364,10 @@ async function follow(operation,afterId){
 .detail legend{font-weight:600;color:#294861}
 .detail article{padding:10px 0;margin:0}
 .detail{font-size:13px;line-height:1.5;color:#183459;overflow-wrap:anywhere}
-.summary-card{border-radius:8px;border:1px solid #dce5f1;background:white}
-.summary-card .original{background:#f7f9fd;padding:12px 15px}
-.summary-card .original blockquote{margin:6px 0}
+.review-summary{border-radius:8px;border:1px solid #dce5f1;background:white}
+.review-summary .original{background:#f7f9fd;padding:12px 15px}
+.review-summary .original blockquote{margin:6px 0}
 .product-head.unpictured{grid-template-columns:1fr}
-.product-head{border-bottom:1px solid #e0e8f2}
 .review-rating,.detail-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .review-rating span{color:#df8c12}
 .review-rating time,.detail-actions small{margin-left:auto;font-size:12px;color:#64778b}
@@ -368,7 +380,7 @@ async function follow(operation,afterId){
 .detail .draft-public{border-color:#a8c5fb}
 .detail .draft-public legend{color:#1b55b1}
 .detail-tabs button{font-weight:600;font-size:13px}
-.detail :deep(.el-select){width:min(260px,100%)}
+.template-pickers :deep(.el-select){width:100%;min-width:0}
 .detail .el-textarea{margin:4px 0}
 .detail h3{font-size:16px;overflow-wrap:anywhere}
 .detail blockquote{margin:10px 0;background:#f4f7fa;white-space:pre-wrap;overflow-wrap:anywhere;padding:12px}

@@ -311,6 +311,8 @@ def test_product_page_scope_and_periods(setup):
     result = client.get(BASE, {"view": "product", "store_id": store.pk, "product": "p"}).data["data"]
     assert result["lifetime"]["total"] == result["week"]["total"] == result["month"]["total"] == 1
     assert result["keywords"]["broken"] == 1
+    assert result["keyword_scores"]["broken"] == 1
+    assert result["topic_scores"] == {key: 1 for key in result["topics"]}
     assert result["comparison"][0]["avg"] == 1
     assert result["master"] is False
 
@@ -1974,6 +1976,8 @@ def test_two_platform_three_variants_drill_and_empty_days(setup):
     ReviewPolicy.objects.create(store=peer, alerts={"topic_rules":{"质量":["defective"]}}, editor=actor)
     result = client.get(BASE, params).data["data"]
     assert result["keywords"]["broken"] == 3
+    assert result["keyword_scores"]["broken"] == 2
+    assert result["topic_scores"]["破损"] == 2
     hits = client.get(BASE,dict(params,view="list",keyword="broken")).data["data"]["rows"]
     assert {r["id"] for r in hits} == {pk for (s,k),pk in ids.items() if s==store.pk}
     for shop in (store,peer):

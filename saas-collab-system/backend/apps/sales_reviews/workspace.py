@@ -412,9 +412,13 @@ def stats(qs, params, now, user=None):
         shop["change"] = shop["avg"] - before if before and shop["avg"] else None
     groups_by_topic = topic_groups(qs)
     aliases = {f"category_{i}": name for i, name in enumerate(groups_by_topic)}
-    values = qs.aggregate(**{key: Count("pk", filter=topic_filter(name, groups_by_topic))
-                             for key, name in aliases.items()})
-    counts = {aliases[key]: value for key, value in values.items()}
+    filters = {key: topic_filter(name, groups_by_topic) for key, name in aliases.items()}
+    aggregates = {key: Count("pk", filter=condition) for key, condition in filters.items()}
+    if params.get("view") == "product":
+        aggregates.update({f"avg_{key}": Avg("stars", filter=condition & Q(stars__range=(1, 5)))
+                           for key, condition in filters.items()})
+    values = qs.aggregate(**aggregates)
+    counts = {name: values[key] for key, name in aliases.items()}
     incidents = ReviewEvent.objects.filter(store_id__in=qs.values("store_id"), kind="product_alert",
                                           finished__isnull=True).values_list("store_id", "action", "data")
     abnormal = {}
@@ -438,6 +442,8 @@ def stats(qs, params, now, user=None):
              for d in (start.date()+timedelta(days=i) for i in range((end-start).days))]
     summary = dict(**active, **qs.aggregate(**totals()), trend=trend,
                    shops=shops, abnormal=list(abnormal.values()), topics={k: v for k, v in counts.items() if v})
+    if params.get("view") == "product":
+        summary["topic_scores"] = {name: values[f"avg_{key}"] for key, name in aliases.items() if values[key]}
     if params.get("overview") == "1":
         return summary
     distribution = dict(qs.values_list("stars").annotate(n=Count("pk")))
@@ -734,12 +740,18 @@ def product_summary(qs, params, now, user):
         **totals()).order_by("platform", "store__code", "store_id"))
     assignments = keyword_stores(period)
     words = {}
+    result["keyword_scores"] = {}
     keys = list(assignments)
     for start in range(0, len(keys), 100):
         chunk = keys[start:start+100]
-        counts = period.aggregate(**{f"word_{i}": Count("pk", filter=Q(
-            text__icontains=term, store_id__in=assignments[term])) for i, term in enumerate(chunk)})
-        words.update({term: counts[f"word_{i}"] for i, term in enumerate(chunk)})
+        conditions = [Q(text__icontains=term, store_id__in=assignments[term]) for term in chunk]
+        values = period.aggregate(
+            **{f"word_{i}": Count("pk", filter=q) for i, q in enumerate(conditions)},
+            **{f"avg_{i}": Avg("stars", filter=q & Q(stars__range=(1, 5))) for i, q in enumerate(conditions)})
+        for i, term in enumerate(chunk):
+            if values[f"word_{i}"]:
+                words[term] = values[f"word_{i}"]
+                result["keyword_scores"][term] = values[f"avg_{i}"]
     result["keywords"] = {k: v for k, v in sorted(words.items(), key=lambda pair: -pair[1]) if v}
     buckets = period.filter(posted__gte=datetime.combine(result["trend"][0]["date"], time.min, BJ)).annotate(day=Cast(F("posted")+timedelta(hours=8), DateField())).values(
         "day", "stars").annotate(n=Count("pk"))

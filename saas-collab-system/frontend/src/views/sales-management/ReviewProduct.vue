@@ -108,7 +108,6 @@ onBeforeUnmount(()=>revision++)
       </details>
       <small v-else>暂无可用的单店官方累计评分，当前为系统统计。</small>
       </details>
-      <p v-for="item in data.abnormal" :key="item.store_id+item.product">{{item.product}} · {{item.labels.join('、')}}</p>
       </div>
       <div class="scores"><article v-for="[key,name] in [['lifetime',data.rating?.value!=null?'平台累计评分':'系统累计评分'],['week','近 7 天'],['month','近 30 天']]" :key="key">
         {{name}} <strong>{{score(key==='lifetime' ? data.rating?.value ?? data[key].avg : data[key].avg)}}</strong> 已同步 {{data[key].valid}} 条
@@ -137,6 +136,7 @@ onBeforeUnmount(()=>revision++)
       </el-table>
       <h3>商品异常记录</h3>
       <small>当前筛选范围 · 按店铺或 SPU 聚合。历史记录仅供查看。</small>
+      <p v-for="item in data.abnormal" :key="item.store_id+item.product">{{item.product}} · {{item.labels.join('、')}}</p>
       <div class="rule-links">
         <el-button v-for="e in [...(data.cross_history || []),...(data.history || [])].slice(0,6)" :key="e.id" @click="evidence=e.id">{{e.action}} · 查看规则</el-button>
         <el-button link type="primary" @click="change('差评与售后')">全部历史与售后</el-button>
@@ -193,7 +193,7 @@ onBeforeUnmount(()=>revision++)
           <table><tbody>
             <tr v-for="[label,count] in Object.entries(items || {}).sort((a,b)=>b[1]-a[1])" :key="label">
               <td><button @click="change('买家评价',{[field]:label})">{{label}}</button></td><td>{{count}} 条</td>
-              <td><button @click="change('买家评价',{[field]:label})">查看原评</button></td>
+              <td>{{score(data[field+'_scores']?.[label])}} 分</td>
             </tr>
           </tbody></table>
           <p v-if="!Object.keys(items || {}).length">当前范围暂无{{name}}</p>
@@ -257,6 +257,8 @@ onBeforeUnmount(()=>revision++)
 .comparison-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:14px}
 @media(max-width:950px){.comparison-grid{grid-template-columns:1fr}}
 .comparison-grid>section{min-width:0;border:1px solid #e1e8f2;padding:12px 14px;border-radius:6px;background:#f8faff}
+.comparison-grid h3{font-size:14px;font-weight:600;margin:0 0 8px}
+.comparison-grid small{display:block;color:#708198;font-size:12px}
 .comparison-grid table{border-collapse:collapse;width:100%;table-layout:fixed}
 .comparison-grid td{padding:7px 6px;border-bottom:1px solid #e9eef5}
 .comparison-grid td:nth-child(2){width:19%}
@@ -268,7 +270,7 @@ onBeforeUnmount(()=>revision++)
 .product-actions a{display:inline-block;padding:5px 10px;border:1px solid #d4deeb;border-radius:5px;text-decoration:none;color:inherit}
 .rule-links,.platform-totals{justify-content:flex-start;margin:10px 0}
 .product-risk{background:#fff3e2;color:#ac600e;font-size:12px;padding:2px 7px;border-radius:4px;margin-right:4px}
-.persistent-summary{display:grid;grid-template-columns:minmax(0,1fr) minmax(480px,32%);align-items:center;gap:16px;padding:12px 0;overflow-wrap:anywhere}
+.persistent-summary{display:grid;grid-template-columns:minmax(0,1fr) minmax(480px,32%);align-items:center;gap:16px;padding:6px 0;overflow-wrap:anywhere}
 .persistent-summary.pictured{grid-template-columns:86px minmax(0,1fr) minmax(480px,32%)}
 .identity{color:#566982;font-size:12px}
 .identity h2{color:#12325c}
@@ -290,7 +292,7 @@ onBeforeUnmount(()=>revision++)
 .buyer-row .el-image{width:62px;height:62px;margin-right:6px}
 .product-review summary{cursor:pointer;padding:4px 0}
 .product-review .identity summary{padding:1px 0}
-.product-review{padding:17px 19px;background:white;border:1px solid #e1e8f2;border-radius:8px;font:13px/1.55 "Microsoft YaHei UI","Microsoft YaHei",Arial,sans-serif;--el-color-primary:#285be7;color:#20334a;overflow-wrap:anywhere}
+.product-review{padding:17px 19px;background:white;border:1px solid #e1e8f2;border-radius:8px;font:13px/1.55 "Microsoft YaHei UI","Microsoft YaHei",Arial,sans-serif;--el-color-primary:#285be7;color:#172942;overflow-wrap:anywhere}
 .scores{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;font-size:12px;color:#566982}
 .scores article{background:white;padding:0}
 .scores strong{display:block;font:600 28px/1.5 Arial;color:#172942;margin:4px 0}

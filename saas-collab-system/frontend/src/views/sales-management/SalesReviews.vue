@@ -2,7 +2,7 @@
 import ReviewEvidence from './ReviewEvidence.vue'
 import ReviewCard from './ReviewCard.vue'
 import ReviewCoverage from './ReviewCoverage.vue'
-import { ref, computed, onBeforeMount, onMounted, onBeforeUnmount, nextTick, inject } from 'vue'
+import { ref, computed, watch, onBeforeMount, onMounted, onBeforeUnmount, nextTick, inject } from 'vue'
 import { routerKey } from 'vue-router'
 import { get,post,date,stamp,levels,stages,states,kinds,deliveryLabels } from './reviewWorkspace'
 import { ElDialog, ElMessageBox, ElMessage } from 'element-plus'
@@ -124,6 +124,12 @@ async function refreshScope(){
 }
 const groups=computed(()=>[...new Set(shops.value.map(s=>s.platform))])
 const count=computed(()=>result.value?.products?.count ?? result.value?.count ?? 0)
+const listPanel=ref(null)
+function openReview(id,panel){
+  listPanel.value={id,panel}
+  detail.value=id
+}
+watch(detail,id=>{if(id!==listPanel.value?.id)listPanel.value=null})
 const nextId=computed(()=>{const rows=result.value?.rows || [];const i=rows.findIndex(r=>r.id===detail.value);return i<0 || tab.value==='logs'?null:rows[i+1]?.id})
 const platform=ref(''), multi=ref(false), notice=ref('')
 const options=computed(()=>shops.value.filter(s=>!platform.value || s.platform===platform.value))
@@ -854,7 +860,16 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
           <small v-else-if="tab==='list'">无需跟进</small>
         </template>
       </el-table-column>
-      <el-table-column label="操作" fixed="right" :width="tab==='list'?145:105"><template #default="{row}"><el-button type="primary" link @click="detail=row.id">{{!row.manage?'查看':tab==='issues'?'跟进':'详情 / 预览'}}</el-button></template></el-table-column>
+      <el-table-column label="操作" fixed="right" :width="tab==='list'?145:105">
+        <template #default="{row}">
+          <div v-if="tab==='list'" class="row-actions">
+            <el-button type="primary" link @click="openReview(row.id,'回复')">{{row.manage && !row.removed_at && row.platform!=='tiktok' && row.replied===false && !row.attempt?'回复预览':'查看详情'}}</el-button>
+            <el-button v-if="row.issue" type="primary" link @click="openReview(row.id,'处理')">{{row.manage?'处理差评':'处理记录'}}</el-button>
+            <el-button link @click="openReview(row.id,'历史')">查看历史</el-button>
+          </div>
+          <el-button v-else type="primary" link @click="detail=row.id">{{!row.manage?'查看':tab==='issues'?'跟进':'详情 / 预览'}}</el-button>
+        </template>
+      </el-table-column>
     </el-table>
     <el-pagination v-if="tab!=='stats' && count" :disabled="pending" v-model:current-page="page" :total="count" :page-size="30" layout="total,prev,pager,next" @current-change="load(false)"/>
   </section>
@@ -862,7 +877,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
   </component>
   <ReviewAlerts v-if="center" :shops="shops.filter(s=>selected.includes(s.id))" :remaining="remaining" @close="center=false" @history="logHistory"/>
   <ReviewEvidence v-if="evidence" :event="evidence" :stores="selected.join(',')" @close="evidence=null"/>
-  <ReviewDetail v-if="detail" :id="detail" :follow-first="tab==='issues'" :next-id="nextId" :has-next-page="hasNextPage" :can-seek-reply="tab==='list' && !pending && !seeking" @seek="seekReply" @close="detail=null" @next="nextReview" @changed="load(false)"/>
+  <ReviewDetail v-if="detail" :id="detail" :initial-panel="listPanel?.id===detail?listPanel.panel:undefined" :follow-first="tab==='issues'" :next-id="nextId" :has-next-page="hasNextPage" :can-seek-reply="tab==='list' && !pending && !seeking" @seek="seekReply" @close="detail=null" @next="nextReview" @changed="load(false)"/>
   <el-dialog v-model="reportOpen" align-center width="min(1280px,96%)" title="日报与周报 · 仅预览" destroy-on-close>
     <ReviewReport v-if="reportOpen" :shops="shops.filter(s=>selected.includes(s.id))" @product="(key,period)=>{reportOpen=false;showProduct(key,period)}"/>
   </el-dialog>
@@ -980,6 +995,8 @@ header span{margin-right:auto}
 .catalog :deep(.el-table td.el-table__cell){padding:11px 0}
 .catalog :deep(.cell){font-size:13px;line-height:20px;overflow-wrap:anywhere}
 .catalog :deep(.product-metrics td.el-table__cell){padding:8px 0}
+.row-actions{display:grid;justify-items:start;gap:3px}
+.row-actions .el-button{margin:0;font-size:13px}
 .catalog .stars{color:#ed9c22;letter-spacing:1px;margin-right:8px}
 .catalog .stars span{color:#dce3ee}
 .catalog .review-title{font-weight:600;color:#173557}
