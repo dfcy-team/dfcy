@@ -4,7 +4,7 @@ import ReviewCard from './ReviewCard.vue'
 import ReviewCoverage from './ReviewCoverage.vue'
 import { ref, computed, onBeforeMount, onMounted, onBeforeUnmount, nextTick, inject } from 'vue'
 import { routerKey } from 'vue-router'
-import { get,post,date,stamp,levels,stages,states,kinds } from './reviewWorkspace'
+import { get,post,date,stamp,levels,stages,states,kinds,deliveryLabels } from './reviewWorkspace'
 import { ElMessageBox, ElMessage } from 'element-plus'
 import { downloadApiFile } from '../../api/request'
 import ReviewAlerts from './ReviewAlerts.vue'
@@ -66,6 +66,60 @@ const inlineFilters=[
 const offset=ref(0), now=ref(Date.now()), expanded=ref([]), busy=ref(false)
 const config=computed(()=>['templates','rules','alerts'].includes(tab.value))
 const store=computed(()=>shops.value.find(s=>s.id===selected.value[0]))
+const canSetDefaults=ref(false), transport=ref(false)
+const allStores=computed(()=>!platform.value && !draft.value.length)
+const globalShop=computed(()=>canSetDefaults.value && allStores.value
+  ? shops.value.find(s=>s.manage && s.platform!=='tiktok') : null)
+const configStore=computed(()=>globalShop.value || (selected.value.length===1?store.value:null))
+const currentShops=computed(()=>shops.value.filter(s=>selected.value.includes(s.id)))
+const management=computed(()=>currentShops.value.filter(s=>s.manage && s.platform!=='tiktok').length)
+const readonlyReasons=computed(()=>[...new Set(currentShops.value.map(s=>s.readonly_reason).filter(Boolean))].join('、'))
+const checkingAccess=ref(false), accessVersion=ref(0)
+async function recheckAccess(){
+  checkingAccess.value=true
+  try{
+    if(!await refreshScope())return
+    if(!platform.value || groups.value.includes(platform.value)){
+      const stillVisible=draft.value.filter(id=>options.value.some(s=>s.id===id))
+      if(stillVisible.length!==draft.value.length)notice.value='授权范围已变化，请核对店铺'
+      draft.value=stillVisible
+    }else{
+      platform.value=''
+      draft.value=[]
+    }
+    selected.value=[...scope.value]
+    beforeConfig=null
+    accessVersion.value++
+  }finally{checkingAccess.value=false}
+}
+const switchLabel=value=>value==null?'继承全局':value?'开启':'关闭'
+const deliverySummary=computed(()=>{
+  const rows=currentShops.value.filter(s=>s.platform!=='tiktok')
+  if(!rows.length)return '当前范围无支持外发的平台'
+  const enabled=[]
+  for(const [key,label] of Object.entries(deliveryLabels)){
+    const count=rows.filter(s=>s.delivery?.[key]).length
+    if(count)enabled.push(label+' '+count+'/'+rows.length)
+  }
+  if(!enabled.length)return '外发关闭 · 买家回复与飞书通知仅可预览'
+  return (transport.value?'外发开关已生效':'仅预览 · 外发保护中')+' · 已设置 '+enabled.join('、')
+})
+function setScopeData(response){
+  shops.value=response.stores
+  canSetDefaults.value=response.can_set_defaults===true
+  transport.value=response.outbound===true
+}
+let scopeRequest=0
+async function refreshScope(){
+  const n=++scopeRequest
+  try{
+    const response=await get({})
+    if(n!==scopeRequest)return false
+    setScopeData(response)
+    return true
+  }
+  catch{ElMessage.warning('权限及外发状态刷新失败，请重新加载页面')}
+}
 const groups=computed(()=>[...new Set(shops.value.map(s=>s.platform))])
 const count=computed(()=>result.value?.products?.count ?? result.value?.count ?? 0)
 const nextId=computed(()=>{const rows=result.value?.rows || [];const i=rows.findIndex(r=>r.id===detail.value);return i<0 || tab.value==='logs'?null:rows[i+1]?.id})
@@ -112,7 +166,7 @@ function shopKeys(event){
 const editor=ref(),alertEditor=ref()
 async function guard(action){
   const current=alertEditor.value || editor.value
-  if(current?.busy)return
+  if(current?.busy || checkingAccess.value)return
   if(current?.dirty && !(await current.leave()))return
   action()
 }
@@ -377,17 +431,19 @@ async function translateSelected(failedOnly=false){
   const skipped=checked.value.length-rows.length
   busy.value=true
   try{
-    let cached=0,copied=0,unavailable=0
+    let cached=0,copied=0,unavailable=0,translated=0,failed=0
     for(const id of new Set(rows.map(r=>r.store))){
       if(n!==generation)return
       const result=await post(id,'translate',{ids:rows.filter(r=>r.store===id).map(r=>r.id)})
       cached+=result.cached
       copied+=result.copied
+      translated+=result.translated || 0
+      failed+=result.failed || 0
       unavailable+=result.unavailable
     }
     if(n!==generation)return
-    ElMessage.info('已有译文 '+cached+' 条，复用同店译文 '+copied+' 条，跳过 '+skipped+' 条，暂无获准翻译服务 '+unavailable+' 条')
-    if(copied)await load(false)
+    ElMessage.info('已有译文 '+cached+' 条，复用同店译文 '+copied+' 条，跳过 '+skipped+' 条，新译 '+translated+' 条，未完成 '+unavailable+' 条（其中失败 '+failed+' 条）')
+    if(copied || translated || failed)await load(false)
   }finally{busy.value=false}
 }
 async function preview(recheck=false){
@@ -428,7 +484,7 @@ async function initialize(){
     const initial=tab.value==='stats' && !p.has('review') && !platform.value && !draft.value.length
     const snapshot=filters.value
     const response=await get(initial?{initial:'1',start:range.value[0],end:range.value[1]}:{})
-    shops.value=response.stores
+    setScopeData(response)
     selected.value=scope.value.slice()
     if(initial && response.overview && tab.value==='stats' && !platform.value && !draft.value.length && filters.value===snapshot){
       appliedFilters.value=snapshot
@@ -456,8 +512,8 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
 <template>
 <ReviewProduct v-if="productPage" :scope="productPage" @filter="filterProduct" @mapped="load(false)" @back="closeProduct"/>
 <main v-show="!productPage" ref="reviewsRoot" class="reviews">
-  <header><h2>评论管理</h2><span>外发关闭 · 买家回复与飞书通知仅可预览</span>
-    <el-button v-if="['list','products','issues'].includes(tab)" :disabled="pending || busy || loading || !count" @click="exportCurrent">导出 Excel</el-button>
+  <header><h2>评论管理</h2><span>{{deliverySummary}}</span>
+    <el-button v-if="['list','products','issues'].includes(tab)" :disabled="pending || busy || loading || !count || !currentShops.every(s=>s.can_export)" :title="currentShops.every(s=>s.can_export)?'':'部分店铺未获评论导出权限'" @click="exportCurrent">导出 Excel</el-button>
     <el-button :disabled="pending || !selected.length" @click="reportOpen=true">日报与周报</el-button>
     <el-button :disabled="pending || !selected.length" @click="center=true">飞书预警</el-button>
     <el-button v-if="tab==='list'" type="primary" :disabled="pending || !shops.some(s=>selected.includes(s.id) && s.manage && s.platform!=='tiktok')" @click="sync=true">同步评论</el-button>
@@ -578,8 +634,14 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
     <el-button v-if="!error && !shops.length" @click="initialize">重新加载店铺</el-button>
   </template>
   <template v-else-if="config">
-    <ReviewConfig v-if="selected.length===1 && !pending" ref="editor" navigate @section="key=>change(key)" @history="logHistory" :key="store.id" :store="store" :stores="shops" :tab="tab"/>
-    <el-empty v-else description="请选择一家店铺并查询，以查看和维护配置"/>
+    <p>可管理 {{management}} / {{currentShops.length}} 家店铺{{readonlyReasons?' · '+readonlyReasons:''}}
+      <el-button link type="primary" @click="guard(recheckAccess)">重新核对权限</el-button>
+    </p>
+    <p v-if="checkingAccess">正在核对权限…</p>
+    <ReviewConfig v-else-if="configStore && !pending" ref="editor" navigate @section="key=>change(key)" @history="logHistory"
+      :key="[globalShop?'defaults':configStore.id,accessVersion].join(':')" :store="configStore" :defaults-only="!!globalShop"
+      :stores="shops" :tab="tab" @saved="refreshScope"/>
+    <el-empty v-else :description="allStores && !canSetDefaults?'没有全局设置权限，请选择单店查看配置':'请选择单店，或切回全部平台、全部店铺维护全局默认'"/>
   </template>
   <section v-else v-loading="loading">
     <div v-if="tab==='issues'" class="bar">
@@ -634,8 +696,8 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       </template>
       <el-button :disabled="pending" v-if="tab==='issues' && checked.length" @click="assignDialog">批量指派</el-button>
       <el-button v-if="tab==='list'" :disabled="pending" @click="result?.rows.filter(r=>r.manage && !r.removed_at && !r.issue && r.replied===false && !r.attempt && r.platform!=='tiktok').forEach(r=>table.toggleRowSelection(r,true))">选择可操作项</el-button>
-      <el-button v-if="tab==='list' && checked.length" :disabled="pending" :loading="busy" @click="translateSelected()">批量补译（仅复用同店缓存）</el-button>
-      <el-button v-if="tab==='list' && checked.some(r=>r.translation==='翻译失败')" :disabled="pending || busy" @click="translateSelected(true)">仅重试失败缓存</el-button>
+      <el-button v-if="tab==='list' && checked.length" :disabled="pending" :loading="busy" @click="translateSelected()">批量补译（优先复用同店缓存）</el-button>
+      <el-button v-if="tab==='list' && checked.some(r=>r.translation==='翻译失败')" :disabled="pending || busy" @click="translateSelected(true)">仅重试失败项</el-button>
       <el-button :disabled="pending" v-if="checked.length" :loading="busy" @click="preview">批量回复预览（{{checked.length}}）</el-button>
     </div>
     <template v-if="['stats','products'].includes(tab)">
@@ -658,11 +720,14 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
           <ReviewCard v-if="row.data.card" :history="row.data.card"/>
           <p v-else>未提供历史快照，当前预览仅反映当前状态。</p>
         </template>
+        <template v-else-if="row.kind==='config' && row.action?.includes('外发') && row.data.changed">
+          <p v-for="key in row.data.changed" :key="key">{{deliveryLabels[key]}} · {{switchLabel(row.data.before[key])}} → {{switchLabel(row.data.after[key])}}</p>
+        </template>
         <template v-else-if="row.kind==='config' && row.data.diff">
           <p>版本 {{row.data.version}} · 修改前 → 修改后</p>
           <p v-for="(values,field) in row.data.diff" :key="field">{{field}} · {{values[0] ?? '未设置'}} → {{values[1] ?? '未设置'}}</p>
         </template>
-        <p v-else-if="row.kind==='translation' && row.data.cached!=null">已有 {{row.data.cached}} · 复用 {{row.data.copied}} · 无可用译文 {{row.data.unavailable}} · 未调用外部服务</p>
+        <p v-else-if="row.kind==='translation' && row.data.cached!=null">已有 {{row.data.cached}} · 复用 {{row.data.copied}} · 无可用译文 {{row.data.unavailable}} · {{row.data.translated==null?'未调用外部服务':'新译 '+row.data.translated+' · 失败 '+row.data.failed}}</p>
         <template v-else><p v-for="(v,k) in row.data" :key="k">{{k}} · {{v}}</p></template></template></el-table-column>
         <el-table-column label="开始时间" min-width="170"><template #default="{row}">{{stamp(row.created)}}</template></el-table-column>
         <el-table-column prop="store" label="店铺"/><el-table-column prop="actor" label="操作人"/><el-table-column prop="action" label="事件"/>
@@ -728,7 +793,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
   </el-drawer>
   <ReviewSync v-if="sync" :stores="shops" :selected="sync===true?selected:[sync.store_id]" :failed="sync===true?undefined:sync" @close="sync=false" @done="load(false)" @logs="logHistory('sync')"/>
   <el-drawer v-model="alerts" :before-close="done=>guard(done)" title="差评预警设置" size="min(800px,100%)" destroy-on-close>
-    <ReviewConfig ref="alertEditor" v-if="alerts && store" :store="store" :stores="shops" tab="alerts"/>
+    <ReviewConfig ref="alertEditor" v-if="alerts && store" :store="store" :stores="shops" tab="alerts" @saved="refreshScope"/>
   </el-drawer>
   <el-dialog :model-value="!!assigning" title="批量指派 · 逐条核对版本" @close="assigning=null">
     <template v-if="assigning">

@@ -12,6 +12,7 @@ async function call(options) {
     throw error
   }
 }
+export const deliveryLabels = {manual:'人工回复',auto:'自动回复',alert:'飞书差评预警',timeout:'飞书超时提醒',daily:'飞书日报',weekly:'飞书周报'}
 export const get = params => call({ method: 'get', url: base, params })
 export const post = (id, action, data) => call({ method: 'post', url: base + id + '/' + action + '/', data })
 export const date = (offset = 0) => new Date(Date.now() + 28800000 - offset * 86400000).toISOString().slice(0, 10)

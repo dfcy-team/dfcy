@@ -2,9 +2,9 @@
 import ReviewFormula from './ReviewFormula.vue'
 import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { get, post, levels, stamp } from './reviewWorkspace'
+import { get, post, levels, stamp, deliveryLabels } from './reviewWorkspace'
 const areas={base:'基础设置',reply:'回复管理',topics:'问题分类',alerts:'预警设置',clock:'处理时限',notice:'飞书通知'}
-const emit=defineEmits(['section','history'])
+const emit=defineEmits(['section','history','saved'])
 const root=ref(null)
 async function locate(area){
   const target=area==='reply'?'templates':area==='base' || area.startsWith('rule-')?'rules':'alerts'
@@ -28,7 +28,7 @@ async function copySections(confirm){
   }finally{busy.value=false}
 }
 const newTopic=ref(''), productKey=ref(''), productOwner=ref(null)
-const props = defineProps({ store:Object, stores:Array, tab:String, navigate:Boolean })
+const props = defineProps({ store:Object, stores:Array, tab:String, navigate:Boolean, defaultsOnly:Boolean })
 const cfg = ref(), busy = ref(false), sample = ref(''), stars = ref(5), trial = ref(), target = ref(), copy = ref()
 const words = s => [...new Set(s.normalize('NFKC').toLowerCase().split(/[,，\n]/).map(v=>v.trim().replace(/\s+/g,' ')).filter(Boolean))]
 const editable = computed(()=>props.store.manage && props.store.platform !== 'tiktok')
@@ -51,6 +51,20 @@ const changedSections=computed(()=>{
   const value=(d,key)=>JSON.stringify(key in d?d[key]:d.alerts[key])
   return Object.entries(cfg.value.section_fields).filter(([,keys])=>keys.some(k=>value(before,k)!==value(cfg.value,k))).map(([k])=>k)
 })
+const deliveryDirty=computed(()=>!!saved.value && !!cfg.value &&
+  JSON.stringify(cfg.value.delivery)!==JSON.stringify(JSON.parse(saved.value).delivery))
+function stateLabel(value) {
+  if(value==null)return '继承'
+  return value ? (cfg.value.transport_enabled?'已生效':'已配置开启 · 系统保护中') : '关闭'
+}
+function impact(key) {
+  const before=JSON.parse(saved.value).delivery[key]
+  const after=cfg.value.delivery[key]
+  if(before===after)return ''
+  const count=globalMode.value ? (props.stores||[]).filter(s=>s.platform!=='tiktok' && !s.delivery_overrides?.includes(key)).length : 1
+  const label=v=>v==null?'继承':v?'开启':'关闭'
+  return '待保存 '+label(before)+' → '+label(after)+' · 影响 '+count+' 店'
+}
 const dirty=computed(()=>!!cfg.value && JSON.stringify(cfg.value)!==saved.value)
 watch(cfg,()=>{trial.value=null;planned.value=null;copy.value=null},{deep:true,flush:'sync'})
 function protect(event){
@@ -105,7 +119,7 @@ async function load(next=globalMode.value){
   saved.value=JSON.stringify(data)
   cfg.value=data
 }
-watch(()=>props.store.id,()=>{cfg.value=null;return load(false)},{immediate:true})
+watch(()=>props.store.id,()=>{cfg.value=null;return load(props.defaultsOnly)},{immediate:true})
 function addTemplate(){cfg.value.templates.push({name:'',language:'en',content:'',enabled:true})}
 function addRule(){cfg.value.rules.push({template:'',alternatives:[],language:'',content_mode:'text',delay_minutes:0,stars:[5],enabled:false,include:[],exclude:[],priority:100})}
 function setIntervalMinutes(minutes){
@@ -116,17 +130,19 @@ async function inherit(mode){
   const name=mode==='defaults'?'更新全部继承店铺的默认配置':'恢复所选区域的全局默认值'
   const id=props.store.id
   const chosen=mode==='defaults'?changedSections.value:sections.value
-  if(!chosen.length)return
-  const payload=JSON.parse(JSON.stringify({...cfg.value, mode, sections:chosen}))
+  const controls=mode==='defaults' && deliveryDirty.value
+  if(!chosen.length && !controls)return
+  const payload=JSON.parse(JSON.stringify({...cfg.value, mode, sections:chosen, update_delivery:controls}))
   const warning=chosen.includes('reply')?'。回复规则继承后停用。':'。'
-  try{await ElMessageBox.confirm(name+' · '+chosen.map(k=>areas[k]).join('、')+warning,'确认配置范围',{
+  try{await ElMessageBox.confirm(name+' · '+[...chosen.map(k=>areas[k]),...(controls?['外发开关']:[])].join('、')+warning,'确认配置范围',{
     confirmButtonText:mode==='defaults'?'更新继承店铺':'恢复本店继承',cancelButtonText:'取消'
   })}catch{return}
   if(id!==props.store.id || busy.value)return
   busy.value=true
   try{
     const result=await post(id,'configure',payload)
-    ElMessage.success('已更新 '+result.updated+' 家店铺')
+    ElMessage.success(chosen.length?'已更新 '+result.updated+' 家店铺':'已保存全局外发设置')
+    emit('saved')
     if(id===props.store.id)await load()
   }finally{busy.value=false}
 }
@@ -136,9 +152,9 @@ async function submit(test){
   busy.value=true
   try{
     const {templates,rules,auto_enabled,scheduled,alerts,interval,sync_minutes,hour,version}=cfg.value
-    const data=await post(props.store.id,test?'trial':'configure',{templates,rules,auto_enabled,scheduled,alerts,interval,sync_minutes,hour,version,stars:stars.value,text:sample.value,trial_start:trialStart.value,trial_proof:trial.value?.trial_proof})
+    const data=await post(props.store.id,test?'trial':'configure',{templates,rules,auto_enabled,scheduled,alerts,interval,sync_minutes,hour,version,delivery:cfg.value.delivery,defaults_version:cfg.value.defaults_version,stars:stars.value,text:sample.value,trial_start:trialStart.value,trial_proof:trial.value?.trial_proof})
     if(test)trial.value=data
-    else {ElMessage.success('配置已保存');await load()}
+    else {ElMessage.success('配置已保存');emit('saved');await load()}
   }finally{busy.value=false}
 }
 async function plan(){
@@ -169,11 +185,11 @@ async function applyCopy(){
 </script>
 <template>
 <section v-if="cfg" ref="root" class="rc">
-  <el-radio-group v-if="cfg.can_set_defaults && editable" :model-value="globalMode" @change="changeScope" :disabled="busy">
+  <el-radio-group v-if="cfg.can_set_defaults && editable && !defaultsOnly" :model-value="globalMode" @change="changeScope" :disabled="busy">
     <el-radio-button :value="false">单店设置</el-radio-button>
     <el-radio-button :value="true">全局默认</el-radio-button>
   </el-radio-group>
-  <p v-if="globalMode">只更新列出的变更区域，保留各店覆盖。回复规则继承后停用。人员必须在所有受影响店铺有权限。<br>变更区域 {{changedSections.map(k=>areas[k]).join('、') || '无'}}</p>
+  <p v-if="globalMode">只更新列出的变更区域，保留各店覆盖。回复规则继承后停用。人员必须在所有受影响店铺有权限。<br>变更区域 {{changedSections.map(k=>areas[k]).concat(deliveryDirty?['外发开关']:[]).join('、') || '无'}}</p>
   <header>{{globalMode?'全局默认':store.name}} · {{editable?'可管理':'只读'}} · 版本 {{globalMode?cfg.defaults_version:cfg.version}} <b v-if="dirty">未保存</b> · {{stamp(cfg.updated)}}</header>
   <nav v-if="navigate" aria-label="设置区域">
     <el-button v-for="(label,key) in areas" :key="key" link type="primary" @click="locate(key)">
@@ -182,7 +198,7 @@ async function applyCopy(){
     <el-button v-if="!globalMode" link @click="emit('history','reply')">历史回复记录</el-button>
   </nav>
   <ReviewFormula/>
-  <details>
+  <details v-if="!globalMode">
     <summary>官方接口与限制 · {{store.platform}} · {{store.site || '站点未提供'}}</summary>
     <p v-if="store.platform==='lazada'">按已知订单商品查询评价历史和详情。增量五分钟内可复用成功结果，缺失商品无法据此证明没有评价。回复资格以平台明确返回的状态为准。</p>
     <p v-else-if="store.platform==='shopee'">按官方评价列表分页读取。覆盖范围以本次成功读取的分页为准；未返回更早记录时，不能断言历史已完整。</p>
@@ -191,6 +207,20 @@ async function applyCopy(){
     <p>2026-12-30 核对接入状态。未核实官方累计评分与主动删除信号，评分回退至已同步评价加权平均。缺少评价不视作删除。</p>
   </details>
   <el-form :disabled="!editable || busy" label-position="top">
+    <fieldset v-if="cfg.delivery">
+      <legend>外发开关 · {{globalMode?'全局默认':'单店设置'}}</legend>
+      <p><template v-if="!cfg.transport_enabled">当前仅可预览。设置开启不会发送消息或创建待发任务。</template>自动任务不补发历史内容。人工回复历史评价需逐条确认。</p>
+      <div v-for="(label,key) in deliveryLabels" :key="key" class="line">
+        <b>{{label}}</b>
+        <el-radio-group :model-value="cfg.delivery[key] ?? 'inherit'" @change="value=>cfg.delivery[key]=value==='inherit'?null:value" :aria-label="label">
+          <el-radio-button v-if="!globalMode" value="inherit">继承全局</el-radio-button>
+          <el-radio-button :value="false">关闭</el-radio-button>
+          <el-radio-button :value="true">开启</el-radio-button>
+        </el-radio-group>
+        <span>{{globalMode?'全局默认':cfg.delivery[key]==null?'继承全局':'单店覆盖'}} · 已保存 {{stateLabel(JSON.parse(saved).delivery[key] ?? cfg.delivery_defaults[key])}}</span>
+        <strong v-if="deliveryDirty">{{impact(key)}}</strong>
+      </div>
+    </fieldset>
     <fieldset v-if="editable && cfg.overrides && !globalMode">
       <legend>生效来源 · 选择需要更新的区域</legend>
       <el-checkbox-group v-model="sections">
@@ -417,7 +447,7 @@ async function applyCopy(){
       <p v-if="trial">{{levels[trial.level] || '无风险'}} · {{trial.reasons.join('、')}} · {{trial.owner || '待分配'}} · {{trial.hours ? trial.hours+' 小时' : '无时限'}} · {{({manual:'转人工',auto:'命中自动规则，已禁发',confirm:'需确认',skip:'不可回复'})[trial.mode]}} · {{trial.suggestion}}</p>
       <p v-for="r in trial?.routes" :key="r.channel+(r.id || r.name)">{{r.name}} · {{r.role}} · {{r.channel}} · {{r.reason}}</p>
     </article>
-    <div class="line"><el-button type="primary" :disabled="globalMode && !changedSections.length" @click="submit(false)">{{globalMode?'确认全局变更':'保存配置'}}</el-button><el-button @click="reload">重新加载</el-button>
+    <div class="line"><el-button type="primary" :disabled="globalMode && !changedSections.length && !deliveryDirty" @click="submit(false)">{{globalMode?'确认全局变更':'保存配置'}}</el-button><el-button @click="reload">重新加载</el-button>
       <template v-if="tab!=='alerts' && !globalMode">
         <el-select v-model="target" placeholder="复制到店铺" @change="copy=null"><el-option v-for="s in stores.filter(s=>s.manage && s.id!==store.id && s.platform!=='tiktok')" :key="s.id" :value="s.id" :label="s.name"/></el-select>
         <el-button :disabled="!target" @click="plan">复制预览</el-button>
