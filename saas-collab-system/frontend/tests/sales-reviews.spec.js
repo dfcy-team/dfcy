@@ -1,3 +1,4 @@
+import ReviewProduct from '../src/views/sales-management/ReviewProduct.vue'
 import { shallowMount, flushPromises, mount } from '@vue/test-utils'
 import { expect, it, vi, beforeEach, afterEach } from 'vitest'
 import ReviewConfig from '../src/views/sales-management/ReviewConfig.vue'
@@ -950,4 +951,46 @@ it('requires an explicit export grant for every selected store before confirmati
     await w.vm.exportCurrent()
     expect(confirm).toHaveBeenCalledOnce()
   }finally{confirm.mockRestore();w.unmount()}
+})
+
+it('keeps clock fields separate from reply templates without losing the draft',async()=>{
+  const cfg={templates:[],rules:[],alerts:{hours:[2,4,8,8]},version:1,defaults_version:2,can_set_defaults:true,section_fields:{clock:['hours']}}
+  request.mockResolvedValueOnce(ok(cfg))
+  const w=mount(ReviewConfig,{props:{store:stores[0],stores,tab:'templates',defaultsOnly:true,navigate:true},global})
+  try{
+    await flushPromises()
+    expect(w.findAll('nav [aria-pressed]')).toHaveLength(6)
+    expect(w.find('[data-area="reply"]').exists()).toBe(true)
+    const clock=w.findAll('nav button').find(b=>b.text().startsWith('处理时限'))
+    await clock.trigger('click')
+    expect(w.emitted('section').at(-1)).toEqual(['alerts'])
+    await w.setProps({tab:'alerts'})
+    expect(w.find('[data-area="clock"]').exists()).toBe(true)
+    expect(w.find('[data-area="reply"]').exists()).toBe(false)
+    expect(w.find('[data-area="notice"]').exists()).toBe(false)
+    w.vm.cfg.alerts.hours[0]=6
+    await w.setProps({tab:'templates'})
+    expect(w.vm.cfg.alerts.hours[0]).toBe(6)
+    expect(w.vm.dirty).toBe(true)
+  }finally{w.unmount()}
+})
+
+it('keeps the same product and score source on all four detail tabs',async()=>{
+  const period={avg:4,valid:2}
+  request.mockResolvedValueOnce(ok({products:{rows:[{code:'test-sku',variants:[]}]},valid:2,low:1,
+    lifetime:period,week:period,month:period,by_platform:[],comparison:[],trend:[],topics:{},keywords:{}}))
+  const w=shallowMount(ReviewProduct,{props:{scope:{stores:'3',range:['2026-12-01','2026-12-30'],key:{product:'test-sku'}}},global})
+  try{
+    await flushPromises()
+    for(const tab of ['商品概览','评价分析','买家评价','差评与售后']){
+      if(tab==='买家评价'||tab==='差评与售后')request.mockResolvedValueOnce(ok({rows:[],total:0}))
+      w.vm.change(tab)
+      await flushPromises()
+      const summary=w.get('.persistent-summary').text()
+      expect(summary).toContain('test-sku')
+      expect(summary).toContain('已同步评价加权')
+      expect(summary).toContain('50.0%')
+      expect(w.find('.comparison-grid').exists()).toBe(tab==='评价分析')
+    }
+  }finally{w.unmount()}
 })

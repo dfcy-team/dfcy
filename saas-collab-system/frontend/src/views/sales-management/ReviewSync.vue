@@ -59,9 +59,13 @@ async function run(){
 </script>
 <template>
 <el-dialog title="同步评论" :model-value="true" width="min(720px,96%)" @close="emit('close')">
-  <p>已选 {{selectedShops.length}} 家 · 可同步 {{shops.length}} 家 · 本次同步 {{ids.length}} 家</p>
-  <p v-for="s in excluded" :key="s.id">{{s.code}} {{s.name}} · {{s.platform==='tiktok'?'平台评价接口未核实':'仅有查看权限'}}，已排除</p>
-  <el-select v-model="ids" multiple filterable :disabled="busy"><el-option v-for="s in shops" :key="s.id" :label="s.name" :value="s.id"/></el-select>
+  <div class="sync-scroll">
+  <p>已选 {{selectedShops.length}} 家 · 可同步 {{shops.length}} 家 · 不可同步 {{excluded.length}} 家 · 本次同步 {{ids.length}} 家</p>
+  <el-select v-model="ids" multiple collapse-tags collapse-tags-tooltip filterable :disabled="busy"><el-option v-for="s in shops" :key="s.id" :label="s.name" :value="s.id"/></el-select>
+  <details v-if="excluded.length">
+    <summary>查看排除原因（{{excluded.length}}）</summary>
+    <p v-for="s in excluded" :key="s.id">{{s.code}} {{s.name}} · {{s.platform==='tiktok'?'平台评价接口未核实':'仅有查看权限'}}，已排除</p>
+  </details>
   <p><el-button :disabled="busy" @click="ids=shops.map(s=>s.id)">选中范围内全部可同步店铺</el-button>
   <el-switch v-model="history" :disabled="busy || !!failed" active-text="历史补同步" inactive-text="增量"/></p>
   <el-date-picker v-if="history" v-model="range" type="daterange" value-format="YYYY-MM-DD" :disabled="busy || !!failed" :clearable="false"/>
@@ -78,7 +82,18 @@ async function run(){
     <ReviewCoverage :data="j.data"/>
     <p v-if="j.data.products!=null">商品 {{j.data.products}} · 分页请求 {{j.data.history_calls}} · 详情请求 {{j.data.detail_calls}} · 限流 {{j.data.limits}} 次</p>
   </article>
+  </div>
+  <footer>
+  <el-button @click="emit('close')">{{busy?'关闭窗口':'取消'}}</el-button>
   <el-button type="primary" :loading="busy" :disabled="!ids.length" @click="run">开始同步</el-button>
   <el-button @click="emit('logs')">查看同步记录</el-button>
+  </footer>
 </el-dialog>
 </template>
+
+<style scoped>
+.sync-scroll{max-height:58vh;overflow:auto;padding:0 10px}
+details{margin:10px 0;cursor:pointer}
+footer{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;padding-top:12px;border-top:1px solid #dee6ef}
+footer .el-button{margin:0}
+</style>

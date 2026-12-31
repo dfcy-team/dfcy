@@ -85,19 +85,10 @@ onBeforeUnmount(()=>revision++)
   <el-alert v-if="error" type="error" :title="error" :closable="false"/>
   <el-button v-if="error" @click="load">重试</el-button>
   <template v-if="data">
-    <el-tabs :model-value="tab" @tab-click="pane=>change(pane.paneName)">
-      <el-tab-pane v-for="name in ['商品概览','评价分析','买家评价','差评与售后']" :key="name" :name="name" :label="name"/>
-    </el-tabs>
-    <template v-if="tab==='商品概览'">
-      <el-image v-if="title?.picture" :src="title.picture" fit="contain" style="width:104px;height:104px"/>
-      <p>商品编码 · {{title?.code || base.product || '未关联'}}</p>
-      <section v-if="base.spu && scope.stores.includes(',')">
-        <el-switch v-model="cross" active-text="按当前授权店铺跨店试算 SPU 预警" @change="data=null;load()"/>
-        <p v-if="cross">按各店差评定义试算，优先使用范围匹配的监控店阈值，否则使用所选店铺中 ID 最小店铺的阈值。历史仅显示已授权范围的监控预览。</p>
-        <el-tag v-for="hit in data.cross_alerts" :key="hit.anchor+hit.name+hit.topic">{{hit.anchor}} · {{hit.name}} {{hit.topic}} {{hit.count || ''}}</el-tag>
-        <p v-if="cross && !data.cross_alerts?.length">未命中或有效店铺不足两家</p>
-      </section>
-      <p v-if="data.master">关联仅用于评论统计，不改动刊登档案。未知平台规格不自动归集。</p>
+    <section class="persistent-summary">
+      <div><el-image v-if="title?.picture" :src="title.picture" fit="contain" style="width:104px;height:104px"/>
+      <p>商品编码 · {{title?.code || base.product || '未关联'}}</p></div>
+      <div>
       <p>累计评分来源 · {{data.rating?.source || '已同步评价加权'}} · {{data.rating?.at?'采集于 '+stamp(data.rating.at):'计算于 '+stamp(data.as_of)}} · 期间评分按有效原评加权</p>
       <details v-if="data.rating_history?.length"><summary>平台评分快照</summary>
         <p v-for="point in data.rating_history" :key="point.at">{{stamp(point.at)}} · {{point.source}} · {{point.value ?? '官方值不可用'}}</p>
@@ -106,8 +97,23 @@ onBeforeUnmount(()=>revision++)
       <div class="scores"><article v-for="[key,name] in [['lifetime','累计'],['week','近 7 天'],['month','近 30 天']]" :key="key">
         {{name}} <strong>{{score(key==='lifetime' ? data.rating?.value ?? data[key].avg : data[key].avg)}}</strong> 已同步 {{data[key].valid}} 条
         <span v-if="key!=='lifetime'"> · 前期 {{score(data[key].previous)}}</span>
-      </article></div>
+      </article>
+        <article>期间差评率 <strong>{{data.valid ? (100*data.low/data.valid).toFixed(1)+'%' : '—'}}</strong></article>
+      </div>
       <p v-for="item in data.abnormal" :key="item.store_id+item.product">{{item.product}} · {{item.labels.join('、')}}</p>
+      </div>
+    </section>
+    <el-tabs :model-value="tab" @tab-click="pane=>change(pane.paneName)">
+      <el-tab-pane v-for="name in ['商品概览','评价分析','买家评价','差评与售后']" :key="name" :name="name" :label="name"/>
+    </el-tabs>
+    <template v-if="tab==='商品概览'">
+      <section v-if="base.spu && scope.stores.includes(',')">
+        <el-switch v-model="cross" active-text="按当前授权店铺跨店试算 SPU 预警" @change="data=null;load()"/>
+        <p v-if="cross">按各店差评定义试算，优先使用范围匹配的监控店阈值，否则使用所选店铺中 ID 最小店铺的阈值。历史仅显示已授权范围的监控预览。</p>
+        <el-tag v-for="hit in data.cross_alerts" :key="hit.anchor+hit.name+hit.topic">{{hit.anchor}} · {{hit.name}} {{hit.topic}} {{hit.count || ''}}</el-tag>
+        <p v-if="cross && !data.cross_alerts?.length">未命中或有效店铺不足两家</p>
+      </section>
+      <p v-if="data.master">关联仅用于评论统计，不改动刊登档案。未知平台规格不自动归集。</p>
       <el-table :data="title?.variants || []">
         <el-table-column prop="shop" label="店铺"/><el-table-column prop="product" label="平台商品"/>
         <el-table-column label="内部 SKU"><template #default="{row}">
@@ -124,6 +130,37 @@ onBeforeUnmount(()=>revision++)
       </el-table>
     </template>
     <template v-else-if="tab==='评价分析'">
+      <div class="comparison-grid">
+        <section>
+      <h3>平台与店铺小计</h3>
+      <section v-for="group in data.by_platform" :key="group.platform">
+        <el-button link type="primary" @click="change('买家评价',{product_platform:group.platform})">
+          {{group.platform}} · {{group.total}} 条 · 均分 {{score(group.avg)}}
+        </el-button>
+        <el-button v-for="shop in data.by_store.filter(s=>s.platform===group.platform)" :key="shop.store_id"
+          link @click="change('买家评价',{store_id:shop.store_id})">{{shop.store__code}} · {{shop.total}} 条 · 均分 {{score(shop.avg)}}</el-button>
+      </section>
+          <p v-if="!data.by_platform?.length">暂无可比较的店铺样本</p>
+        </section>
+        <section>
+      <h3>规格比较</h3>
+      <el-table :data="data.comparison">
+        <el-table-column prop="platform" label="平台"/><el-table-column prop="store__code" label="店铺"/>
+        <el-table-column label="规格"><template #default="{row}">{{row.sku || '未知规格'}}</template></el-table-column><el-table-column label="评分"><template #default="{row}">{{score(row.avg)}}</template></el-table-column>
+        <el-table-column label="评价数"><template #default="{row}"><el-button link @click="change('买家评价',{store_id:row.store_id,product:row.product,sku:row.sku})">{{row.total}}</el-button></template></el-table-column>
+      </el-table>
+        </section>
+        <section>
+          <h3>问题分类</h3>
+          <el-button v-for="(count,topic) in data.topics" :key="topic" link @click="change('买家评价',{topic})">{{topic}} · {{count}}</el-button>
+          <p v-if="!Object.keys(data.topics || {}).length">当前范围暂无已识别问题</p>
+        </section>
+        <section>
+      <p>投诉关键词 <el-button v-for="(count,word) in data.keywords" :key="word" link type="primary"
+        @click="change('买家评价',{keyword:word})">{{word}} · {{count}}</el-button></p>
+          <p v-if="!Object.keys(data.keywords || {}).length">当前范围暂无投诉关键词</p>
+        </section>
+      </div>
       <details>
         <summary>每日星级分布 · 点击数量查看原评</summary>
         <el-table :data="data.trend" max-height="350">
@@ -133,23 +170,7 @@ onBeforeUnmount(()=>revision++)
           </template></el-table-column>
         </el-table>
       </details>
-      <p>投诉关键词 <el-button v-for="(count,word) in data.keywords" :key="word" link type="primary"
-        @click="change('买家评价',{keyword:word})">{{word}} · {{count}}</el-button></p>
-      <h3>平台与店铺小计</h3>
-      <section v-for="group in data.by_platform" :key="group.platform">
-        <el-button link type="primary" @click="change('买家评价',{product_platform:group.platform})">
-          {{group.platform}} · {{group.total}} 条 · 均分 {{score(group.avg)}}
-        </el-button>
-        <el-button v-for="shop in data.by_store.filter(s=>s.platform===group.platform)" :key="shop.store_id"
-          link @click="change('买家评价',{store_id:shop.store_id})">{{shop.store__code}} · {{shop.total}} 条 · 均分 {{score(shop.avg)}}</el-button>
-      </section>
-      <h3>规格比较</h3>
-      <el-table :data="data.comparison">
-        <el-table-column prop="platform" label="平台"/><el-table-column prop="store__code" label="店铺"/>
-        <el-table-column label="规格"><template #default="{row}">{{row.sku || '未知规格'}}</template></el-table-column><el-table-column label="评分"><template #default="{row}">{{score(row.avg)}}</template></el-table-column>
-        <el-table-column label="评价数"><template #default="{row}"><el-button link @click="change('买家评价',{store_id:row.store_id,product:row.product,sku:row.sku})">{{row.total}}</el-button></template></el-table-column>
-      </el-table>
-      <ReviewStats :data="data" @drill="q=>change(q.stage?'差评与售后':'买家评价',q)" @product="q=>change('买家评价',q)"/>
+      <ReviewStats trend-only :data="data" @drill="q=>change(q.stage?'差评与售后':'买家评价',q)" @product="q=>change('买家评价',q)"/>
     </template>
     <template v-else>
       <template v-if="tab==='差评与售后'">
@@ -191,6 +212,12 @@ onBeforeUnmount(()=>revision++)
 </main>
 </template>
 <style scoped>
+.comparison-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr));gap:12px;margin-bottom:14px}
+.comparison-grid>section{min-width:0;border:1px solid #dbe5ef;padding:12px;border-radius:8px}
+.persistent-summary{display:grid;grid-template-columns:minmax(110px,16%) minmax(0,1fr);gap:16px;padding:12px;background:#f6f9fc;border-radius:8px;overflow-wrap:anywhere}
+.persistent-summary p{margin:4px 0}
+@media(max-width:680px){.persistent-summary{grid-template-columns:1fr}}
+
 .product-review{padding:20px;color:#20334a;overflow-wrap:anywhere}
 .scores{display:flex;gap:12px;flex-wrap:wrap}
 article{flex:1;padding:18px;background:#f5f8fd;border-radius:8px}

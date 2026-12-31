@@ -199,7 +199,7 @@ async function follow(operation,afterId){
 }
 </script>
 <template>
-<el-drawer :model-value="true" size="min(650px,100%)" title="评价详情与跟进" :before-close="done=>mayLeave() && done()" @close="emit('close')">
+<el-drawer :model-value="true" size="min(800px,100%)" title="评价详情与跟进" :before-close="done=>mayLeave() && done()" @close="emit('close')">
   <p v-if="unavailable">详情暂不可用，请核对访问权限。<el-button @click="retry">重试</el-button></p>
   <p v-if="changed">跟进状态已变更，请核对最新内容。<el-button @click="changed=false">已核对</el-button></p>
   <section v-if="row" class="detail">
@@ -285,10 +285,14 @@ async function follow(operation,afterId){
         <el-option v-for="code in languages" :key="code" :value="code" :label="({en:'英语',fil:'菲律宾语',ms:'马来语',id:'印尼语',vi:'越南语',th:'泰语'})[code] || code"/>
       </el-select>
       <el-button v-for="t in templates" :key="t.name" @click="text=t.content;preview=false">{{t.name}} · {{t.language}} · {{t.site || '通用站点'}}</el-button>
+      <fieldset><legend>内部校对</legend>
       <el-input v-model="sourceDraft" type="textarea" placeholder="中文草稿，仅供内部校对" maxlength="500"/>
       <el-button v-if="row.translation_enabled" :disabled="busy || !sourceDraft.trim() || !language" @click="translateDraft">翻译为选定买家语言</el-button>
       <small v-else>机器翻译尚未授权。请手工填写并核对下方买家可见文本，中文草稿不会自动带入。</small>
+      </fieldset>
+      <fieldset><legend>买家可见回复</legend>
       <el-input v-model="text" type="textarea" :rows="4" maxlength="500" show-word-limit @input="preview=false"/>
+      </fieldset>
       <blockquote v-if="preview">买家可见文本 · {{text}}</blockquote>
       <el-button :disabled="!text.trim() || busy" @click="prepareReply">预览</el-button>
       <el-button type="primary" :disabled="busy || changed || !confirmation?.outbound || !confirmation?.proof"
@@ -296,14 +300,18 @@ async function follow(operation,afterId){
       <p v-if="confirmation">{{confirmation.historical?'历史评价仅限员工主动单条确认，不会自动补发。':''}}
         {{!confirmation.enabled?'人工回复已关闭，仅可预览':!confirmation.outbound?'系统保护中，仅可预览':'发送前将再次核对平台状态'}}</p>
     </article>
-    <el-button v-if="canSeekReply" @click="mayLeave() && emit('seek')">下一条待回复</el-button>
-    <el-button :disabled="!nextId && !hasNextPage" @click="mayLeave() && emit('next',nextId)">下一条</el-button>
     <h3>操作与通知轨迹</h3>
     <p v-for="e in row.events" :key="e.id">{{stamp(e.created)}} · {{e.actor}} · {{e.action}} · {{states[e.status]}} <span v-if="e.data.task">同步记录 #{{e.data.task}}</span> {{e.data.note}} <span v-if="e.action==='修正问题分类'">{{e.data.previous?.join('、')}} → {{e.data.topics?.join('、')}}</span> <span v-if="e.kind==='revision'">{{e.data.stars}} 星 · {{e.data.text}} {{e.data.chinese}} · {{e.data.image_count}} 图 {{e.data.video_count}} 视频</span> {{e.data.channel}} {{e.data.role}} {{e.data.name}} {{e.data.reason}}</p>
   </section>
+  <template #footer v-if="row">
+    <el-button v-if="canSeekReply" @click="mayLeave() && emit('seek')">下一条待回复</el-button>
+    <el-button :disabled="!nextId && !hasNextPage" @click="mayLeave() && emit('next',nextId)">下一条</el-button>
+  </template>
 </el-drawer>
 </template>
 <style scoped>
+.detail fieldset{margin:12px 0;padding:8px 14px;border:1px solid #dbe5ef;border-radius:8px;min-width:0}
+.detail legend{font-weight:600;color:#294861}
 .detail article{padding:14px 18px;margin:16px 0;border:1px solid #dbe5ef;border-radius:10px}
 .detail h3{font-size:16px;overflow-wrap:anywhere}
 .detail blockquote{margin:10px 0;background:#f4f7fa;white-space:pre-wrap;overflow-wrap:anywhere;padding:12px}
