@@ -134,7 +134,12 @@ it('suggests authorized shops on focus and selects the first site match by Enter
     const input=w.get('input[placeholder="搜索店铺编码或名称"]')
     input.element.focus()
     await flushPromises()
-    expect(w.get('[role=listbox].shop-options').text()).toContain('S8 · 同名店 · SG · 只读')
+    expect(w.get('[role=listbox].shop-options').text()).toMatch(/S8\s+同名店（只读）\s*SG/)
+    expect(w.find('.shop-options .active').exists()).toBe(false)
+    await input.trigger('keydown',{key:'ArrowDown'})
+    expect(w.get('.shop-options .active').attributes('id')).toBe('review-shop-0')
+    await input.trigger('keydown',{key:'ArrowUp'})
+    expect(w.get('.shop-options .active').attributes('id')).toBe('review-shop-1')
     await input.setValue('bad-code')
     await input.trigger('keydown',{key:'Enter'})
     expect(w.vm.selected).toEqual([3,7])
@@ -487,7 +492,7 @@ it('retains three selected stores on collapse, excludes read-only sync and appli
   await button('退出多选').trigger('click')
   expect(w.vm.selected).toEqual([3,7,9])
   expect(w.get('.shop-summary').text()).toContain('已选 3 家')
-  await button('五星').trigger('click')
+  await button('5 星').trigger('click')
   await button('有视频').trigger('click')
   expect(request.mock.lastCall[0].params).toMatchObject({stores:'3,7,9',stars:5,content:'videos'})
   const dialog=shallowMount(ReviewSync,{props:{stores:options,selected:w.vm.selected},global})
@@ -1009,5 +1014,25 @@ it('drills the newest seven nonempty product dates without mutating the full ser
     w.vm.change('买家评价',{start:date,end:date,stars:2})
     await flushPromises()
     expect(request.mock.calls.at(-1)[0].params).toMatchObject({product:'A',stores:'3',start:date,end:date,stars:2,page:1})
+    request.mockResolvedValueOnce(ok({rows:[],count:0}))
+    await w.get('select[aria-label="评价媒体"]').setValue('videos')
+    await flushPromises()
+    expect(request.mock.lastCall[0].params).toMatchObject({view:'list',content:'videos',start:date,end:date,product:'A',page:1})
+  }finally{w.unmount()}
+})
+
+it.each([
+  [{value:4.57,source:'已同步评价加权',at:null},'系统累计评分','4.57'],
+  [{value:4.8,source:'shopee',at:'2026-12-29T04:00:00Z'},'平台累计评分','4.80'],
+  [{value:null,source:'已同步评价加权',at:null},'系统累计评分','—']
+])('uses the actual rating source for %o',async(rating,label,score)=>{
+  const period={avg:rating.at?4.57:rating.value,valid:rating.value==null?0:10}
+  request.mockResolvedValueOnce(ok({rating,products:{rows:[]},trend:[],comparison:[],by_platform:[],lifetime:period,week:period,month:period}))
+  const w=shallowMount(ReviewProduct,{props:{scope:{stores:'3',range:['2026-12-01','2026-12-30'],key:{product:'A'}}},global})
+  try{
+    await flushPromises()
+    const summary=w.get('.scores article')
+    expect(summary.text()).toContain(label)
+    expect(summary.get('strong').text()).toBe(score)
   }finally{w.unmount()}
 })

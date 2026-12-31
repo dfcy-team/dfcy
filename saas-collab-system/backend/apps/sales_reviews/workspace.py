@@ -420,9 +420,11 @@ def stats(qs, params, now, user=None):
     values = qs.aggregate(**aggregates)
     counts = {name: values[key] for key, name in aliases.items()}
     incidents = ReviewEvent.objects.filter(store_id__in=qs.values("store_id"), kind="product_alert",
-                                          finished__isnull=True).values_list("store_id", "action", "data")
+                                          finished__isnull=True).order_by("-pk").values_list("store_id", "action", "data")
     abnormal = {}
+    action_order = {}
     for store, action, data in incidents:
+        action_order.setdefault(action, len(action_order))
         item = abnormal.setdefault((store, data["product"]), dict(store_id=store, product=data["product"], labels=[]))
         if action not in item["labels"]:
             item["labels"].append(action)
@@ -470,6 +472,8 @@ def stats(qs, params, now, user=None):
         group["avg"] = group["points"]/group["valid"] if group["valid"] else None
 
     def sort_key(g):
+        if params.get("sort") == "anomaly":
+            return -len(g["labels"]), -g["low"], g["mapped"] or 0, g["shop_key"], g["product_key"], g["sku_key"]
         rank = {"volume": -g["total"], "low": -g["low"], "rate": -g["low"] / max(g["valid"], 1)}.get(
             params.get("sort"), g["avg"] or 6)
         return rank, g["mapped"] or 0, g["shop_key"], g["product_key"], g["sku_key"]
@@ -489,7 +493,9 @@ def stats(qs, params, now, user=None):
     for group in groups.values():
         variants = group["variants"]
         group["labels"] = sorted({label for v in variants
-            for label in abnormal.get((v["store_id"], v["product"]), {}).get("labels", [])})
+            for label in abnormal.get((v["store_id"], v["product"]), {}).get("labels", [])}, key=action_order.get)
+        if params.get("anomalous") == "1" and not group["labels"]:
+            continue
         if params.get("problems") == "1" and not (group["low"] or group["labels"]):
             continue
         if labels and not labels.issubset(group["labels"]):
@@ -560,11 +566,11 @@ def catalog(rows):
     details = PlatformProductDetail.objects.filter(store_id__in={r.store_id for r in rows},
         tenant_id=rows[0].store.tenant_id, platform_product_id__in={r.product for r in rows}).order_by("pk")
     result = {}
-    for d in details.values("store_id", "platform_product_id", "platform_sku", "title", "platform_image_url"):
+    for d in details.values("store_id", "platform_product_id", "platform_sku", "title", "platform_image_url", "variant"):
         key = (d["store_id"], d["platform_product_id"])
         value = (d["title"], image(d["platform_image_url"]))
-        result.setdefault(key, value)
-        result[key+(d["platform_sku"],)] = value
+        result.setdefault(key, (*value, ""))
+        result[key+(d["platform_sku"],)] = (*value, d["variant"] if d["platform_sku"] else "")
     return result
 
 
@@ -585,7 +591,7 @@ def serialize_rows(rows, managed, detail=False):
                 .exclude(open_id="").values_list("user_id", flat=True)) if owners else set()
     results = []
     for r in rows:
-        title, picture = products.get((r.store_id, r.product, r.sku), products.get((r.store_id, r.product), ("", "")))
+        title, picture, variant = products.get((r.store_id, r.product, r.sku), products.get((r.store_id, r.product), ("", "", "")))
         issue = issue_for(r)
         attempt = getattr(r, "attempt", None)
         chinese, note = translation(r)
@@ -593,8 +599,8 @@ def serialize_rows(rows, managed, detail=False):
         state = ("平台已删除" if r.removed_at else "已回复" if r.replied or (attempt and attempt.status == "sent") else
                  "平台拒绝" if attempt and attempt.status == "rejected" else "待核实" if attempt else
                  "平台限制回复" if r.reply_restricted else "平台不可回复或状态未知" if r.replied is None else "待回复")
-        result = dict(id=r.pk, removed_at=r.removed_at, first_seen_at=r.first_seen_at, imported_history=r.imported_history, store=r.store_id, name=r.store.name, site=r.store.country_code,
-            platform=r.platform, title=title, picture=picture, product=r.product, sku=r.sku, posted=r.posted,
+        result = dict(id=r.pk, removed_at=r.removed_at, first_seen_at=r.first_seen_at, imported_history=r.imported_history, store=r.store_id, store_code=r.store.code, name=r.store.name, site=r.store.country_code,
+            platform=r.platform, title=title, picture=picture, variant=variant, product=r.product, sku=r.sku, posted=r.posted,
             stars=r.stars, text=r.text, chinese=chinese, translation=note, manage=can,
             videos=[safe for src in (r.videos or []) if (safe := image(src))],
             images=[safe for src in (r.images or []) if (safe := image(src))], response=r.response,
@@ -733,11 +739,26 @@ def product_summary(qs, params, now, user):
             variant["can_map"] = bool(variant["sku"] and variant["store_id"] in managed and
                                       (not variant["internal"] or variant["master_id"]))
     period = dated(scope, "posted", params)
+    result["sku_summary"] = list(period.exclude(sku="").values("sku").annotate(
+        **totals(), latest=Max("posted")).order_by("-latest", "sku"))
     result["comparison"] = list(period.values("platform", "store_id", "store__code", "product", "sku").annotate(
         **totals()).order_by("-total", "store__code", "sku"))
+    names = {}
+    for store_id, product, sku, name in PlatformProductDetail.objects.filter(
+            tenant_id=F("store__tenant_id"), store_id__in=period.values("store_id"),
+            platform_product_id__in=period.values("product")).exclude(variant="").values_list(
+                "store_id", "platform_product_id", "platform_sku", "variant"):
+        names.setdefault((store_id, product, sku), set()).add(name)
+    by_sku = {}
+    for row in result["comparison"]:
+        variants = names.get((row["store_id"], row["product"], row["sku"]), set())
+        by_sku.setdefault(row["sku"], set()).update(variants)
+    for row in result["sku_summary"]:
+        variants = by_sku.get(row["sku"], set())
+        row["variant"] = next(iter(variants)) if len(variants) == 1 else ""
     result["by_platform"] = list(period.values("platform").annotate(**totals()).order_by("platform"))
     result["by_store"] = list(period.values("platform", "store_id", "store__code").annotate(
-        **totals()).order_by("platform", "store__code", "store_id"))
+        **totals(), latest=Max("posted")).order_by("-latest", "store__code", "store_id"))
     assignments = keyword_stores(period)
     words = {}
     result["keyword_scores"] = {}

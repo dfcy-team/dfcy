@@ -1,10 +1,11 @@
 <script setup>
+import { Download, Refresh } from '@element-plus/icons-vue'
 import ReviewEvidence from './ReviewEvidence.vue'
 import ReviewCard from './ReviewCard.vue'
 import ReviewCoverage from './ReviewCoverage.vue'
 import { ref, computed, watch, onBeforeMount, onMounted, onBeforeUnmount, nextTick, inject } from 'vue'
 import { routerKey } from 'vue-router'
-import { get,post,date,stamp,levels,stages,states,kinds,deliveryLabels } from './reviewWorkspace'
+import { get,post,date,stamp,beijingMinute,levels,stages,states,kinds,deliveryLabels } from './reviewWorkspace'
 import { ElDialog, ElMessageBox, ElMessage } from 'element-plus'
 import { downloadApiFile } from '../../api/request'
 import ReviewAlerts from './ReviewAlerts.vue'
@@ -57,10 +58,18 @@ async function assign(){
     await load(false)
   }finally{busy.value=false}
 }
+const moreFilterCount=computed(()=>['topic','owner_id','follow'].filter(key=>query.value[key]).length)
+function setInlineFilter(field,value){
+  if(value===undefined)delete query.value[field]
+  else query.value[field]=value
+  if(field==='metric' && query.value.quick==='risk')delete query.value.quick
+  apply()
+}
+const listStates=Object.entries({unanswered:'未回复',sent:'已回复',auto:'自动回复',manual:'人工回复',open:'待回复',failed:'回复异常',blocked:'不可回复',unknown:'状态未知'})
 const inlineFilters=[
-  ['stars','星级',[1,2,3,4,5].map(n=>[n,'一二三四五'[n-1]+'星'])],
+  ['stars','评价星级',[5,4,3,2,1].map(n=>[n,'一二三四五'[n-1]+'星'])],
   ['metric','评价类型',[['good','好评'],['neutral','中评'],['low','差评']]],
-  ['content','内容',[['text','有文字'],['empty','无文字'],['images','有图片'],['videos','有视频']]],
+  ['content','评论内容',[['text','有文字'],['empty','无文字'],['images','有图片'],['videos','有视频']]],
   ['state','回复状态',Object.entries({...replies,manual:'人工回复',auto:'自动回复'})]
 ]
 const offset=ref(0), now=ref(Date.now()), expanded=ref([]), busy=ref(false)
@@ -122,7 +131,14 @@ async function refreshScope(){
   }
   catch{ElMessage.warning('权限及外发状态刷新失败，请重新加载页面')}
 }
-const groups=computed(()=>[...new Set(shops.value.map(s=>s.platform))])
+const productWarnings=['严重投诉','集中差评','持续差评','差评率异常','商品低评分','评分下降','同类质量问题']
+const warningFilters=computed(()=>[...new Set([...productWarnings,...(result.value?.anomaly_types || [])])])
+const platformOrder=['shopee','tiktok','lazada']
+const groups=computed(()=>{
+  const values=[...new Set(shops.value.map(s=>s.platform))]
+  if(['list','products'].includes(tab.value))values.sort((a,b)=>platformOrder.indexOf(a)-platformOrder.indexOf(b))
+  return values
+})
 const count=computed(()=>result.value?.products?.count ?? result.value?.count ?? 0)
 const listPanel=ref(null)
 function openReview(id,panel){
@@ -137,7 +153,7 @@ const scope=computed(()=>draft.value.length ? draft.value : options.value.map(s=
 const appliedFilters=ref('')
 const filters=computed(()=>JSON.stringify([query.value,range.value]))
 const pending=computed(()=>scope.value.join()!==selected.value.join() || filters.value!==appliedFilters.value)
-const suggestOpen=ref(false), suggestionIndex=ref(0)
+const suggestOpen=ref(false), suggestionIndex=ref(-1)
 const matchingShops=computed(()=>{
   const term=searchShop.value.trim().toLowerCase()
   if(term)return options.value.filter(s=>[s.code,s.name,s.site].join(' ').toLowerCase().includes(term))
@@ -146,7 +162,7 @@ const matchingShops=computed(()=>{
 const visibleShops=computed(()=>showAll.value || searchShop.value.trim()?matchingShops.value:matchingShops.value.slice(0,10))
 function suggest(){
   suggestOpen.value=true
-  suggestionIndex.value=0
+  suggestionIndex.value=-1
 }
 function selectSuggestion(shop){
   if(!shop)return
@@ -161,14 +177,15 @@ function shopKeys(event){
   if(event.key==='Escape'){suggestOpen.value=false;return}
   if(event.key==='Enter' && suggestOpen.value){
     event.preventDefault()
-    selectSuggestion(matchingShops.value[suggestionIndex.value])
+    selectSuggestion(matchingShops.value[Math.max(0,suggestionIndex.value)])
   }
   if(!['ArrowUp','ArrowDown'].includes(event.key))return
   event.preventDefault()
-  if(!suggestOpen.value){suggest();return}
+  if(!suggestOpen.value)suggest()
   const size=matchingShops.value.length
   if(!size)return
-  suggestionIndex.value=(suggestionIndex.value+(event.key==='ArrowDown'?1:-1)+size)%size
+  if(suggestionIndex.value<0)suggestionIndex.value=event.key==='ArrowDown'?0:size-1
+  else suggestionIndex.value=(suggestionIndex.value+(event.key==='ArrowDown'?1:-1)+size)%size
   nextTick(()=>document.getElementById('review-shop-'+suggestionIndex.value)?.scrollIntoView?.({block:'nearest'}))
 }
 const editor=ref(),alertEditor=ref()
@@ -245,6 +262,8 @@ async function seekReply(){
 }
 function listParams(){
   const params={view:tab.value==='products'?'stats':tab.value,stores:selected.value.join(','),page:page.value,...query.value}
+  if(tab.value==='products' && !params.sort)params.sort='anomaly'
+  if(tab.value==='list' && !params.sort)params.sort='-posted'
   if(range.value?.length)Object.assign(params,{start:range.value[0],end:range.value[1]})
   return params
 }
@@ -357,6 +376,18 @@ function handoffFilter(key){
   query.value=q
   apply()
 }
+const productScope=computed(()=>query.value.anomalies || (query.value.anomalous==='1'?'异常商品':query.value.group==='unmapped'?'未关联':'全部商品'))
+function chooseProductScope(name){
+  const q={...query.value}
+  delete q.anomalous
+  delete q.anomalies
+  if(q.group==='unmapped')q.group='spu'
+  if(name==='异常商品')q.anomalous='1'
+  else if(name==='未关联')q.group='unmapped'
+  else if(name!=='全部商品')q.anomalies=name
+  query.value=q
+  apply()
+}
 function quickFilter(key){
   const sort=query.value.sort
   query.value=key==='openable'?{state:'open'}:key==='low'?{metric:key}:key?{quick:key}:{}
@@ -364,6 +395,16 @@ function quickFilter(key){
   if(['open','late'].includes(key))range.value=[]
   else if(!range.value?.length)range.value=[date(29),date()]
   apply()
+}
+function changeBound(index,value){
+  if(!value){
+    if(tab.value==='list')range.value=[]
+    return
+  }
+  const bounds=range.value?.length?[...range.value]:[value,value]
+  bounds[index]=value
+  if(bounds[0]>bounds[1])bounds[1-index]=value
+  range.value=bounds
 }
 function dates(n){range.value=n?[date(n-1),date()]:[];apply()}
 const productPage=ref(null), reportOpen=ref(false)
@@ -378,10 +419,10 @@ const reviewsRoot=ref(null)
 function scrollHost(){
   return reviewsRoot.value?.closest('#workspace-content') || document.scrollingElement || document.documentElement
 }
-function showProduct(key,period){
+function showProduct(key,period,alertLabel){
   const host=scrollHost()
   if(tab.value==='products' && query.value.topic && !period)key={...key,topic:query.value.topic}
-  productPage.value={key,stores:key.store_id?String(key.store_id):selected.value.join(','),range:period || [...range.value],scroll:host.scrollTop}
+  productPage.value={key,alertLabel,stores:key.store_id?String(key.store_id):selected.value.join(','),range:period || [...range.value],scroll:host.scrollTop}
   host.scrollTop=0
 }
 async function closeProduct(){
@@ -445,7 +486,7 @@ function remaining(i){
   const delta=Date.parse(i.due)-now.value, m=Math.floor(Math.abs(delta)/60000)
   if(!delta)return "已到期"
   if(!m)return delta<0?"超时不足1分钟":"剩余不足1分钟"
-  return (delta<0?'超时 ':'剩余 ')+Math.floor(m/60)+'小时 '+m%60+'分'
+  return (delta<0?'超时 ':'剩余 ')+Math.floor(m/60)+' 小时 '+m%60+' 分钟'
 }
 function progress(i){
   if(i.calendar_active || i.state==='resolved')return i.work_progress
@@ -556,7 +597,8 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
 <template>
 <ReviewProduct v-if="productPage" :scope="productPage" @filter="filterProduct" @mapped="load(false)" @back="closeProduct"/>
 <main v-show="!productPage" ref="reviewsRoot" class="reviews" :class="{compactIssues:tab==='issues',catalog:['list','products'].includes(tab)}">
-  <header><h2>评论管理</h2><span>{{deliverySummary}}</span>
+  <header><h2>评论管理</h2>
+    <small v-if="['list','products'].includes(tab)">{{allStores?'全部授权店铺':'已选店铺'}} {{scope.length}} 家 · {{range?.length?(range[0]===date(29) && range[1]===date()?'近30天':range.join(' 至 ')):'不限日期'}}（北京时间）</small><span>{{deliverySummary}}</span>
     <el-button v-if="tab==='issues'" :disabled="pending || busy || loading || !count || !canExport" :title="canExport?'':'部分店铺未获评论导出权限'" @click="exportCurrent">导出 Excel</el-button>
     <el-button :disabled="pending || !selected.length" @click="reportOpen=true">日报与周报</el-button>
     <el-button v-if="!pending && result?.notification_gaps" type="warning" plain @click="logHistory('delivery')">
@@ -575,39 +617,48 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
     <div :class="{'log-panel':tab==='logs'}">
   <div :class="{filters:['list','products'].includes(tab)}">
   <div class="scope-row">
-    <span>平台</span>
+    <span v-if="!['list','products'].includes(tab)">平台</span>
     <button v-for="g in ['',...groups]" :key="g" :data-platform="g" :aria-label="brands[g] || g || '全部平台'" :aria-pressed="platform===g" @click="guard(()=>{platform=g;platformChanged()})">
-      <span v-if="brands[g]" class="logo-frame" aria-hidden="true"><i :class="g"/></span>
+      <template v-if="brands[g] && ['list','products'].includes(tab)"><i class="brand-mark" :class="g" aria-hidden="true">{{brands[g][0]}}</i>{{brands[g]}}</template>
+      <span v-else-if="brands[g]" class="logo-frame" aria-hidden="true"><i :class="g"/></span>
       <span v-else>{{g || '全部'}}</span>
     </button>
+  <details v-if="selected.some(id=>shops.some(s=>s.id===id && s.platform==='tiktok'))" class="platform-note">
+    <summary>TikTok Shop · 暂不可同步或回复</summary>商品评价接口尚未核实，仅支持查看已有数据。
+  </details>
   </div>
-    <div v-if="tab==='list'" class="scope-row">
+    <div v-if="tab==='list'" class="scope-row shortcuts">
       <span>快捷筛选</span>
-      <button v-for="[key,label] in [['','全部'],['openable','待回复'],['low','新增差评'],['risk','风险评论'],['open','待处理'],['late','已超时']]"
+      <button v-for="[key,label] in [['','全部评论'],['openable','待回复'],['low','新增差评'],['risk','风险评论'],['open','待处理'],['late','已超时']]"
         :key="key" :aria-pressed="(query.quick || (query.state==='open'?'openable':query.state) || query.metric || '')===key" @click="quickFilter(key)">{{label}}
-        <small v-if="!pending && result?.quick_counts">{{result.quick_counts[key || 'all']}}</small>
+        <small class="quick-count" v-if="!pending && result?.quick_counts">{{result.quick_counts[key || 'all']}}</small>
       </button>
       <small>待处理和已超时不限日期</small>
     </div>
+  <div v-if="tab==='products'" class="scope-row">
+    <span>商品筛选</span>
+    <button v-for="name in ['全部商品','异常商品','未关联',...warningFilters]" :key="name"
+      :aria-pressed="productScope===name" @click="chooseProductScope(name)">{{name}}</button>
+  </div>
   <div class="scope-row">
     <span>店铺</span>
     <button :aria-pressed="!draft.length" @click="guard(()=>chooseShop(null))">全部</button>
     <button v-for="s in visibleShops" :key="s.id" :data-shop="s.id" :aria-pressed="draft.includes(s.id)"
       :title="[s.code,s.name,s.site,s.manage?'':'只读'].filter(Boolean).join(' · ')" @click="guard(()=>chooseShop(s.id))">
-      {{shopLabel(s)}}{{s.manage?'':' · 只读'}}
+      <span :class="{'shop-code':s.code && !searchShop && ['list','products'].includes(tab)}">{{s.code && !searchShop && ['list','products'].includes(tab)?s.code:shopLabel(s)}}</span><span v-if="s.code && !searchShop && ['list','products'].includes(tab) && shopLabel(s)!==s.code" class="shop-name">{{shopLabel(s).slice(s.code.length)}}</span>{{s.manage?'':' · 只读'}}
     </button>
     <small v-if="!suggestOpen && shops.length && !visibleShops.length">没有匹配的店铺</small>
-    <button v-if="options.length>10 && !searchShop" @click="showAll=!showAll">{{showAll?'收起':'展开全部'}}</button>
+    <button v-if="options.length>10 && !searchShop" @click="showAll=!showAll">{{showAll?'收起店铺':'展开全部店铺'}}</button>
     <div class="shop-search">
       <el-input v-model="searchShop" clearable placeholder="搜索店铺编码或名称" role="combobox" aria-autocomplete="list"
         aria-controls="review-shop-options" :aria-expanded="suggestOpen"
-        :aria-activedescendant="suggestOpen && matchingShops.length?'review-shop-'+suggestionIndex:undefined"
+        :aria-activedescendant="suggestOpen && suggestionIndex>=0 && matchingShops.length?'review-shop-'+suggestionIndex:undefined"
         @focus="suggest" @input="suggest" @click="suggest" @keydown="shopKeys" @blur="suggestOpen=false"/>
       <div v-if="suggestOpen" id="review-shop-options" role="listbox" class="shop-options" @mousedown.prevent>
         <div v-for="(shop,index) in matchingShops" :id="'review-shop-'+index" :key="shop.id"
           role="option" :aria-selected="draft.includes(shop.id)" :class="{active:index===suggestionIndex}"
           @mouseenter="suggestionIndex=index" @click="selectSuggestion(shop)">
-          {{[shop.code,shop.name,shop.site,shop.manage?'':'只读'].filter(Boolean).join(' · ')}}
+          {{shop.code}}　{{shop.name}}{{shop.manage?'':'（只读）'}} <span>{{shop.site}}</span>
         </div>
         <small v-if="!matchingShops.length">没有匹配的店铺</small>
       </div>
@@ -617,11 +668,13 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
   <template v-if="['list','issues'].includes(tab)">
     <div v-for="[field,label,values] in inlineFilters" :key="field" class="scope-row">
       <span>{{label}}</span>
-      <button :aria-pressed="!query[field]" @click="delete query[field];apply()">全部</button>
-      <button v-for="[key,name] in values" :key="key" :aria-pressed="query[field]===key" @click="query[field]=key;apply()">{{name}}</button>
+      <button :aria-pressed="!query[field] && !(field==='metric' && query.quick==='risk')" @click="setInlineFilter(field)">全部</button>
+      <button v-for="[key,name] in (field==='state' && tab==='list'?listStates:values)" :key="key" :aria-pressed="query[field]===key" @click="setInlineFilter(field,key)">{{field==='stars' && tab==='list'?key+' 星':name}}</button>
+      <button v-if="tab==='list' && field==='metric'" :aria-pressed="query.quick==='risk'" @click="delete query.metric;query.quick='risk';apply()">风险评论</button>
     </div>
   </template>
   <div class="review-tools">
+    <strong v-if="['list','products'].includes(tab)" class="advanced-title" title="时间按北京时间显示">高级筛选</strong>
     <details v-if="draft.length && (multi || draft.length>1)" class="shop-summary">
       <summary>已选 {{draft.length}} 家 · 查看明细</summary>
       <div v-for="s in options.filter(s=>draft.includes(s.id))" :key="s.id">
@@ -632,36 +685,51 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
     <small v-if="notice">{{notice}}</small>
     <small v-if="pending">尚未查询，仍显示上次结果（{{selected.length===1?store?.name:selected.length+' 家店铺'}}）</small>
     <template v-if="!config">
-      <el-date-picker v-model="range" type="daterange" value-format="YYYY-MM-DD" :clearable="!['stats','products'].includes(tab)" range-separator="至" start-placeholder="不限起日" end-placeholder="不限止日"/>
-      <el-button v-for="n in [1,2,7,30]" :key="n" @click="dates(n)">{{n===1?'今天':'近 '+n+' 天'}}</el-button>
-      <small>北京时间</small>
-      <el-button v-if="tab==='list'" @click="range=[date(1),date(1)];query={metric:'low'};apply()">昨日低星</el-button>
+      <template v-if="['list','products'].includes(tab)">
+        <select v-if="tab==='list'" :value="query.date_field || 'posted'" aria-label="时间口径" @change="query.date_field=$event.target.value">
+          <option value="posted">评价时间</option><option value="first_seen">首次同步</option>
+        </select>
+        <span v-else class="date-title" title="北京时间，按买家发表时间统计">评价时间</span>
+        <select aria-label="日期范围" :value="range?.length?[1,2,7,30].find(n=>range[0]===date(n-1) && range[1]===date()) || 'custom':0" @change="dates(Number($event.target.value))">
+          <option v-if="tab==='list'" value="0">不限日期</option>
+          <option v-for="n in [1,2,7,30]" :key="n" :value="n">{{n===1?'今天':'近'+n+'天'}}</option>
+          <option value="custom" disabled>自定义</option>
+        </select>
+        <input type="date" aria-label="北京时间起日" :value="range?.[0] || ''" @change="changeBound(0,$event.target.value)" @keyup.enter="apply"/>
+        至
+        <input type="date" aria-label="北京时间止日" :value="range?.[1] || ''" @change="changeBound(1,$event.target.value)" @keyup.enter="apply"/>
+      </template>
+      <el-date-picker v-else v-model="range" type="daterange" value-format="YYYY-MM-DD" :clearable="!['stats','products'].includes(tab)" range-separator="至" start-placeholder="不限起日" end-placeholder="不限止日"/>
+      <el-button v-if="!['list','products'].includes(tab)" v-for="n in [1,2,7,30]" :key="n" @click="dates(n)">{{n===1?'今天':'近 '+n+' 天'}}</el-button>
+      <small v-if="!['list','products'].includes(tab)">北京时间</small>
+
     </template>
     <template v-if="['list','issues'].includes(tab)">
-      <el-select v-model="query.date_field" placeholder="买家发表时间">
+      <el-select v-if="tab!=='list'" v-model="query.date_field" placeholder="买家发表时间">
         <el-option label="买家发表时间" value="posted"/><el-option label="首次同步时间" value="first_seen"/>
         <el-option v-if="tab==='issues'" label="事项新建时间" value="found"/>
       </el-select>
-      <el-select v-model="query.sort" clearable placeholder="默认排序" @change="apply">
+      <el-select v-if="tab==='issues'" v-model="query.sort" clearable :placeholder="tab==='list'?'最新评价':'默认排序'" @change="apply">
         <el-option label="最新评价" value="-posted"/><el-option label="低星优先" value="stars"/><el-option label="最早截止" value="deadline"/>
       </el-select>
-      <details><summary>更多筛选</summary>
+      <details><summary>更多筛选{{tab==='list' && moreFilterCount?' ('+moreFilterCount+')':''}}</summary>
+        <el-button v-if="tab==='list'" @click="range=[date(1),date(1)];query={metric:'low'};apply()">昨日低星</el-button>
         <el-input v-model="query.topic" clearable placeholder="问题分类全名" @keyup.enter="apply"/>
         <el-input v-model="query.owner_id" clearable placeholder="负责人 ID" @keyup.enter="apply"/>
         <el-select v-if="tab==='list'" v-model="query.follow" clearable placeholder="跟进状态">
           <el-option v-for="key in ['unassigned','working','checking','resolved']" :key="key" :label="stages[key]" :value="key"/>
         </el-select>
       </details>
-      <el-input v-model="query.q" clearable placeholder="订单号、商品、SKU、原文或译文"  @keyup.enter="apply"/>
+      <el-input class="search-review" v-model="query.q" clearable :placeholder="tab==='list'?'商品名称 / 编码 / SKU / 订单号 / 评价内容':'订单号、商品、SKU、原文或译文'"  @keyup.enter="apply"/>
       <template v-if="tab==='issues'">
         <el-select v-model="query.level" clearable placeholder="风险等级"><el-option v-for="n in 4" :key="n" :label="levels[n]" :value="n"/></el-select>
         <el-input v-model="query.owner" clearable placeholder="负责人姓名" @keyup.enter="apply"/>
       </template>
     </template>
     <template v-if="tab==='products'">
-      <el-input class="product-search" v-model="query.product_search" placeholder="商品名称、内部编码、平台商品或 SKU" clearable @keyup.enter="apply"/>
+      <el-input class="product-search" v-model="query.product_search" placeholder="商品名称 / 编码 / SKU / 平台商品" clearable @keyup.enter="apply"/>
       <el-select :model-value="query.anomalies?.split(',').filter(Boolean) || []" multiple clearable placeholder="同时命中的异常" @change="v=>{query.anomalies=v.join(',');apply()}">
-        <el-option v-for="label in result?.anomaly_types" :key="label" :label="label" :value="label"/>
+        <el-option v-for="label in warningFilters" :key="label" :label="label" :value="label"/>
       </el-select>
     </template>
     <template v-if="tab==='logs'">
@@ -671,9 +739,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
     </template>
     <el-button type="primary" @click="apply">查询</el-button><el-button @click="guard(reset)">重置</el-button>
   </div>
-  <details v-if="selected.some(id=>shops.some(s=>s.id===id && s.platform==='tiktok'))" class="platform-note">
-    <summary>TikTok Shop · 暂不可同步或回复</summary>商品评价接口尚未核实，仅支持查看已有数据。
-  </details>
+
   </div>
   <el-alert v-if="error" type="error" :title="error" :closable="false"/>
   <el-button v-if="error" @click="shops.length?load(false):initialize()">重试</el-button>
@@ -739,33 +805,38 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       <el-button :disabled="pending || selected.length!==1" @click="alerts=true">单店预警设置</el-button>
       <small>角标含未建单的历史低星，完成率仅统计实际工单</small>
     </div>
-    <section v-if="['list','products'].includes(tab)" class="result-head">
-      <h3>{{tab==='list'?'评论记录':'商品评价　共'}} <strong>{{pending?'—':count}}</strong></h3>
-      <small>{{tab==='list'?'条评价':'个商品组'}}</small>
+    <section v-if="['list','products'].includes(tab)" class="result-head" :class="{'products-head':tab==='products'}">
+      <h3>{{tab==='list'?'评价记录':'商品评价　共'}} <strong>{{pending?'—':count}}</strong></h3>
+      <small v-if="tab==='products'">个商品组</small>
   <div v-if="tab==='list' && breakdown && !pending" class="scope-row reply-summary">
+    <button :aria-pressed="query.state==='open'" @click="query.state=query.state==='open'?'':'open';apply()">待回复 {{breakdown.open}}</button>
     <b>评论回复率 {{breakdown.denominator?(100*breakdown.sent/breakdown.denominator).toFixed(1)+'%':'—'}}</b>
+    <details><summary>{{breakdown.sent}} / {{breakdown.denominator}} · 统计口径</summary>已回复 ÷ 可回复或已回复，统计不受回复状态筛选影响
     <button v-for="[key,label] in [['sent','已回复'],['reply_base','可回复或已回复'],['open','待回复'],['restricted','受限'],['unknown','状态未知']]"
       :key="key" :data-state="key" :aria-pressed="query.state===key" @click="query.state=query.state===key?'':key;apply()">
       {{label}} {{breakdown[key==='reply_base'?'denominator':key]}}
     </button>
-    <details><summary>统计口径</summary>已回复 ÷ 可回复或已回复，统计不受回复状态筛选影响</details>
+    </details>
   </div>
 
+      <select v-if="tab==='list'" class="list-sort" aria-label="评论排序" :value="query.sort || '-posted'" @change="query.sort=$event.target.value;apply()">
+        <option value="-posted">最新评价</option><option value="stars">低星优先</option><option value="deadline">最早截止</option>
+      </select>
       <span class="spacer"></span>
       <template v-if="tab==='products'">
         <el-select aria-label="商品分组" :model-value="query.group || 'spu'" @change="value=>{query.group=value;apply()}">
           <el-option v-for="[value,label] in [['spu','内部 SPU'],['sku','内部 SKU'],['platform','平台商品'],['unmapped','未关联']]" :key="value" :value="value" :label="label"/>
         </el-select>
-        <el-select aria-label="商品排序" v-model="query.sort" placeholder="默认排序" clearable @change="apply">
-          <el-option v-for="[value,label] in [['avg','低评分优先'],['low','低星数优先'],['rate','差评率优先'],['volume','评价数优先']]" :key="value" :value="value" :label="label"/>
+        <el-select aria-label="商品排序" v-model="query.sort" placeholder="异常优先" clearable @change="apply">
+          <el-option v-for="[value,label] in [['anomaly','异常优先'],['avg','低评分优先'],['low','低星数优先'],['rate','差评率优先'],['volume','评价数优先']]" :key="value" :value="value" :label="label"/>
         </el-select>
         <el-select aria-label="展开方式" v-model="dimension">
           <el-option value="sku" label="展开 SKU"/><el-option value="product" label="展开平台商品"/><el-option value="shop" label="展开店铺"/>
         </el-select>
       </template>
       <el-button v-if="tab==='list'" :disabled="pending" @click="result?.rows.filter(r=>r.manage && !r.removed_at && !r.issue && r.replied===false && !r.attempt && r.platform!=='tiktok').forEach(r=>table.toggleRowSelection(r,true))">选择可操作项</el-button>
-    <el-button :disabled="pending || busy || loading || !count || !canExport" :title="canExport?'':'部分店铺未获评论导出权限'" @click="exportCurrent">导出 Excel</el-button>
-    <el-button v-if="tab==='list'" type="primary" :disabled="pending || !shops.some(s=>selected.includes(s.id) && s.manage && s.platform!=='tiktok')" @click="sync=true">同步评论</el-button>
+    <el-button :icon="Download" :disabled="pending || busy || loading || !count || !canExport" :title="canExport?'':'部分店铺未获评论导出权限'" @click="exportCurrent">导出 Excel</el-button>
+    <el-button v-if="tab==='list'" :icon="Refresh" type="primary" :disabled="pending || !shops.some(s=>selected.includes(s.id) && s.manage && s.platform!=='tiktok')" @click="sync=true">同步评论</el-button>
     </section>
     <div v-if="['list','issues'].includes(tab) && checked.length" class="review-tools">
       <template v-if="checked.length">本页已选 {{checked.length}} 条，翻页或切店清空
@@ -815,8 +886,8 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
         </template></el-table-column>
       </el-table>
     </template>
-    <el-table v-else ref="table" :data="result?.rows || []" row-key="id" empty-text="当前范围没有评价" @selection-change="rows=>checked=rows">
-      <el-table-column type="selection" width="44" :selectable="r=>tab==='list' || (r.manage && r.issue.state!=='resolved')"/>
+    <el-table v-else :class="{'review-grid':tab==='list'}" ref="table" :data="result?.rows || []" row-key="id" empty-text="当前范围没有评价" @selection-change="rows=>checked=rows">
+      <el-table-column type="selection" :width="tab==='list'?70:44" :selectable="r=>tab==='list' || (r.manage && r.issue.state!=='resolved')"/>
       <el-table-column v-if="tab==='issues'" label="风险与截止时间" min-width="190">
         <template #default="{row:{issue:i}}"><el-tag :type="i.level<3?'danger':'warning'">{{levels[i.level]}}</el-tag> {{i.reasons.join('、')}}
           <p>{{stamp(i.due)}}</p><el-progress :percentage="progress(i)" :show-text="false" :color="now>=Date.parse(i.due)?'#bf4539':'#31857e'"/>{{remaining(i)}}<small v-if="i.calendar_active"> · 倒计时为自然时间，进度按工作时段</small>
@@ -827,40 +898,79 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
           <p>{{stages[i.state]}} · {{i.notes}} 备注</p><small>{{i.notifications}} 条预警预览</small>
         </template>
       </el-table-column>
-      <el-table-column :label="tab==='list'?'商品信息':'商品与店铺'" :min-width="tab==='list'?300:215">
+      <el-table-column :label="tab==='list'?'商品信息':'商品与店铺'" :min-width="tab==='list'?275:215">
         <template #default="{row:r}">
+          <template v-if="tab==='list'">
+            <div class="cell-product">
+              <el-image v-if="r.picture" :src="r.picture" fit="contain" :preview-src-list="[r.picture]" preview-teleported/>
+              <div>
+                <button class="review-title" :title="r.title || r.product" :disabled="pending || !r.product" @click="showProduct({store_id:r.store,product:r.product})">{{r.title || r.product || r.sku}}</button>
+                <small>{{r.sku || '未知规格'}}{{r.variant?' · '+r.variant:''}}</small>
+              </div>
+            </div>
+            <button class="order-link" @click="openReview(r.id,'处理')">订单与售后</button>
+          </template>
+          <template v-else>
           <el-image class="product-thumb" v-if="r.picture" :src="r.picture" fit="cover" :preview-src-list="[r.picture]" preview-teleported/>
           <el-button class="review-title" :title="r.title || r.product" link type="primary" v-if="r.product" :disabled="pending" @click="showProduct({store_id:r.store,product:r.product})">{{r.title || r.product}}</el-button>
-          <b v-else>{{r.title || r.sku}}</b><p>{{r.sku}}</p><template v-if="tab==='issues'"><small>{{r.platform}} · {{r.site}} · {{r.name}} {{r.manage?'':'只读'}}</small> · {{stamp(r.posted)}}
+          <b v-else>{{r.title || r.sku}}</b><p>{{r.sku}}</p></template>
+          <template v-if="tab==='issues'"><small>{{r.platform}} · {{r.site}} · {{r.name}} {{r.manage?'':'只读'}}</small> · {{stamp(r.posted)}}
           <small v-if="r.first_seen_at"> · 首次同步 {{stamp(r.first_seen_at)}} {{r.imported_history?'历史导入':''}}</small></template>
         </template>
       </el-table-column>
-      <el-table-column label="买家评价与中文" :min-width="tab==='list'?488:280">
+      <el-table-column :label="tab==='list'?'买家评价 / 中文翻译':'买家评价与中文'" :min-width="tab==='list'?511:280">
         <template #default="{row:r}">
-          <b class="stars">{{'★'.repeat(r.stars)}}<span v-if="tab==='list'">{{'★'.repeat(Math.max(0,5-r.stars))}}</span></b>
+          <template v-if="tab==='list'">
+            <div class="review-grade">
+              <span class="stars" :aria-label="r.stars+' 星'">{{'★'.repeat(r.stars)}}<span>{{'★'.repeat(Math.max(0,5-r.stars))}}</span></span>
+              <span v-if="r.issue" class="review-tag alert" :title="levels[r.issue.level]">{{r.issue.reasons?.includes('严重投诉')?'严重投诉':'风险评论'}}</span>
+              <small v-if="r.imported_history">历史导入</small><small v-if="r.removed_at">平台已删除</small>
+              <small>#{{r.id}}</small>
+            </div>
+            <p class="review-text">{{r.text.length>150 && !expanded.includes(r.id)?r.text.slice(0,140)+'…':r.text || '仅评分，无文字'}} <button v-if="r.text.length>150" @click="expanded=expanded.includes(r.id)?expanded.filter(i=>i!==r.id):[...expanded,r.id]">{{expanded.includes(r.id)?'收起':'展开全文'}}</button></p>
+            <p v-if="r.chinese" class="review-text translated">{{r.chinese}}</p>
+            <button v-else-if="r.text" class="translation-link" @click="detail=r.id">{{r.translation || '查看译文'}}</button>
+            <div v-if="r.images?.length || r.videos?.length || r.topics?.length" class="row-media">
+              <el-image v-for="(src,i) in r.images" :key="src" :src="src" :preview-src-list="r.images" :initial-index="i" preview-teleported fit="contain"><template #error>失效</template></el-image>
+              <button v-if="r.videos?.length" @click="detail=r.id">▷ 视频</button>
+              <span class="review-tag" v-for="topic in r.topics" :key="topic">{{topic}}</span>
+            </div>
+          </template>
+          <template v-else>
+          <b class="stars">{{'★'.repeat(r.stars)}}</b>
           <small>{{({good:'好评',neutral:'中评',low:'差评'})[r.sentiment]}} · {{r.topics?.join('、') || '未分类'}}</small>
-          <el-tag v-if="tab==='list' && r.issue" type="warning">{{levels[r.issue.level]}}</el-tag>
           <p :class="{clamp:r.text.length>80 && !expanded.includes(r.id)}">{{r.text || '仅评分'}}</p>
           <el-button v-if="r.text.length>80" link @click="expanded=expanded.includes(r.id)?expanded.filter(i=>i!==r.id):[...expanded,r.id]">{{expanded.includes(r.id)?'收起':'展开'}}</el-button>
-          <p v-if="r.chinese || r.translation"><small>{{r.chinese || r.translation}}</small></p>
+          <p v-if="r.chinese || r.translation" class="chinese-review"><small>{{r.chinese || r.translation}}</small></p>
           <el-button link v-if="r.videos?.length" @click="detail=r.id">查看视频 {{r.videos.length}}</el-button>
           <el-image v-for="(src,i) in r.images" :key="src" :src="src" :preview-src-list="r.images" :initial-index="i" preview-teleported><template #error>失效</template></el-image>
+          </template>
         </template>
       </el-table-column>
-      <el-table-column v-if="tab==='list'" label="店铺与时间" min-width="205">
-        <template #default="{row:r}"><small>{{r.platform}} · {{r.site}} · {{r.name}} {{r.manage?'':'只读'}}</small><p>{{stamp(r.posted)}}</p>
-          <small v-if="r.first_seen_at"> · 首次同步 {{stamp(r.first_seen_at)}} {{r.imported_history?'历史导入':''}}</small>
-        </template>
-      </el-table-column>
-      <el-table-column label="回复与处理状态" :min-width="tab==='list'?222:175">
+      <el-table-column v-if="tab==='list'" label="店铺 / 评价时间" min-width="192">
         <template #default="{row:r}">
+          <b :title="r.name">{{r.store_code || r.name}}</b> {{r.manage?'':'只读'}}
+          <small>{{brands[r.platform] || r.platform}} · {{r.site}}</small>
+          <small :title="'首次同步 '+stamp(r.first_seen_at)">{{beijingMinute(r.posted)}}</small>
+        </template>
+      </el-table-column>
+      <el-table-column :label="tab==='list'?'回复及处理状态':'回复与处理状态'" :min-width="tab==='list'?219:175">
+        <template #default="{row:r}">
+          <template v-if="tab==='list'">
+            <span class="review-tag" :class="{sent:r.replied}" :title="r.reply_reason || r.response || r.reply_state">{{r.reply_method || (r.reply_state==='待回复'?'未回复':r.reply_state)}}</span>
+            <div v-if="r.issue">{{r.issue.state==='working' && !r.issue.owner_name?'待分配':stages[r.issue.state]}} {{r.issue.owner_name}}
+              <small v-if="r.issue.state!=='resolved'" :title="'截止 '+stamp(r.issue.due)">{{remaining(r.issue)}}</small>
+              <small class="owner-missing" v-if="!r.issue.owner && r.issue.state!=='resolved'">负责人通知不可达</small>
+            </div>
+            <el-button v-if="r.response" link @click="openReview(r.id,'历史')">查看已回复内容</el-button>
+          </template>
+          <template v-else>
           {{r.reply_state}} · {{r.reply_method || r.reply_reason || '仅预览'}}
           <p v-if="r.response" class="clamp" :title="r.response">{{r.response}}</p>
-          <p v-if="tab==='list' && r.issue">{{r.issue.reasons?.join('、')}} · {{r.issue.owner_name || '待分配'}} · {{stages[r.issue.state]}} · 截止 {{stamp(r.issue.due)}}</p>
-          <small v-else-if="tab==='list'">无需跟进</small>
+          </template>
         </template>
       </el-table-column>
-      <el-table-column label="操作" fixed="right" :width="tab==='list'?145:105">
+      <el-table-column label="操作" fixed="right" :width="tab==='list'?175:105">
         <template #default="{row}">
           <div v-if="tab==='list'" class="row-actions">
             <el-button type="primary" link @click="openReview(row.id,'回复')">{{row.manage && !row.removed_at && row.platform!=='tiktok' && row.replied===false && !row.attempt?'回复预览':'查看详情'}}</el-button>
@@ -970,36 +1080,133 @@ header span{margin-right:auto}
 .catalog h2{font-size:16px}
 .catalog :deep(.el-tabs__header){background:white;padding:0 16px;margin-bottom:12px}
 .filters,.result-head{background:white;border:1px solid #d6e2f4;border-radius:8px}
-.filters{padding:6px 15px 11px;font-size:12px}
-.filters .scope-row{font-size:12px;padding-left:80px;min-height:31px}
+.filters{padding:6px 15px 10px;font-size:12px;color:#12325c;--el-border-color:#d4deeb;--el-border-radius-base:5px}
+.filters .scope-row{font-size:12px;padding:0 0 0 76px;min-height:30px;align-items:flex-start;gap:3px}
 .filters .scope-row>span{top:5px}
+.filters .scope-row button[data-shop]:not(:focus-visible){max-width:96px}
+.filters .scope-row:has([data-platform]){padding:0;align-items:center;min-height:42px;margin-bottom:5px;gap:18px}
+.filters .scope-row [data-platform]{height:41px;border-radius:0;border-bottom:2px solid transparent;padding:0 1px;font-size:13px}
+.filters .scope-row [data-platform][aria-pressed=true]{border-bottom-color:#285be7;background:linear-gradient(white,#eff5ff)}
+.filters .platform-note{margin-left:auto}
+.filters .advanced-title{width:69px;align-self:flex-start;padding-top:5px}
+.filters .date-title{display:inline-flex;align-items:center;width:86px;height:29px;border:1px solid #c9d8ef;border-radius:5px;padding:3px 7px}
+.filters .review-tools .el-select:nth-of-type(2){width:78px}
+.filters .review-tools>.product-search{min-width:180px}
+.result-head .list-sort{height:32px;font:inherit;color:inherit;border:1px solid #d4deeb;background:white;border-radius:5px;padding:5px 10px}
+.reply-summary{color:#708198}
+.reply-summary b{font-weight:400}
+.filters .review-tools .search-review{flex:1;min-width:min(220px,100%)}
+.filters .review-tools{min-height:31px;--el-border-color:#c9d8ef}
+.filters .scope-row .shop-search :deep(.el-input__wrapper){height:29px;min-height:29px}
 .filters .scope-row button{font:inherit}
-.filters .scope-row button[data-shop]:not(:focus-visible){max-width:80px}
-.filters .scope-row [aria-pressed=true]{font-weight:600;color:#205bc1;background:#e8f1ff}
-.filters .logo-frame{width:86px;height:26px}
-.filters .logo-frame i{transform:translate(-50%,-50%) scale(calc(var(--scale)*.8))}
+.filters .scope-row button[data-shop]:not(:focus-visible){white-space:nowrap}
+.filters [data-shop]:not(:focus-visible) .shop-name{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+.filters [data-shop]:focus-visible .shop-name{white-space:normal}
+.filters .scope-row [aria-pressed=true]{font-weight:600;color:#075bef;background:#eaf3ff}
+.filters .brand-mark{font:italic bold 11px/16px Arial;width:16px;border-radius:4px;color:white;text-align:center}
+.brand-mark.shopee{background:#ee5228}
+.brand-mark.lazada{background:#7329ce}
+.brand-mark.tiktok{background:#17233a}
+.filters .scope-row button[data-platform]{gap:5px;font-size:13px;font-weight:400;padding-top:.5px}
+.filters .scope-row button[data-platform]:first-child{font-weight:600}
+.shortcuts .quick-count{font-size:11px;color:#586f8b}
+.filters .shortcuts button{gap:3px}
+.filters .review-tools>details:not([open])>summary{list-style:none;color:#285be7;padding:2px 3px}
+.filters .review-tools>select,.filters .review-tools>input{height:29px;background:white;font:inherit;color:inherit;padding:3px 7px;border:1px solid #c9d8ef;border-radius:5px}
+.filters .review-tools>select{width:86px}
+.filters .review-tools>input{width:119px}
+.filters .review-tools>input:focus,.filters .review-tools>select:focus{outline-color:#285be7}
+.filters .review-tools>.search-review :deep(.el-input__inner),.filters .review-tools>.product-search :deep(.el-input__inner){font:inherit;padding:0}
+.filters .review-tools>.search-review :deep(.el-input__inner::placeholder),.filters .review-tools>.product-search :deep(.el-input__inner::placeholder){color:#757575}
+.catalog .review-tools .search-review,.catalog .review-tools .product-search{flex:1}
+.catalog .review-tools .el-select:nth-child(3){width:86px}
+.catalog .review-tools :deep(.el-input__wrapper){border-radius:5px}
+.catalog .review-tools :deep(.el-input__inner){font:inherit;color:#12325c}
+.filters .scope-row{border-bottom-color:#e1e8f2}
+.filters .review-tools :deep(.el-input__wrapper),.filters .review-tools :deep(.el-select__wrapper){height:29px;min-height:29px;padding:3px 7px}
+.filters .review-tools :deep(.el-input__inner::placeholder){color:#757575}
+.filters .review-tools :deep(.el-select__placeholder){color:#12325c}
+.filters .review-tools>.el-button{margin:0;padding:5px 10px}
+.filters .review-tools>details:not([open]){order:1}
+.filters .review-tools .el-select{width:86px}
+.filters .shop-search{--el-input-border-color:#c9d8ef}
+.filters .scope-row .shop-search :deep(.el-input__wrapper){min-height:24px;height:24px;padding:3px 7px}
 .filters .review-tools{gap:7px;margin:7px 0 0}
-.catalog :deep(.el-button:not(.is-link)),.filters :deep(.el-input__wrapper),.filters :deep(.el-select__wrapper),.filters :deep(.el-date-editor){font-size:12px;min-height:30px;height:30px}
-.filters .shop-search{width:min(175px,100%)}
-.filters .shop-options{right:auto;left:0;max-width:65vw}
-.result-head{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin-top:14px;padding:12px 18px;border-bottom:0;border-radius:8px 8px 0 0}
+.catalog :is(.filters,.result-head) :deep(.el-button:not(.is-link)),.filters :deep(.el-input__wrapper),.filters :deep(.el-select__wrapper),.filters :deep(.el-date-editor){font-size:12px;min-height:30px;height:30.6px}
+.filters .shop-search{width:min(165px,100%);margin-top:.125px}
+.filters .shop-options{border-color:#e1e8f2;border-radius:0;right:auto;left:0;top:100%;width:min(220px,65vw);max-height:min(280px,40vh);padding:6px;box-shadow:0 8px 22px #23375b29}
+.filters .shop-options [role=option]{padding:3px 7px}
+.filters .shop-options [role=option] span{float:right;color:#657991}
+.result-head{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin-top:13px;padding:17px 19px 14px;border-bottom:0;border-radius:8px 8px 0 0}
 .result-head .reply-summary{font-size:12px;gap:2px}
 .result-head .el-select{width:144px}
 .filters .product-search{flex:1;min-width:min(330px,100%)}
-.result-head h3{font-size:15px;margin:0}
+.result-head h3{font-size:16px;margin:0}
+.catalog .result-head .el-button{margin:0;padding:5px 10px}
+.catalog .result-head .el-button :deep(.el-icon){font-size:16px}
+.result-head>.el-button:last-child{min-width:92px}
+.filters .shortcuts button{padding-right:3px}
+.filters .shortcuts .quick-count{font-variant-numeric:tabular-nums}
+.filters .shortcuts>small{align-self:center}
 .result-head strong{color:#255ccc}
 .spacer{flex:1}
 .result-head + .review-tools{margin:0;padding:0 18px 8px;background:white}
 .catalog :deep(.el-table){font-size:13px;--el-table-header-bg-color:#f5f8fc;--el-table-border-color:#e9eef5}
+.catalog :deep(th.el-table__cell){height:42px}
 .catalog :deep(th.el-table__cell .cell){font-size:12px;font-weight:500;color:#566982}
 .catalog :deep(.el-table td.el-table__cell){padding:11px 0}
 .catalog :deep(.cell){font-size:13px;line-height:20px;overflow-wrap:anywhere}
-.catalog :deep(.product-metrics td.el-table__cell){padding:8px 0}
-.row-actions{display:grid;justify-items:start;gap:3px}
+.catalog :deep(.product-metrics td.el-table__cell){height:75px;padding:8px 0}
+.catalog :deep(.product-metrics th.el-table__cell){height:41px}
+.catalog :deep(.product-metrics tr>:nth-child(2) .cell){padding-left:4px}
+.catalog :deep(.product-metrics tr>:nth-child(3) .cell){padding-left:11.4px}
+.catalog :deep(.product-metrics tr>:nth-child(4) .cell){padding-left:11px}
+.catalog :deep(.product-metrics tr>:is(:nth-child(5),:nth-child(6),:nth-child(8)) .cell){padding-left:10.3px}
+.catalog :deep(.product-metrics tr>:nth-child(7) .cell){padding-left:13.6px}
+.catalog :deep(.product-metrics tr>:nth-child(9) .cell){padding-left:10.25px}
+.catalog :deep(.product-metrics tr>:last-child .cell){padding-left:12.5px}
+.catalog :deep(.product-metrics .cell){line-height:1.55;padding:0 10px}
+.catalog :deep(.product-metrics .el-button.is-link){padding:2px 0;font-size:13px;font-weight:400;line-height:1.55}
+.catalog :deep(.product-metrics .el-table__body td){color:#172942}
+.catalog :deep(.product-metrics),.catalog .review-grid{width:calc(100% - 40px)!important;margin-inline:20px}
+.catalog .products-head{padding-bottom:14px}
+.catalog .products-head .el-select{width:124px}
+.catalog .products-head h3{font-size:16px}
+.row-actions{display:grid;justify-items:start}
+.catalog .review-grid :deep(.cell){color:#172942;line-height:1.55;padding:0 10px}
+.review-grid small,.review-grid .order-link{display:block;font-size:12px;color:#708198;line-height:1.55}
+.review-grid button:not(.el-button){border:0;background:transparent;font-family:inherit;cursor:pointer;padding:0}
+.catalog .review-grid :deep(td.el-table__cell){padding:10.7px 0 11.3px}
+.catalog .review-grid :deep(tr>:nth-child(2) .cell){padding-left:10.125px}
+.catalog .review-grid :deep(tr>:is(:nth-child(3),:nth-child(4)) .cell){padding-left:9.93px}
+.catalog .review-grid :deep(tr>:nth-child(5) .cell){padding-left:9.55px}
+.catalog .review-grid :deep(tr>:nth-child(6) .cell){padding-left:9.66px}
+.cell-product{display:flex;gap:9px;align-items:center;padding:2px 0;justify-content:center;width:fit-content;min-width:min(155px,100%);max-width:100%}
+.cell-product>div{min-width:0}
+.cell-product .el-image{width:48px;height:48px;flex:none;margin:0}
+.cell-product button.review-title{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;font-size:13px;line-height:1.55}
+.review-grid .order-link{margin-top:13px}
+.review-grid .review-grade{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.catalog .review-grid :deep(.cell p.review-text){margin:5px 0;line-height:1.55}
+.review-text.translated{color:#486280}
+.review-grid .review-tag{display:inline-block;background:#eef4ff;color:#2d5cc3;font-size:12px;border-radius:4px;padding:2px 7px;margin:2px 4px 2px 0}
+.review-grid .owner-missing{color:#c67117}
+.review-tag.alert{background:#ffefee;color:#d64743}
+.review-tag.sent{background:#e8f8f1;color:#23835d}
+.review-grid .row-media{display:flex;align-items:center;flex-wrap:wrap}
+.row-media:has(.el-image){min-height:45.6px;align-items:flex-end}
+.row-media:has(.el-image) .el-image{align-self:flex-start;border-radius:5px}
+.row-media .el-image{width:34px;height:34px;margin:2px 3px}
+.row-media button,.review-text button,.translation-link{color:#285be7;font-size:13px}
+.review-grid .row-media button{padding:2px 3px;line-height:1.55}
+.catalog .review-grid .stars{margin:0;font-weight:400}
+.review-grid .row-actions .el-button{border:0;font-weight:400;line-height:1.55;padding:2px 3px}
+.review-grid button:not(:disabled):hover{text-decoration:underline}
 .row-actions .el-button{margin:0;font-size:13px}
-.catalog .stars{color:#ed9c22;letter-spacing:1px;margin-right:8px}
+.catalog .stars{font-size:16px;color:#ee9a11;letter-spacing:1px;margin-right:8px}
 .catalog .stars span{color:#dce3ee}
-.catalog .review-title{font-weight:600;color:#173557}
+.catalog .chinese-review small{font-size:13px;color:#486280}
+.catalog .review-title{font-weight:600;color:#172942}
 @media(max-width:1100px){.filters{padding:6px}.filters .scope-row{padding-left:66px}.filters .shop-options{left:auto;right:0}}
 .reviews :deep(.review-preview-mask){background:#10233f60}
 </style>

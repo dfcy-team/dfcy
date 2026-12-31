@@ -16,6 +16,8 @@ export const deliveryLabels = {manual:'人工回复',auto:'自动回复',alert:'
 export const get = params => call({ method: 'get', url: base, params })
 export const post = (id, action, data) => call({ method: 'post', url: base + id + '/' + action + '/', data })
 export const date = (offset = 0) => new Date(Date.now() + 28800000 - offset * 86400000).toISOString().slice(0, 10)
+export const beijingMinute = value => value && Number.isFinite(Date.parse(value))
+  ? new Date(Date.parse(value)+8*3600000).toISOString().slice(0,16).replace('T',' ') : '—'
 export const stamp = value => value ? new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '—'
 export const levels = ['', '紧急', '高优先', '普通', '关键词']
 export const stages = { open: '未解决', late: '已超时', late24: '达到升级时限', backlog: '待扫描', soon: '即将超时', unassigned: '待分配', working: '跟进中', checking: '待复核', resolved: '已解决', all: '全部' }

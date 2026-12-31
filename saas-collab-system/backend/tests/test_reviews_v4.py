@@ -1965,6 +1965,7 @@ def test_two_platform_three_variants_drill_and_empty_days(setup):
     data = client.get(BASE, params).data["data"]
     assert [point["total"] for point in data["trend"]] == [0,0,6]
     assert len(data["comparison"]) == 6
+    assert sorted((r["total"],r["avg"]) for r in data["sku_summary"]) == [(2,1),(2,2),(2,3)]
     assert {g["platform"]: (g["valid"],g["avg"]) for g in data["by_platform"]} == {
         "shopee":(3,2), "lazada":(3,2)}
     assert {g["store_id"]:g["total"] for g in data["by_store"]} == {store.pk:3,peer.pk:3}
