@@ -427,7 +427,20 @@ class InfluencerCollectionView(ScopedInfluencerView):
         }
         if ordering not in allowed_ordering:
             raise ValidationError({"ordering": "Unsupported ordering field."})
-        queryset = queryset.order_by(ordering, "-id")
+        use_snapshot = include_nickname_id and request.query_params.get("gmv_snapshot") == "true"
+        if use_snapshot:
+            from .archive_gmv import can_read_gmv, with_archive_gmv
+            use_snapshot = can_read_gmv(request.user)
+            if use_snapshot:
+                queryset = with_archive_gmv(queryset)
+        if use_snapshot and ordering.lstrip("-") == "profile__historical_gmv":
+            from django.db.models import F as SortField
+            # Never compare legacy dollar values directly against a CNY net amount.
+            net = SortField("_net_gmv")
+            direction = net.desc if ordering.startswith("-") else net.asc
+            queryset = queryset.order_by(direction(nulls_last=True), ordering, "-id")
+        else:
+            queryset = queryset.order_by(ordering, "-id")
         queryset = filter_queryset(request.user, queryset, self.read_permission_code, cache=permission_cache)
         page, page_size = _pagination(request, max_page_size=200)
         serializer = InfluencerNicknameSerializer if include_nickname_id else InfluencerPublicSerializer
@@ -497,7 +510,7 @@ class InfluencerContactSearchView(InfluencerCollectionView):
         allowed_query_keys = {
             "search", "profile_notes", "status", "deleted_only", "platform", "cooperation_status",
             "level", "market", "tier", "is_blacklisted", "ordering", "page", "page_size",
-            "include_nickname_id",
+            "include_nickname_id", "gmv_snapshot",
         }
         if set(request.query_params.keys()) - allowed_query_keys:
             raise ValidationError({"query": "Unsupported query parameter."})
@@ -623,6 +636,10 @@ class InfluencerDetailView(ScopedInfluencerView):
             queryset = queryset.prefetch_related("contacts", "restrict_events__actor")
         if verified_market:
             queryset = with_verified_market(queryset, viewer=request.user if display_counts else None)
+            if display_counts and request.query_params.get("gmv_snapshot") == "true":
+                from .archive_gmv import can_read_gmv, with_archive_gmv
+                if can_read_gmv(request.user):
+                    queryset = with_archive_gmv(queryset)
         return self.scoped_object(request, queryset, pk=pk, tenant=request.user.tenant)
 
     def get(self, request, pk):

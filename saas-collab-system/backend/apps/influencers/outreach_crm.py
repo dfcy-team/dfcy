@@ -117,6 +117,10 @@ class OutreachCRMView(ScopedInfluencerView):
         stores = self.stores(user, self.read_permission_code)
         channel = CHANNEL.run_validation(request.query_params.get("channel", "im"))
         rows = OutreachCRMRow.objects.filter(tenant=user.tenant, store__in=stores, channel=channel).select_related("store")
+        if "store" in request.query_params or "product" in request.query_params:
+            shop = serializers.IntegerField(min_value=1).run_validation(request.query_params.get("store"))
+            product = serializers.RegexField(r"^[0-9]{1,25}$").run_validation(request.query_params.get("product"))
+            rows = rows.filter(store_id=shop, fields__商品ID=product)
         page = serializers.IntegerField(min_value=1, max_value=100000).run_validation(request.query_params.get("page", 1))
         offset = (page - 1) * 200
         batch = list(rows.order_by("-created_at", "-pk")[offset:offset + 201])

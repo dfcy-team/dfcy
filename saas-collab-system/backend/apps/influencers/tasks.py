@@ -197,6 +197,29 @@ def dispatch_daily_affiliate_order_attribution_refreshes_task():
 DELTA_SOURCE = "bd_order_delta_v1"
 
 
+@shared_task(name="influencers.dispatch_archive_gmv", queue="celery", ignore_result=True)
+def dispatch_archive_gmv():
+    from .archive_gmv import SOURCE
+
+    enrolled = AffiliateImportState.objects.filter(
+        source=SOURCE, last_data_time__isnull=False,
+    ).values_list("tenant_id", flat=True)
+    for tenant_id in enrolled:
+        refresh_archive_gmv_task.apply_async(args=(tenant_id,), expires=840)
+
+
+@shared_task(name="influencers.refresh_archive_gmv", queue="celery", time_limit=780)
+def refresh_archive_gmv_task(tenant_id):
+    from .archive_gmv import SOURCE, refresh_archive_gmv
+
+    state = AffiliateImportState.objects.filter(
+        tenant_id=tenant_id, source=SOURCE, last_data_time__isnull=False,
+    ).select_related("tenant").first()
+    if not state:
+        return {"status": "not_enrolled"}
+    return refresh_archive_gmv(state.tenant, dry_run=False)
+
+
 def mark_affiliate_changes(tenant, ids):
     """Called inside the tenant-locked import transaction, including partial CSV imports."""
     if not ids:

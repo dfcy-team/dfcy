@@ -110,11 +110,28 @@ describe('influencer integration workspace contracts', () => {
     expect(identity.text()).toContain('YouTube');
     await wrapper.vm.openDetail(row);
     await flushPromises();
-    expect(requestMock.mock.calls.find(([config]) => config.url.endsWith('/17/'))[0].params).toEqual({ include_relations: 'false', include_nickname_id: 'true' });
+    expect(requestMock.mock.calls.find(([config]) => config.url.endsWith('/17/'))[0].params).toEqual({ include_relations: 'false', include_nickname_id: 'true', gmv_snapshot: 'true' });
     expect(wrapper.find('.resource-detail h2').text()).toBe('misschedly');
     expect(wrapper.find('.resource-detail [data-label="昵称 ID"]').text()).toBe('misschedly');
     expect(wrapper.find('.resource-detail [data-label="账号昵称"]').text()).toBe('Decorated Display | 品牌');
     expect(wrapper.find('.resource-detail [data-label="数字外部 ID"]').text()).toBe(numericId);
+    wrapper.unmount();
+  });
+
+  it('shows a verified zero after refunds instead of reverting to the imported amount', async () => {
+    const row = {
+      id: 23, code: 'test', name: 'Test', platform: 'tiktok', status: 'active',
+      nickname_id: 'creator', profile: { historical_gmv: 800, historical_orders: 3 },
+      archive_gmv: { amount_cny: '0.0000', orders: 0, updated_at: '2026-12-30T03:00:00Z' }
+    };
+    requestMock.mockResolvedValue({ success: true, data: { count: 1, results: [row] } });
+    const wrapper = mount(InfluencerResourceLibrary, { global: { stubs: resourceLibraryStubs } });
+    await flushPromises();
+    expect(requestMock.mock.calls[0][0].params.gmv_snapshot).toBe('true');
+    const gmv = wrapper.find('[data-label="历史 GMV"]').text();
+    expect(gmv).toContain('¥0.00');
+    expect(gmv).toContain('0 个订单');
+    expect(gmv).not.toContain('800');
     wrapper.unmount();
   });
 
@@ -257,7 +274,7 @@ describe('influencer integration workspace contracts', () => {
     for (const label of ['推荐与合作资源', '推荐商品', '合作店铺', '历史经营指标', '月 GMV', '客单价', '历史 ROI', '视频总播放']) {
       expect(library).toContain(label);
     }
-    expect(library).toContain("fetchInfluencer(row.id, { include_relations: 'false', include_nickname_id: 'true' })");
+    expect(library).toContain("fetchInfluencer(row.id, { include_relations: 'false', include_nickname_id: 'true', gmv_snapshot: 'true' })");
     expect(library).toMatch(/label="平均视频播放"[^\n]+disabled/);
     expect(library).toMatch(/label="平均直播观看"[^\n]+disabled/);
     expect(library).not.toMatch(/function profilePayload\(\)[^\n]+average_video_views/);
