@@ -51,6 +51,34 @@ it('keeps one selection across pages and saves a draft without sending', async (
   }
 });
 
+it('requires explicit confirmation for each stage and sends no further DMs in batch', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm');
+  const selected = ['a','b','c'].map(uid => ({uid,username:uid,ticket:uid}));
+  outreachMarketplace.mockReset().mockImplementation(async (_,action) => ({success:true,data:{
+    load:{revision:1,selected,plan:{channel:'both',rate:700,ads_rate:300,message:'Hello'},approval:'abc',can_deliver:true},
+    categories:[],deliver:{approval:'abc',can_batch:true,accepted_invites:1,reports:[]},
+    batch:{approval:'abc',batch_status:'accepted',batch_count:2,accepted_invites:3},
+  }[action]}));
+  const wrapper = mount(OutreachMarketplace,{props:{task:{id:701}},attachTo:document.body,global:{plugins:[ElementPlus]}});
+  async function click(label) {
+    Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === label).click();
+    await flushPromises();
+  }
+  try {
+    await click('筛选达人与建联');
+    await click('单人试发 / 重试');
+    expect(outreachMarketplace.mock.calls.map(c=>c[1])).toEqual(['load','categories','deliver']);
+    await click('批量发送邀请函 / 继续');
+    expect(outreachMarketplace.mock.lastCall).toEqual([701,'batch',{approval:'abc'}]);
+    expect(confirm).toHaveBeenCalledTimes(2);
+  } finally {
+    confirm.mockRestore();
+    wrapper.unmount();
+    vi.unstubAllGlobals();
+  }
+});
+
 it('uses only the matching invitation for a read-only search before explicit draft save', async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm');
@@ -61,7 +89,7 @@ it('uses only the matching invitation for a read-only search before explicit dra
   const row = {id:869, channel:'invite', store:18, fields};
   fetchInvitePlans.mockResolvedValue({success:true,data:{items:[row,{...row,id:2,store:19}]}});
   outreachMarketplace.mockReset().mockImplementation(async (_,action) => ({success:true,data:{
-    load:{revision:0}, categories:[{id:'600942',label:'家用电器'}], search:{items:[],scanned:20}, save:{revision:1},
+    load:{revision:0}, 'invite-history':{historical:148}, categories:[{id:'600942',label:'家用电器'}], search:{items:[],scanned:20}, save:{revision:1},
   }[action]}));
   const wrapper = mount(OutreachMarketplace,{props:{task},attachTo:document.body,global:{plugins:[ElementPlus]}});
   async function click(label) {
@@ -73,13 +101,14 @@ it('uses only the matching invitation for a read-only search before explicit dra
     await click('读取同店同商品邀请函');
     await click('套用并试筛');
     expect(fetchInvitePlans).toHaveBeenCalledWith(18,task.external_product_id);
-    expect(outreachMarketplace.mock.calls.map(c => c[1])).toEqual(['load','categories','search']);
+    expect(outreachMarketplace.mock.calls.map(c => c[1])).toEqual(['load','categories','invite-history','search']);
+    expect(document.body.textContent).toContain('0 / 352');
     expect(outreachMarketplace.mock.lastCall[2].filters).toMatchObject({categories:['600942'],followers:1200,views:150,no_invite:true,post_rate:'BETTER'});
     expect(document.body.textContent).toContain('不会自动调整佣金');
     await click('配置话术');
     await click('保存草稿');
     expect(outreachMarketplace.mock.lastCall[2].plan).toMatchObject({channel:'invite',rate:700,ads_rate:300,
-      days:30,no_invite:true,limit:500,message:'Hello'});
+      days:30,no_invite:true,limit:500,historical:148,crm_id:869,message:'Hello'});
   } finally {
     confirm.mockRestore();
     wrapper.unmount();
