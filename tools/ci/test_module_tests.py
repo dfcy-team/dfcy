@@ -127,10 +127,93 @@ class SelectionTests(unittest.TestCase):
             ["backend/tests/test_bd_cost.py"], lambda _: "",
         ))
 
-    def test_non_pr_always_full(self):
+    def test_manual_or_unverified_events_always_full(self):
         for event in ("push", "workflow_dispatch", "merge_group"):
-            with patch.dict(os.environ, GITHUB_EVENT_NAME=event):
+            with patch.dict(os.environ, GITHUB_EVENT_NAME=event, GITHUB_EVENT_PATH=""):
                 self.assertIsNone(ci.plan())
+
+    def test_main_requires_exact_parent_and_tip(self):
+        event = dict(before="base", after="head", ref="refs/heads/main", forced=False)
+        diff = ":100644 100644 a b M\0page.vue\0"
+        with patch.object(ci, "git", side_effect=["head", "base", diff]):
+            self.assertEqual(ci.changed_files(event, push=True), ["page.vue"])
+        for other in (dict(after="moved"), dict(before="other"), dict(forced=True),
+                      dict(ref="refs/heads/feature")):
+            with patch.object(ci, "git", side_effect=["head", "base", diff]):
+                self.assertEqual(ci.changed_files({**event, **other}, push=True), [])
+        with patch.object(ci, "git", side_effect=["head", "base other"]):
+            self.assertEqual(ci.changed_files(event, push=True), [])
+
+    def test_only_an_additive_link_table_can_use_module_tests(self):
+        migration = "backend/apps/influencers/migrations/0070_links.py"
+        models = "backend/apps/influencers/models.py"
+        old = {models: "class Existing: pass\n", ci.FINGERPRINT: 'MIGRATION_SHA = "' + "a"*64 + '"\n'}
+        source = {
+            models: old[models] + "class StoreLink(TenantValidatedModel): pass\n",
+            ci.FINGERPRINT: old[ci.FINGERPRINT].replace("a", "b"),
+            migration: """class Migration(migrations.Migration):
+    dependencies = [('influencers', '0069_existing'), ('tenants', '0001'), ('masterdata', '0001')]
+    operations = [migrations.CreateModel(
+        name='StoreLink',
+        fields=[
+            ('id', models.BigAutoField(primary_key=True)),
+            ('tenant', models.ForeignKey(to='tenants.tenant')),
+            ('sample', models.ForeignKey(to='influencers.existing')),
+            ('store', models.ForeignKey(to='masterdata.storemaster', related_name='+')),
+        ],
+        options={'constraints': [models.UniqueConstraint(fields=['sample', 'store'], name='unique_link')]},
+    )]
+""",
+        }
+        def verify(data, added=(migration,)):
+            return ci.link_scope(data, added, data.__getitem__, old.__getitem__)
+
+        link = verify(source)
+        self.assertIsNotNone(link)
+        files = {**self.files, "backend/tests/test_production_build_only_history.py": "",
+                 "backend/tests/test_migration_graph.py": ""}
+        changed = [ci.ROOT + path for path in source]
+        changed.append(ci.ROOT + "backend/tests/test_production_build_only_history.py")
+        name, suites = ci.select(changed, files, files.__getitem__, link=link)
+        self.assertEqual(name, "influencers")
+        for test in ("test_bd_cost", "test_migration_graph", "test_production_build_only_history"):
+            self.assertIn("tests/" + test + ".py", suites["backend"])
+        self.assertNotIn("tests/test_other.py", suites["backend"])
+        for path in ("apps/influencers/permissions.py", "apps/finance/views.py"):
+            self.assertIsNone(ci.select(changed + [ci.ROOT + "backend/" + path], files,
+                                        files.__getitem__, link=link))
+        self.assertIsNone(verify(source, ()))
+        self.assertIsNone(verify({**source, models: source[models].replace("Existing", "Changed")}))
+        self.assertIsNone(verify({**source, ci.FINGERPRINT: source[ci.FINGERPRINT] + "other = 1\n"}))
+        self.assertIsNone(verify({**source, migration.replace("0070", "0071"): source[migration]}))
+        for before, after in (("CreateModel", "AlterField"), ("StoreLink", "DifferentModel"),
+                              ("related_name='+'", "related_name='links'"),
+                              ("influencers.existing", "finance.invoice"),
+                              ("operations = [", "operations = [migrations.RunPython(run), "),
+                              ("'constraints':", "'db_table': 'other', 'constraints':")):
+            with self.subTest(after=after):
+                self.assertIsNone(verify({**source, migration: source[migration].replace(before, after)}))
+
+    def test_direct_consumers_need_their_own_coverage(self):
+        path = "backend/apps/influencers/models.py"
+        link = ("influencers", {path})
+        data = {
+            **self.files,
+            "backend/apps/finance/summary_service.py": "from apps.influencers.models import Sample",
+            "backend/apps/configcenter/services.py": "from apps.influencers.bd_exchange_rates import rate",
+            "backend/tests/test_misc.py": "from apps.finance.other import fixture",
+        }
+        def select():
+            return ci.select([ci.ROOT + path], data, data.__getitem__, link=link)
+        self.assertIsNone(select())
+        data["backend/tests/test_finance_summary.py"] = ""
+        data["backend/tests/test_summary.py"] = "from apps.finance.summary_service import refresh"
+        backend = select()[1]["backend"]
+        self.assertIn("tests/test_finance_summary.py", backend)
+        self.assertIn("tests/test_summary.py", backend)
+        self.assertNotIn("tests/test_misc.py", backend)
+        data["backend/apps/permissions/adapter.py"] = "from apps.influencers.models import Sample"
+        self.assertIsNone(select())
 
     def test_diff_uses_verified_parents_and_no_truncation(self):
         event = {"pull_request": {"base": {"sha": "base"}, "head": {"sha": "head"}}}

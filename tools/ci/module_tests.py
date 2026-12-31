@@ -1,5 +1,6 @@
-"""Select covered suites for a verified PR merge. Empty outputs mean full CI."""
+"""Select covered suites for a verified merge or one main commit; otherwise run full CI."""
 
+import ast
 import hashlib
 import json
 import os
@@ -48,12 +49,19 @@ def git(*args):
     return subprocess.check_output(["git", *args], timeout=30).decode("utf-8")
 
 
-def changed_files(event):
-    pr = event["pull_request"]
-    base, head = pr["base"]["sha"], pr["head"]["sha"]
+def changed_files(event, *, push=False):
+    if push:
+        # Only accept the actual single-parent transition delivered by GitHub.
+        if (event.get("ref") != "refs/heads/main" or event.get("forced") is not False
+                or git("rev-parse", "HEAD").strip() != event.get("after")):
+            return []
+        expected = [event["before"]]
+    else:
+        pr = event["pull_request"]
+        expected = [pr["base"]["sha"], pr["head"]["sha"]]
     # Compare the tested merge against its actual first parent, not a moving branch
     # or a paginated API. Treat renames as deletion + addition, including old paths.
-    if git("log", "-1", "--format=%P").split() != [base, head]:
+    if git("log", "-1", "--format=%P").split() != expected:
         return []
     fields = git("diff", "--raw", "--no-renames", "-z", "HEAD^1", "HEAD", "--").split("\0")
     if fields.pop() or len(fields) % 2:
@@ -94,12 +102,129 @@ def marker(names):
     return re.compile(r"(?<![a-z0-9])(?:" + "|".join(sorted(names)) + r")(?![a-z0-9])")
 
 
-def select(changed, files, read):
+FINGERPRINT = "backend/scripts/production_build_only.py"
+MIGRATION = re.compile(r"backend/apps/([a-z_]+)/migrations/\d{4}_[a-z0-9_]+\.py")
+SCHEMA_TEST = re.compile(r"(?:migration|production_build_only|data_scope|tenant_isolation)")
+
+
+def new_link_table(source, module):
+    """Recognize a single generated FK-only table without executing PR code."""
+    tree = ast.parse(source)
+    if not tree.body or not isinstance(tree.body[-1], ast.ClassDef):
+        return None
+    migration = tree.body[-1]
+    if (any(not isinstance(n, (ast.Import, ast.ImportFrom)) for n in tree.body[:-1])
+            or migration.name != "Migration" or migration.decorator_list or migration.keywords
+            or [ast.unparse(b) for b in migration.bases] != ["migrations.Migration"]
+            or len(migration.body) != 2):
+        return None
+    deps, ops = migration.body
+    if not all(isinstance(n, ast.Assign) and len(n.targets) == 1
+               and ast.unparse(n.targets[0]) == key and isinstance(n.value, ast.List)
+               for n, key in ((deps, "dependencies"), (ops, "operations"))):
+        return None
+    allowed = {module, "tenants", "masterdata"}
+    dependencies = ast.literal_eval(deps.value)
+    if (not dependencies or {a for a, _ in dependencies} - allowed
+            or module not in {a for a, _ in dependencies} or len(ops.value.elts) != 1):
+        return None
+    create = ops.value.elts[0]
+    if not isinstance(create, ast.Call) or ast.unparse(create.func) != "migrations.CreateModel" or create.args:
+        return None
+    args = {kw.arg: kw.value for kw in create.keywords}
+    if set(args) - {"name", "fields", "options"} or not isinstance(args.get("fields"), ast.List):
+        return None
+    if "options" in args:
+        options = args["options"]
+        if not isinstance(options, ast.Dict) or [ast.literal_eval(k) for k in options.keys] != ["constraints"]:
+            return None
+    calls = {"migrations.CreateModel", "models.BigAutoField", "models.ForeignKey", "models.UniqueConstraint"}
+    if any(ast.unparse(n.func) not in calls for n in ast.walk(create) if isinstance(n, ast.Call)):
+        return None
+    refs = set()
+    for field in args["fields"].elts:
+        if not isinstance(field, ast.Tuple) or len(field.elts) != 2:
+            return None
+        key, item = field.elts
+        if not isinstance(item, ast.Call):
+            return None
+        if ast.literal_eval(key) == "id" and ast.unparse(item.func) == "models.BigAutoField":
+            continue
+        if ast.unparse(item.func) != "models.ForeignKey" or item.args:
+            return None
+        kw = {k.arg: k.value for k in item.keywords}
+        app, model = ast.literal_eval(kw["to"]).split(".")
+        if app not in allowed or not re.fullmatch("[a-z0-9_]+", model):
+            return None
+        if app != module and (app, model) != ("tenants", "tenant"):
+            if (app, model) != ("masterdata", "storemaster") or ast.literal_eval(kw["related_name"]) != "+":
+                return None
+        refs.add((app, model))
+    name = ast.literal_eval(args["name"])
+    if (not re.fullmatch("[A-Z][A-Za-z0-9]*", name) or ("tenants", "tenant") not in refs
+            or not any(a == module for a, _ in refs) or len(refs) < 3):
+        return None
+    return name
+
+
+def link_scope(changed, added, read, previous):
+    candidates = [p for p in changed if MIGRATION.fullmatch(p)]
+    if len(candidates) != 1 or candidates[0] not in added:
+        return None
+    path = candidates[0]
+    module = MIGRATION.fullmatch(path)[1]
+    models = f"backend/apps/{module}/models.py"
+    if module not in MODULES or models not in changed or models in added:
+        return None
+    name = new_link_table(read(path), module)
+    if not name:
+        return None
+    old, new = ast.parse(previous(models)), ast.parse(read(models))
+    extra = [n for n in new.body if isinstance(n, ast.ClassDef) and n.name == name]
+    if (len(extra) != 1 or extra[0].decorator_list or extra[0].keywords
+            or [ast.unparse(b) for b in extra[0].bases] != ["TenantValidatedModel"]
+            or any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name != "clean"
+                   for n in ast.walk(extra[0]))):
+        return None
+    new.body.remove(extra[0])
+    if ast.dump(old) != ast.dump(new) or any(getattr(n, "name", None) == name for n in old.body):
+        return None
+    if FINGERPRINT in changed:
+        line = r'^MIGRATION_SHA = "[0-9a-f]{64}"$'
+        before = re.subn(line, "", previous(FINGERPRINT), flags=re.M)
+        after = re.subn(line, "", read(FINGERPRINT), flags=re.M)
+        if before != after or before[1] != 1:
+            return None
+    return module, {path, models, FINGERPRINT}
+
+
+def direct_consumers(module, changed, files, read):
+    # Include the suites of callers outside this app, even when their tests
+    # reference only their own service and never mention the changed model.
+    prefix = ROOT + "backend/apps/" + module + "/"
+    sources = {name[len(prefix):-3].replace("/", ".") for name in changed
+               if name.startswith(prefix) and name.endswith(".py") and "/migrations/" not in name}
+    imports = re.compile(rf"\b(?:from|import)\s+apps\.{module}(?:\.([\w.]+))?\b")
+    consumers = {}
+    for path in files:
+        match = re.fullmatch(r"backend/apps/([a-z_]+)/.+\.py", path)
+        if (not match or match[1] == module or "/migrations/" in path
+                or BACKEND_TEST.fullmatch(path)):
+            continue
+        if any(not m[1] or m[1] in sources for m in imports.finditer(read(path))):
+            consumers.setdefault(match[1], set()).add(Path(path).stem)
+    return consumers
+
+
+def select(changed, files, read, *, link=None):
     modules, tests = set(), set()
     for name in changed:
         if not name.startswith(ROOT) or not SAFE_PATH.fullmatch(name):
             return None
         path = name[len(ROOT):]
+        if link and path in link[1]:
+            modules.add(link[0])
+            continue
         if BACKEND_TEST.fullmatch(path) or FRONTEND_TEST.fullmatch(path):
             tests.add(path)
             if path.startswith(("backend/tests/", "frontend/tests/")):
@@ -128,20 +253,37 @@ def select(changed, files, read):
     module = modules.pop()
     family = {module, *MODULES[module].split()}
     filename, reference = marker(family), marker(family - GENERIC)
+    consumers = direct_consumers(module, changed, files, read) if link else {}
+    if consumers.keys() - MODULES.keys():
+        return None
+    related = {app: (marker({app, *sources}), marker({app + r"\." + source for source in sources}))
+               for app, sources in consumers.items()}
+    uncovered = set(consumers)
+    covered = set()
     suites = {"backend": [], "frontend": []}
     for path in sorted(files):
         if not (BACKEND_TEST.fullmatch(path) or FRONTEND_TEST.fullmatch(path)):
             continue
-        if not filename.search(normalized(path)) and not reference.search(normalized(read(path))):
+        schema_test = link and path.startswith("backend/") and SCHEMA_TEST.search(path)
+        label = normalized(path)
+        contents = normalized(read(path)) if related or not filename.search(label) else ""
+        hits = {app for app, (suite, source) in related.items()
+                if suite.search(label) or source.search(contents)}
+        if path.startswith("backend/"):
+            uncovered.difference_update(hits)
+        own = filename.search(label) or reference.search(contents)
+        if not schema_test and not hits and not own:
             continue
         if not SAFE_PATH.fullmatch(path):
             return None
         tests.discard(path)
         layer, relative = path.split("/", 1)
+        if own:
+            covered.add(layer)
         suites[layer].append(relative)
     # A changed test outside the inferred family or no coverage on either side
     # makes the inference uncertain. Never pass an empty suite as success.
-    if tests or not all(suites.values()):
+    if tests or uncovered or covered != {"frontend", "backend"}:
         return None
     return module, suites
 
@@ -168,24 +310,34 @@ def verified_scope(changed):
 
 
 def plan():
-    if os.environ.get("GITHUB_EVENT_NAME") != "pull_request":
+    kind = os.environ.get("GITHUB_EVENT_NAME")
+    if kind not in ("pull_request", "push"):
+        return None
+    if kind == "push" and os.environ.get("GITHUB_REF") != "refs/heads/main":
+        return None
+    if not os.environ.get("GITHUB_EVENT_PATH"):
         return None
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-    changed = verified_scope(changed_files(event))
+    changed = verified_scope(changed_files(event, push=kind == "push"))
     if not changed:
         return None
     paths = git("ls-files", "-z", "--", ROOT + "backend", ROOT + "frontend").split("\0")
-    return select(
-        changed,
-        [p[len(ROOT):] for p in paths if p],
-        lambda path: Path(ROOT, path).read_text(encoding="utf-8"),
-    )
+    def read(path):
+        return Path(ROOT, path).read_text(encoding="utf-8")
+
+    relative = [p[len(ROOT):] for p in changed if p.startswith(ROOT)]
+    link = None
+    if any(MIGRATION.fullmatch(p) for p in relative):
+        added = git("diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD^1", "HEAD", "--")
+        link = link_scope(relative, {p[len(ROOT):] for p in added.split("\0") if p.startswith(ROOT)},
+                          read, lambda p: git("show", "HEAD^1:" + ROOT + p))
+    return select(changed, [p[len(ROOT):] for p in paths if p], read, link=link)
 
 
 def main():
     try:
         result = plan()
-    except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError) as error:
+    except (KeyError, ValueError, SyntaxError, TypeError, OSError, subprocess.SubprocessError) as error:
         print(f"Cannot verify PR scope ({type(error).__name__}); running full suites.")
         result = None
     if not result:
