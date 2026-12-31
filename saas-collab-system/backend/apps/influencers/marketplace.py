@@ -35,6 +35,8 @@ class Criteria(serializers.Serializer):
 
 
 class Plan(serializers.Serializer):
+    crm_id = serializers.IntegerField(min_value=1, allow_null=True, default=None)
+    historical = serializers.IntegerField(min_value=0, max_value=499, default=0)
     limit = serializers.IntegerField(min_value=1, max_value=500)
     channel = serializers.ChoiceField(choices=["im", "invite", "both"])
     invite_message = serializers.CharField(max_length=500, allow_blank=True, default="")
@@ -230,7 +232,7 @@ def present(task, draft):
         return {"revision": draft.revision, "warning": "店铺或商品已变更，重新保存将替换原草稿"}
     # Old selections were not screened by the platform for these two conditions.
     filters = {"no_invite": False, "post_rate": "", **draft.filters}
-    return {"revision": draft.revision, "filters": filters, "plan": draft.plan,
+    return {"revision": draft.revision, "filters": filters, "plan": {k:v for k,v in draft.plan.items() if k != "_review"},
             "selected": [dict(row, ticket=signed(task, filters, row, "person")) for row in draft.selected],
             "updated_at": draft.updated_at}
 
@@ -253,6 +255,16 @@ class MarketplaceView(ScopedInfluencerView):
             data.update(delivery_info(task, draft, request.user))
             data["context_token"] = signed(task, {}, None, "context")
             return success_response(data)
+        if action == "invite-history":
+            from .outreach_delivery import historical_count
+            crm_id = serializers.IntegerField(min_value=1).run_validation(request.data.get("crm_id"))
+            return success_response({"historical": historical_count(task, crm_id)})
+        if action == "approve":
+            from .outreach_delivery import approve_draft
+            return success_response(approve_draft(task, request.user, request.data.get("approval")))
+        if action == "batch":
+            from .outreach_delivery import deliver_batch
+            return success_response(deliver_batch(task, request.user, request.data.get("approval")))
         if action == "deliver":
             from .outreach_delivery import deliver
             return success_response(deliver(task, request.user, request.data.get("approval")))
@@ -275,8 +287,8 @@ class MarketplaceView(ScopedInfluencerView):
         for ticket in fields["selected"]:
             row = decode(task, filters, ticket, "person")
             selected[row["uid"]] = row
-        if len(selected) > fields["plan"]["limit"]:
-            raise ValidationError("已选超过计划次数")
+        if len(selected) + fields["plan"]["historical"] > fields["plan"]["limit"]:
+            raise ValidationError("已选人数与历史人数之和超过计划上限")
         with transaction.atomic():
             current = self.scoped_object(request, OutreachTask.objects.select_for_update(), tenant=request.user.tenant,
                                          pk=pk, is_deleted=False, status__in=["pending","in_progress"])

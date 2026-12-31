@@ -10,7 +10,7 @@ export const fetchInvitePlans = (store, product) => requestApi({
   method: 'get', url: `${API_ROOT}/outreach-crm/`, params: { channel: 'invite', store, product }, timeout: 30000
 });
 export const outreachMarketplace = (id, action, data) => requestApi({
-  ...(action === 'search' && data?.filters?.no_invite ? { timeout: 60000 } : {}),
+  ...((action === 'search' && data?.filters?.no_invite) || ['invite-history','approve','deliver','batch'].includes(action) ? { timeout: 60000 } : {}),
   method: 'post', url: `${API_ROOT}/outreach-tasks/${id}/marketplace/${action}/`, data,
 });
 

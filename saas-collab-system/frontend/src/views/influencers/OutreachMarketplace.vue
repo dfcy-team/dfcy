@@ -6,7 +6,7 @@
       <header>
         <div><b>{{ task.store_name || task.store }}</b> · {{ task.task_no }}<br>
           商品 ID {{ task.external_product_id }}</div>
-        <strong>已选 {{ selected.size }} / {{ plan.limit }} 人</strong>
+        <strong>已选 {{ selected.size }} / {{ available }} 人 · 本任务已受理邀请 {{ accepted }}</strong>
       </header>
       <el-alert v-if="error" type="error" :title="error" :closable="false" />
       <div v-if="ready" class="bar">
@@ -18,7 +18,7 @@
         <el-button v-if="chosen" :disabled="busy" @click="applyPlan">套用并试筛</el-button>
       </div>
       <el-alert v-if="ready && plan.channel !== 'im' && plan.rate != null && plan.rate < 1000"
-        type="warning" :closable="false" title="低于创建接口 10% 的定向佣金下限，可试筛和保存，不能发送。不会自动调整佣金。" />
+        type="warning" :closable="false" title="低于 10% 将按原佣金试发，以平台回执为准。不会自动调整佣金。" />
       <el-tabs v-if="ready" v-model="tab">
         <el-tab-pane label="筛选达人" name="search">
           <div class="filters">
@@ -69,6 +69,7 @@
             <label>建联方式<el-select v-model="plan.channel"><el-option label="私信" value="im" />
               <el-option label="邀请函" value="invite" /><el-option label="私信和邀请函" value="both" /></el-select></label>
             <label>计划建联人数上限<el-input-number v-model="plan.limit" :min="1" :max="500" :precision="0" /></label>
+            <label v-if="plan.channel !== 'im'">历史已邀人数（不含本系统）<el-input-number v-model="plan.historical" :disabled="!!plan.crm_id" :min="0" :max="499" :precision="0" /></label>
             <label>商品 ID（随任务）<el-input :model-value="task.external_product_id" readonly /></label>
           </div>
           <label>建联话术<el-input v-model="plan.message" type="textarea" :rows="4" maxlength="2000" show-word-limit placeholder="填写本次建联话术" /></label>
@@ -102,20 +103,25 @@
           <div class="bar"><b>已选达人 · {{ selected.size }}</b>
             <el-button link :disabled="!selected.size" @click="selected.clear()">清空</el-button></div>
           <div class="people"><el-tag v-for="c in selected.values()" :key="c.uid" closable @close="selected.delete(c.uid)">@{{ c.username }}</el-tag></div>
-          <div v-if="approval" class="note" style="overflow-wrap:anywhere">单人试发审批编号：{{ approval }}（修改后需重新保存及审批）</div>
+          <div v-if="selected.size" class="note">首位试发：@{{ firstName }}。批量只发邀请函，每批最多 50 人。首位计入计划，不群发私信。</div>
+          <div v-if="approval" class="note" style="overflow-wrap:anywhere">审批编号：{{ approval }}（修改后需重新保存及审批）</div>
+          <el-button v-if="canReview" :disabled="busy || !unchanged" @click="review">审批当前名单及试发</el-button>
           <div v-for="r in deliveries" :key="r.channel + r.updated_at" class="bar">
             <b>@{{ r.username }} · {{ r.channel === 'im' ? '私信' : '邀请函' }}</b>
             <span>{{ states[r.status] }} · 第 {{ r.attempts }} 次</span>
             <span>{{ r.reason || r.receipt }}</span><small>{{ r.request_id }}</small>
           </div>
           <p v-if="deliveries.some(r => r.status === 'retry')" class="note">仅预检失败或明确限流可重试，首次等待 2 分钟，再次等待 4 分钟，最多共 3 次。</p>
-          <el-button v-if="allowed" type="danger" :disabled="busy || !unchanged || (plan.channel !== 'im' && !(plan.rate >= 1000))" @click="deliver">单人试发 / 重试</el-button>
+          <el-button v-if="allowed" type="danger" :disabled="busy || !unchanged" @click="deliver">单人试发 / 重试</el-button>
+          <el-button v-if="canBatch" type="danger" :disabled="busy || !unchanged || !!retryTimer" @click="batch">批量发送邀请函 / 继续</el-button>
+          <el-button v-if="retryTimer" @click="cancelRetry">取消限流重试</el-button>
+          <span v-if="batchText">{{ batchText }}</span>
         </el-tab-pane>
       </el-tabs>
     </div>
     <template #footer>
       <div class="bar">
-        <span class="note">保存草稿不会发送。仅获专项批准的单人草稿可试发，平台受理不代表已读。</span>
+        <span class="note">保存不发送。请另一位同租户超级管理员在保存后 1 小时内审批，再由保存人重新打开试发。平台受理不代表已读。</span>
         <el-button :disabled="busy" @click="close">关闭</el-button>
         <el-button v-if="tab === 'search'" type="primary" :disabled="!ready || busy" @click="tab = 'plan'">配置话术</el-button>
         <el-button v-else type="primary" :disabled="busy || !ready" @click="save">保存草稿</el-button>
@@ -125,14 +131,14 @@
 </template>
 
 <script setup>
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { outreachMarketplace, fetchInvitePlans } from '../../api/influencers';
 
 const props = defineProps({ task: { type: Object, required: true } });
-const postRates = { '':'全部', OK:'一般', GOOD:'良好', BETTER:'优秀' };
+const postRates = { '':'全部', OK:'合格', GOOD:'良好', BETTER:'优秀' };
 const defaults = () => ({ no_invite:false, post_rate:'', keyword: '', categories: [], followers: 1000, gmv: true, sales: true, views: 100, live: 0, gender: '', skip: 0 });
-const initial = () => ({ limit: 500, channel: 'im', message: '', message2: '', product2: '', days: 30, no_invite: false,
+const initial = () => ({ limit: 500, historical: 0, crm_id: null, channel: 'im', message: '', message2: '', product2: '', days: 30, no_invite: false,
   invite_message: '', email: '', rate: null, ads_rate: null, expires: null, free_sample: false,
   posting: '优秀', commission: null, engagement: null, content: 'all', brand: false, image: '' });
 const filters = reactive(defaults());
@@ -150,6 +156,64 @@ const adsRate = computed({
 });
 const states = { checking: '核验中', sending: '发送中，请勿重复', accepted: '平台已受理', unknown: '待核验', skipped: '已跳过', retry: '可稍后重试', failed: '重试已停止' };
 const approval = ref(''), allowed = ref(false), deliveries = ref([]), snapshot = ref('');
+const canReview = ref(false), canBatch = ref(false), accepted = ref(0), batchText = ref('');
+const available = computed(() => Math.max(0, plan.limit - (plan.historical || 0)));
+const firstName = computed(() => selected.values().next().value?.username || '');
+function updateStatus(data) {
+  approval.value = data.approval;
+  allowed.value = !!data.can_deliver;
+  canReview.value = !!data.can_review;
+  canBatch.value = !!data.can_batch;
+  accepted.value = data.accepted_invites || 0;
+  deliveries.value = data.deliveries || [];
+}
+function review() {
+  run(async () => {
+    const terms = plan.channel === 'im' ? '仅私信' : '定向 ' + commissionRate.value + '%，广告 ' + (adsRate.value ?? '未设置') + '%';
+    try {
+      await ElMessageBox.confirm(`批准 ${props.task.task_no} 首位 @${firstName.value} 试发，并允许试发通过后对剩余名单发邀请？合计 ${selected.size} 人，${terms}。请核对商品、历史人数和文案。`, '审批外发');
+    } catch { return; }
+    if (!unchanged.value) return;
+    updateStatus(await call('approve', { approval: approval.value }));
+    ElMessage.success('已审批，未发送');
+  });
+}
+const retryTimer = ref(null);
+function cancelRetry() {
+  clearTimeout(retryTimer.value);
+  retryTimer.value = null;
+  batchText.value = '';
+}
+onBeforeUnmount(() => {
+  visible.value = false;
+  cancelRetry();
+});
+function batch() {
+  run(async () => {
+    try {
+      await ElMessageBox.confirm(`仅向已批准名单分批发送邀请函，首位不重发。最多再邀 ${Math.max(0, Math.min(selected.size - 1, available.value - accepted.value))} 人，不发私信。明确限流时本页在 2、4 分钟后重试，其他异常停止。`, '确认批量外发', { type:'warning' });
+    } catch { return; }
+    await sendBatches(approval.value);
+  });
+}
+async function sendBatches(token) {
+    for (let i = 0; i < 10 && visible.value && unchanged.value && canBatch.value && token === approval.value; i++) {
+      batchText.value = `正在核对第 ${i+1} 批，已受理 ${accepted.value} 人`;
+      canBatch.value = false;
+      const result = await call('batch', { approval:token });
+      updateStatus(result);
+      batchText.value = '本批：' + (states[result.batch_status] || '无可发送达人') + '，共受理 ' + accepted.value + ' 人';
+      if (result.batch_status === 'retry' && [120,240].includes(result.retry_after) && visible.value && unchanged.value) {
+        batchText.value += `，${result.retry_after / 60} 分钟后重试，关闭窗口取消`;
+        retryTimer.value = setTimeout(() => {
+          retryTimer.value = null;
+          run(() => sendBatches(token));
+        }, (result.retry_after + 1) * 1000);
+        return;
+      }
+      if (result.batch_status !== 'accepted' || result.batch_count < 50) break;
+    }
+}
 const commissionRate = computed({
   get: () => plan.rate == null ? undefined : plan.rate / 100,
   set: value => { plan.rate = value == null ? null : Math.round(value * 100); },
@@ -160,8 +224,11 @@ const expiry = computed({
 });
 const fingerprint = () => JSON.stringify([filters, plan, [...selected.keys()]]);
 const unchanged = computed(() => snapshot.value === fingerprint());
+watch([visible, unchanged], ([show, same]) => {
+  if (!show || !same) cancelRetry();
+});
 async function deliver() {
-  if (!allowed.value || !unchanged.value || selected.size !== 1) return;
+  if (!allowed.value || !unchanged.value || !selected.size) return;
   const mode = { im: '私信', invite: '邀请函', both: '私信和邀请函' }[plan.channel];
   try {
     await ElMessageBox.confirm(`确认已核对发布率及历史条件，并通过 ${props.task.store_name} 向 @${[...selected.values()][0].username} 发送${mode}？`, '真实发送', { type: 'warning' });
@@ -170,7 +237,7 @@ async function deliver() {
   run(async () => {
     allowed.value = false;
     const data = await call('deliver', { approval: approval.value });
-    deliveries.value = data.deliveries;
+    updateStatus(data);
     allowed.value = data.can_deliver && deliveries.value.some(r => r.status === 'retry');
     if (data.reports.some(r => r.includes('未发送'))) ElMessage.info('已有记录或未到重试时间，请核对回执');
   });
@@ -219,9 +286,8 @@ function open() {
     for (const key of ['commission', 'engagement']) if (plan[key] != null) plan[key] = Number(plan[key]);
     for (const row of draft.selected || []) selected.set(row.uid, row);
     snapshot.value = fingerprint();
-    approval.value = draft.approval;
-    allowed.value = draft.can_deliver;
-    deliveries.value = draft.deliveries || [];
+    updateStatus(draft);
+    batchText.value = '';
     ready.value = true;
     categories.value = await call('categories');
   });
@@ -262,7 +328,7 @@ function applyPlan() {
         || f.粉丝性别 || f.互动率 || f.品牌合作) throw new Error('该计划含暂不支持自动套用的条件，请手动配置');
     const postRate = Object.keys(postRates).find(key => postRates[key] === (f.预计发布率 || '全部'));
     if (postRate === undefined) throw new Error('请核对预计发布率：' + f.预计发布率);
-    const next = { ...initial(), channel:'invite', limit:+f.建联次数, message:f.邀约内容,
+    const next = { ...initial(), channel:'invite', crm_id:chosen.value, limit:+f.建联次数, message:f.邀约内容,
       rate:rate(f.佣金百分百), ads_rate:f.广告佣金百分百 ? rate(f.广告佣金百分百) : null,
       days:Number(f.是否过滤X天内的消息 || 0), no_invite:f.过去90天未邀约的达人 === '是',
       posting:f.预计发布率 || '', content:({'视频数据':'video','直播数据':'live'})[f.内容类型] || 'all',
@@ -271,12 +337,17 @@ function applyPlan() {
     try {
       await ElMessageBox.confirm('将替换当前编辑内容并清空已选达人，仅查询候选，不保存、不发送。请另行核对邮箱及免费样品设置。', '套用邀请函');
     } catch { return; }
+    const history = await call('invite-history', { crm_id: next.crm_id });
+    if (!Number.isInteger(history?.historical)) throw new Error('未核实历史邀请，请重试');
+    if (history.historical >= next.limit) throw new Error('历史邀请已达到计划上限');
+    next.historical = history.historical;
     reset();
     Object.assign(filters, defaults(), {no_invite:next.no_invite, post_rate:postRate, categories:ids, followers:Number(f.粉丝数 || 0),
       views:Number(f.平均每个视频的播放量 || 0), live:Number(f.平均每场直播的观看人数 || 0),
       gmv:!!f.GMV?.length, sales:!!f.成交件数?.length});
     Object.assign(plan,next);
     approval.value = '';
+    canReview.value = canBatch.value = false;
     allowed.value = false;
     tab.value = 'search';
     await queryPage(false);
@@ -298,7 +369,7 @@ async function queryPage(next) {
 }
 function toggle(row) {
   if (selected.has(row.uid)) selected.delete(row.uid);
-  else if (selected.size < plan.limit) selected.set(row.uid, row);
+  else if (selected.size < available.value) selected.set(row.uid, row);
 }
 function pickAll() {
   for (const row of rows.value) if (!selected.has(row.uid)) toggle(row);
@@ -306,7 +377,7 @@ function pickAll() {
 function close() { if (!busy.value) visible.value = false; }
 function save() {
   if (!plan.message.trim()) return ElMessage.warning('请填写建联话术');
-  if (!plan.limit || selected.size > plan.limit) return ElMessage.warning('请核对计划人数上限');
+  if (!plan.limit || selected.size > available.value) return ElMessage.warning('请核对计划人数和历史已邀人数');
   run(async () => {
     if (!legacyCriteria.value) {
       plan.no_invite = filters.no_invite;
