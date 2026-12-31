@@ -82,16 +82,20 @@ onBeforeUnmount(()=>revision++)
       <p>主要问题 {{Object.entries(data.topics).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([k,n])=>k+' '+n).join('、') || '无'}}</p>
       <a href="#review-report-full">完整报告</a> · <a href="#review-report-issues">处理异常</a>
     </details>
+    <div class="report-columns"><section>
     <h3 id="review-report-full"><el-button link :disabled="!data.total" @click="drill('total')">新增 {{data.total}} 条</el-button> · 平均 {{data.avg?.toFixed(2) ?? '—'}} 分 · 差评 {{data.low}} 条</h3>
     <p>仅统计当前已同步数据，迟到评价重算后可见，不补发。</p>
     <el-button link v-for="p in data.platforms" :key="p.platform" @click="drill('platform',p.platform)">{{p.platform}} · {{p.total}} 条</el-button>
-    <div class="stars"><el-button link v-for="n in 5" :key="n" :disabled="!data.distribution[n]" @click="drill('stars',n)">{{n}} 星 · {{data.distribution[n] || 0}} 条 · {{rate(data.distribution[n],data.valid)}}</el-button></div>
     <p v-for="[key,name] in [['good','好评率'],['low','差评率']]" :key="key">{{name}} {{rate(data[key],data.valid)}} · 上期 {{rate(data.previous[key],data.previous.valid)}} · 变化 {{change(key)}}</p>
+    </section>
+    <div class="stars"><el-button link v-for="n in 5" :key="n" :disabled="!data.distribution[n]" @click="drill('stars',n)">{{n}} 星 <progress :value="data.distribution[n] || 0" :max="data.valid || 1"/> {{data.distribution[n] || 0}} 条 · {{rate(data.distribution[n],data.valid)}}</el-button></div>
+    </div>
     <h3>店铺排名</h3>
     <el-radio-group v-model="ranking"><el-radio-button value="avg">均分</el-radio-button><el-radio-button value="total">评价数</el-radio-button><el-radio-button value="low">差评数</el-radio-button></el-radio-group>
     <p v-for="(s,i) in [...data.shops].sort((a,b)=>b[ranking]-a[ranking] || a.store_id-b.store_id)" :key="s.store_id">{{i+1}} · <el-button link @click="drill('store_id',s.store_id)">{{s.store__code}} · {{s.total}} 条</el-button> · {{s.avg?.toFixed(2)}} 分 · 差评率 {{rate(s.low,s.valid)}}
       <el-button link :disabled="!s.low" @click="drill('store_low',s.store_id)">问题商品原评 {{s.low}}</el-button>
     </p>
+    <div class="report-columns">
     <section v-for="[key,label] in [['top_low','差评最多商品前十'],['declines','评分下降最快商品前十']]" :key="key">
       <h3>{{label}}</h3>
       <p v-if="!data[key].length">无符合条件的商品</p>
@@ -102,6 +106,7 @@ onBeforeUnmount(()=>revision++)
         <span v-if="p.prior"> · 上期 {{p.prior_n}} 条 {{p.prior.toFixed(2)}} 分</span>
       </p>
     </section>
+    </div>
     <h3>商品问题 · 同评可有多项</h3>
     <el-button link v-for="(n,name) in data.topics" :key="name" @click="drill('topic',name)">{{name}} {{n}}</el-button>
     <h3>不受发表期限制 · <el-button link :disabled="!data.open" @click="drill('open')">全部在办 {{data.open}}</el-button> · <el-button link :disabled="!data.overdue" @click="drill('late')">超时 {{data.overdue}}</el-button></h3>
@@ -117,6 +122,11 @@ onBeforeUnmount(()=>revision++)
 </template>
 <style scoped>
 .el-radio-group,.el-select{margin:0 12px 12px 0}
-.stars{display:flex;flex-wrap:wrap;gap:14px}
+article{max-height:62vh;overflow:auto}
+.report-columns{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(380px,100%),1fr));gap:14px}
+.report-columns>section,.stars{border:1px solid #dce5ef;border-radius:8px;padding:12px}
+.stars{display:grid;align-content:center;justify-items:start;gap:8px}
+.stars .el-button{margin:0}
+.stars progress{margin:0 10px;width:clamp(70px,13vw,200px);accent-color:#2867ce}
 h3{border-top:1px solid #dbe4ed;padding-top:16px}
 </style>

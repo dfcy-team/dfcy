@@ -6,12 +6,16 @@ import { get, post, levels, stamp, deliveryLabels } from './reviewWorkspace'
 const areas={base:'基础设置',reply:'回复管理',topics:'问题分类',alerts:'预警设置',clock:'处理时限',notice:'飞书通知'}
 const emit=defineEmits(['section','history','saved'])
 const root=ref(null)
+const props = defineProps({ store:Object, stores:Array, tab:String, navigate:Boolean, defaultsOnly:Boolean, initialArea:String })
+const activeArea=ref(props.initialArea || '')
+const area=computed(()=>props.tab==='templates'?'reply':props.tab==='rules'?(activeArea.value==='reply'?'reply':'base'):['topics','clock','notice'].includes(activeArea.value)?activeArea.value:'alerts')
 async function locate(area){
-  const target=area==='reply'?'templates':area==='base' || area.startsWith('rule-')?'rules':'alerts'
+  activeArea.value=area==='rules' || area.startsWith('rule-')?'reply':area
+  const target=area==='reply'?'templates':area==='base' || area==='rules' || area.startsWith('rule-')?'rules':'alerts'
   emit('section',target)
   await nextTick()
   const node=root.value?.querySelector('[data-area="'+area+'"]')
-  node?.scrollIntoView?.({block:'center'})
+  if(area.startsWith('rule-'))node?.scrollIntoView?.({block:'nearest'})
   node?.focus?.({preventScroll:true})
 }
 const globalMode=ref(false)
@@ -28,7 +32,6 @@ async function copySections(confirm){
   }finally{busy.value=false}
 }
 const newTopic=ref(''), productKey=ref(''), productOwner=ref(null)
-const props = defineProps({ store:Object, stores:Array, tab:String, navigate:Boolean, defaultsOnly:Boolean })
 const cfg = ref(), busy = ref(false), sample = ref(''), stars = ref(5), trial = ref(), target = ref(), copy = ref()
 const words = s => [...new Set(s.normalize('NFKC').toLowerCase().split(/[,，\n]/).map(v=>v.trim().replace(/\s+/g,' ')).filter(Boolean))]
 const editable = computed(()=>props.store.manage && props.store.platform !== 'tiktok')
@@ -92,7 +95,7 @@ async function leave(){
     catch(e){ElMessage.error(e.message);return false}
   }finally{asking=false}
 }
-defineExpose({leave,dirty,busy})
+defineExpose({leave,dirty,busy,area})
 async function reload(){
   if(await leave())await load()
 }
@@ -192,9 +195,10 @@ async function applyCopy(){
   <p v-if="globalMode">只更新列出的变更区域，保留各店覆盖。回复规则继承后停用。人员必须在所有受影响店铺有权限。<br>变更区域 {{changedSections.map(k=>areas[k]).concat(deliveryDirty?['外发开关']:[]).join('、') || '无'}}</p>
   <header>{{globalMode?'全局默认':store.name}} · {{editable?'可管理':'只读'}} · 版本 {{globalMode?cfg.defaults_version:cfg.version}} <b v-if="dirty">未保存</b> · {{stamp(cfg.updated)}}</header>
   <nav v-if="navigate" aria-label="设置区域">
-    <el-button v-for="(label,key) in areas" :key="key" link type="primary" @click="locate(key)">
+    <el-button v-for="(label,key) in areas" :key="key" :aria-pressed="area===key" :type="area===key?'primary':'default'" @click="locate(key)">
       {{label}} · {{!globalMode && cfg.overrides?.includes(key)?'单店覆盖':cfg.default_sections?.includes(key)?'全局默认':'系统默认'}}
     </el-button>
+    <el-button v-if="area==='reply'" link @click="locate(tab==='templates'?'rules':'reply')">{{tab==='templates'?'自动回复规则':'回复模板'}}</el-button>
     <el-button v-if="!globalMode" link @click="emit('history','reply')">历史回复记录</el-button>
   </nav>
   <ReviewFormula/>
@@ -207,8 +211,9 @@ async function applyCopy(){
     <p>2026-12-30 核对接入状态。未核实官方累计评分与主动删除信号，评分回退至已同步评价加权平均。缺少评价不视作删除。</p>
   </details>
   <el-form :disabled="!editable || busy" label-position="top">
-    <fieldset v-if="cfg.delivery">
-      <legend>外发开关 · {{globalMode?'全局默认':'单店设置'}}</legend>
+    <fieldset v-if="cfg.delivery && (!navigate || area==='base')">
+      <details :open="!navigate">
+      <summary>外发开关 · {{globalMode?'全局默认':'单店设置'}} · {{cfg.transport_enabled?'按已保存开关执行':'系统保护中，仅预览'}} · 已修改 {{deliveryDirty?'是':'否'}}</summary>
       <p><template v-if="!cfg.transport_enabled">当前仅可预览。设置开启不会发送消息或创建待发任务。</template>自动任务不补发历史内容。人工回复历史评价需逐条确认。</p>
       <div v-for="(label,key) in deliveryLabels" :key="key" class="line">
         <b>{{label}}</b>
@@ -220,6 +225,7 @@ async function applyCopy(){
         <span>{{globalMode?'全局默认':cfg.delivery[key]==null?'继承全局':'单店覆盖'}} · 已保存 {{stateLabel(JSON.parse(saved).delivery[key] ?? cfg.delivery_defaults[key])}}</span>
         <strong v-if="deliveryDirty">{{impact(key)}}</strong>
       </div>
+      </details>
     </fieldset>
     <fieldset v-if="editable && cfg.overrides && !globalMode">
       <legend>生效来源 · 选择需要更新的区域</legend>
@@ -270,6 +276,7 @@ async function applyCopy(){
       <el-button @click="addTemplate">新增模板</el-button> 有规则引用时须先解除引用才能改名、停用或删除。
     </template>
     <template v-else-if="tab==='rules'">
+      <template v-if="!navigate || area==='base'">
       <div class="line" data-area="base" tabindex="-1"><el-switch v-if="!globalMode" v-model="cfg.scheduled" active-text="定时同步"/>
         <el-select :model-value="cfg.sync_minutes || cfg.interval*60" @change="setIntervalMinutes">
           <el-option v-for="n in [5,10,15,60,180,1440]" :key="n" :value="n" :label="n<60?'每 '+n+' 分钟':'每 '+n/60+' 小时'"/>
@@ -277,8 +284,15 @@ async function applyCopy(){
         <template v-if="!cfg.sync_minutes">北京时间起始小时 <el-input-number v-model="cfg.hour" :min="0" :max="23"/></template>
         <label>评价变更复查 <el-input-number v-model="cfg.alerts.recheck_hours" :min="1" :max="168"/> 小时</label>
         <small>随到期的定时同步复查。Lazada 覆盖最近 7 天，Shopee 按可查分页读取。官方累计评分更新接口待核实。</small>
-        <el-switch v-if="!globalMode" v-model="cfg.auto_enabled" active-text="好评自动规则（仅试算）"/>
       </div>
+      </template>
+      <template v-if="!navigate || area==='base'">
+      <el-form-item label="差评星级"><el-checkbox-group v-model="cfg.alerts.stars"><el-checkbox v-for="n in 5" :key="n" :value="n" :disabled="cfg.alerts.good.includes(n)">{{n}} 星</el-checkbox></el-checkbox-group></el-form-item>
+      <el-form-item label="好评星级"><el-checkbox-group v-model="cfg.alerts.good"><el-checkbox v-for="n in 5" :key="n" :value="n" :disabled="cfg.alerts.stars.includes(n)">{{n}} 星</el-checkbox></el-checkbox-group></el-form-item>
+      <p>未选中的星级计入中评。命中投诉词的评价保留原星级。</p>
+      </template>
+      <template v-if="!navigate || area==='reply'">
+        <el-switch v-if="!globalMode" v-model="cfg.auto_enabled" active-text="好评自动规则（仅试算）"/>
       <p>按店铺好评星级、站点与语言匹配。旧规则四星需确认，风险或排除词优先转人工。优先级数字越小越优先。</p>
       <article v-for="(r,i) in cfg.rules" :key="i" :data-area="'rule-'+i" tabindex="-1">
         <div class="line"><el-switch v-model="r.enabled" :disabled="globalMode" active-text="启用"/>
@@ -297,23 +311,31 @@ async function applyCopy(){
         </el-form-item>
       </article>
       <el-button @click="addRule">新增规则</el-button>
+      </template>
     </template>
     <template v-else>
       <p>新案从首次同步入库起按店铺工作日历计时，存量案件保留原截止时间。历史回补不触发通知。关闭通知仍保留低星跟进。</p>
-      <div class="line"><el-switch v-if="!globalMode" v-model="cfg.alerts.enabled" active-text="预警预览"/>
+      <div class="line">
+      <template v-if="!navigate || area==='alerts'">
+      <el-switch v-if="!globalMode" v-model="cfg.alerts.enabled" active-text="预警预览"/>
         <el-switch v-model="cfg.alerts.auto_assign" active-text="自动分配"/>
+      </template>
+      <template v-if="!navigate || area==='notice'">
         <el-checkbox-group v-model="cfg.alerts.channels"><el-checkbox value="internal">站内</el-checkbox><el-checkbox value="feishu">飞书</el-checkbox></el-checkbox-group>
+      </template>
       </div>
+      <template v-if="!navigate || area==='notice'">
       <div class="line"><el-form-item v-for="[key,label] in [['owner','默认负责人'],['supervisor','主管'],['recipients','其他接收人']]" :key="key" :label="label">
         <el-select v-model="cfg.alerts[key]" filterable clearable :value-on-clear="null" :multiple="key==='recipients'">
           <el-option v-for="u in cfg.staff" :key="u.id" :value="u.id" :label="u.name+(u.bound?' · 飞书已绑定':' · 未绑定')"/>
         </el-select></el-form-item></div>
-      <el-form-item label="差评星级"><el-checkbox-group v-model="cfg.alerts.stars"><el-checkbox v-for="n in 5" :key="n" :value="n" :disabled="cfg.alerts.good.includes(n)">{{n}} 星</el-checkbox></el-checkbox-group></el-form-item>
-      <el-form-item label="好评星级"><el-checkbox-group v-model="cfg.alerts.good"><el-checkbox v-for="n in 5" :key="n" :value="n" :disabled="cfg.alerts.stars.includes(n)">{{n}} 星</el-checkbox></el-checkbox-group></el-form-item>
-      <p>未选中的星级计入中评。命中投诉词的评价保留原星级。</p>
+      </template>
+      <template v-if="!navigate || area==='topics'">
       <el-form-item v-for="key in ['negative','severe']" :key="key" :label="key==='negative'?'普通风险词':'严重投诉词'">
         <el-input type="textarea" :model-value="cfg.alerts[key].join(', ')" @change="v=>cfg.alerts[key]=words(v)" placeholder="用逗号或换行分隔"/>
       </el-form-item>
+      </template>
+      <template v-if="!navigate || area==='notice'">
       <fieldset v-if="editable" data-area="notice" tabindex="-1">
         <legend>汇总预览 · 北京时间</legend>
         <el-switch v-model="cfg.alerts.reports_enabled" active-text="定时生成汇总预览（北京时间）"/>
@@ -330,6 +352,8 @@ async function applyCopy(){
         </el-checkbox-group>
         <p>无新增时静默。记录仅用于核对，不投递或补发。</p>
       </fieldset>
+      </template>
+      <template v-if="!navigate || area==='alerts'">
       <fieldset v-if="editable" data-area="alerts" tabindex="-1">
         <legend>逐事件预警 · 仅预览</legend>
         <details>
@@ -367,6 +391,8 @@ async function applyCopy(){
           <el-button link @click="delete cfg.alerts.product_owners[key]">移除</el-button>
         </p>
       </fieldset>
+      </template>
+      <template v-if="!navigate || area==='topics'">
       <fieldset v-if="cfg.alerts.topic_rules" data-area="topics" tabindex="-1">
         <legend>问题分类与关键词 · 同一条评价可命中多类</legend>
         <p>默认仅分类。严重投诉优先，其次按星级、普通风险处理。命中风险转人工，保留买家原评分。</p>
@@ -385,6 +411,8 @@ async function applyCopy(){
             @click="cfg.alerts.topic_rules[newTopic]=[newTopic];newTopic=''">新增分类</el-button>
         </div>
       </fieldset>
+      </template>
+      <template v-if="!navigate || area==='alerts'">
       <el-form-item label="跨店 SPU 监控" v-if="editable && !globalMode">
         <el-select multiple filterable clearable v-model="cfg.alerts.cross_stores" placeholder="默认仅本店，选择参与监控的其他店铺" :disabled="cfg.cross_restricted">
           <el-option v-for="s in stores.filter(s=>s.manage && s.id!==store.id && s.platform!=='tiktok')" :key="s.id" :value="s.id" :label="s.code+' · '+s.name"/>
@@ -406,6 +434,8 @@ async function applyCopy(){
           </el-form-item>
         </div>
       </fieldset>
+      </template>
+      <template v-if="!navigate || area==='clock'">
       <h3 tabindex="-1" data-area="clock">处理时限</h3>
       <el-form-item label="北京时间工作日历">
         <el-switch :model-value="!!cfg.alerts.calendar" active-text="按工作时段" inactive-text="连续计时"
@@ -428,10 +458,13 @@ async function applyCopy(){
         <el-form-item label="超时升级（工作小时）"><el-input-number v-model="cfg.alerts.escalation_hours" :min="1" :max="720"/></el-form-item>
         <el-form-item label="超时重复间隔（小时）"><el-input-number v-model="cfg.alerts.repeat" :min="1" :max="48"/></el-form-item>
       </div>
+      </template>
+      <template v-if="!navigate || area==='notice'">
       <p>飞书连接、身份绑定和通知规则由<a v-if="cfg.manage_feishu" href="/integrations/feishu?tab=notification" target="_blank" rel="noopener">飞书协同</a><span v-else>飞书管理员</span>维护。此处仅预览，不创建消息或重试任务。</p>
       <p>群通知待核实机器人授权与成员范围，暂不可用。未取得已发消息标识，原卡片更新不可用，处理状态以本页为准。</p>
+      </template>
     </template>
-    <article v-if="tab!=='templates'">
+    <article v-if="tab!=='templates' && (!navigate || ['reply','clock','alerts'].includes(area))">
       <p>首次同步时间（北京时间）<el-date-picker v-model="trialStart" type="datetime" value-format="YYYY-MM-DD HH:mm:ss" placeholder="留空使用当前时间"/></p>
       <p v-if="trial?.clock">首次同步 {{stamp(trial.clock.start)}} · 临期 {{stamp(trial.clock.warning)}} · 截止 {{stamp(trial.clock.due)}} · 超时升级 {{stamp(trial.clock.escalation)}}</p>
       <div class="line"><el-input-number v-model="stars" :min="1" :max="5"/> 星
@@ -462,6 +495,8 @@ async function applyCopy(){
 </section>
 </template>
 <style scoped>
+.rc nav{display:flex;flex-wrap:wrap;gap:6px;padding:8px 0}
+.rc nav .el-button{margin:0;white-space:normal;height:auto}
 .rc article{padding:16px;border:1px solid #dae3ed;border-radius:10px;margin:14px 0}
 .line{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:14px 0}
 .line .el-input,.line .el-select{width:220px}
