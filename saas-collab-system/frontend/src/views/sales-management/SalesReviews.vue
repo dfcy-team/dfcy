@@ -525,6 +525,9 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
   <header><h2>评论管理</h2><span>{{deliverySummary}}</span>
     <el-button v-if="['list','products','issues'].includes(tab)" :disabled="pending || busy || loading || !count || !currentShops.every(s=>s.can_export)" :title="currentShops.every(s=>s.can_export)?'':'部分店铺未获评论导出权限'" @click="exportCurrent">导出 Excel</el-button>
     <el-button :disabled="pending || !selected.length" @click="reportOpen=true">日报与周报</el-button>
+    <el-button v-if="!pending && result?.notification_gaps" type="warning" plain @click="logHistory('delivery')">
+      飞书未通知或待核查 {{result.notification_gaps}} 条
+    </el-button>
     <el-button :disabled="pending || !selected.length" @click="center=true">飞书预警</el-button>
     <el-button v-if="tab==='list'" type="primary" :disabled="pending || !shops.some(s=>selected.includes(s.id) && s.manage && s.platform!=='tiktok')" @click="sync=true">同步评论</el-button>
   </header>

@@ -646,8 +646,16 @@ def config_diff(previous, current):
             if before.get(k) != after.get(k)}
 
 
+def notification_gaps(shop_ids, params):
+    logs = ReviewEvent.objects.filter(store_id__in=shop_ids, kind="delivery",
+        status__in=["unattempted", "unknown", "skipped"])
+    return dated(logs, "created", params).count()
+
+
 def log_data(event):
     data = event.data.copy()
+    if event.kind == "delivery" and event.status == "unknown":
+        data["reason"] = "结果未知，请核查回执，禁止重发"
     if event.kind == "product_alert":
         data.pop("members", None)
     if event.kind == "revision":
@@ -899,6 +907,7 @@ def read(request):
         qs = classified(qs, selected)
     if view == "stats":
         summary = stats(qs, p, now, user)
+        summary["notification_gaps"] = notification_gaps(managed, p)
         if p.get("export") == "xlsx" and "products" in summary:
             return export_xlsx(view, summary["products"]["rows"], user, selected)
         summary["badge"] = (summary["open"] if selected == scopes else
@@ -1019,6 +1028,7 @@ def read(request):
         return result
     return dict(**page(qs, p, lambda rows: serialize_rows(rows, managed)), now=now,
                 handoff=handoff, cohort=cohort, quick_counts=quick_counts, reply_counts=reply_counts,
+                notification_gaps=notification_gaps(managed, p) if view == "issues" else 0,
                 badge=priority(all_reviews).exclude(stage="resolved").count())
 
 

@@ -116,12 +116,12 @@ class Reviews(APIView):
                     delivery_overrides=[k for k, v in delivery.values(getattr(s, "reviewpolicy", None)).items() if v is not None],
                     delivery=delivery.effective(defaults, getattr(s, "reviewpolicy", None)) if supported else {}))
             if request.query_params.get("initial") == "1" and result["stores"]:
-                from .workspace import classified, stats
+                from .workspace import classified, stats, notification_gaps
                 scope = [item["id"] for item in result["stores"]]
                 rows = ProductReview.objects.filter(store_id__in=scope, removed_at=None)
                 dates = {k: request.query_params[k] for k in ("start", "end") if k in request.query_params}
                 summary = stats(classified(rows, scope), dict(dates, overview="1"), timezone.now())
-                result["overview"] = dict(summary, badge=summary["open"])
+                result["overview"] = dict(summary, badge=summary["open"], notification_gaps=notification_gaps(managed, dates))
             return success_response(result)
         store = get_object_or_404(visible, pk=store_id)
         config = ReviewSettings.objects.filter(store=store).first() or ReviewSettings(store=store)
