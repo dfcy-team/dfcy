@@ -489,13 +489,13 @@ export const disableSyncJob = (id = 1) =>
     'integrations.sync_jobs.disable'
   );
 
-export const runSyncJob = (id, idempotencyKey) =>
+export const runSyncJob = (id, idempotencyKey, historyDate) =>
   requestWithMockFallback(
     {
       method: 'post',
       url: `/api/internal/integrations/sync-jobs/${id}/run/`,
       noMockFallback: true,
-      data: idempotencyKey ? { idempotency_key: idempotencyKey } : {}
+      data: historyDate ? { history_date: historyDate, idempotency_key: idempotencyKey } : idempotencyKey ? { idempotency_key: idempotencyKey } : {}
     },
     mockSyncRunDetail,
     'integrations.sync_jobs.run'

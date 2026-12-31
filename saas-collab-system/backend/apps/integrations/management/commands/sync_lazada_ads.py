@@ -156,26 +156,26 @@ class Command(BaseCommand):
         ).defer("published", "pending").select_related("actor", "authorization")
         failures = 0
         for state in states:
-            auth = state.authorization
-            if auth.status != "active" or (auth.expires_at and auth.expires_at <= now):
-                LazadaAdsState.objects.filter(pk=state.pk).update(last_error="店铺授权已过期或停用，请重新授权。")
-                self.stdout.write(f"{state.store_id} 授权失效，未请求平台")
-                continue
+            from apps.integrations.lazada_managed import execution
+            key = f"lz:{now:%Y%m%d%H%M}:{history or 'today'}"
             try:
-                if options["pair"]:
-                    if state.intraday:
-                        self.stdout.write(f"{state.store_id} 盘中请求 {refresh_pair(state, now)} 次")
-                    continue
-                if history:
-                    if options["morning"] and state.synced_day != now.date():
+                with execution(state, key) as run:
+                    if run is None:
                         continue
-                    calls = collect_history(state, day, cache_only=options['morning'])
-                    self.stdout.write(f"{state.store_id} {day} 小时核对任务结束，请求 {calls} 次")
-                    continue
-                calls = sync_store(state.actor, auth.pk, now.date())
-                if state.intraday and now.time() >= time(10, 0):
-                    calls += sync_store(state.actor, auth.pk, now.date(), "intraday")
-                self.stdout.write(f"{state.store_id} 请求 {calls} 次")
+                    if options["pair"]:
+                        if state.intraday:
+                            self.stdout.write(f"{state.store_id} 盘中请求 {refresh_pair(state, now)} 次")
+                        continue
+                    if history:
+                        if options["morning"] and state.synced_day != now.date():
+                            continue
+                        calls = collect_history(state, day, cache_only=options['morning'])
+                        self.stdout.write(f"{state.store_id} {day} 小时核对任务结束，请求 {calls} 次")
+                        continue
+                    calls = sync_store(state.actor, state.authorization_id, now.date())
+                    if state.intraday and now.time() >= time(10, 0):
+                        calls += sync_store(state.actor, state.authorization_id, now.date(), "intraday")
+                    self.stdout.write(f"{state.store_id} 请求 {calls} 次")
             except Exception:
                 failures += 1
                 self.stderr.write(f"{state.store_id} 未完成，请核查权限与同步状态")

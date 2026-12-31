@@ -148,6 +148,7 @@ except ImportError:  # pragma: no cover - removed once the permission catalog is
 from .sync_alerts import acknowledge_incident, add_incident_note, assign_incident, resolve_incident
 from .production_settings import get_runtime_setting
 from .sync_services import validate_manual_sync_job
+from . import lazada_managed
 
 
 def _is_active_config_key_conflict(exc):
@@ -3057,6 +3058,8 @@ def sync_job_detail(request, pk):
     job = _scoped_sync_job(request, pk, permission_code)
     if request.method == "GET":
         return success_response(SyncJobSerializer(job, context={"request": request}).data)
+    if lazada_managed.managed(job):
+        raise ValidationError("该广告任务由外部定时触发，仅支持启停。")
     if job.status == SyncJob.Status.RUNNING or job.runs.filter(status__in=[SyncRun.Status.QUEUED, SyncRun.Status.RUNNING]).exclude(
         status=SyncRun.Status.QUEUED, history_segment__batch__status="paused",
     ).exists():
@@ -3136,7 +3139,7 @@ def toggle_sync_job(request, pk):
         raise ValidationError("enabled 必须明确为 true 或 false。")
     enabled = request.data["enabled"]
     if enabled:
-        if job.schedule_type == "cron":
+        if job.schedule_type == "cron" and not lazada_managed.managed(job):
             raise ValidationError("Cron 尚未开放，请先修改定时计划。")
         if job.integration_config.status == PlatformIntegrationConfig.Status.DISABLED:
             raise ValidationError("关联接入配置已禁用。")
@@ -3145,10 +3148,13 @@ def toggle_sync_job(request, pk):
             PlatformIntegrationConfig.CredentialStatus.REVOKED,
         }):
             raise ValidationError("开发者凭据尚未就绪。")
-        validate_manual_sync_job(job)
+        if lazada_managed.managed(job):
+            lazada_managed.validate(job)
+        else:
+            validate_manual_sync_job(job)
     job.is_enabled = enabled
     job.status = SyncJob.Status.IDLE if enabled else SyncJob.Status.DISABLED
-    job.next_run_at = calculate_next_run_at(job) if enabled else None
+    job.next_run_at = (lazada_managed.next_slot(job) if lazada_managed.managed(job) else calculate_next_run_at(job)) if enabled else None
     job.save(update_fields=["is_enabled", "status", "next_run_at", "updated_at"])
     _write_audit_log(job.integration_config, request.user, "enable_sync_job" if enabled else "disable_sync_job", detail={"sync_job_id": job.id})
     return success_response(SyncJobSerializer(job, context={"request": request}).data)
@@ -3158,6 +3164,8 @@ def _sync_job_delete_preview(job):
     run_count = SyncRun.objects.filter(tenant=job.tenant, sync_job=job).count()
     cursor_count = job.cursors.count()
     blockers = []
+    if lazada_managed.managed(job):
+        blockers.append("外部触发的广告任务须保留，请使用停用。")
     if job.is_enabled or job.status == SyncJob.Status.RUNNING:
         blockers.append("请先停用同步任务")
     if job.lock_token or job.lock_acquired_at or job.lock_expires_at or job.lock_heartbeat_at:
@@ -3495,6 +3503,12 @@ def enqueue_sync_job(request, pk):
         raise ValidationError({"idempotency_key": "Idempotency key cannot exceed 160 characters."})
     if not sync_job.is_enabled or sync_job.status == SyncJob.Status.DISABLED:
         raise ValidationError("任务已停用，请先启用任务。")
+    if lazada_managed.managed(sync_job):
+        history_date = request.data.get("history_date")
+        if history_date:
+            _scoped_sync_job(request, pk, "integrations.history.manage")
+        run = lazada_managed.manual(sync_job, request.user, history_date)
+        return success_response({"accepted": True, "created": True, "run": SyncRunSerializer(run).data})
     validate_manual_sync_job(sync_job, live_only=True)
     run, created = enqueue_sync_run(sync_job, idempotency_key)
     try:
@@ -3524,6 +3538,7 @@ def enqueue_sync_job(request, pk):
 
 @api_view(["POST"])
 @permission_classes([IsIntegrationManager])
+@transaction.atomic
 def disable_sync_job(request, pk):
     sync_job = get_scoped_object_or_404(
         filter_sync_jobs(
@@ -3533,9 +3548,12 @@ def disable_sync_job(request, pk):
         ),
         pk=pk,
     )
+    if lazada_managed.managed(sync_job):
+        sync_job = SyncJob.objects.select_for_update().get(pk=sync_job.pk)
+        sync_job.next_run_at = None
     if sync_job.status == SyncJob.Status.RUNNING or sync_job.runs.filter(status__in=[SyncRun.Status.QUEUED, SyncRun.Status.RUNNING]).exists():
         raise ValidationError("任务正在排队或运行，请等待当前运行结束后停用。")
     sync_job.is_enabled = False
     sync_job.status = SyncJob.Status.DISABLED
-    sync_job.save(update_fields=["is_enabled", "status", "updated_at"])
+    sync_job.save(update_fields=["is_enabled", "status", "next_run_at", "updated_at"] if lazada_managed.managed(sync_job) else ["is_enabled", "status", "updated_at"])
     return success_response(SyncJobSerializer(sync_job, context={"request": request}).data)

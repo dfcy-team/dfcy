@@ -222,6 +222,9 @@ def _job_row(job, raw_config, subject, latest_run, checkpoint=None, context=None
     )
     authorization_ready = subject["authorization_status"] in {"authorized", "active"}
     source_health = context["source_health"][job.pk] if context is not None else sync_source_health(job)
+    from .lazada_managed import managed
+    if managed(job):
+        source_health = {"state": "not_required"}
     capability_ready = source_health["state"] in {"ready", "not_required"}
     if not job.is_enabled:
         health_state = "disabled"
@@ -240,7 +243,7 @@ def _job_row(job, raw_config, subject, latest_run, checkpoint=None, context=None
     else:
         health_state = "healthy"
     blocked_reason = ""
-    if job.schedule_type == "cron":
+    if job.schedule_type == "cron" and not managed(job):
         blocked_reason = "Cron 尚未开放，请修改为间隔、每日或每周计划"
     if subject["subject_type"] == "unbound":
         blocked_reason = "任务尚未绑定店铺或仓库授权"
