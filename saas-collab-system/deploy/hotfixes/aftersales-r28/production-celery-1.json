@@ -1,0 +1,17 @@
+{
+  "apps/sales_management/services.py": {
+    "base_lf": "a92a1d68698e8b9b925dfc284398bb1a35c66fda9fd5e3291a6ecf40062ae94c",
+    "candidate_lf": "a42e82232ef1d46eff56bc65ac9939dd711f5bf8785f7536e8d4c2fa5fc76bbd",
+    "different": false
+  },
+  "apps/integrations/adapters.py": {
+    "base_lf": "b9bc6591c9ce27be0bde9cef19bf3335c941f11a6ac592991c68155aa7701adc",
+    "candidate_lf": "765792fc54b915dbc2fbf5049518e0b47105249f2825edb20008a1e6bcaed5fe",
+    "different": true
+  },
+  "apps/sales_management/aftersales_links.py": {
+    "base_lf": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "candidate_lf": "cc78cae16c0377930c7d4afb4ff5c9626e91fc46dabda14b1b782cd32d5f1412",
+    "different": false
+  }
+}

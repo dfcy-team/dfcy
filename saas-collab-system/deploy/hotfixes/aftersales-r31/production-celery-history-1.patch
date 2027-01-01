@@ -1,0 +1,181 @@
+--- a/apps/sales_management/services.py
++++ b/apps/sales_management/services.py
+@@ -215,14 +215,22 @@
+         return existing
+
+     external_order_id = str(payload.get("external_order_id") or "").strip()
+-    sales_order = None
+-    if external_order_id:
++    sales_order = existing.sales_order if existing and existing.sales_order_id else None
++    if sales_order and external_order_id and sales_order.external_order_id != external_order_id:
++        raise ValidationError({'external_order_id': 'Refund order identity changed. Verify the platform order first.'})
++    if not sales_order and external_order_id:
+         sales_order = SalesOrder.objects.filter(
+             tenant=tenant,
+             platform=store.platform,
+             store=store,
+             external_order_id=external_order_id,
+         ).first()
++        if sales_order and sales_order.external_order_id != external_order_id:
++            sales_order = None
++    same_revision = bool(existing and existing.sales_order_id and existing.updated_at_utc == updated_at
++                         and existing.raw_status == payload.get('raw_status')
++                         and existing.normalized_status == payload.get('normalized_status')
++                         and existing.currency == payload.get('currency'))
+     order_links = link_order_skus(sales_order, source_run) if sales_order else 0
+     defaults = {
+         "sales_order": sales_order,
+@@ -331,19 +339,65 @@
+                                 'after_internal_sku_id': sku_id})
+     audit_sku_links(source_run, sku_changes)
+     refund._sku_link_count = order_links + len(sku_changes)
+-    if sales_order and isinstance(payload.get('platform_logistics'), dict):
++    context = payload.get('return_context') if store.platform.platform_type in ('shopee', 'tiktok', 'lazada') else None
++    if sales_order and (isinstance(payload.get('platform_logistics'), dict) or isinstance(context, dict)):
+         from apps.integrations.order_field_mapping import timestamp
+         from apps.integrations.shopee_logistics import safe_snapshot
+         locked_order = SalesOrder.objects.select_for_update().get(pk=sales_order.pk, tenant=tenant)
+         details = dict(locked_order.source_details or {})
+-        snapshots = dict(details.get('platform_return_logistics') or {})
+-        incoming = safe_snapshot(payload['platform_logistics'])
+-        previous = snapshots.get(external_return_id) or {}
+-        incoming_time = timestamp(incoming.get('collected_at_utc'))
+-        previous_time = timestamp(previous.get('collected_at_utc'))
+-        if incoming_time and (not previous_time or _utc(incoming_time, 'collected_at_utc') >= _utc(previous_time, 'collected_at_utc')):
+-            snapshots[external_return_id] = {**incoming, 'source_run_id': source_run.id}
+-            locked_order.source_details = {**details, 'platform_return_logistics': snapshots}
++        changed = False
++        if isinstance(context, dict):
++            masked = context.get('buyer_masked')
++            info = {'buyer_masked': masked if isinstance(masked, str) and len(masked) == 4 and masked.endswith('***') else None,
++                    'response_deadline': timestamp(context.get('response_deadline')),
++                    'offer_deadline': timestamp(context.get('offer_deadline')),
++                    'updated': updated_at.isoformat()}
++            if store.platform.platform_type == 'tiktok':
++                deadlines = context.get('seller_deadlines') or {}
++                info['seller_deadlines'] = {key: timestamp(deadlines[key]) for key in (
++                    'SELLER_RESPOND_RETURN', 'SELLER_RESPOND_REFUND', 'SELLER_RESPOND_RECEIVE_PACKAGE')
++                    if isinstance(deadlines, dict) and timestamp(deadlines.get(key))}
++            if store.platform.platform_type == 'lazada':
++                buyer = context.get('buyer_id_masked')
++                if isinstance(buyer, str) and len(buyer) == 7 and buyer.startswith('***') and buyer[3:].isdigit():
++                    info['buyer_id_masked'] = buyer
++            if store.platform.platform_type == 'shopee':
++                if context.get('buyer_offer'):
++                    info['buyer_offer'] = context['buyer_offer']
++                for key, limit in (('reverse_number', 191), ('reverse_status', 100)):
++                    value = context.get(key)
++                    if isinstance(value, str) and 0 < len(value.strip()) <= limit and value.isprintable():
++                        info[key] = value.strip()
++            contexts = dict(details.get('return_contexts') or {})
++            previous = contexts.get(external_return_id)
++            if same_revision and isinstance(previous, dict) and timestamp(previous.get('updated')) == timestamp(info['updated']):
++                # Sparse responses for the same revision must not erase verified display fields.
++                for field in ('buyer_masked', 'buyer_id_masked'):
++                    if not info.get(field) and previous.get(field):
++                        info[field] = previous[field]
++                if store.platform.platform_type == 'shopee':
++                    if context.get('negotiation_omitted') and not info.get('buyer_offer') and previous.get('buyer_offer'):
++                        info['buyer_offer'] = previous['buyer_offer']
++                        info['offer_deadline'] = previous.get('offer_deadline')
++                    if not info.get('reverse_number') and previous.get('reverse_number') and not info.get('reverse_status'):
++                        info['reverse_number'] = previous['reverse_number']
++                        info['reverse_status'] = previous.get('reverse_status', '')
++            if contexts.get(external_return_id) != info:
++                contexts[external_return_id] = info
++                details['return_contexts'] = contexts
++                changed = True
++        if isinstance(payload.get('platform_logistics'), dict):
++            snapshots = dict(details.get('platform_return_logistics') or {})
++            incoming = safe_snapshot(payload['platform_logistics'])
++            previous = snapshots.get(external_return_id) or {}
++            incoming_time = timestamp(incoming.get('collected_at_utc'))
++            previous_time = timestamp(previous.get('collected_at_utc'))
++            if incoming_time and (not previous_time or _utc(incoming_time, 'collected_at_utc') >= _utc(previous_time, 'collected_at_utc')):
++                snapshots[external_return_id] = {**incoming, 'source_run_id': source_run.id}
++                details['platform_return_logistics'] = snapshots
++                changed = True
++        if changed:
++            locked_order.source_details = details
+             locked_order.save(update_fields=['source_details'])
+         refund.sales_order = locked_order
+     from .aftersales import track_source
+--- a/apps/integrations/adapters.py
++++ b/apps/integrations/adapters.py
+@@ -1024,6 +1024,38 @@
+
+
+ LazadaFinanceTransactionAdapter = MarketplaceFinanceTransactionAdapter
++
++
++def buyer_offer(record, currency):
++    from decimal import Decimal, InvalidOperation
++    negotiation = record.get('negotiation')
++    user = record.get('user')
++    if not isinstance(negotiation, dict) or not isinstance(user, dict):
++        return
++    creator = negotiation.get('latest_offer_creator')
++    kind = negotiation.get('latest_solution')
++    if (record.get('status') not in ('REQUESTED', 'PROCESSING')
++            or negotiation.get('negotiation_status') != 'PENDING_RESPOND'
++            or not isinstance(creator, str) or not creator.strip() or '*' in creator
++            or creator != user.get('username') or kind not in ('REFUND', 'RETURN_REFUND')
++            or negotiation.get('currency', currency) != currency or not currency):
++        return
++    try:
++        amount = Decimal(str(negotiation.get('latest_offer_amount')))
++    except InvalidOperation:
++        return
++    if not amount.is_finite() or not 0 < amount < 10**16 or amount.as_tuple().exponent < -4:
++        return
++    return {'kind': kind, 'amount': format(amount, 'f'), 'currency': currency}
++
++
++def masked_buyer_id(values):
++    from .order_field_mapping import text
++    ids = {text(v, 80) for v in values if text(v, 80)}
++    if len(ids) != 1:
++        return None
++    value = ids.pop()
++    return '***' + value[-4:] if value.isascii() and value.isdigit() and len(value) > 4 else None
+
+
+ class MarketplaceRefundAdapter(ProductionReadonlyAdapter):
+@@ -1167,6 +1199,37 @@
+             from .shopee_logistics import safe_snapshot
+             payload['platform_logistics'] = safe_snapshot(record['_platform_logistics'])
+         normalized = normalize_refund_return_record(self.config.platform, payload)
++        if self.config.platform == PlatformChoices.SHOPEE:
++            from .order_field_mapping import timestamp
++            user = record.get('user')
++            username = user.get('username') if isinstance(user, dict) else None
++            negotiation = record.get('negotiation')
++            pending = record.get('status') in ('REQUESTED', 'PROCESSING')
++            normalized['return_context'] = {
++                'buyer_offer': buyer_offer(record, currency),
++                'negotiation_omitted': pending and 'negotiation' not in record and 'negotiation_status' not in record,
++                'reverse_status': record.get('reverse_logistics_status'),
++                'reverse_number': record.get('tracking_number'),
++                'buyer_masked': username.strip()[0] + '***' if isinstance(username, str) and username.strip() else None,
++                'response_deadline': timestamp(record.get('due_date')) if pending else None,
++                'offer_deadline': timestamp(negotiation.get('offer_due_date')) if pending and isinstance(negotiation, dict)
++                and negotiation.get('negotiation_status') == 'PENDING_RESPOND' else None,
++            }
++        elif self.config.platform == PlatformChoices.TIKTOK:
++            from .order_field_mapping import timestamp
++            actions = record.get('seller_next_action_response')
++            deadlines = {}
++            for entry in actions if isinstance(actions, list) else []:
++                if not isinstance(entry, dict):
++                    continue
++                action = entry.get('action')
++                deadline = timestamp(entry.get('deadline'))
++                if deadline and action in ('SELLER_RESPOND_RETURN', 'SELLER_RESPOND_REFUND', 'SELLER_RESPOND_RECEIVE_PACKAGE'):
++                    deadlines[action] = min(deadline, deadlines.get(action, deadline))
++            normalized['return_context'] = {'seller_deadlines': deadlines}
++        elif self.config.platform == PlatformChoices.LAZADA:
++            buyer = masked_buyer_id(item['buyer'].get('buyer_id') for item in lines if isinstance(item.get('buyer'), dict))
++            normalized['return_context'] = {'buyer_id_masked': buyer}
+         if self.config.platform == PlatformChoices.TIKTOK and quantity_proofs:
+             proofs = {(proof["return_line_item_id"], proof["order_line_item_id"]): proof
+                       for proof in quantity_proofs}

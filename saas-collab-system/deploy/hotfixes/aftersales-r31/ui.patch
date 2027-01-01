@@ -1,0 +1,41 @@
+--- a/frontend/src/views/sales-management/OrderAftersales.vue
++++ b/frontend/src/views/sales-management/OrderAftersales.vue
+@@ -104,7 +104,9 @@
+                 <template v-if="leg.updated"> · {{ time(leg.updated) }}</template>
+               </small>
+               <small v-if="row.reverse_more">其余退货记录见详情</small>
+-              <small v-if="row.carrier">关联发货物流　{{ row.carrier }}</small><small v-else-if="!row.reverse_legs?.length && !row.tracking?.tracking_no">暂无物流信息</small>
++              <small v-if="row.carrier">关联发货物流　{{ row.carrier }}</small><small v-if="row.source_type==='refund_return' && !row.reverse_legs?.length && !row.tracking?.tracking_no && row.tracking?.requires_return">暂无退货物流凭证</small>
++              <small v-else-if="!row.carrier && !row.reverse_legs?.length && !row.tracking?.tracking_no">暂无物流信息</small>
++              <small v-if="row.tracking?.approval_pending && !row.restriction" class="attn">待核对退货批准时间，未计时</small>
+               <small v-if="row.tracking?.last_checked_at">上次查仓 {{ time(row.tracking.last_checked_at) }}</small>
+               <small v-if="lookupWarnings[row.tracking?.lookup_state]" class="attn">{{ lookupWarnings[row.tracking.lookup_state] }}</small>
+               <small v-if="row.tracking?.requires_return && row.tracking.lines?.length">未收 {{ row.tracking.lines.reduce((n,l)=>n+l.remaining,0) }} 件</small>
+@@ -170,10 +172,12 @@
+           <p>{{ platformRules[detail.platform] }}</p>
+           <p>以当前店铺授权、操作权限和本单最新资格为准。平台退款、物流状态与仓库实收分别核对。</p>
+         </details>
++        <p v-if="detail.source_type==='refund_return' && !detail.external_order_id">未关联销售订单，请核对订单号后再确认买家和退货物流。</p>
+         <p v-if="detail.buyer_masked">买家账号 {{ detail.buyer_masked }}</p>
+         <p v-else-if="detail.buyer_id_masked">买家 ID {{ detail.buyer_id_masked }}</p>
+         <p v-else-if="detail.recipient_masked">收件人 {{ detail.recipient_masked }}（未提供买家账号）</p>
+         <p v-for="(due,action) in detail.seller_deadlines" :key="action">{{ sellerActionLabels[action] }}（北京时间） {{ time(due) }}</p>
++        <p v-if="detail.platform==='shopee' && detail.offer_deadline && !detail.buyer_offer">协商待响应，未取得可核实的买家方案，请核对平台记录。</p>
+         <p v-if="detail.buyer_offer">同步时买家提议 · {{ detail.buyer_offer.kind==='REFUND'?'仅退款':'退货退款' }} {{ detail.buyer_offer.amount }} {{ detail.buyer_offer.currency }}，处理前以最新核验为准。</p>
+         <p v-if="detail.buyer_offer && !detail.offer_deadline">平台未提供有效协商截止时间，提议仅供核对。</p>
+         <p v-if="detail.offer_deadline">协商截止（北京时间） {{ time(detail.offer_deadline) }}</p>
+@@ -528,7 +532,13 @@
+ }
+ function sourceLabel(value) { return ({ cancelled: '取消订单', refund_return: '退款退货', warehouse_return: '仓库退回' })[value] || value; }
+ function stateType(value) { return ({ failed: 'danger', review: 'warning', arrived: 'warning', received: 'success', partial: 'warning', pending: 'warning', not_required: 'info', unknown: 'info' })[value] || 'info'; }
+-function syncError(value) { return ({ AFTERSALES_QUERY_FAILED: '仓库查询未成功，请查看同步配置及授权', AFTERSALES_MISSING_RETURN_LOOKUP: '部分记录缺少退货运单号、退货单号或可用 ERP 关联，请人工核对', AFTERSALES_SCOPE_CHANGED: '同步发起人的数据范围已变化', AFTERSALES_BINDING_OR_PERMISSION_INVALID: '仓库绑定或执行权限无效' })[value] || '存在同步异常，请核对配置'; }
++function syncError(value) {
++  if (value === 'AFTERSALES_MISSING_RETURN_LOOKUP') {
++    if (settings.query_path === 'GLINK_BATCH_QUERY_ASN_NOTIFY') return '部分记录未查仓，请核对退货运单号或已确认的百世退货单号';
++    if (settings.query_path === 'GET_RMA_STATUS_REQ') return '部分记录未查仓，请核对百世退货单号，不能使用发货运单号代替';
++    if (settings.query_path === '/api/inbound/return/getSingle') return '部分记录未查仓，请核对退货运单号、极风退货单号或唯一已发货 ERP 单号';
++  }
++  return ({ AFTERSALES_QUERY_FAILED: '仓库查询未成功，请查看同步配置及授权', AFTERSALES_MISSING_RETURN_LOOKUP: '部分记录缺少退货运单号、退货单号或可用 ERP 关联，请人工核对', AFTERSALES_SCOPE_CHANGED: '同步发起人的数据范围已变化', AFTERSALES_BINDING_OR_PERMISSION_INVALID: '仓库绑定或执行权限无效' })[value] || '存在同步异常，请核对配置'; }
+ function auditLabel(value) { return ({ return_timeout_reviewed: '人工处理超期', return_recovery_reviewed: '不良品核价', return_state_changed: '回仓状态更新', return_expectation_reviewed: '核对应退信息', return_allocated: '关联实收商品', return_unlinked: '解除实收关联', return_warehouse_queried: '仓库回仓查询' })[value] || value; }
+ function returnLabel(row) {
+   return ({ platform_validation:'平台仓验货', exchange:'换货只读', replacement:row.return_status==='not_required'?'无需回仓':'补发待核' })[row.restriction] || states[row.return_status] || '待确认';

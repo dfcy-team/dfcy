@@ -1,0 +1,52 @@
+--- a/backend/apps/sales_management/aftersales_api.py
++++ b/backend/apps/sales_management/aftersales_api.py
+@@ -1,5 +1,5 @@
+ """Scoped order aftersales endpoints; GETs never synchronize or mutate business data."""
+-from django.db import transaction
++from django.db import connections, transaction
+ from django.db.models import Case, Count, Max, OuterRef, Prefetch, When, CharField, F, Q, Subquery, Value
+ from django.db.models.functions import Cast, Coalesce, Concat
+ from django.utils import timezone
+@@ -51,8 +51,9 @@
+         refunds = refunds.filter(refund_filter)
+     sku = request.query_params.get('sku', '').strip()
+     if sku:
+-        orders = orders.filter(Q(items__seller_sku__icontains=sku) | Q(items__internal_sku__sku_code__icontains=sku)).distinct()
+-        refunds = refunds.filter(Q(items__seller_sku__icontains=sku) | Q(items__internal_sku__sku_code__icontains=sku)).distinct()
++        match = Q(seller_sku__icontains=sku) | Q(internal_sku__sku_code__icontains=sku)
++        orders = orders.filter(pk__in=SalesOrderItem.objects.filter(match).order_by().values('sales_order_id'))
++        refunds = refunds.filter(pk__in=RefundReturnItem.objects.filter(match).order_by().values('refund_return_id'))
+     if request.query_params.get('case_type'):
+         case_type = request.query_params['case_type']
+         refunds = refunds.filter(case_type=case_type)
+@@ -344,7 +345,6 @@
+         if sort == 'due':
+             fields.append('deadline')
+             ordering.insert(0, F('deadline').asc(nulls_last=True))
+-        combined = refunds.values(*fields).union(orders.values(*fields), warehouse_orders.values(*fields), all=True).order_by(*ordering)
+         page, size = _pagination(request)
+         exporting = request.query_params.get('export') == 'csv'
+         if exporting:
+@@ -356,7 +356,21 @@
+                 {'store_ids':'pk','platforms':'platform__platform_type','regions':'country_code'})
+             if any(q.exclude(store_id__in=export_stores.values('id')).exists() for q in (refunds,orders,warehouse_orders)):
+                 raise PermissionDenied('当前筛选包含不可导出的店铺，请缩小范围。')
+-        count = combined.count()
++        # UNION ALL preserves each source's multiplicity. Count without projecting dates or display keys.
++        sources = (refunds, orders, warehouse_orders)
++        count = sum(q.order_by().values('pk').count() for q in sources)
++        if not exporting and (page - 1) * size >= count:
++            return success_response({'count': count, 'results': []})
++
++        parts = [q.values(*fields) for q in sources if not q.query.is_empty()]
++        if not parts:
++            parts = [refunds.values(*fields)]
++        # No row beyond a branch's first N can enter the global first N.
++        if len(parts) > 1 and not exporting and connections[refunds.db].features.supports_slicing_ordering_in_compound:
++            parts = [q.order_by(*ordering)[:page * size] for q in parts]
++        combined = parts[0].union(*parts[1:], all=True) if len(parts) > 1 else parts[0]
++        combined = combined.order_by(*ordering)
++
+         def records(entries):
+
+             case_map = {item.source_key: item for item in visible_cases(request.user).filter(source_key__in=[row['source_key'] for row in entries]).select_related('warehouse').prefetch_related('allocations__line__receipt')}

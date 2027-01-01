@@ -1,0 +1,103 @@
+--- a/frontend/src/views/sales-management/OrderAftersales.vue
++++ b/frontend/src/views/sales-management/OrderAftersales.vue
+@@ -78,6 +78,12 @@
+         <el-button v-if="auth.hasPermission('sales_management.export')" :disabled="!total || loading || busy" @click="exportRows">导出 CSV</el-button>
+         <el-button v-if="canManage && fullAccess" :disabled="busy || !settings.warehouse_bound" @click="confirmLookup">批量查仓</el-button>
+         <el-button type="primary" :loading="loading" @click="refreshList" title="重新读取 SaaS 已同步数据">刷新售后</el-button>
++        <template v-if="syncJobs.length">
++          <small v-if="selectedJob">上次执行 {{ time(selectedJob.last) }} · {{ selectedJob.next ? '下次 '+time(selectedJob.next) : '暂无下次排程' }}</small>
++          <el-button :disabled="busy || !selectedJob || selectedJob.status==='running' || submitted.has(selectedJob.id)" @click="syncReturns">
++            {{ !query.store_id ? '选择店铺后同步售后' : !selectedJob ? '无唯一增量任务' : submitted.has(selectedJob.id) ? '已请求同步' : selectedJob.status==='running' ? '同步中' : '增量同步售后' }}
++          </el-button>
++        </template>
+         <a v-if="auth.hasPermission('integrations.view') && auth.hasPermission('menu.integrations.integrations_sync_jobs.view')" href="/integrations/sync-jobs" target="_blank" rel="noopener">平台同步任务</a>
+       </div>
+       <div class="listpan" v-loading="loading" aria-label="订单售后列表"><div class="inner">
+@@ -95,14 +101,15 @@
+           <div class="listgrid">
+             <div>
+               <div v-for="(line,index) in row.products" :key="index" class="goodsrow">
+-                <svg class="thumb" viewBox="0 0 48 52" stroke="#54718c" stroke-width="1.6" stroke-linejoin="round" fill="#d2e4f4" aria-hidden="true"><path d="M4 14 24 4 44 14 44 38 24 48 4 38 Z M4 14 24 24 44 14 M24 24V48 M14 9 34 19V28"/></svg>
++                <img v-if="line.image" class="thumb" :src="line.image" alt="商品图" loading="lazy" decoding="async" referrerpolicy="no-referrer" style="object-fit:contain" @error="line.image=null;$event.target.hidden=true" />
++                <svg v-else class="thumb" viewBox="0 0 48 52" stroke="#54718c" stroke-width="1.6" stroke-linejoin="round" fill="#d2e4f4" aria-hidden="true"><path d="M4 14 24 4 44 14 44 38 24 48 4 38 Z M4 14 24 24 44 14 M24 24V48 M14 9 34 19V28"/></svg>
+                 <div><strong>{{ line.sku || 'SKU 待确认' }}</strong><small>{{ line.name }}</small>× {{ line.quantity }} 件</div>
+               </div>
+               <small v-if="row.more_items">另有商品，请查看详情</small>
+               <small v-if="!row.products?.length">未关联商品明细</small>
+             </div>
+             <div data-h="金额"><small>{{ row.source_type==='refund_return' && ['pending','negotiating','processing','disputed'].includes(row.phase_group) ? '申请退款' : '退款金额' }}</small><b>{{ row.refund_amount == null ? '不适用' : row.refund_amount+' '+row.currency }}</b></div>
+-            <div data-h="售后">{{ types[row.type_group] || '待核对' }}<small v-if="row.offer_deadline">协商方案待响应</small><small v-if="sourceLabel(row.source_type)!==types[row.type_group]">{{ sourceLabel(row.source_type) }}</small></div>
++            <div data-h="售后">{{ types[row.type_group] || '待核对' }}<small v-if="row.buyer_offer">买家提议 · {{ row.buyer_offer.kind==='REFUND'?'仅退款':'退货退款' }} {{ row.buyer_offer.amount }} {{ row.buyer_offer.currency }}</small><small v-else-if="row.offer_deadline">协商待响应 · 具体方案待核对</small><small v-if="sourceLabel(row.source_type)!==types[row.type_group]">{{ sourceLabel(row.source_type) }}</small></div>
+             <div data-h="状态">{{ phases[row.phase_group] || '待核对' }}<small title="根据售后类型和回仓记录判断，不代表承运商实时轨迹">退货　{{ routes[row.route] || '待核对' }}</small><small v-if="row.tracking?.timed_out_at" class="attn">曾超时，保留历史</small></div>
+             <div data-h="退货">{{ row.tracking?.tracking_no || '—' }}<small v-for="(leg,i) in row.reverse_legs" :key="i">
+                 {{ row.platform==='lazada' ? '退货单行' : '买家退货物流' }}　{{ leg.carrier }}
+@@ -174,6 +181,7 @@
+         <p v-else-if="detail.buyer_id_masked">买家 ID {{ detail.buyer_id_masked }}</p>
+         <p v-else-if="detail.recipient_masked">收件人 {{ detail.recipient_masked }}（未提供买家账号）</p>
+         <p v-for="(due,action) in detail.seller_deadlines" :key="action">{{ sellerActionLabels[action] }}（北京时间） {{ time(due) }}</p>
++        <p v-if="detail.buyer_offer">同步时买家提议 · {{ detail.buyer_offer.kind==='REFUND'?'仅退款':'退货退款' }} {{ detail.buyer_offer.amount }} {{ detail.buyer_offer.currency }}，处理前以最新核验为准。</p>
+         <p v-if="detail.offer_deadline">协商截止（北京时间） {{ time(detail.offer_deadline) }}</p>
+         <p v-if="detail.response_deadline">售后响应截止（北京时间） {{ time(detail.response_deadline) }}</p>
+         <section v-if="detail.reverse_legs" class="reverse">
+@@ -226,6 +234,12 @@
+         <p v-if="detail.return_status==='review'">请核对批准退货时间、查仓结果或冲突单据。未将查询失败认定为丢失。</p>
+         <details open ref="receiptPanel">
+           <summary>入库明细与财务核对依据</summary>
++          <template v-if="detail.finance_evidence">
++            <p>同订单退款流水 · 仅供核对，不代表本次售后已入账</p>
++            <p v-if="!detail.finance_evidence.lines.length">暂无可见匹配流水</p>
++            <p v-for="proof in detail.finance_evidence.lines" :key="proof.id">{{ proof.business_date }} · {{ proof.external_transaction_id || '流水 #'+proof.id }} · {{ proof.raw_fee_name }} · {{ proof.signed_amount }} {{ proof.currency }}</p>
++            <small v-if="detail.finance_evidence.more">仅列最近 20 笔，请到平台账单查看其余记录。</small>
++          </template>
+           <p v-if="detail.source_type==='refund_return'">退款单号 {{ detail.platform_record?.external_refund_id || '待核对' }} · 实际入账以平台账单为准</p>
+           <a v-if="auth.hasPermission('finance.view') && auth.hasPermission('menu.finance.finance_statements.view')" href="/finance/statements" target="_blank" rel="noopener">核对退款及成本账单</a>
+           <p>申请及操作回执不作为退款入账凭证。退款按实际退款日核对，成本按原出库批次和汇率核对。</p>
+@@ -239,6 +253,7 @@
+               <p>{{ item.tracking_no || '无回仓运单' }} · {{ item.received_at ? time(item.received_at) : '已到仓，等待仓库确认入库时间' }}</p>
+               <template v-if="item.quality">
+                 <p>良品 {{ item.quality.good }} · 不良 {{ item.quality.bad }} · 销毁 {{ item.quality.destroyed }}（销毁不冲回成本）</p>
++                <p v-if="item.credit">成本冲回凭证 #{{ item.credit.id }} · {{ item.credit.date }} · {{ item.credit.amount == null ? '金额待核对' : item.credit.amount+' CNY' }}</p>
+                 <p v-if="item.recovered_cny != null">不良品申报可回收 {{ item.recovered_cny }} CNY · {{ item.recovery_reason }} · 财务按原成本校验</p>
+                 <div v-else-if="item.quality.bad && item.received_at && canManage && !detail.restriction && detail.return_status!=='cancelled'">
+                   <el-button v-if="recovery.id!==item.id" link type="primary" @click="beginRecovery(item)">人工核价</el-button>
+@@ -387,7 +402,7 @@
+   page.value=1;
+   refreshList();
+ }
+-function refreshList() { loadStats(); load(); }
++function refreshList() { loadStats(); load(); if (submitted.size) loadOptions(); }
+ function exportRows() {
+   return action(async () => {
+     const params = new URLSearchParams({export:'csv'});
+@@ -438,7 +453,30 @@
+     warehouses.value = (await api({ url: BASE + 'import/' })).warehouses || []; }
+   catch (e) { settingsError.value = e.message; fullAccess.value = false; }
+ }
+-async function loadOptions() { optionsError.value = ''; try { const data = await api({ url: BASE + 'options/' }); if (!disposed) { stores.value = data.stores || []; carriers.value=data.carriers || []; } } catch { if (!disposed) optionsError.value = '筛选选项读取失败，仍可按订单号查询。'; } }
++const syncJobs = shallowRef([]), submitted = reactive(new Map());
++const selectedJob = computed(()=>syncJobs.value.find(j=>String(j.store_id)===String(query.store_id)));
++async function syncReturns() {
++  const job=selectedJob.value;
++  if (!job || busy.value || submitted.has(job.id)) return;
++  const name=stores.value.find(s=>s.id===job.store_id)?.code;
++  if (!name) return;
++  try { await ElMessageBox.confirm('只读取 '+name+' 的平台售后增量，不提交退款或争议。','确认同步售后'); }
++  catch { return; }
++  if (selectedJob.value!==job || submitted.has(job.id)) return;
++  return action(async ()=>{
++    submitted.set(job.id, job.last);
++    try {
++      await api({url:'/api/internal/integrations/sync-jobs/'+job.id+'/run/',method:'post',
++        data:{aftersales_store:job.store_id,idempotency_key:'aftersales-'+job.id+'-'+Math.floor(Date.now()/60000)}});
++      feedback.value='已请求增量同步，完成后请刷新售后。';
++    } catch(e) { throw new Error(e.message+'，请先核对同步运行记录，避免重复提交。'); }
++  });
++}
++async function loadOptions() { optionsError.value = ''; try { const data = await api({ url: BASE + 'options/' }); if (!disposed) { syncJobs.value=data.sync_jobs || [];
++    for (const job of syncJobs.value) {
++      if (submitted.has(job.id) && job.last && job.last !== submitted.get(job.id)) submitted.delete(job.id);
++    }
++    stores.value = data.stores || []; carriers.value=data.carriers || []; } } catch { if (!disposed) optionsError.value = '筛选选项读取失败，仍可按订单号查询。'; } }
+ function saveSettings() { return action(async () => { Object.assign(settings, await api({ method: 'patch', url: BASE + 'settings/', data: { ...(selectedAuth.value ? { authorization_id: selectedAuth.value } : {}), expected_version: settings.version, interval_minutes: settings.interval_minutes, is_enabled: settings.is_enabled } })); const option = syncOptions.value.find(a => a.id === selectedAuth.value);
+   if (option) option.settings = { ...settings, options: undefined };
+   feedback.value = settings.warehouse_bound ? '同步周期已保存。' : '周期已保存；未绑定仓库，定时与手动同步均未执行。'; }); }

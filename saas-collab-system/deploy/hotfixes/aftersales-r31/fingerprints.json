@@ -1,0 +1,11 @@
+{
+  "artifacts": {
+    "production-backend-1.patch": "b67cf6559a522a83a6ce385991cd8d06fef1b3ae969fefe8feab747b29d910ee",
+    "production-celery-1.patch": "1bcad78d1f3482d3d65c0ec0e7ff99c6ffcaee7c876760e5178f561a7b30642b",
+    "production-celery-history-1.patch": "e7d5842a42a81a609c72e6a67a2033da1fc443e5c8d752700350a5512041ceb8",
+    "production-warehouse-sales-954.patch": "b67cf6559a522a83a6ce385991cd8d06fef1b3ae969fefe8feab747b29d910ee",
+    "RuPage-9dad4f063eb2e7cf.js": "9dad4f063eb2e7cfc3f52ac988b9a476ec43b1b0e8db38704b6fe7da28556b80",
+    "SalesReturnList-38852254b8c5f80f.css": "38852254b8c5f80fd09897d8ee77313d490ac82fcf0d9f2eb7f63fc678360196",
+    "SalesReturnList-r31-eb9fef7e860698c5.js": "eb9fef7e860698c5c295d3f1d90d8c0cb391f8c21e61f2e2f123d9c77d47a043"
+  }
+}

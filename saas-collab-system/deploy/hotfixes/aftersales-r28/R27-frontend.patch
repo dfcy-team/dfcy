@@ -1,0 +1,270 @@
+--- a/frontend/src/views/sales-management/OrderAftersales.vue
++++ b/frontend/src/views/sales-management/OrderAftersales.vue
+@@ -54,9 +54,10 @@
+         <p v-if="statsFailed" class="warning">分类统计暂不可用，列表仍可查询。<button class="linkbtn" @click="loadStats">重试统计</button></p>
+         <form class="filters2" @submit.prevent="search">
+           <span>高级筛选</span>
++          <select v-if="fullAccess" v-model="query.dispatch_warehouse" aria-label="发货仓库"><option value="">全部发货仓</option><option v-for="w in warehouses" :key="w.id" :value="w.id">{{ w.name }}</option></select>
+           <select v-if="fullAccess" v-model="query.warehouse" aria-label="接收仓库"><option value="">全部接收仓</option><option v-for="w in warehouses" :key="w.id" :value="w.id">{{ w.name }}</option></select>
+-          <select v-model="query.carrier" aria-label="关联物流"><option value="">全部关联物流</option><option v-for="c in carriers" :key="c">{{ c }}</option></select>
+-          <select v-model="query.date_type" aria-label="时间类型"><option value="">申请 / 取消时间</option><option value="received">最近实收时间</option><option value="due">回仓期限</option><option disabled>平台截止时间（暂不支持筛选）</option></select>
++          <select v-model="query.carrier" aria-label="关联物流"><option value="">全部发货物流</option><option v-for="c in carriers" :key="c">{{ c }}</option></select>
++          <select v-model="query.date_type" aria-label="时间类型"><option value="">申请 / 取消时间</option><option value="received">最近实收时间</option><option value="due">回仓期限</option><option value="platform">平台截止时间</option></select>
+           <input v-model="dates[0]" type="date" aria-label="开始日期">至<input v-model="dates[1]" type="date" aria-label="结束日期">
+           <input v-model.trim="query.external_order_id" maxlength="191" type="search" placeholder="订单号 / 售后 ID / SKU / 退货运单号" aria-label="综合搜索">
+           <el-button type="primary" native-type="submit">查询</el-button><el-button @click="reset">重置</el-button>
+@@ -69,21 +70,25 @@
+         </form>
+       </section>
+       <div class="tools">
++        <small>分类数按可见范围统计，列表总数按当前筛选统计。</small>
++        <label><input type="checkbox" v-model="showExempt" @change="toggleExempt"> 显示已确认无需回仓的取消订单</label>
+         <b>{{ loading ? '查询中…' : error ? '读取失败' : total===null ? '正在统计总数…' : '共 '+total+' 项' }}</b>
+         <span class="hint">满 14 天仍未收齐，转人工核对。退款单按平台批准时间起算。<template v-if="settings.last_run_at">上次查仓 {{ time(settings.last_run_at) }}</template></span>
+-        <select v-model="query.sort" aria-label="排序" @change="search"><option value="">申请时间降序</option><option value="old">申请时间升序</option><option value="due">回仓期限优先</option><option disabled>平台截止优先（暂不支持排序）</option></select>
++        <select v-model="query.sort" aria-label="排序" @change="search"><option value="">申请时间降序</option><option value="old">申请时间升序</option><option value="due">回仓期限优先</option><option value="platform">平台截止优先</option></select>
+         <el-button v-if="auth.hasPermission('sales_management.export')" :disabled="!total || loading || busy" @click="exportRows">导出 CSV</el-button>
+         <el-button v-if="canManage && fullAccess" :disabled="busy || !settings.warehouse_bound" @click="confirmLookup">批量查仓</el-button>
+-        <el-button type="primary" :loading="loading" @click="refreshList">刷新售后</el-button>
++        <el-button type="primary" :loading="loading" @click="refreshList" title="重新读取 SaaS 已同步数据">刷新售后</el-button>
++        <a v-if="auth.hasPermission('integrations.view') && auth.hasPermission('menu.integrations.integrations_sync_jobs.view')" href="/integrations/sync-jobs" target="_blank" rel="noopener">平台同步任务</a>
+       </div>
+       <div class="listpan" v-loading="loading" aria-label="订单售后列表"><div class="inner">
+         <div class="listgrid head"><div v-for="label in ['产品信息','金额','售后','状态','退货','订单','买家与处理人','操作']" :key="label">{{ label }}</div></div>
+         <article v-for="row in rows" :key="row.source_key" class="bill record">
+           <div class="headline">
+             <b>订单号　<strong>{{ row.external_order_id || '—' }}</strong></b>
+-            <span class="flag" :class="{bad:['failed','review'].includes(row.return_status),good:row.return_status==='received'}">{{ stockGroups[row.stock_group] || returnLabel(row) }}</span>
++            <span class="flag" :class="{bad:['failed','review'].includes(row.return_status),good:row.return_status==='received'}">{{ row.restriction ? returnLabel(row) : stockGroups[row.stock_group] || returnLabel(row) }}</span>
+             <span>售后 ID　{{ row.external_return_id || '—' }}</span>
+             <span>接收仓　{{ row.restriction==='platform_validation'?'平台验货仓':row.warehouse_name || '待确认' }}</span>
++            <span class="attn" v-if="nearestDeadline(row)">平台截止　{{ time(nearestDeadline(row)) }}</span>
+             <span v-if="row.tracking?.due_at">回仓期限　{{ time(row.tracking.due_at) }}</span>
+             <b class="shopname">{{ platformName(row.platform) }}　{{ row.store.code }} · {{ row.country }}</b>
+           </div>
+@@ -96,8 +101,8 @@
+               <small v-if="row.more_items">另有商品，请查看详情</small>
+               <small v-if="!row.products?.length">未关联商品明细</small>
+             </div>
+-            <div data-h="金额"><small>退款金额</small><b>{{ row.refund_amount == null ? '不适用' : row.refund_amount+' '+row.currency }}</b></div>
+-            <div data-h="售后">{{ types[row.type_group] || '待核对' }}<small v-if="sourceLabel(row.source_type)!==types[row.type_group]">{{ sourceLabel(row.source_type) }}</small></div>
++            <div data-h="金额"><small>{{ row.source_type==='refund_return' && ['pending','negotiating','processing','disputed'].includes(row.phase_group) ? '申请退款' : '退款金额' }}</small><b>{{ row.refund_amount == null ? '不适用' : row.refund_amount+' '+row.currency }}</b></div>
++            <div data-h="售后">{{ types[row.type_group] || '待核对' }}<small v-if="row.offer_deadline">协商方案待响应</small><small v-if="sourceLabel(row.source_type)!==types[row.type_group]">{{ sourceLabel(row.source_type) }}</small></div>
+             <div data-h="状态">{{ phases[row.phase_group] || '待核对' }}<small title="根据售后类型和回仓记录判断，不代表承运商实时轨迹">退货　{{ routes[row.route] || '待核对' }}</small><small v-if="row.tracking?.timed_out_at" class="attn">曾超时，保留历史</small></div>
+             <div data-h="退货">{{ row.tracking?.tracking_no || '—' }}<small v-for="(leg,i) in row.reverse_legs" :key="i">
+                 {{ row.platform==='lazada' ? '退货单行' : '买家退货物流' }}　{{ leg.carrier }}
+@@ -106,6 +111,9 @@
+               </small>
+               <small v-if="row.reverse_more">其余退货记录见详情</small>
+               <small v-if="row.carrier">关联发货物流　{{ row.carrier }}</small><small v-else-if="!row.reverse_legs">暂无物流信息</small>
++              <small v-if="row.tracking?.last_checked_at">上次查仓 {{ time(row.tracking.last_checked_at) }}</small>
++              <small v-if="lookupWarnings[row.tracking?.lookup_state]" class="attn">{{ lookupWarnings[row.tracking.lookup_state] }}</small>
++              <small v-if="row.tracking?.requires_return && row.tracking.lines?.length">未收 {{ row.tracking.lines.reduce((n,l)=>n+l.remaining,0) }} 件</small>
+               <small>已收 / 应收　{{ quantityLabel(row) }}</small>
+               <small v-if="row.return_status==='failed' && row.tracking?.lines?.length" class="attn">入库失败 {{ row.tracking.lines.reduce((n,l)=>n+l.remaining,0) }} 件</small>
+               <small v-for="(entry,index) in row.receipts" :key="index">{{ entry.sku }} · {{ time(entry.at) }}<template v-if="entry.quality"> 良品 {{ entry.quality.good }} / 不良 {{ entry.quality.bad }} / 销毁 {{ entry.quality.destroyed }}</template><template v-else> 品质待核</template></small>
+@@ -114,16 +122,22 @@
+               <small v-for="(due,action) in row.seller_deadlines" :key="action" class="attn">{{ sellerActionLabels[action] }} {{ time(due) }}</small>
+               <small v-if="row.offer_deadline" class="attn">协商截止 {{ time(row.offer_deadline) }}</small>
+               <small v-if="row.response_deadline">售后响应截止 {{ time(row.response_deadline) }}</small>
+-              <small>申请 / 取消</small>{{ time(row.source_at) }}<small v-if="row.tracking?.pending_since">起算 {{ time(row.tracking.pending_since) }}</small></div>
++              <small v-if="row.source_finished_at">来源同步完成 {{ time(row.source_finished_at) }}</small><small v-if="row.ordered_at">下单 {{ time(row.ordered_at) }}</small><small v-if="row.shipped_at">发货 {{ time(row.shipped_at) }}</small><small v-if="row.tracking?.approved_at">批准退货 {{ time(row.tracking.approved_at) }}</small><small>申请 / 取消</small>{{ time(row.source_at) }}<small v-if="row.tracking?.pending_since">起算 {{ time(row.tracking.pending_since) }}</small></div>
+             <div data-h="买家与处理人"><small>{{ row.buyer_id_masked ? '买家 ID '+row.buyer_id_masked : row.buyer_masked ? '买家 '+row.buyer_masked : '暂无买家账号' }}</small>
+               <small v-if="!row.buyer_id_masked && !row.buyer_masked && row.recipient_masked">收件人 {{ row.recipient_masked }}</small>{{ row.handler || (canManage ? '暂无平台处理记录' : '—') }}</div>
+             <div data-h="操作">
+-              <button v-if="row.source_type==='refund_return' && row.restriction!=='exchange' && auth.hasPermission('sales_management.aftersales.decide')" class="linkbtn" @click="actionKey=actionKey===row.source_key ? null : row.source_key">{{ actionKey===row.source_key ? '收起处理' : '平台售后处理' }}</button>
++              <button v-if="row.source_type==='refund_return' && row.restriction!=='exchange' && auth.hasPermission('sales_management.aftersales.decide')" class="linkbtn" @click="intent='';actionKey=actionKey===row.source_key ? null : row.source_key">{{ actionKey===row.source_key ? '收起处理' : '平台售后处理' }}</button>
++              <template v-if="actionKey!==row.source_key && row.source_type==='refund_return' && !row.restriction && ['pending','negotiating','processing','disputed'].includes(row.phase_group) && auth.hasPermission('sales_management.aftersales.decide')">
++                <button v-if="row.platform==='shopee' && row.offer_deadline" class="linkbtn" @click="intent='accept';actionKey=row.source_key">核对买家方案</button>
++                <button v-if="row.platform==='shopee' || row.platform==='lazada'" class="linkbtn" @click="intent='dispute';actionKey=row.source_key">核对争议资格</button>
++                <button v-else-if="row.platform==='tiktok'" class="linkbtn" @click="intent='evidence';actionKey=row.source_key">核对举证资格</button>
++              </template>
+               <button v-if="canManage && fullAccess && !row.restriction && row.tracking?.requires_return && !['received','cancelled'].includes(row.return_status)" class="linkbtn" :disabled="busy" @click="lookupRow(row)">查询回仓</button>
++              <button v-if="row.receipts?.length || row.tracking?.requires_return" class="linkbtn" @click="showReceipts(row.source_key)">入库明细</button>
+               <button class="linkbtn" @click="openCase(row.source_key)">{{ ['review','failed'].includes(row.return_status) ? '人工核对' : '详情' }}</button>
+             </div>
+           </div>
+-          <AftersalesDecisions v-if="actionKey===row.source_key && row.source_type==='refund_return' && row.restriction!=='exchange' && auth.hasPermission('sales_management.aftersales.decide')" class="inline-actions" :key="row.source_key" :detail="row" />
++          <AftersalesDecisions v-if="actionKey===row.source_key && row.source_type==='refund_return' && row.restriction!=='exchange' && auth.hasPermission('sales_management.aftersales.decide')" class="inline-actions" :intent="intent" :key="row.source_key" :detail="row" />
+           <div class="reasonline">原因　{{ row.reason || '未提供' }}<button class="linkbtn" @click="openCase(row.source_key)">查看详情</button></div>
+         </article>
+         <p v-if="!rows.length" class="empty">{{ loading ? '正在读取售后记录…' : error ? '本次读取失败，不能据此判断没有数据。' : '当前筛选范围没有售后记录。' }}</p>
+@@ -210,8 +224,10 @@
+           </p>
+         </section>
+         <p v-if="detail.return_status==='review'">请核对批准退货时间、查仓结果或冲突单据。未将查询失败认定为丢失。</p>
+-        <details open>
++        <details open ref="receiptPanel">
+           <summary>入库明细与财务核对依据</summary>
++          <p v-if="detail.source_type==='refund_return'">退款单号 {{ detail.platform_record?.external_refund_id || '待核对' }} · 实际入账以平台账单为准</p>
++          <a v-if="auth.hasPermission('finance.view') && auth.hasPermission('menu.finance.finance_statements.view')" href="/finance/statements" target="_blank" rel="noopener">核对退款及成本账单</a>
+           <p>申请及操作回执不作为退款入账凭证。退款按实际退款日核对，成本按原出库批次和汇率核对。</p>
+           <p v-if="detail.restriction==='platform_validation'">平台验货仓签收不冲回商家成本。</p>
+           <p v-else-if="detail.return_status==='not_required'">无需商家回仓，不冲回退货成本。</p>
+@@ -278,7 +294,7 @@
+ </template>
+
+ <script setup>
+-import { computed, onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue';
++import { nextTick, computed, onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue';
+ import { ElMessageBox } from 'element-plus';
+ import { requestApi, downloadApiFile } from '../../api/request';
+ import AftersalesRequests from './AftersalesRequests.vue';
+@@ -292,7 +308,8 @@
+ const tab = ref('cases'), rows = ref([]), total = ref(0), page = ref(1), dates = ref([]), stores = ref([]);
+ const loading = ref(false), busy = ref(false), error = ref(''), feedback = ref(''), settingsError = ref(''), fullAccess = ref(false);
+ const optionsError = ref('');
+-const query = reactive({ external_order_id: '', source_type: '', stock_group: '', platform: '', store_id: '', currency: '', sku: '', phase_group: '', type_group: '', warehouse:'', carrier:'', date_type:'', tracking:'', route:'', sort:''  });
++const showExempt = ref(false);
++const query = reactive({ external_order_id: '', source_type: '', stock_group: '', platform: '', store_id: '', currency: '', sku: '', phase_group: '', type_group: '', warehouse:'', dispatch_warehouse:'', carrier:'', date_type:'', tracking:'', route:'', sort:''  });
+ const settings = reactive({ version: 0, interval_minutes: 60, is_enabled: false, warehouse_bound: false });
+ const warehouses = ref([]), receiptSearch = ref(''), unmatchedOnly = ref(true);
+ const platforms = computed(() => [...new Set(stores.value.map(item => item.platform_type))]);
+@@ -309,7 +326,18 @@
+   SELLER_RESPOND_RETURN: '退货响应截止',
+   SELLER_RESPOND_REFUND: '退款响应截止',
+ };
++const lookupWarnings = {
++  conflict:'实收凭证冲突，需人工核对', ambiguous:'多笔可能匹配，需人工核对',
++  unverified:'回仓凭证待核对', no_authorization:'缺少查仓授权', incomplete:'查仓未完成，保留上次结果',
++  failed:'查仓失败，请重试', error:'查仓失败，请重试'
++};
++function nearestDeadline(row) {
++  const dates = [row.response_deadline,row.offer_deadline,...Object.values(row.seller_deadlines || {})]
++    .filter(Boolean).map(t=>Date.parse(t)).filter(Number.isFinite);
++  return dates.length ? Math.min(...dates) : null;
++}
+ function time(value) { return value ? new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '—'; }
++const intent = ref('');
+ const actionKey = ref(null);
+ const expanded = ref(false), more = ref(false), requestsPanel = ref(null);
+ const stats = shallowRef(null), statsFailed = ref(false), carriers = ref([]), unmatched = ref(null);
+@@ -318,7 +346,7 @@
+ const sources = { '':'全部', refund_return:'退款退货', cancelled:'取消订单', warehouse_return:'仓库退回' };
+ const types = { return_refund:'退货退款',refund_only:'仅退款',order:'异常退回',cancelled:'取消订单',platform_validation:'平台验货',exchange:'换货',replacement:'补发',unknown:'待核对' };
+ const phases = { pending:'待卖家处理',negotiating:'协商中',disputed:'平台介入',processing:'处理中',completed:'已完成',rejected:'已拒绝',cancelled:'已取消',closed:'已关闭',unknown:'待核对' };
+-const stockGroups = { pending:'待入库',partial:'部分入库',received:'已入库',failed:'入库失败',not_required:'无需入库',review:'待人工核对',unknown:'待核对' };
++const stockGroups = { pending:'待入库',partial:'部分入库',received:'已入库',failed:'入库失败',not_required:'无需入库',review:'待人工核对',arrived:'已到仓待处理',unknown:'回仓要求待确认' };
+ const routes = { validation:'平台验货',none:'无需退回',closed:'已关闭',returned:'已退回',partial:'部分退回',waiting:'待退回',unknown:'待核对' };
+ const scopeStores = computed(() => stores.value.filter(item => !query.platform || item.platform_type === query.platform));
+ const visibleStores = computed(() => expanded.value ? scopeStores.value : scopeStores.value.filter((item,i) => i < 10 || item.id === query.store_id));
+@@ -347,12 +375,17 @@
+   const id=++statsSeq;
+   statsFailed.value=false;
+   try {
+-    const data=await api({url:BASE,params:{facets:1,unified:1},timeout:25000});
++    const data=await api({url:BASE,params:{facets:1,unified:1,hide_exempt:showExempt.value?0:1},timeout:25000});
+     if (!disposed && id===statsSeq) {
+       stats.value=data;
+       if (total.value===null) total.value=channelCount();
+     }
+   } catch { if (!disposed && id===statsSeq) { stats.value=null; statsFailed.value=true; if (total.value===null && !loading.value) load(); } }
++}
++function toggleExempt() {
++  stats.value=null;
++  page.value=1;
++  refreshList();
+ }
+ function refreshList() { loadStats(); load(); }
+ function exportRows() {
+@@ -377,7 +410,7 @@
+     actionKey.value=null;
+   const id = ++sequence; loading.value = true; error.value = '';
+   try {
+-    const params = tab.value === 'cases' ? { ...query, unified:1, combined_search:1, date_from: dates.value?.[0], date_to: dates.value?.[1] } : { search: receiptSearch.value, unmatched: String(unmatchedOnly.value) };
++    const params = tab.value === 'cases' ? { ...query, hide_exempt:showExempt.value?0:1, unified:1, combined_search:1, date_from: dates.value?.[0], date_to: dates.value?.[1] } : { search: receiptSearch.value, unmatched: String(unmatchedOnly.value) };
+     const data = await api({ url: BASE + (tab.value === 'receipts' ? 'receipts/' : ''), params: { ...params, ...(initial === true ? {defer_count:1} : {}), page: page.value, page_size: 20 } });
+     if (disposed || id !== sequence) return;
+     if (tab.value==='cases') applied.value=params;
+@@ -446,6 +479,12 @@
+   });
+ }
+ const lookupEvidence = ref([]);
++const receiptPanel = ref(null);
++async function showReceipts(key) {
++  await openCase(key);
++  await nextTick();
++  if (detail.value?.source_key === key) receiptPanel.value?.scrollIntoView({block:'start'});
++}
+ async function openCase(key) {
+     actionKey.value=null;
+   lookupEvidence.value = [];
+--- a/frontend/src/views/sales-management/AftersalesDecisions.vue
++++ b/frontend/src/views/sales-management/AftersalesDecisions.vue
+@@ -12,6 +12,7 @@
+     <el-dialog :model-value="!!active" append-to-body width="min(460px,94vw)" :title="active?.label" :show-close="!busy"
+                :close-on-click-modal="false" :close-on-press-escape="!busy" @close="active=null">
+       <template v-if="active">
++        <p v-if="detail.platform==='shopee' && active.name==='dispute'">卖家邮箱使用店铺已配置的联系邮箱。</p>
+         <p>{{ detail.store.code }} · {{ detail.external_return_id }} · 申请 {{ detail.refund_amount }} {{ detail.currency }}</p>
+         <el-form label-position="top" @submit.prevent>
+           <el-form-item v-if="active.lines" label="选择本次退款的退货行（仅处理一行）">
+@@ -33,11 +34,12 @@
+             <input type="file" accept="image/png,image/jpeg" @change="image=$event.target.files[0]" />
+           </el-form-item>
+           <p v-if="reason==='46' && active.modules?.[reason]?.length===0">未收到退回商品，请填写争议说明，无需上传图片。</p>
+-          <p v-if="groups.length">按组上传凭证，至少一张，每组一张 JPG 或 PNG，最多 2 MiB。</p>
++          <p v-if="groups.length">按组上传凭证，至少一张，每组最多 5 张 JPG 或 PNG，每张最多 2 MiB，合计最多 10 MiB。</p>
+           <el-form-item v-for="group in groups" :key="reason+'-'+group.module_index"
+                         :label="(group.is_required?'必填 · ':'选填 · ')+group.requirement">
+-            <input type="file" accept="image/png,image/jpeg" :disabled="busy"
+-                   @change="proofs[group.module_index]=$event.target.files[0]" />
++            <input type="file" multiple accept="image/png,image/jpeg" :disabled="busy"
++                   @change="selectFiles(group.module_index,$event.target)" />
++            <img v-for="url in previews[group.module_index]" :key="url" :src="url" width="64" height="64" style="object-fit:contain" alt="凭证预览" />
+           </el-form-item>
+         </el-form>
+         <p v-if="state.production" role="alert">正式店铺操作，提交后可能产生真实退款。请核对订单和金额。</p>
+@@ -53,16 +55,38 @@
+ <script setup>
+ import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
+ import { requestApi } from '../../api/request';
+-const props = defineProps({ detail:{ type:Object, required:true } });
++const props = defineProps({ intent:String, detail:{ type:Object, required:true } });
+ const url = '/api/internal/commerce/aftersales/decisions/'+encodeURIComponent(props.detail.source_key)+'/';
+ const state = ref({}), error = ref(''), busy = ref(false), active = ref(null);
+ const reason = ref(''), comment = ref(''), amount = ref(''), image = shallowRef(null);
+ const proofs = ref({}), lineId = ref('');
+ const groups = computed(() => active.value?.modules?.[reason.value] || []);
+-watch([reason,active], () => { proofs.value = {}; }, { flush:'sync' });
++const previews = ref({});
++function clearProofs() {
++  Object.values(previews.value).flat().forEach(url => URL.revokeObjectURL(url));
++  proofs.value = {}; previews.value = {};
++}
++onUnmounted(clearProofs);
++function selectFiles(key,input) {
++  (previews.value[key] || []).forEach(url => URL.revokeObjectURL(url));
++  delete proofs.value[key]; delete previews.value[key]; error.value = '';
++  const files = Array.from(input.files);
++  if (!files.length) return;
++  const total = Object.values(proofs.value).flat().concat(files).reduce((sum,f)=>sum+f.size,0);
++  if (files.length>5 || total>10485760 || files.some(f=>f.size>2097152 || !['image/jpeg','image/png'].includes(f.type))) {
++    input.value=''; error.value='请检查凭证格式、数量和大小'; return;
++  }
++  proofs.value[key]=files;
++  previews.value[key]=files.map(f=>URL.createObjectURL(f));
++}
++watch([reason,active], clearProofs, { flush:'sync' });
+ const status = { sending:'提交中', unknown:'结果待回查', submitted:'等待回执', confirmed:'平台已确认操作', rejected:'平台未接受操作' };
+ const controller = new AbortController();
+-onMounted(load);
++onMounted(async () => {
++  await load();
++  const match = props.intent && state.value.options?.find(o=>o.name===props.intent);
++  if (match && !controller.signal.aborted) choose(match);
++});
+ onUnmounted(() => controller.abort());
+ async function load(verify = false) {
+   error.value = ''; state.value = {};
+@@ -100,8 +124,8 @@
+   if (option) {
+     if (option.lines) data.append('line_id',lineId.value);
+     for (const group of groups.value) {
+-      const file = proofs.value[group.module_index];
+-      if (file) data.append('proof_'+group.module_index,file);
++      (proofs.value[group.module_index] || []).forEach((file,i) =>
++        data.append('proof_'+group.module_index+(i ? '_'+(i+1) : ''),file));
+     }
+     for (const [name,value] of Object.entries({ reason:reason.value, comment:comment.value, amount:amount.value, image:image.value })) {
+       if (value) data.append(name,value);

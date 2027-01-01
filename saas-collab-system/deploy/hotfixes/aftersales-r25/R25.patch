@@ -1,0 +1,117 @@
+--- a/backend/apps/sales_management/aftersales_api.py
++++ b/backend/apps/sales_management/aftersales_api.py
+@@ -26,9 +26,10 @@
+
+ def source_rows(request, permission=READ):
+     from .views import _apply_dimensions
+-    orders = filter_sales_queryset(request.user, permission, SalesOrder.objects.filter(tenant=request.user.tenant))
++    cache = getattr(request, '_permission_resolution_cache', None)
++    orders = filter_sales_queryset(request.user, permission, SalesOrder.objects.filter(tenant=request.user.tenant), permission_cache=cache)
+     refunds = filter_sales_queryset(request.user, permission, RefundReturn.objects.filter(tenant=request.user.tenant),
+-        {'store_ids': 'store_id', 'platforms': 'platform__platform_type', 'regions': 'store__country_code'})
++        {'store_ids': 'store_id', 'platforms': 'platform__platform_type', 'regions': 'store__country_code'}, permission_cache=cache)
+     orders = orders.annotate(source_at=Coalesce('cancelled_at_utc', 'updated_at_utc'))
+     date_type = request.query_params.get('date_type') or 'requested'
+     if date_type not in ('requested', 'due', 'received'):
+@@ -212,7 +213,10 @@
+     counts = {}
+     for index, group in enumerate(groups):
+         for batch in facet_batches(group, index == 0):
+-            for row in batch.order_by().values('platform_id', *fields).annotate(n=Count('pk', distinct=True)).iterator(chunk_size=256):
++            # Cancelled orders use only forward joins and scalar subqueries.
++            # MySQL can group them without sorting distinct primary keys.
++            count = Count('*') if index == 0 and connections[group.db].vendor == 'mysql' else Count('pk', distinct=True)
++            for row in batch.order_by().values('platform_id', *fields).annotate(n=count).iterator(chunk_size=256):
+                 platform = row['platform_id']
+                 if platform not in counts:
+                     counts[platform] = {k: Counter() for k in (*fields, 'route')}
+@@ -324,12 +328,12 @@
+     def get(self, request):
+         from .views import _pagination
+         orders, refunds = source_rows(request)
+-        warehouse_orders = orders.exclude(normalized_status='cancelled').filter(pk__in=Subquery(visible_cases(request.user).filter(source_key__startswith='order:').values('order_id')))
++        cases = visible_cases(request.user)
++        warehouse_orders = orders.exclude(normalized_status='cancelled').filter(pk__in=Subquery(cases.filter(source_key__startswith='order:').values('order_id')))
+         warehouse_orders = warehouse_orders.order_by().annotate(source_key=Concat(Value('order:'), Cast('pk', CharField())))
+         orders = orders.filter(normalized_status='cancelled').order_by().annotate(
+             source_key=Concat(Value('cancelled:'), Cast('pk', CharField())))
+         refunds = refunds.order_by().annotate(source_key=Concat(Value('refund:'), Cast('pk', CharField())), source_at=F('requested_at_utc'))
+-        cases = visible_cases(request.user)
+         now = timezone.now()
+         def prepare(qs, kind):
+             return with_route(list_fields(qs, kind, cases, now))
+@@ -409,7 +413,8 @@
+
+         def records(entries):
+
+-            case_map = {item.source_key: item for item in visible_cases(request.user).filter(source_key__in=[row['source_key'] for row in entries]).select_related('warehouse').prefetch_related('allocations__line__receipt')}
++            scoped_cases = visible_cases(request.user) if exporting else cases
++            case_map = {item.source_key: item for item in scoped_cases.filter(source_key__in=[row['source_key'] for row in entries]).select_related('warehouse').prefetch_related('allocations__line__receipt')}
+             for case in case_map.values():
+                 received = {}
+                 for allocation in case.allocations.all():
+--- a/frontend/src/views/sales-management/OrderAftersales.vue
++++ b/frontend/src/views/sales-management/OrderAftersales.vue
+@@ -502,11 +502,11 @@
+   return action(async () => { await api({ method: 'post', url: BASE + `allocations/${item.id}/unlink/`, data: { expected_version: row.version, reason } }); feedback.value = '关联已解除，实收记录和操作历史均保留。'; await load(); });
+ }
+ onMounted(async () => {
+-  const firstPage = load();
++  await load();
++  if (disposed) return;
++  if (statsSeq === 0) loadStats();
++  loadOptions();
+   loadSettings();
+-  loadOptions();
+-  await firstPage;
+-  if (!disposed && statsSeq === 0) loadStats();
+ });
+ onUnmounted(() => { disposed = true; ++sequence; ++detailSequence; ++matchingSequence; });
+ </script>
+--- a/frontend/src/views/auth/Login.vue
++++ b/frontend/src/views/auth/Login.vue
+@@ -58,7 +58,6 @@
+                 autocomplete="current-password"
+                 placeholder="请输入密码"
+                 show-password
+-                @keyup.enter="handleLogin"
+               />
+             </el-form-item>
+             <el-button class="login-submit" type="primary" native-type="submit" :loading="auth.loading">
+@@ -105,19 +104,25 @@
+   password: [{ required: true, message: '请输入密码', trigger: 'blur' }]
+ };
+
++let loginPending = false;
+ async function handleLogin() {
+-  if (completingFeishu.value || disposed) return;
+-  const valid = await formRef.value?.validate().catch(() => false);
+-  if (!valid) return;
+-  const response = await auth.login(form);
+-  if (!response.success) {
+-    auth.errorMessage = response.http_status === 401 ? '用户名或密码错误。' : response.message;
+-    return;
++  if (completingFeishu.value || disposed || loginPending) return;
++  loginPending = true;
++  try {
++    const valid = await formRef.value?.validate().catch(() => false);
++    if (!valid) return;
++    const response = await auth.login(form);
++    if (!response.success) {
++      auth.errorMessage = response.http_status === 401 ? '用户名或密码错误。' : response.message;
++      return;
++    }
++    ElMessage.success('登录成功');
++    const redirect = safeLocalRedirect(route.query.redirect);
++    takeApprovalReturn();
++    await router.replace(redirect);
++  } finally {
++    loginPending = false;
+   }
+-  ElMessage.success('登录成功');
+-  const redirect = safeLocalRedirect(route.query.redirect);
+-  takeApprovalReturn();
+-  router.replace(redirect);
+ }
+
+ async function refreshQr() {

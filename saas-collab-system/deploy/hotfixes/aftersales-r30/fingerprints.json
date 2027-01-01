@@ -1,0 +1,21 @@
+{
+  "files_lf": {
+    "backend/apps/sales_management/aftersales_api.py": [
+      "48272fd9d3b39c650c91d988e3555d1d9f9f3faa9e46b2ea41b20529e9efaca7",
+      "7ac9709ddd0196c71214d090ea45b500c79c08d38e662e129d03d6ca13a159f0"
+    ],
+    "frontend/src/views/sales-management/AftersalesDecisions.vue": [
+      "8a8581f814afd289be64b7a3a2b6e8d78165ce9539d094bf227fdcccf6424eda",
+      "ddbfbd0fa4ffc67f0d11b02d86fc6b8725dab0876b4947890bae97c76d8161ca"
+    ],
+    "frontend/src/views/sales-management/OrderAftersales.vue": [
+      "542ab42d75367d864b31dcd7ba189f2ce8721302cad0bde037fc0ac5b22af248",
+      "b8c04dddd838ebe5ec7065f6d37b81d0f80dfcee235dae4c99ec37595c1c7890"
+    ]
+  },
+  "artifacts": {
+    "R30.patch": "c3dd1c6ccf75eccd8ba199a64db54bd970fca56c56ed58145cd190f5c113b795",
+    "SalesReturnList-9763b2ad9ac97521.css": "9763b2ad9ac9752110afc4b38bcab4c7d43032918b6895eb1fdc29c3666a5880",
+    "SalesReturnList-r30-1f2681be2b5ea4d2.js": "1f2681be2b5ea4d2ce93bbec84adaaf2963ef7c00bdd958148a111d24e504351"
+  }
+}

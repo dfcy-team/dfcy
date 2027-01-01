@@ -1,0 +1,592 @@
+--- a/backend/apps/sales_management/aftersales_api.py
++++ b/backend/apps/sales_management/aftersales_api.py
+@@ -24,8 +24,28 @@
+     write_permission_code = MANAGE
+ 
+ 
++def _case_dimensions(qs, request, date_field):
++    from types import SimpleNamespace
++    from .views import _apply_dimensions
++
++    params = request.query_params
++    if params.get('platform'):
++        # Resolve small tenant platform sets before sorting the large order branches.
++        model = SalesOrder._meta.get_field('platform').remote_field.model
++        ids = getattr(request, '_aftersales_platform_ids', None)
++        if ids is None:
++            ids = list(model.objects.filter(tenant=request.user.tenant, platform_type=params['platform'])
++                       .order_by().values_list('pk', flat=True)[:101])
++            request._aftersales_platform_ids = ids
++        if len(ids) <= 100:
++            qs = qs.filter(platform_id__in=ids)
++            params = params.copy()
++            params.pop('platform')
++            request = SimpleNamespace(query_params=params)
++    return _apply_dimensions(qs, request, date_field=date_field, region_field='store__country_code')
++
++
+ def source_rows(request, permission=READ):
+-    from .views import _apply_dimensions
+     cache = getattr(request, '_permission_resolution_cache', None)
+     orders = filter_sales_queryset(request.user, permission, SalesOrder.objects.filter(tenant=request.user.tenant), permission_cache=cache)
+     refunds = filter_sales_queryset(request.user, permission, RefundReturn.objects.filter(tenant=request.user.tenant),
+@@ -34,8 +54,8 @@
+     date_type = request.query_params.get('date_type') or 'requested'
+     if date_type not in ('requested', 'due', 'received', 'platform'):
+         raise ValidationError('不支持的日期类型。')
+-    orders = _apply_dimensions(orders, request, date_field='source_at' if date_type == 'requested' else None, region_field='store__country_code')
+-    refunds = _apply_dimensions(refunds, request, date_field='requested_at_utc' if date_type == 'requested' else None, region_field='store__country_code')
++    orders = _case_dimensions(orders, request, 'source_at' if date_type == 'requested' else None)
++    refunds = _case_dimensions(refunds, request, 'requested_at_utc' if date_type == 'requested' else None)
+     search = request.query_params.get('external_order_id', '').strip()
+     if search:
+         order_filter = Q(external_order_id__icontains=search)
+@@ -312,6 +332,9 @@
+         buyer = (data if platform == 'tiktok' else info).get('buyer_id_masked')
+         if isinstance(buyer, str) and len(buyer) == 7 and buyer.startswith('***') and buyer[3:].isdigit():
+             row['buyer_id_masked'] = buyer
++    if platform == 'tiktok':
++        row['reverse_case_status'] = source.raw_status
++        row['reverse_case_updated'] = source.updated_at_utc
+     if platform == 'tiktok' and info.get('seller_deadlines'):
+         row['seller_deadlines'] = info['seller_deadlines']
+     if platform == 'shopee' and info:
+@@ -322,8 +345,11 @@
+             row['response_deadline'] = timestamp(info.get('response_deadline'))
+             row['offer_deadline'] = timestamp(info.get('offer_deadline'))
+             offer = info.get('buyer_offer')
+-            if isinstance(offer, dict) and offer.get('currency') == source.currency and row['offer_deadline']:
++            if isinstance(offer, dict) and offer.get('currency') == source.currency:
+                 row['buyer_offer'] = {key: offer.get(key) for key in ('kind','amount','currency')}
++        # Display only. Warehouse matching requires independent receipt evidence.
++        if info.get('reverse_number') or info.get('reverse_status'):
++            row['reverse_legs'] = [{'number': info.get('reverse_number', ''), 'status': info.get('reverse_status', '')}]
+     snapshots = data.get('platform_return_logistics')
+     snap = snapshots.get(source.external_return_id) if isinstance(snapshots, dict) else None
+     if not isinstance(snap, dict) or snap.get('status') != 'ok' or snap.get('return_sn') != source.external_return_id:
+@@ -354,9 +380,6 @@
+             if not detail and len(rows) == 2:
+                 break
+     if rows:
+-        if detail and platform == 'tiktok':
+-            row['reverse_case_status'] = source.raw_status
+-            row['reverse_case_updated'] = source.updated_at_utc
+         row['reverse_legs'] = rows
+         row['reverse_more'] = len(legs) > len(rows)
+         row['reverse_collected'] = timestamp(snap.get('collected_at_utc'))
+@@ -431,7 +454,6 @@
+             orders = orders.annotate(platform_due=for_model)
+             warehouse_orders = warehouse_orders.annotate(platform_due=for_model)
+         def narrow(qs, refund=False):
+-            from .views import _apply_dimensions
+             params = request.query_params
+             if params.get('warehouse'):
+                 qs = qs.filter(warehouse_pk=serializers.IntegerField(min_value=1).run_validation(params['warehouse']))
+@@ -460,7 +482,7 @@
+                 qs = qs.filter(route=params['route'])
+             field = {'due':'deadline','received':'receipt_time','platform':'platform_due'}.get(params.get('date_type'))
+             if field:
+-                qs = _apply_dimensions(qs, request, date_field=field, region_field='store__country_code')
++                qs = _case_dimensions(qs, request, field)
+             return qs
+         orders, refunds, warehouse_orders = narrow(orders), narrow(refunds,True), narrow(warehouse_orders)
+         kind = request.query_params.get('source_type')
+@@ -665,6 +687,8 @@
+         source = source_object(request.user, source_key)
+         case = visible_cases(request.user).filter(source_key=source_key).first()
+         result = source_data(source, case)
++        result['phase_group'] = group_key('phase_group', result['platform_status'])
++        result['type_group'] = group_key('type_group', result['case_type'])
+         return_summary(source, result, detail=True)
+         from .aftersales import expected_skus, outbound_warehouse
+         outbound = outbound_warehouse(case.order) if case and case.order_id else None
+--- a/backend/apps/sales_management/services.py
++++ b/backend/apps/sales_management/services.py
+@@ -359,8 +359,13 @@
+                 buyer = context.get('buyer_id_masked')
+                 if isinstance(buyer, str) and len(buyer) == 7 and buyer.startswith('***') and buyer[3:].isdigit():
+                     info['buyer_id_masked'] = buyer
+-            if store.platform.platform_type == 'shopee' and context.get('buyer_offer'):
+-                info['buyer_offer'] = context['buyer_offer']
++            if store.platform.platform_type == 'shopee':
++                if context.get('buyer_offer'):
++                    info['buyer_offer'] = context['buyer_offer']
++                for key, limit in (('reverse_number', 191), ('reverse_status', 100)):
++                    value = context.get(key)
++                    if isinstance(value, str) and 0 < len(value.strip()) <= limit and value.isprintable():
++                        info[key] = value.strip()
+             contexts = dict(details.get('return_contexts') or {})
+             if contexts.get(external_return_id) != info:
+                 contexts[external_return_id] = info
+--- a/backend/apps/integrations/readonly_clients.py
++++ b/backend/apps/integrations/readonly_clients.py
+@@ -840,7 +840,9 @@
+         if daily_pilot and (not cursor or str(cursor).startswith("rd1:")):
+             overall_start = int(scope["time_from"])
+             overall_end = int(scope["time_to"])
+-            scope_fingerprint = hashlib.sha256(f"{overall_start}:{overall_end}".encode()).hexdigest()[:12]
++            logistics = scope.get("include_logistics") is True
++            suffix = ":reverse4" if logistics else ""
++            scope_fingerprint = hashlib.sha256(f"{overall_start}:{overall_end}{suffix}".encode()).hexdigest()[:12]
+             if cursor:
+                 parts = str(cursor).split(":")
+                 if (len(parts) != 4 or parts[1] != scope_fingerprint
+@@ -855,7 +857,7 @@
+                 window_start, page_no = overall_start, 0
+             time_from = window_start
+             time_to = min(overall_end, window_start + 86400 - 1)
+-            page_size = 20
++            page_size = 4 if logistics else 20
+             response = self._refund_request(
+                 return_list_path,
+                 {
+@@ -899,6 +901,10 @@
+             for (item, _return_id), detail in zip(valid_returns, detail_responses):
+                 raw_responses.append({"endpoint": return_detail_path, "payload": detail})
+                 details.append({**item, **_as_dict(detail.get("response"))})
++                if logistics:
++                    from .shopee_logistics import collect_return_logistics
++                    details[-1]['_platform_logistics'], traces = collect_return_logistics(self, _return_id)
++                    raw_responses.extend(traces)
+             return {"records": details or summaries, "next_cursor": next_cursor, "raw_responses": raw_responses}
+ 
+         page_size = self._detail_page_size(scope, "returns") if history_details else scope["page_size"]
+--- a/backend/apps/integrations/adapters.py
++++ b/backend/apps/integrations/adapters.py
+@@ -1188,6 +1188,8 @@
+             pending = record.get('status') in ('REQUESTED', 'PROCESSING')
+             normalized['return_context'] = {
+                 'buyer_offer': buyer_offer(record, currency),
++                'reverse_status': record.get('reverse_logistics_status'),
++                'reverse_number': record.get('tracking_number'),
+                 'buyer_masked': username.strip()[0] + '***' if isinstance(username, str) and username.strip() else None,
+                 'response_deadline': timestamp(record.get('due_date')) if pending else None,
+                 'offer_deadline': timestamp(negotiation.get('offer_due_date')) if pending and isinstance(negotiation, dict)
+--- a/backend/apps/integrations/sync_services.py
++++ b/backend/apps/integrations/sync_services.py
+@@ -32,2 +32,4 @@
+     )
++    if isinstance(adapter_scope, dict) and adapter_scope.get("include_logistics") is True:
++        allowed += ("include_logistics",)
+     return {
+--- a/frontend/src/views/sales-management/OrderAftersales.vue
++++ b/frontend/src/views/sales-management/OrderAftersales.vue
+@@ -2,7 +2,7 @@
+   <section class="aftersales" :aria-busy="loading">
+     <header class="page-header">
+       <div><h1>订单售后</h1><p>统一核对退款退货、取消订单和仓库回仓。平台处理状态与实际入库状态分别展示。</p></div>
+-      <AftersalesRequests ref="requestsPanel" :manage="canManage" :decide="auth.hasPermission('sales_management.aftersales.decide')" />
++      <AftersalesRequests ref="requestsPanel" @registered="loadStats" :manage="canManage" :decide="auth.hasPermission('sales_management.aftersales.decide')" />
+       <el-button :loading="loading" @click="refreshList">刷新</el-button>
+     </header>
+     <el-alert title="查仓和登记不会发起退款或调整库存。正式店铺售后操作须单独确认。" type="info" :closable="false" show-icon />
+@@ -10,7 +10,7 @@
+     <el-alert v-if="feedback" :title="feedback" type="success" :closable="false" show-icon role="status" />
+     <p v-if="optionsError" class="warning" role="status">{{ optionsError }} <el-button link @click="loadOptions">重试选项</el-button></p>
+     <details v-if="canManage" class="sync-settings">
+-      <summary>仓库退货接口与同步配置 · {{ settings.warehouse_bound ? '已绑定仓库' : '尚未绑定仓库，不执行同步' }}</summary>
++      <summary>仓库退货接口与同步配置 · {{ warehouseSummary }}</summary>
+       <p>默认每小时查询已知回仓单，周期可调整。极风可按退货运单、退货单或唯一 ERP 依据核对；百世 GLINK 按已核对的退货单批量查询，也可用退货运单补查。华磊手动按入库单号查询，定时只核对已同步入库单。ESTP 手动按商品查询近 28 天库存变动，定时只查已同步流水。两者仅提供核对线索。未启用历史补采。</p>
+       <el-alert v-if="settingsError" :title="settingsError" type="warning" :closable="false" />
+       <el-form v-if="fullAccess" inline label-position="top" @submit.prevent="saveSettings">
+@@ -109,11 +109,11 @@
+               <small v-if="!row.products?.length">未关联商品明细</small>
+             </div>
+             <div data-h="金额"><small>{{ row.source_type==='refund_return' && ['pending','negotiating','processing','disputed'].includes(row.phase_group) ? '申请退款' : '退款金额' }}</small><b>{{ row.refund_amount == null ? '不适用' : row.refund_amount+' '+row.currency }}</b></div>
+-            <div data-h="售后">{{ types[row.type_group] || '待核对' }}<small v-if="row.buyer_offer">买家提议 · {{ row.buyer_offer.kind==='REFUND'?'仅退款':'退货退款' }} {{ row.buyer_offer.amount }} {{ row.buyer_offer.currency }}</small><small v-else-if="row.offer_deadline">协商待响应 · 具体方案待核对</small><small v-if="sourceLabel(row.source_type)!==types[row.type_group]">{{ sourceLabel(row.source_type) }}</small></div>
+-            <div data-h="状态">{{ phases[row.phase_group] || '待核对' }}<small title="根据售后类型和回仓记录判断，不代表承运商实时轨迹">退货　{{ routes[row.route] || '待核对' }}</small><small v-if="row.tracking?.timed_out_at" class="attn">曾超时，保留历史</small></div>
++            <div data-h="售后">{{ types[row.type_group] || '待核对' }}<small v-if="row.buyer_offer">买家提议 · {{ row.buyer_offer.kind==='REFUND'?'仅退款':'退货退款' }} {{ row.buyer_offer.amount }} {{ row.buyer_offer.currency }}<template v-if="!row.offer_deadline"> · 协商截止时间待核对</template></small><small v-else-if="row.offer_deadline">协商待响应 · 具体方案待核对</small><small v-if="sourceLabel(row.source_type)!==types[row.type_group]">{{ sourceLabel(row.source_type) }}</small></div>
++            <div data-h="状态">{{ phases[row.phase_group] || '待核对' }}<small v-if="row.platform==='tiktok' && row.reverse_case_status">{{ reverseLabel(row.reverse_case_status) }}</small><small title="根据售后类型和回仓记录判断，不代表承运商实时轨迹">退货　{{ routes[row.route] || '待核对' }}</small><small v-if="row.tracking?.timed_out_at" class="attn">曾超时，保留历史</small></div>
+             <div data-h="退货">{{ row.tracking?.tracking_no || '—' }}<small v-for="(leg,i) in row.reverse_legs" :key="i">
+                 {{ row.platform==='lazada' ? '退货单行' : '买家退货物流' }}　{{ leg.carrier }}
+-                {{ leg.number!==row.tracking?.tracking_no ? leg.number : '' }} {{ leg.status }}
++                {{ leg.number!==row.tracking?.tracking_no ? leg.number : '' }} {{ reverseLabel(leg.status) }}
+                 <template v-if="leg.updated"> · {{ time(leg.updated) }}</template>
+               </small>
+               <small v-if="row.reverse_more">其余退货记录见详情</small>
+@@ -121,7 +121,7 @@
+               <small v-if="row.tracking?.last_checked_at">上次查仓 {{ time(row.tracking.last_checked_at) }}</small>
+               <small v-if="lookupWarnings[row.tracking?.lookup_state]" class="attn">{{ lookupWarnings[row.tracking.lookup_state] }}</small>
+               <small v-if="row.tracking?.requires_return && row.tracking.lines?.length">未收 {{ row.tracking.lines.reduce((n,l)=>n+l.remaining,0) }} 件</small>
+-              <small>已收 / 应收　{{ quantityLabel(row) }}</small>
++              <small>{{ quantityLabel(row) }}</small>
+               <small v-if="row.return_status==='failed' && row.tracking?.lines?.length" class="attn">入库失败 {{ row.tracking.lines.reduce((n,l)=>n+l.remaining,0) }} 件</small>
+               <small v-for="(entry,index) in row.receipts" :key="index">{{ entry.sku }} · {{ time(entry.at) }}<template v-if="entry.quality"> 良品 {{ entry.quality.good }} / 不良 {{ entry.quality.bad }} / 销毁 {{ entry.quality.destroyed }}</template><template v-else> 品质待核</template></small>
+             </div>
+@@ -137,7 +137,6 @@
+               <template v-if="actionKey!==row.source_key && row.source_type==='refund_return' && !row.restriction && ['pending','negotiating','processing','disputed'].includes(row.phase_group) && auth.hasPermission('sales_management.aftersales.decide')">
+                 <button v-if="row.platform==='shopee' && row.offer_deadline" class="linkbtn" @click="intent='accept';actionKey=row.source_key">核对买家方案</button>
+                 <button v-if="row.platform==='shopee' || row.platform==='lazada'" class="linkbtn" @click="intent='dispute';actionKey=row.source_key">核对争议资格</button>
+-                <button v-else-if="row.platform==='tiktok'" class="linkbtn" @click="intent='evidence';actionKey=row.source_key">核对举证资格</button>
+               </template>
+               <button v-if="canManage && fullAccess && !row.restriction && row.tracking?.requires_return && !['received','cancelled'].includes(row.return_status)" class="linkbtn" :disabled="busy" @click="lookupRow(row)">查询回仓</button>
+               <button v-if="row.receipts?.length || row.tracking?.requires_return" class="linkbtn" @click="showReceipts(row.source_key)">入库明细</button>
+@@ -169,28 +168,43 @@
+         <template #empty><span>{{ error ? '读取失败，请重试。' : '暂无待匹配回仓商品。尚未绑定仓库时不会自动拉取，可通过导出文件补充。' }}</span></template>
+       </el-table>
+     </template>
+-    <el-pagination v-if="total!==null" v-model:current-page="page" :page-size="20" :total="total" layout="total, prev, pager, next" :disabled="loading" @current-change="load" />
++    <el-pagination v-if="total!==null && !error" v-model:current-page="page" :page-size="20" :total="total" layout="total, prev, pager, next" :disabled="loading" @current-change="load" />
+ 
+     <el-drawer v-model="detailOpen" title="订单售后详情" size="min(720px, 100vw)" @closed="clearDetail">
+       <el-alert v-if="error" :title="error" type="error" :closable="false" />
+       <p v-if="detailLoading" role="status">正在读取售后详情…</p>
+       <template v-if="detail">
+-        <h2>{{ detail.external_order_id || detail.external_return_id }}</h2><p>{{ detail.store.name }} · {{ detail.platform }} · {{ sourceLabel(detail.source_type) }}</p>
++        <h2>{{ detail.external_order_id || detail.external_return_id }}</h2><p>{{ detail.store.name }} · {{ platformName(detail.platform) }} · {{ sourceLabel(detail.source_type) }}</p>
+         <el-tag :type="stateType(detail.return_status)">{{ returnLabel(detail) }}</el-tag>
++        <details v-if="detail.source_type==='refund_return' && platformRules[detail.platform]">
++          <summary>查看平台规则</summary>
++          <p>{{ platformRules[detail.platform] }}</p>
++          <p>以当前店铺授权、操作权限和本单最新资格为准。平台退款、物流状态与仓库实收分别核对。</p>
++        </details>
+         <p v-if="detail.buyer_masked">买家账号 {{ detail.buyer_masked }}</p>
+         <p v-else-if="detail.buyer_id_masked">买家 ID {{ detail.buyer_id_masked }}</p>
+         <p v-else-if="detail.recipient_masked">收件人 {{ detail.recipient_masked }}（未提供买家账号）</p>
+         <p v-for="(due,action) in detail.seller_deadlines" :key="action">{{ sellerActionLabels[action] }}（北京时间） {{ time(due) }}</p>
+         <p v-if="detail.buyer_offer">同步时买家提议 · {{ detail.buyer_offer.kind==='REFUND'?'仅退款':'退货退款' }} {{ detail.buyer_offer.amount }} {{ detail.buyer_offer.currency }}，处理前以最新核验为准。</p>
++        <p v-if="detail.buyer_offer && !detail.offer_deadline">平台未提供有效协商截止时间，提议仅供核对。</p>
+         <p v-if="detail.offer_deadline">协商截止（北京时间） {{ time(detail.offer_deadline) }}</p>
+         <p v-if="detail.response_deadline">售后响应截止（北京时间） {{ time(detail.response_deadline) }}</p>
+-        <section v-if="detail.reverse_legs" class="reverse">
+-          <strong>退货物流 · {{ { merchant:'退往商家', platform:'退往平台' }[detail.return_destination] || '目的地待确认' }}</strong>
++        <p v-if="detail.platform==='tiktok' && detail.reverse_case_status">平台售后进度 {{ reverseLabel(detail.reverse_case_status) }} · 更新 {{ time(detail.reverse_case_updated) }}</p>
++        <section v-if="detail.platform==='lazada' && detail.platform_record?.items?.length" aria-label="Lazada 逆向订单行">
++          <strong>逆向订单行 · 按行核对商品与退款</strong>
++          <p v-for="item in lazadaRows" :key="item.id">
++            {{ item.line || '行号待核对' }} · {{ item.seller_sku || 'SKU 待核对' }} × {{ item.quantity }}
++            · {{ item.refund_amount == null ? '金额待核对' : item.refund_amount + ' ' + item.currency }}
++            · {{ item.leg ? reverseLabel(item.leg.status) : '行状态待核对' }}
++            <span v-if="item.leg?.number"> · 退货运单 {{ item.leg.number }}</span>
++          </p>
++        </section>
++        <section v-if="detail.reverse_legs?.length" class="reverse">
++          <strong>退货物流{{ detail.platform==='tiktok' ? '' : ' · ' + ({ merchant:'退往商家', platform:'退往平台' }[detail.return_destination] || '目的地待确认') }}</strong>
+           <p v-if="detail.reverse_collected">平台快照读取时间 {{ time(detail.reverse_collected) }}（北京时间）</p>
+           <div v-for="(leg,i) in detail.reverse_legs" :key="i">
+             <p>{{ leg.carrier }} {{ leg.number || '暂无退货运单号' }} {{ leg.line ? ' · 退货单行 '+leg.line : '' }}</p>
+-            <p v-if="leg.status">{{ detail.platform==='lazada' ? '退货单行状态' : '物流状态' }} {{ leg.status }} {{ leg.updated ? time(leg.updated) : '' }}</p>
+-            <p v-if="detail.platform==='tiktok' && detail.reverse_case_status">平台售后状态 {{ detail.reverse_case_status }} · 售后更新 {{ time(detail.reverse_case_updated) }}</p>
++            <p v-if="leg.status">{{ detail.platform==='lazada' ? '退货单行状态' : '物流状态' }} {{ reverseLabel(leg.status) }} {{ leg.updated ? time(leg.updated) : '' }}</p>
+             <ol v-if="leg.events?.length"><li v-for="(event,j) in leg.events" :key="j">{{ time(event.time) }}　{{ event.status }}</li></ol>
+             <small v-else>平台快照暂无逐站物流轨迹</small>
+           </div>
+@@ -206,7 +220,7 @@
+           <span>预期回仓仓库默认取订单实际出库仓库，仅查询该仓库；出库仓库不明确时先核对。实际到仓以仓库实收记录为准。</span>
+         </div>
+         <p v-if="feedback" role="status">{{ feedback }}</p>
+-        <p>平台类型：{{ detail.case_type }}；平台处理状态：{{ detail.platform_status }}；退款金额：{{ detail.refund_amount == null ? '不适用（不生成退款）' : `${detail.refund_amount} ${detail.currency}` }}</p>
++        <p>售后类型 {{ types[detail.type_group] || '待核对' }} · 平台处理状态 {{ phases[detail.phase_group] || '待核对' }} · 退款金额 {{ detail.refund_amount == null ? '不适用（不生成退款）' : `${detail.refund_amount} ${detail.currency}` }}</p>
+         <details v-if="detail.return_events?.length"><summary>Lazada 已验签退货记录（最近 50 条，不能作为批准时间）</summary>
+           <p v-for="event in detail.return_events" :key="event.status + event.at">{{ time(event.at) }} · {{ ({RTM_INIT:'申请退货',RTM_SHIPPING_BACK:'已揽收',RTM_RECEIVE_ITEM:'卖家已收货',RTM_CANCELED:'退货取消'})[event.status] }}</p>
+         </details>
+@@ -269,7 +283,7 @@
+             </div>
+           </template>
+         </details>
+-        <details v-if="detail.platform_record"><summary>平台退款退货原始事实</summary><p>售后单号：{{ detail.platform_record.external_return_id }}<br />退款单号：{{ detail.platform_record.external_refund_id || '—' }}<br />原因：{{ detail.platform_record.reason_code || '—' }}<br />仲裁状态：{{ detail.platform_record.arbitration_status || '—' }}</p><el-table :data="detail.platform_record.items"><el-table-column prop="seller_sku" label="平台 SKU" /><el-table-column prop="quantity" label="售后数量" /><el-table-column prop="refund_amount" label="商品退款额" /></el-table></details>
++        <details v-if="detail.platform_record"><summary>平台退款退货原始事实</summary><p>售后单号：{{ detail.platform_record.external_return_id }}<br />退款单号：{{ detail.platform_record.external_refund_id || '—' }}<br />平台原始状态 {{ detail.platform_record.raw_status || '—' }}<br />原因：{{ detail.platform_record.reason_code || '—' }}<br />仲裁状态：{{ detail.platform_record.arbitration_status || '—' }}</p><el-table :data="detail.platform_record.items"><el-table-column prop="seller_sku" label="平台 SKU" /><el-table-column prop="quantity" label="售后数量" /><el-table-column prop="refund_amount" label="商品退款额" /></el-table></details>
+         <p v-if="canManage && detail.receipt_candidate">待核对回仓单：{{ detail.receipt_candidate.warehouse }} · {{ detail.receipt_candidate.number }}<span v-if="!detail.receipt_candidate.tracking_verified">（退货运单号缺失，仅按订单号和 SKU 提示）</span>。请核对收货仓及实收商品，尚未自动关联。</p>
+         <details v-if="canManage && !detail.restriction" :open="detail.return_status === 'unknown'" class="case-review"><summary>核对本地应退信息</summary>
+           <p>只修正本地跟踪依据，平台原始事实不变。请依据发货、退款或仓库凭证确认；无需回仓的记录不参与超时判定。</p>
+@@ -295,13 +309,13 @@
+       <el-alert v-if="error" :title="error" type="error" :closable="false" />
+       <template v-if="matchLine"><p>{{ matchLine.return_no }} · {{ matchLine.sku }} · 尚可分配 {{ matchLine.remaining_quantity }} 件。可分批关联到不同订单，不能超出实收数量。</p>
+         <el-form label-position="top" @submit.prevent="saveMatch">
+-          <el-form-item label="查找平台订单号"><div class="actions"><el-input v-model="matchSearch" placeholder="至少输入3位，不按 SKU 猜测订单" /><el-button :loading="busy" @click="findMatchingOrders">查找</el-button></div></el-form-item>
++          <el-form-item label="查找平台订单号"><div class="actions"><el-input v-model="matchSearch" @input="clearCandidates" placeholder="至少输入3位，不按 SKU 猜测订单" /><el-button :loading="busy" @click="findMatchingOrders">查找</el-button></div></el-form-item>
+           <el-form-item label="明确选择订单／售后单"><el-select v-model="matchForm.source_key" @change="selectMatchingOrder"><el-option v-for="item in matchingOrders" :key="item.source_key" :label="`${item.external_order_id} · ${item.store.name} · ${item.external_return_id || sourceLabel(item.source_type)}`" :value="item.source_key" /></el-select></el-form-item>
+           <p v-if="matchDetail && matchDetail.tracking?.requires_return !== true" class="warning">该订单的应退信息尚未确认。请先核对，再分配实收数量。<el-button link type="primary" @click="openMatchingCase">核对应退信息</el-button></p>
+           <el-form-item label="对应应退 SKU"><el-select v-model="matchForm.sku"><el-option v-for="line in matchDetail?.tracking?.lines || []" :key="line.sku" :label="`${line.sku} · 尚需 ${line.remaining} 件`" :value="line.sku" :disabled="line.remaining === 0" /></el-select></el-form-item>
+-          <el-form-item label="本次分配数量"><el-input-number v-model="matchForm.quantity" :min="1" :max="matchLine.remaining_quantity" /></el-form-item>
++          <el-form-item label="本次分配数量"><el-input-number v-model="matchForm.quantity" :min="1" :key="matchForm.sku" :max="Math.max(1, allocationLimit)" :disabled="!allocationLimit" :precision="0" /></el-form-item>
+           <el-form-item label="匹配依据／原因"><el-input v-model="matchForm.reason" type="textarea" maxlength="500" /></el-form-item>
+-          <el-button type="primary" native-type="submit" :loading="busy" :disabled="!matchForm.sku || matchDetail?.tracking?.requires_return !== true">确认关联（不改库存）</el-button>
++          <el-button type="primary" native-type="submit" :loading="busy" :disabled="!canAllocate">确认关联（不改库存）</el-button>
+         </el-form>
+       </template>
+     </el-dialog>
+@@ -336,10 +350,37 @@
+ const matchForm = reactive({ source_key: '', sku: '', quantity: 1, reason: '' });
+ let sequence = 0, detailSequence = 0, matchingSequence = 0, disposed = false;
+ 
++const reverseLabels = {
++  AWAITING_BUYER_SHIP:'等待买家寄回', BUYER_SHIPPED_ITEM:'买家已寄出', REJECT_RECEIVE_PACKAGE:'拒绝收货',
++  RETURN_OR_REFUND_REQUEST_PENDING:'申请待处理', REFUND_OR_RETURN_REQUEST_REJECT:'申请已拒绝',
++  RETURN_OR_REFUND_REQUEST_CANCEL:'申请已取消', RETURN_OR_REFUND_REQUEST_COMPLETE:'售后已完成',
++  RETURN_OR_REFUND_REQUEST_SUCCESS:'申请已通过', BUYER_RETURN_ITEM:'买家退货中',
++  REFUND_PENDING:'退款处理中', REFUND_SUCCESS:'退款成功', REQUEST_CANCEL:'申请已取消',
++  REQUEST_INITIATE:'已发起申请', SELLER_DISPUTE:'卖家已发起争议', JUDGING:'平台裁决中',
++};
++function reverseLabel(code) { return Object.hasOwn(reverseLabels, code) ? reverseLabels[code] : code || '待核对'; }
++const lazadaRows = computed(() => {
++  const record = detail.value?.platform_record;
++  if (detail.value?.platform !== 'lazada' || !record?.items) return [];
++  const legs = new Map();
++  for (const leg of detail.value.reverse_legs || []) {
++    if (leg.line) legs.set(leg.line, legs.has(leg.line) ? null : leg);
++  }
++  return record.items.map(item => {
++    const id = item.external_return_item_id;
++    const line = id && !id.startsWith(record.external_return_id + ':') ? id : '';
++    return { ...item, line, leg: legs.get(line) };
++  });
++});
+ const sellerActionLabels = {
+   SELLER_RESPOND_RECEIVE_PACKAGE: '收包响应截止',
+   SELLER_RESPOND_RETURN: '退货响应截止',
+   SELLER_RESPOND_REFUND: '退款响应截止',
++};
++const platformRules = {
++  shopee:'协商方案与售后响应分别计时。争议按所选原因核对所需凭证，缺少截止时间时先核实提议。',
++  tiktok:'退货申请、收货和退款分别审核。按具体处理动作附证，部分退款须有平台资格。补发先核实履约与已有出库单。',
++  lazada:'按逆向订单行核对退款。发起争议前先检查该行状态，已有争议的等待平台裁定。行更新时间不能作为退货批准时间。',
+ };
+ const lookupWarnings = {
+   conflict:'实收凭证冲突，需人工核对', ambiguous:'多笔可能匹配，需人工核对',
+@@ -385,7 +426,7 @@
+ }
+ function platformName(value) { return ({ shopee:'Shopee', tiktok:'TikTok Shop', tiktok_shop:'TikTok Shop', lazada:'Lazada' })[value] || value; }
+ function pick(field,value) { if (query[field]!==value) { query[field]=value; search(); } }
+-function selectPlatform(platform) { reset(platform); }
++function selectPlatform(platform) { reset(platform, !!stats.value); }
+ async function loadStats() {
+   const id=++statsSeq;
+   statsFailed.value=false;
+@@ -393,16 +434,23 @@
+     const data=await api({url:BASE,params:{facets:1,unified:1,hide_exempt:showExempt.value?0:1},timeout:25000});
+     if (!disposed && id===statsSeq) {
+       stats.value=data;
+-      if (total.value===null) total.value=channelCount();
++      if (!loading.value && tab.value === 'cases' && total.value===null) total.value=channelCount(applied.value.platform);
+     }
+-  } catch { if (!disposed && id===statsSeq) { stats.value=null; statsFailed.value=true; if (total.value===null && !loading.value) load(); } }
++  } catch { if (!disposed && id===statsSeq) { stats.value=null; statsFailed.value=true; if (tab.value==='cases' && total.value===null && !loading.value) load(); } }
+ }
+ function toggleExempt() {
+   stats.value=null;
+   page.value=1;
+   refreshList();
+ }
+-function refreshList() { loadStats(); load(); if (submitted.size) loadOptions(); }
++function refreshList() {
++  const unfiltered = tab.value === 'cases' && page.value === 1 && !dates.value?.length &&
++    Object.entries(query).every(([key,value]) => key === 'platform' || !value);
++  stats.value = null;
++  loadStats();
++  if (submitted.size) loadOptions();
++  return load(unfiltered);
++}
+ function exportRows() {
+   return action(async () => {
+     const params = new URLSearchParams({export:'csv'});
+@@ -413,34 +461,61 @@
+ }
+ function sourceLabel(value) { return ({ cancelled: '取消订单', refund_return: '退款退货', warehouse_return: '仓库退回' })[value] || value; }
+ function stateType(value) { return ({ failed: 'danger', review: 'warning', arrived: 'warning', received: 'success', partial: 'warning', pending: 'warning', not_required: 'info', unknown: 'info' })[value] || 'info'; }
+-function syncError(value) { return ({ AFTERSALES_QUERY_FAILED: '仓库查询未成功，请查看同步配置及授权', AFTERSALES_MISSING_RETURN_LOOKUP: '部分记录缺少明确的回仓运单号', AFTERSALES_SCOPE_CHANGED: '同步发起人的数据范围已变化', AFTERSALES_BINDING_OR_PERMISSION_INVALID: '仓库绑定或执行权限无效' })[value] || '存在同步异常，请核对配置'; }
++function syncError(value) { return ({ AFTERSALES_QUERY_FAILED: '仓库查询未成功，请查看同步配置及授权', AFTERSALES_MISSING_RETURN_LOOKUP: '部分记录缺少退货运单号、退货单号或可用 ERP 关联，请人工核对', AFTERSALES_SCOPE_CHANGED: '同步发起人的数据范围已变化', AFTERSALES_BINDING_OR_PERMISSION_INVALID: '仓库绑定或执行权限无效' })[value] || '存在同步异常，请核对配置'; }
+ function auditLabel(value) { return ({ return_timeout_reviewed: '人工处理超期', return_recovery_reviewed: '不良品核价', return_state_changed: '回仓状态更新', return_expectation_reviewed: '核对应退信息', return_allocated: '关联实收商品', return_unlinked: '解除实收关联', return_warehouse_queried: '仓库回仓查询' })[value] || value; }
+ function returnLabel(row) {
+   return ({ platform_validation:'平台仓验货', exchange:'换货只读', replacement:row.return_status==='not_required'?'无需回仓':'补发待核' })[row.restriction] || states[row.return_status] || '待确认';
+ }
+-function quantityLabel(row) { if (row.restriction) return '—'; if (row.return_status === 'not_required') return '不适用'; if (row.return_status === 'unknown') return '待确认'; const lines = row.tracking?.lines; return lines?.length ? `${lines.reduce((sum, item) => sum + item.received, 0)} / ${lines.reduce((sum, item) => sum + item.expected, 0)}` : '待确认'; }
++function quantityLabel(row) {
++  if (row.restriction || row.return_status === 'not_required') return '应退 / 实收　不适用';
++  const lines = row.tracking?.lines;
++  if (row.return_status === 'unknown' || !lines?.length) return '应退 / 实收　待确认';
++  const sum = key => lines.reduce((n, item) => n + item[key], 0);
++  return `应退 ${sum('expected')} 件 · 实收 ${sum('received')} 件`;
++}
+ async function api(config) { const result = await requestApi({ noMockFallback: true, ...config }); if (!result.success) throw new Error(result.message || '请求未成功，请重试。'); return result.data; }
+ async function action(fn) { if (busy.value) return; busy.value = true; error.value = ''; feedback.value = ''; try { await fn(); } catch (e) { error.value = e.message || '操作未完成，请核对后重试。'; } finally { busy.value = false; } }
+ async function load(initial = false) {
+     actionKey.value=null;
+   const id = ++sequence; loading.value = true; error.value = '';
++  rows.value = []; total.value = null;
+   try {
+     const params = tab.value === 'cases' ? { ...query, hide_exempt:showExempt.value?0:1, unified:1, combined_search:1, date_from: dates.value?.[0], date_to: dates.value?.[1] } : { search: receiptSearch.value, unmatched: String(unmatchedOnly.value) };
+     const data = await api({ url: BASE + (tab.value === 'receipts' ? 'receipts/' : ''), params: { ...params, ...(initial === true ? {defer_count:1} : {}), page: page.value, page_size: 20 } });
+     if (disposed || id !== sequence) return;
+     if (tab.value==='cases') applied.value=params;
+-    else if (unmatchedOnly.value && !receiptSearch.value) unmatched.value=data.count;
+-    rows.value = data.results || []; total.value = data.count === null ? (stats.value ? channelCount() : null) : data.count || 0;
++    else if (unmatchedOnly.value && !receiptSearch.value) { ++receiptCountSeq; unmatched.value=data.count; }
++    rows.value = data.results || [];
++    total.value = data.count === null ? (stats.value ? channelCount(params.platform) : null) : data.count || 0;
++    if (initial && total.value === null && statsFailed.value) return load();
+   } catch (e) { if (!disposed && id === sequence) { error.value = e.message; rows.value = []; total.value = 0; } }
+   finally { if (!disposed && id === sequence) loading.value = false; }
+ }
+ function search() { page.value = 1; return load(); }
+-function reset(platform) { expanded.value = false; for (const key of Object.keys(query)) query[key] = ''; query.platform = typeof platform==='string' ? platform : ''; dates.value = []; return search(); }
+-function changeTab(value) { if (tab.value !== value) { tab.value = value; rows.value = []; feedback.value = ''; search(); } }
++function reset(platform, usePlatformCount = !!stats.value) { expanded.value = false; for (const key of Object.keys(query)) query[key] = ''; query.platform = typeof platform==='string' ? platform : ''; dates.value = []; page.value = 1; return load(usePlatformCount); }
++function changeTab(value) { if (tab.value !== value) { tab.value = value; rows.value = []; feedback.value = ''; page.value = 1;
++  if (value === 'cases' && !stats.value) return refreshList();
++  return load(); } }
+ const selectedAuth = ref(null), syncOptions = ref([]);
++const warehouseSummary = computed(() => {
++  if (!fullAccess.value) return settingsError.value ? '配置读取失败' : '正在读取配置';
++  if (!syncOptions.value.length) return '暂无可用仓库授权';
++  const enabled = syncOptions.value.filter(a => a.settings?.is_enabled);
++  const issues = enabled.filter(a => a.settings.last_error_code).length;
++  return `${syncOptions.value.length} 个授权，${enabled.length} 个已开启定时查仓` +
++    (issues ? `，${issues} 个有待核对记录` : '');
++});
+ function chooseWarehouse(id) {
+   const option = syncOptions.value.find(a => a.id === id);
+   if (option) Object.assign(settings, option.settings);
++}
++let receiptCountSeq = 0;
++async function loadUnmatched() {
++  const id = ++receiptCountSeq;
++  try {
++    const data = await api({url:BASE+'receipts/',params:{unmatched:'true',page_size:1}});
++    if (!disposed && id === receiptCountSeq) unmatched.value = data.count;
++  } catch { if (!disposed && id === receiptCountSeq) unmatched.value = null; }
+ }
+ async function loadSettings() {
+   if (!canManage.value) return;
+@@ -449,7 +524,7 @@
+     selectedAuth.value = data.authorization_id || null;
+     Object.assign(settings, data);
+     fullAccess.value = true;
+-    api({url:BASE+'receipts/',params:{unmatched:'true',page_size:1}}).then(data=>{if(!disposed) unmatched.value=data.count;}).catch(()=>{unmatched.value=null;});
++    loadUnmatched();
+     warehouses.value = (await api({ url: BASE + 'import/' })).warehouses || []; }
+   catch (e) { settingsError.value = e.message; fullAccess.value = false; }
+ }
+@@ -499,7 +574,7 @@
+     await api({ method:'post', url: BASE + 'cases/' + encodeURIComponent(key) + '/timeout/',
+       data: {expected_version: detail.value.tracking.version, decision, reason, ...(decision==='extend' ? {days} : {})} });
+     if (detail.value?.source_key === key) await openCase(key);
+-    await load();
++    await refreshList();
+   });
+ }
+ const recovery = reactive({ id: null, amount: '', reason: '' });
+@@ -545,7 +620,8 @@
+   await openCase(key);
+   if (!detailOpen.value || detail.value?.source_key !== key) return;
+   lookupEvidence.value = result.evidence || [];
+-  await load();
++  await refreshList();
++  if (!detailOpen.value || detail.value?.source_key !== key) return;
+   feedback.value = ({ evidence: '找到待核对记录，未自动确认退货或冲回成本。',
+     unverified: '当前范围未查到匹配线索，不能判定未到仓，请人工核对。',
+     unsupported: '中转或非适用入库单，不能作为退货凭证。', conflict: '单号、商品或仓库不一致，请人工核对。',
+@@ -561,7 +637,7 @@
+   if (review.required === 'yes' && !Object.keys(expected).length) throw new Error('需要回仓时请明确应退商品和数量。');
+   const key = detail.value.source_key;
+   await api({ method: 'patch', url: BASE + `cases/${encodeURIComponent(key)}/`, data: { expected_version: detail.value.tracking?.version || 0, requires_return: review.required === 'unknown' ? null : review.required === 'yes', expected_skus: expected, ...(review.required === 'yes' && review.approvedAt ? { approved_at: review.approvedAt.toISOString() } : {}), tracking_no: review.tracking_no, warehouse_return_no: review.warehouse_return_no, warehouse_id: review.warehouse_id || null, reason: review.reason.trim() } });
+-  await openCase(key); await load(); feedback.value = '本地应退信息已保存，平台订单及仓库库存未改变。';
++  await openCase(key); await refreshList(); feedback.value = '本地应退信息已保存，平台订单及仓库库存未改变。';
+ }); }
+ function chooseFile(event) { importFile.value = event.target.files?.[0] || null; importPreview.value = null; }
+ function importData(operation) { const data = new FormData(); data.append('file', importFile.value); data.append('operation', operation); if (operation === 'confirm') data.append('sha256', importPreview.value.sha256); return data; }
+@@ -573,15 +649,38 @@
+ }
+ function downloadTemplate() { return action(async () => { const result = await downloadApiFile(BASE + 'template/', '仓库回仓实收模板.csv'); if (result?.success === false) throw new Error(result.message || '模板下载失败。'); }); }
+ function openMatch(row) { matchLine.value = row; matchSearch.value = row.platform_order_no || ''; matchingOrders.value = []; matchDetail.value = null; Object.assign(matchForm, { source_key: '', sku: '', quantity: 1, reason: '' }); matchOpen.value = true; }
+-function closeMatch() { ++matchingSequence; matchDetail.value = null; }
+-function findMatchingOrders() { return action(async () => { matchingOrders.value = []; matchDetail.value = null; matchForm.source_key = ''; const data = await api({ url: BASE + 'matching-orders/', params: { external_order_id: matchSearch.value } }); matchingOrders.value = data.results || []; if (!matchingOrders.value.length) throw new Error('没有找到授权范围内的订单，请核对单号或平台采集记录。'); if (data.refine_search) feedback.value = '候选订单较多，请输入更完整的订单号。'; }); }
+-async function selectMatchingOrder() { const id = ++matchingSequence, key = matchForm.source_key; matchDetail.value = null; matchForm.sku = ''; try { const data = await api({ url: BASE + `cases/${encodeURIComponent(key)}/` }); if (!disposed && id === matchingSequence && key === matchForm.source_key) matchDetail.value = data; } catch (e) { if (!disposed && id === matchingSequence) error.value = e.message; } }
++function clearCandidates() {
++  ++matchingSequence;
++  matchingOrders.value = [];
++  matchDetail.value = null;
++  Object.assign(matchForm, { source_key: '', sku: '', quantity: 1, reason: '' });
++}
++function closeMatch() { clearCandidates(); }
++const allocationLimit = computed(() => {
++  const data = matchDetail.value;
++  if (!data || data.source_key !== matchForm.source_key || data.tracking?.requires_return !== true ||
++      data.restriction || data.return_status === 'cancelled') return 0;
++  const line = data.tracking.lines?.find(item => item.sku === matchForm.sku);
++  return Math.min(line?.remaining || 0, matchLine.value?.remaining_quantity || 0);
++});
++const canAllocate = computed(() => matchForm.reason.trim() && Number.isInteger(matchForm.quantity) &&
++  matchForm.quantity > 0 && matchForm.quantity <= allocationLimit.value);
++function findMatchingOrders() { return action(async () => { clearCandidates(); const id = matchingSequence;
++  const data = await api({ url: BASE + 'matching-orders/', params: { external_order_id: matchSearch.value.trim() } });
++  if (disposed || !matchOpen.value || id !== matchingSequence) return;
++  matchingOrders.value = data.results || []; if (!matchingOrders.value.length) throw new Error('没有找到授权范围内的订单，请核对单号或平台采集记录。'); if (data.refine_search) feedback.value = '候选订单较多，请输入更完整的订单号。'; }); }
++async function selectMatchingOrder() { const id = ++matchingSequence, key = matchForm.source_key; matchDetail.value = null; matchForm.sku = ''; matchForm.quantity = 1; matchForm.reason = ''; try { const data = await api({ url: BASE + `cases/${encodeURIComponent(key)}/` }); if (!disposed && id === matchingSequence && key === matchForm.source_key) matchDetail.value = data; } catch (e) { if (!disposed && id === matchingSequence) error.value = e.message; } }
+ function openMatchingCase() { matchOpen.value = false; return openCase(matchForm.source_key); }
+-function saveMatch() { return action(async () => { if (!matchForm.reason.trim()) throw new Error('请填写匹配依据或原因。'); await api({ method: 'post', url: BASE + `receipts/${matchLine.value.id}/allocate/`, data: { ...matchForm, expected_version: matchLine.value.version } }); matchOpen.value = false; feedback.value = '实收数量已关联，已重新计算本地回仓状态。'; await load(); }); }
++function refreshReceipts() {
++  if (!unmatchedOnly.value || receiptSearch.value) loadUnmatched();
++  ++statsSeq; stats.value = null;
++  return load();
++}
++function saveMatch() { if (!canAllocate.value) return; return action(async () => { await api({ method: 'post', url: BASE + `receipts/${matchLine.value.id}/allocate/`, data: { ...matchForm, expected_version: matchLine.value.version } }); matchOpen.value = false; feedback.value = '实收数量已关联，已重新计算本地回仓状态。'; await refreshReceipts(); }); }
+ async function unlink(row, item) {
+   let reason;
+   try { reason = (await ElMessageBox.prompt('仅解除本地关联，保留实收记录及历史。请填写纠错原因。', '解除实收关联', { inputValidator: value => Boolean(value?.trim()) || '请填写原因' })).value; } catch { return; }
+-  return action(async () => { await api({ method: 'post', url: BASE + `allocations/${item.id}/unlink/`, data: { expected_version: row.version, reason } }); feedback.value = '关联已解除，实收记录和操作历史均保留。'; await load(); });
++  return action(async () => { await api({ method: 'post', url: BASE + `allocations/${item.id}/unlink/`, data: { expected_version: row.version, reason } }); feedback.value = '关联已解除，实收记录和操作历史均保留。'; await refreshReceipts(); });
+ }
+ onMounted(async () => {
+   await load(true);
+--- a/frontend/src/views/sales-management/AftersalesRequests.vue
++++ b/frontend/src/views/sales-management/AftersalesRequests.vue
+@@ -9,7 +9,7 @@
+     <el-alert v-if="error" type="error" :closable="false" :title="error" role="alert" />
+     <el-form label-position="top" @submit.prevent="search">
+       <el-form-item label="平台订单号">
+-        <el-input v-model="order" maxlength="191" clearable placeholder="输入完整订单号" @input="invalidate">
++        <el-input v-model="order" :disabled="busy" maxlength="191" clearable placeholder="输入完整订单号" @input="invalidate">
+           <template #append><el-button native-type="submit" :loading="busy">查询</el-button></template>
+         </el-input>
+       </el-form-item>
+@@ -29,9 +29,10 @@
+       <el-form-item label="申请件数"><el-input-number v-model="qty" :precision="0" :min="1" :max="item?.quantity || 1" /></el-form-item>
+       <el-form-item v-if="kind !== 'replacement'" :label="'申请退款金额 ' + (item?.currency || '')" required>
+         <el-input v-model="amount" inputmode="decimal" placeholder="最多两位小数，提交时核对剩余可申请金额" />
++        <small v-if="amount && !amountValid" role="alert">请输入大于零的退款金额，最多两位小数。</small>
+       </el-form-item>
+       <el-form-item label="售后原因" required><el-input v-model="reason" type="textarea" maxlength="300" /></el-form-item>
+-      <el-button type="primary" native-type="submit" :loading="busy" :disabled="!item || !reason.trim() || !qty">提交登记</el-button>
++      <el-button type="primary" native-type="submit" :loading="busy" :disabled="!canSubmit">提交登记</el-button>
+       <el-button :disabled="busy" @click="showList">查看申请记录</el-button>
+     </el-form>
+     <template v-else-if="!creating">
+@@ -68,6 +69,7 @@
+ import AftersalesDecisions from './AftersalesDecisions.vue';
+ const props = defineProps({ manage: Boolean, decide: Boolean });
+ const opened = ref(null);
++const emit = defineEmits(['registered']);
+ const base = '/api/internal/commerce/aftersales/';
+ const kinds = { refund_only:'仅退款', return_refund:'退货退款', replacement:'补发' };
+ const statuses = { pending:'待处理', accepted:'已受理', rejected:'已驳回', requested:'已登记出库申请', linked:'已关联出库' };
+@@ -75,8 +77,12 @@
+ const rows = ref([]), busy = ref(false), error = ref(''), searched = ref(false);
+ const item = computed(() => rows.value.find(x => x.item_id === selected.value));
+ const kind = ref('refund_only'), amount = ref(''), reason = ref(''), qty = ref(1);
++const amountValid = computed(() => kind.value === 'replacement' ||
++  (/^\d{1,16}(\.\d{1,2})?$/.test(amount.value.trim()) && /[1-9]/.test(amount.value)));
++const canSubmit = computed(() => props.manage && item.value && reason.value.trim() && amountValid.value &&
++  Number.isInteger(qty.value) && qty.value > 0 && qty.value <= item.value.quantity);
+ let key, seq = 0;
+-function invalidate() { opened.value = null; seq++; selected.value = null; rows.value = []; total.value = 0; searched.value = false; }
++function invalidate() { clearAmount(); reason.value = ''; opened.value = null; seq++; selected.value = null; rows.value = []; total.value = 0; searched.value = false; }
+ function clearAmount() { amount.value = ''; qty.value = 1; }
+ function reset() { invalidate(); order.value = ''; error.value = ''; page.value = 1; }
+ function close(done) { if (!busy.value) done(); }
+@@ -110,12 +116,13 @@
+ function search() { page.value = 1; return load(); }
+ function showList() { reset(); creating.value = false; visible.value = true; return load(); }
+ function submit() {
+-  if (!item.value || !props.manage) return;
++  if (!canSubmit.value) return;
+   return run(async () => {
+     const data = { order_id:item.value.order_id, item_id:selected.value, quantity:qty.value,
+       kind:kind.value, reason:reason.value.trim(), request_id:key };
+-    if (kind.value !== 'replacement') data.amount = amount.value;
++    if (kind.value !== 'replacement') data.amount = amount.value.trim();
+     await send({ url:base+'requests/', method:'post', data });
++    emit('registered');
+     creating.value = false; page.value = 1; await read();
+   });
+ }

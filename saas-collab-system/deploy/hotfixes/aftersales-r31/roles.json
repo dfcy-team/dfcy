@@ -1,0 +1,58 @@
+{
+  "production-backend-1": {
+    "apps/sales_management/aftersales_api.py": [
+      "bbed39a78511e22c94f879697dae12877aa4c0e3b7819b02bd2abdc9d1dd50b7",
+      "7272fe67eb160ddc349b65efcde2e0762ee61dbf377629c1e5474da6d252d26e"
+    ],
+    "apps/sales_management/services.py": [
+      "fc70ad0870ef84d51ceecc0f74224b4be61f6790a6fbff5544913e7c8124f25a",
+      "8a90ce95d62e3b21035d9b38d907cc9b45ab7bfd17a0a5d2ab40dc4451b8e0c7"
+    ],
+    "apps/integrations/adapters.py": [
+      "a3090fc0e77b8f25149d7050268bd7800f1ebcb4013e76f84c7b2654744e6598",
+      "0e44f7111e4ea6954d9d91376eb83d85c8e6f8f5832a74ac94becaf2f6a46aa4"
+    ],
+    "apps/sales_management/management/commands/restore_return_evidence.py": [
+      "20c171e9ed23f039c2e81e79ae321b9b7bfef1674f4a34e181beab27c7170fd1",
+      "e37f646f3107616ee88e2034a37787a6860a472473c3d69127c6fa1ddc616a1c"
+    ]
+  },
+  "production-warehouse-sales-954": {
+    "apps/sales_management/aftersales_api.py": [
+      "bbed39a78511e22c94f879697dae12877aa4c0e3b7819b02bd2abdc9d1dd50b7",
+      "7272fe67eb160ddc349b65efcde2e0762ee61dbf377629c1e5474da6d252d26e"
+    ],
+    "apps/sales_management/services.py": [
+      "fc70ad0870ef84d51ceecc0f74224b4be61f6790a6fbff5544913e7c8124f25a",
+      "8a90ce95d62e3b21035d9b38d907cc9b45ab7bfd17a0a5d2ab40dc4451b8e0c7"
+    ],
+    "apps/integrations/adapters.py": [
+      "299b88265eb6f22164970e6f371e9a12ca9b46c3f2fd6116ec31ff91d6b6060a",
+      "e4b61e1241f3f1bd9d14fcf948ca9e2993c77f651793c72eadcc55a1f89494c9"
+    ],
+    "apps/sales_management/management/commands/restore_return_evidence.py": [
+      "20c171e9ed23f039c2e81e79ae321b9b7bfef1674f4a34e181beab27c7170fd1",
+      "e37f646f3107616ee88e2034a37787a6860a472473c3d69127c6fa1ddc616a1c"
+    ]
+  },
+  "production-celery-1": {
+    "apps/sales_management/services.py": [
+      "fc70ad0870ef84d51ceecc0f74224b4be61f6790a6fbff5544913e7c8124f25a",
+      "8a90ce95d62e3b21035d9b38d907cc9b45ab7bfd17a0a5d2ab40dc4451b8e0c7"
+    ],
+    "apps/integrations/adapters.py": [
+      "8d8032117ccd2b1353b35b67c94bb8e7f2840e4790accfdf6dbcfd602ae731b9",
+      "8a5729d204a41f6eaecd839b4277d562306537c731195d7aca92616e8cdb7d38"
+    ]
+  },
+  "production-celery-history-1": {
+    "apps/sales_management/services.py": [
+      "6ba1fb1e7cc4a4930798bd8b404a32b8e12c8572eb64eabd03d3407906f8d9b4",
+      "b5d387ed51f0ce6201ef5d205e1021144882579f17a3f03e98aebb8491d3f088"
+    ],
+    "apps/integrations/adapters.py": [
+      "eab75e06c250a5e295839b94d09adfbe48f408fee73d9f0e31c378deff6875de",
+      "69cdfc4ff376b759031deb55563fdc6e3f1e849bd57836f6fa9d0cd1bb8d03b9"
+    ]
+  }
+}
