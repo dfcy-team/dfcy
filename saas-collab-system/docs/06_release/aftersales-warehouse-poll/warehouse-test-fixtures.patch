@@ -1,0 +1,126 @@
+--- a/tests/test_order_warehouse_lookup.py
++++ b/tests/test_order_warehouse_lookup.py
+@@ -10,14 +10,22 @@
+ from apps.integrations.models import PlatformIntegrationConfig, WarehouseAuthorization
+ from apps.masterdata.models import CountrySiteMaster, WarehouseMaster
+ from apps.sales_management.warehouse_order_models import OrderWarehouseLookup
+-from apps.sales_management.warehouse_orders import request_lookup, synchronize, fetch_packages, lookup_data
++from apps.sales_management.warehouse_orders import _public_snapshot, request_lookup, synchronize, fetch_packages, lookup_data
+ from tests.test_sales_management import create_scope, create_order
+
+ pytestmark = pytest.mark.django_db
+
+
+ @pytest.fixture
+-def setup_order(settings):
++def setup_order(settings, monkeypatch):
++    import fakeredis
++    import redis
++    server = fakeredis.FakeRedis()
++    settings.CELERY_BROKER_URL = "redis://isolated.invalid/0"
++    settings.WAREHOUSE_BUSINESS_WRITE_ENABLED = False
++    monkeypatch.setattr(redis.Redis, "from_url", lambda *args, **kwargs: server)
++    monkeypatch.setattr("apps.integrations.readonly_clients.JifengWmsReadonlyClient", Mock())
++    settings.WAREHOUSE_BUSINESS_API_ENABLED = True
+     settings.SALES_ORDER_WAREHOUSE_SYNC_ENABLED = False
+     tenant, _, store, warehouse = create_scope('warehouse-lookup')
+     CountrySiteMaster.objects.create(tenant=tenant, code='ph', name='Philippines', country_code='PH')
+@@ -26,7 +34,10 @@
+     actor.is_superuser = True
+     actor.save(update_fields=['is_superuser'])
+     settings.SALES_ORDER_WAREHOUSE_SYNC_ENABLED = True
+-    return order, actor, warehouse
++    try:
++        yield order, actor, warehouse
++    finally:
++        server.close()
+
+
+ def binding(order, actor, warehouse, suffix='1'):
+@@ -36,7 +47,9 @@
+         warehouse=warehouse, provider='jifeng_wms', status='active', external_warehouse_code='WH-' + suffix,
+         external_warehouse_region=warehouse.country_code, created_by=actor, updated_by=actor,
+         oauth_expires_at=timezone.now() + timedelta(days=365),
+-        credential_id='FAKE-REFERENCE')
++        email='fixture@example.invalid', bootstrap_credential_id='TEST-ONLY',
++        oauth_user_id='TEST-ACTOR', token_id='TEST-ONLY', validation_status='verified',
++        last_verified_at=timezone.now(), credential_id='FAKE-REFERENCE')
+
+
+ def package(order, code='WH-1', erp='ERP-1'):
+@@ -319,7 +332,7 @@
+     with patch('apps.sales_management.warehouse_orders.execute_operation', side_effect=[response([package(order)]), value]):
+         state, row = run(order, actor)
+     assert state == ('conflict' if second == 'match' else 'partial')
+-    assert row.warehouse_id is None and row.snapshot == {}
++    assert row.warehouse_id is None and _public_snapshot(row.snapshot) == {}
+     assert 'MUST-NOT-PERSIST' not in str(row.checks)
+
+
+@@ -333,7 +346,7 @@
+     with patch('apps.sales_management.warehouse_orders.execute_operation') as execute:
+         state, row = run(order, actor)
+     assert state == 'partial' and not execute.called
+-    assert '尚未适配' in row.checks[0]['message']
++    assert row.checks[0]['status'] == 'blocked' and '未就绪' in row.checks[0]['message']
+
+
+ def test_existing_association_only_queries_that_warehouse_and_keeps_old_snapshot_on_error(setup_order):
+@@ -344,7 +357,7 @@
+     snapshot = row.snapshot
+     with patch('apps.sales_management.warehouse_orders.execute_operation', side_effect=TimeoutError):
+         _, row = run(order, actor)
+-    assert row.snapshot == snapshot and row.warehouse_id == warehouse.pk
++    assert _public_snapshot(row.snapshot) == _public_snapshot(snapshot) and row.warehouse_id == warehouse.pk
+     assert lookup_data(order)['stale'] is True
+
+
+@@ -357,7 +370,7 @@
+         return response([package(order)])
+     with patch('apps.sales_management.warehouse_orders.execute_operation', side_effect=execute):
+         state, row = run(order, actor)
+-    assert state == 'superseded' and row.status == 'pending' and row.snapshot == {}
++    assert state == 'superseded' and row.status == 'pending' and _public_snapshot(row.snapshot) == {}
+
+
+ def test_duplicate_delivery_and_manual_click_do_not_duplicate_running_job(setup_order):
+--- a/tests/test_order_warehouse_schedule.py
++++ b/tests/test_order_warehouse_schedule.py
+@@ -4,7 +4,7 @@
+ from django.utils import timezone
+ from apps.commerce.models import SalesOrder
+ from apps.sales_management.warehouse_order_models import OrderWarehouseLookup
+-from apps.sales_management.warehouse_orders import request_lookup, synchronize
++from apps.sales_management.warehouse_orders import _public_snapshot, request_lookup, synchronize
+ from apps.sales_management.tasks import dispatch_order_warehouse
+ from tests.test_order_warehouse_lookup import setup_order, binding, package, response, run
+
+@@ -60,7 +60,7 @@
+             assert synchronize(row.pk, str(original)) == 'superseded'
+         assert publish.call_count == 1
+     row.refresh_from_db()
+-    assert row.status == 'pending' and row.revision != original and row.snapshot == {}
++    assert row.status == 'pending' and row.revision != original and _public_snapshot(row.snapshot) == {}
+
+
+ def test_not_found_backoff_is_bounded_and_keeps_old_binding(setup_order):
+@@ -75,7 +75,7 @@
+         for expected in (10, 30, 120, None):
+             synchronize(row.pk, str(row.revision))
+             row.refresh_from_db()
+-            assert row.snapshot == snapshot and row.warehouse_id == warehouse.pk
++            assert _public_snapshot(row.snapshot) == _public_snapshot(snapshot) and row.warehouse_id == warehouse.pk
+             if expected is None:
+                 assert row.next_query_at is None
+             else:
+@@ -93,7 +93,9 @@
+     pending.pop('shippedTime')
+     with patch('apps.sales_management.warehouse_orders.execute_operation', return_value=response([pending])):
+         _, row = run(order, actor)
+-    assert row.next_query_at and row.next_query_at > timezone.now() + timedelta(minutes=59)
++    assert row.status == 'not_found' and row.warehouse_id is None
++    assert row.checks[0]['status'] == 'unshipped'
++    assert 595 < (row.next_query_at - timezone.now()).total_seconds() <= 600
+     with patch('apps.sales_management.warehouse_orders.execute_operation', return_value=response([package(order)])):
+         _, row = run(order, actor)
+     assert row.next_query_at is None
