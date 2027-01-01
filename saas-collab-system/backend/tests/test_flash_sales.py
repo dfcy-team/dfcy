@@ -586,3 +586,32 @@ def test_old_pagination_failure_shows_receipt_only_in_detail(shop):
     assert not batch_data(task.batch, [store.pk], include_intents=False)["tasks"][0]["intents"]
     intent.refresh_from_db()
     assert intent.result["message"] == "历史失败"
+
+
+def test_daily_isolates_store_errors(shop):
+    from apps.flash_sales.models import Plan, StoreConfig, StoreTask
+    from apps.flash_sales.tasks import dispatch_plan
+
+    configured(shop)
+    user, store, _ = shop
+    now = timezone.now()
+    other = StoreMaster.objects.create(tenant=user.tenant, platform=store.platform, code="OTHER", name="Other")
+    plan = Plan.objects.create(tenant=user.tenant, actor=user, name="Daily", kind="daily",
+                               local_time=now.time(), enabled=True, next_due=now)
+    plan.stores.set([store, other])
+    dispatch_plan(plan, now, False)
+    assert plan.enabled and plan.next_due == now + timedelta(days=1)
+    assert StoreTask.objects.get(store=store).status == "queued"
+    skipped = StoreTask.objects.get(store=other)
+    assert skipped.status == "failed" and "授权" in skipped.message and skipped.finished_at
+    StoreConfig.objects.filter(store=store).update(enabled=False)
+    dispatch_plan(plan, plan.next_due, False)
+    last = StoreTask.objects.filter(store=store).latest("pk")
+    assert "停用" in last.message and last.batch.finished_at and plan.enabled
+    StoreConfig.objects.filter(store=store).update(enabled=True)
+    plan.stores.remove(other)
+    plan.actor.is_active = False
+    plan.actor.save(update_fields=["is_active"])
+    dispatch_plan(plan, plan.next_due, False)
+    assert not plan.enabled
+    assert StoreTask.objects.filter(status="queued").count() == 1

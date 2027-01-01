@@ -85,10 +85,49 @@ def dispatch_plans(*, now=None, scheduler_owner="saas"):
     return dispatched
 
 
+def _submit_plan_stores(plan, ids, request_id, due, now):
+    from .models import StoreConfig
+    from .permissions import visible_stores
+    from .services import authorized_store
+
+    if plan.actor.tenant_id != plan.tenant_id or not ids:
+        raise PermissionDenied()
+    stores = visible_stores(plan.actor, "execute").filter(pk__in=ids).in_bulk()
+    if not stores:
+        raise PermissionDenied()
+    valid, skipped = [], {}
+    for pk in sorted(ids):
+        if pk not in stores:
+            skipped[pk] = "执行人无此店铺的闪购执行权限"
+            continue
+        try:
+            authorized_store(stores[pk])
+        except ValidationError as exc:
+            skipped[pk] = str(exc.detail[0])
+            continue
+        StoreLock.objects.get_or_create(tenant_id=plan.tenant_id, store_id=pk)
+        StoreLock.objects.select_for_update().get(store_id=pk)
+        enabled = StoreConfig.objects.filter(tenant_id=plan.tenant_id, store_id=pk,
+                                             deleted_at__isnull=True).values_list("enabled", flat=True).first()
+        if not enabled:
+            skipped[pk] = "未配置店铺闪购" if enabled is None else "店铺闪购已停用"
+            continue
+        valid.append(pk)
+    if valid:
+        batch = submit(plan.actor, request_id=request_id, store_ids=valid, plan=plan, due=due)
+    else:
+        batch = Batch.objects.create(tenant_id=plan.tenant_id, actor=plan.actor, request_id=request_id,
+            payload_hash=digest({"stores": ids}), source="scheduled", operation="run", plan=plan,
+            plan_version=plan.version, scheduled_at=due, finished_at=now)
+    for pk, reason in skipped.items():
+        StoreTask.objects.create(tenant_id=plan.tenant_id, batch=batch, store_id=pk,
+            status="failed", message=f"已跳过：{reason}；未调用平台", finished_at=now)
+
+
 def dispatch_plan(plan, now, recovering):
     due = plan.next_due
     request_id = f"plan:{plan.id}:{due.isoformat()}"
-    ids = list(plan.stores.values_list("id", flat=True))
+    ids = list(plan.stores.filter(tenant_id=plan.tenant_id).values_list("id", flat=True))
     if not Batch.objects.filter(tenant_id=plan.tenant_id, request_id=request_id).exists():
         if recovering or (now - due).total_seconds() >= 60:
             batch = Batch.objects.create(tenant_id=plan.tenant_id, actor=plan.actor, request_id=request_id,
@@ -99,7 +138,7 @@ def dispatch_plan(plan, now, recovering):
                     status="missed", message="错过执行时间，未补跑", finished_at=now)
         else:
             try:
-                submit(plan.actor, request_id=request_id, store_ids=ids, plan=plan, due=due)
+                _submit_plan_stores(plan, ids, request_id, due, now)
             except (PermissionDenied, ValidationError):
                 batch = Batch.objects.create(tenant_id=plan.tenant_id, actor=plan.actor, request_id=request_id,
                     payload_hash=digest({"stores": ids}), source="scheduled", operation="run", plan=plan,
