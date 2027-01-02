@@ -909,7 +909,9 @@ it('saves delivery alone without propagating unrelated global sections',async()=
 it('refreshes a read-only scope after an authorized management grant',async()=>{
   const initial=stores.map(s=>({...s,manage:false,readonly_reason:'缺少管理商品评论权限'}))
   request.mockResolvedValueOnce(ok({stores:initial,overview:{}}))
-  const w=shallowMount(SalesReviews,{global})
+  const w=shallowMount(SalesReviews,{global:{...global,stubs:{...global.stubs,
+    ReviewConfig:{name:'ReviewConfig',props:ReviewConfig.props,template:'<slot name="scope"/>'}
+  }}})
   await flushPromises()
   w.vm.change('templates')
   await flushPromises()

@@ -2143,3 +2143,26 @@ def test_unchanged_config_keeps_default_topics_and_alerts_inherited(setup):
     cfg["alerts"]["topic_rules"]["包装"].append("box")
     assert client.post(url, cfg, format="json").status_code == 200
     assert ReviewPolicy.objects.get(store=store).overrides == ["topics"]
+
+
+def test_issue_archives_and_elapsed_day_do_not_redefine_escalation(setup):
+    from tests.test_reviews_v3 import BASE
+    from apps.sales_reviews.models import ProductReview
+    from django.utils import timezone
+    client, actor, store, row = setup
+    now = timezone.now()
+    row.first_seen_at = now - timedelta(hours=30)
+    row.save()
+    case = detect(row, dict(DEFAULT, enabled=True))
+    case.due = now - timedelta(hours=25)
+    case.snapshot = dict(case.snapshot, escalation_hours=48)
+    case.save()
+    legacy = ProductReview.objects.create(store=store, shop="9", platform="shopee", stars=2,
+        external_id="archive-only", posted=now - timedelta(hours=2))
+    def read(stage):
+        return client.get(BASE, {"view":"issues", "stage":stage}).data["data"]
+    assert [r["id"] for r in read("archive")["rows"]] == [legacy.pk]
+    assert read("late24")["count"] == 0
+    result = read("elapsed24")
+    assert [r["id"] for r in result["rows"]] == [row.pk]
+    assert result["handoff"]["elapsed24"] == result["handoff"]["legacy"] == 1

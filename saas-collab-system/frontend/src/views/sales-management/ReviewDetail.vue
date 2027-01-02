@@ -6,7 +6,7 @@ import ReviewCard from './ReviewCard.vue'
 import { ElMessageBox, ElMessage } from 'element-plus'
 import { ref, computed, watch, onBeforeUnmount, nextTick } from 'vue'
 import { get, post, stamp, beijingMinute, stages, actions, allowed, levels, states } from './reviewWorkspace'
-const props=defineProps({ id:Number, initialPanel:String, followFirst:Boolean, nextId:Number, hasNextPage:Boolean, canSeekReply:Boolean })
+const props=defineProps({ id:Number, initialPanel:String, followFirst:Boolean, remaining:Function, nextId:Number, hasNextPage:Boolean, canSeekReply:Boolean })
 const emit=defineEmits(['close','next','changed','seek'])
 const categories=ref([]), brokenVideos=ref([])
 const rosterPending=ref(null)
@@ -256,7 +256,7 @@ async function follow(operation,afterId){
     </div>
     </section>
     <div class="review-context">
-      <div><b>{{row.issue?stages[row.issue.state]:row.reply_state}}</b>　{{row.issue?.owner_name || (row.issue?'待分配':'无需跟进')}}
+      <div><b :title="row.issue?stages[row.issue.state]:row.reply_state">{{row.issue && remaining && row.issue.state!=='resolved'?remaining(row.issue):row.issue?stages[row.issue.state]:row.reply_state}}</b>　{{row.issue?.owner_name || (row.issue?'待分配':'无需跟进')}}
         <small>首次同步 {{beijingMinute(row.first_seen_at)}} {{row.imported_history?'历史补录':''}}　{{row.issue?'截止 '+beijingMinute(row.issue.due):''}}</small>
         <p v-if="row.removed_at">平台已确认删除 · {{stamp(row.removed_at)}} · 仅保留历史快照</p>
       </div>
@@ -264,7 +264,7 @@ async function follow(operation,afterId){
     </div>
     <ReviewCard v-if="cardOpen && row.card" :row="row"/>
     <nav class="detail-tabs" aria-label="评价操作">
-      <button v-for="label in ['回复','处理','历史']" :key="label" :aria-pressed="panel===label" @click="panel=label">{{label}}</button>
+      <button v-for="label in ['回复','处理','历史']" :key="label" :aria-pressed="panel===label" @click="panel=label">{{label==='处理'?'差评处理':label==='历史'?'历史记录':label}}</button>
     </nav>
     <div v-show="panel==='回复'">
     <article v-if="row.manage && row.platform!=='tiktok' && !row.removed_at && row.replied===false && !row.attempt">

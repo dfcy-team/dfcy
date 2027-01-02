@@ -334,12 +334,16 @@ def filter_reviews(qs, p, now):
     if p.get("view") == "issues":
         qs = priority(qs)
         stage = p.get("stage", "open")
-        if stage in ("open", "late", "late24", "soon", "backlog"):
+        if stage in ("open", "late", "late24", "elapsed24", "soon", "backlog"):
             qs = qs.exclude(stage="resolved")
         if p.get("unassigned") == "1":
             qs = qs.exclude(stage="resolved").filter(Q(stage="unassigned") | unavailable_owners(qs))
         if stage == "late":
             qs = qs.filter(deadline__lte=now)
+        elif stage == "archive":
+            qs = qs.filter(Q(issue__isnull=True) | Q(issue__historical=True) | Q(imported_history=True))
+        elif stage == "elapsed24":
+            qs = qs.filter(deadline__lte=now-timedelta(hours=24))
         elif stage == "late24":
             qs = qs.filter(escalation_at__lte=now)
         elif stage == "backlog":
@@ -350,6 +354,10 @@ def filter_reviews(qs, p, now):
             qs = qs.filter(Q(stage=stage) | unavailable_owners(qs))
         elif stage not in ("all", "open"):
             qs = qs.filter(stage=stage)
+        if p.get("status") == "archive":
+            qs = qs.filter(Q(issue__isnull=True) | Q(issue__historical=True) | Q(imported_history=True))
+        elif p.get("status") in ("unassigned", "working", "checking", "resolved"):
+            qs = qs.filter(stage=p["status"])
         if p.get("owner"):
             owner = p["owner"][:80]
             qs = qs.filter(Q(issue__owner__full_name__icontains=owner) | Q(issue__owner__username__icontains=owner))
@@ -960,6 +968,9 @@ def read(request):
             soon=Count("pk", filter=Q(warning__lte=now, deadline__gt=now)),
             late=Count("pk", filter=Q(deadline__lte=now)),
             late24=Count("pk", filter=Q(escalation_at__lte=now)),
+            elapsed24=Count("pk", filter=Q(deadline__lte=now-timedelta(hours=24))),
+            legacy=Count("pk", filter=Q(issue__isnull=True)),
+            actual=Count("pk", filter=Q(issue__isnull=False)),
             backlog=Count("pk", filter=Q(issue__next_check__lte=now)),
             waiting_since=Min("issue__next_check", filter=Q(issue__next_check__lte=now)),
             oldest=Min("deadline", filter=Q(deadline__lte=now)))
