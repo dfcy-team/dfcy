@@ -7,13 +7,29 @@ const areas={base:'基础设置',reply:'回复管理',topics:'问题分类',aler
 const emit=defineEmits(['section','history','saved'])
 const root=ref(null)
 const props = defineProps({ store:Object, stores:Array, tab:String, navigate:Boolean, defaultsOnly:Boolean, initialArea:String })
+const addingTopic=ref(false)
+function renameTopic(previous, input){
+  const name=input.value.trim()
+  const alerts=cfg.value.alerts
+  if(name===previous){input.value=previous;return}
+  if(!name || name in alerts.topic_rules){
+    input.value=previous
+    ElMessage.warning('分类名称不能为空或重复')
+    return
+  }
+  alerts.topic_rules=Object.fromEntries(Object.entries(alerts.topic_rules).map(([key,terms])=>[key===previous?name:key,terms]))
+  if(alerts.topic_levels[previous]){
+    alerts.topic_levels[name]=alerts.topic_levels[previous]
+    delete alerts.topic_levels[previous]
+  }
+}
 const eventLimits={
-  '集中差评':[['burst_hours','窗口（小时）',8784],['burst','至少（条）',100000]],
-  '持续差评':[['sustained_days','窗口（天）',366],['sustained','至少（条）',100000]],
-  '差评率异常':[['rate_days','窗口（天）',366],['percent','高于 %',100],['samples','最低样本量',100000]],
-  '低评分':[['score','低于（分）',5]],
-  '评分下降':[['drop_days','对比周期（天）',366],['drop','下降至少（分）',4]],
-  '同类投诉':[['topic_days','窗口（天）',366],['topic','至少（条）',100000]]
+  '集中差评':[['burst_hours','窗口（小时）',8784],['burst','≥（条）',100000]],
+  '持续差评':[['sustained_days','窗口（天）',366],['sustained','≥（条）',100000]],
+  '差评率异常':[['rate_days','窗口（天）',366],['percent','>（%）',100],['samples','最低样本量',100000]],
+  '低评分':[['score','<（分）',5]],
+  '评分下降':[['drop_days','窗口（天）',366],['drop','较前期下降 ≥（分）',4]],
+  '同类投诉':[['topic_days','窗口（天）',366],['topic','≥（条）',100000]]
 }
 function setRating(n, selected){
   for(const key of ['stars','good']){
@@ -209,20 +225,19 @@ async function applyCopy(){
   </el-radio-group>
 
   <header v-if="navigate"><strong>评论设置</strong><slot name="scope"/>
-    <span>版本 {{globalMode?cfg.defaults_version:cfg.version}} <b v-if="dirty">未保存</b></span>
-    <el-button :disabled="busy" @click="reload">重新加载</el-button>
-    <el-button type="primary" :disabled="!editable || busy || (globalMode && !changedSections.length && !deliveryDirty)" @click="submit(false)">{{globalMode?'确认全局变更':'保存配置'}}</el-button>
+    <b v-if="dirty">未保存</b>
+    <el-button :disabled="busy" @click="reload" :title="'重新加载版本 '+(globalMode?cfg.defaults_version:cfg.version)">重新加载</el-button>
+    <el-button type="primary" :disabled="!editable || busy || (globalMode && !changedSections.length && !deliveryDirty)" @click="submit(false)">保存配置</el-button>
   </header>
   <header v-else> {{globalMode?'全局默认':store.name}} · {{editable?'可管理':'只读'}} · 版本 {{globalMode?cfg.defaults_version:cfg.version}} <b v-if="dirty">未保存</b> · {{stamp(cfg.updated)}}</header>
   <nav v-if="navigate" aria-label="设置区域">
     <button type="button" v-for="(label,key) in areas" :key="key" :aria-pressed="area===key" @click="locate(key)">{{label}}</button>
 
-
-
     <el-button v-if="!globalMode" link @click="emit('history','reply')">历史回复记录</el-button>
   </nav>
   <div v-if="navigate" class="source-note">
     {{areas[area]}} · {{globalMode?'全局默认，仅影响继承该区域的店铺，保留各店覆盖。回复规则继承后停用。':cfg.overrides?.includes(area)?'单店覆盖':cfg.default_sections?.includes(area)?'继承全局默认':'系统默认'}}
+    <span>版本 {{globalMode?cfg.defaults_version:cfg.version}}　</span>
     <span v-if="globalMode">变更区域 {{changedSections.map(k=>areas[k]).concat(deliveryDirty?['外发开关']:[]).join('、') || '无'}}</span>
   </div>
 
@@ -370,13 +385,12 @@ async function applyCopy(){
         </details>
         </div>
 
-
       </article>
       <small>有规则引用时须先解除引用才能改名、停用或删除。风险或排除词优先转人工，优先级数字越小越优先。</small>
     </template>
     <template v-else-if="tab==='alerts'">
 
-      <div class="line">
+      <div class="line" v-if="!navigate || area==='notice' || (area==='alerts' && !globalMode)">
       <template v-if="!navigate || area==='alerts'">
       <el-switch v-if="!globalMode" v-model="cfg.alerts.enabled" active-text="预警预览"/>
 
@@ -391,11 +405,7 @@ async function applyCopy(){
           <el-option v-for="u in cfg.staff" :key="u.id" :value="u.id" :label="u.name+(u.bound?' · 飞书已绑定':' · 未绑定')"/>
         </el-select></el-form-item></div>
       </template>
-      <template v-if="!navigate || area==='topics'">
-      <div class="risk-words">      <el-form-item v-for="key in ['negative','severe']" :key="key" :label="key==='negative'?'普通风险词':'严重投诉词'">
-        <el-input  :model-value="cfg.alerts[key].join(', ')" @change="v=>cfg.alerts[key]=words(v)" placeholder="用逗号或换行分隔"/>
-      </el-form-item></div>
-      </template>
+
       <template v-if="!navigate || area==='notice'">
       <fieldset class="report-settings" data-area="notice" tabindex="-1">
         <legend>汇总预览 · 北京时间</legend>
@@ -437,36 +447,32 @@ async function applyCopy(){
       </template>
       <template v-if="!navigate || area==='alerts'">
       <fieldset class="event-settings" data-area="alerts" tabindex="-1">
-        <legend>预警条件 · 渠道和接收人在飞书通知中设置</legend>
-
-
-
-
-
-
-
-
-
-
-
-
-
+        <legend>预警聚合范围　<span class="default-aggregate" v-if="globalMode" title="跨店 SPU 请在单店设置">店内平台商品</span>
+          <span v-else>{{cfg.alerts.cross_stores?.length?'跨店 SPU':'店内平台商品'}}</span>
+        </legend>
+      <el-form-item label="跨店 SPU 监控" v-if="editable && !globalMode">
+        <el-select multiple filterable clearable v-model="cfg.alerts.cross_stores" placeholder="默认仅本店，选择参与监控的其他店铺" :disabled="cfg.cross_restricted">
+          <el-option v-for="s in stores.filter(s=>s.manage && s.id!==store.id && s.platform!=='tiktok')" :key="s.id" :value="s.id" :label="s.code+' · '+s.name"/>
+        </el-select>
+        <p v-if="cfg.cross_restricted">您没有完整店铺权限，请联系管理员调整监控范围。</p>
+        <p v-else>参与店铺均须启用预警。按各店差评口径汇总，使用本店阈值，仅向有全部店铺权限的人员生成预览。</p>
+      </el-form-item>
         <div class="event-line" v-for="event in cfg.events" :key="event">
-          <b>{{event}}</b>
-          <el-switch :model-value="cfg.alerts.event_rules[event]?.enabled ?? true"
-            @change="v=>cfg.alerts.event_rules[event]={enabled:v,recipients:cfg.alerts.event_rules[event]?.recipients ?? [...cfg.alerts.recipients]}"/>
-          <span v-if="event==='新增差评'">按星级定义和风险词识别，保留原始评分</span>
-          <el-input v-else-if="event==='严重投诉'" :model-value="cfg.alerts.severe.join(', ')" aria-label="严重投诉关键词" @change="v=>cfg.alerts.severe=words(v)"/>
-          <template v-else-if="cfg.alerts.product_limits">
-            <label v-for="[key,label,max] in eventLimits[event]" :key="key">{{label}}
-              <el-input-number v-model="cfg.alerts.product_limits[key]" :aria-label="event+label" :controls="false" :max="max"
-                :min="max<=5?0.01:key==='percent'?0:1" :precision="max<=5?2:0" :step="max<=5?0.1:1"/>
+          <label>
+            <input type="checkbox" :aria-label="event" :checked="cfg.alerts.event_rules[event]?.enabled ?? true" :disabled="!editable || busy"
+              @change="cfg.alerts.event_rules[event]={enabled:$event.target.checked,recipients:cfg.alerts.event_rules[event]?.recipients ?? [...cfg.alerts.recipients]}">
+            {{event==='低评分'?'商品低评分':event==='同类投诉'?'同类质量问题':event}}
+          </label>
+          <span v-if="event==='新增差评'">按星级定义命中，保留原始评分</span>
+          <span v-else-if="event==='严重投诉'">{{cfg.alerts.severe.join(',') || '未设置严重投诉关键词'}}</span>
+          <div class="event-values" v-else-if="cfg.alerts.product_limits">
+            <label v-for="[key,label,max] in eventLimits[event]" :key="key" :class="{window:label.startsWith('窗口'),minimum:key==='samples'}">
+              {{label.split('（')[0]}}
+              <input type="number" v-model.number="cfg.alerts.product_limits[key]" :aria-label="event+label"
+                :disabled="!editable || busy" :max="max" :min="max<=5?0.01:key==='percent'?0:1" :step="max<=5?0.01:1">
+              {{label.split('（')[1]?.slice(0,-1)}}
             </label>
-          </template>
-
-
-
-
+          </div>
         </div>
         <div v-if="!globalMode" class="line">
           <el-input v-model.trim="productKey" maxlength="240" placeholder="平台商品 ID"/>
@@ -482,45 +488,37 @@ async function applyCopy(){
       </fieldset>
       </template>
       <template v-if="!navigate || area==='topics'">
-      <fieldset v-if="cfg.alerts.topic_rules" data-area="topics" tabindex="-1">
-        <legend>问题分类与关键词</legend>
-
-        <div class="topic-line" v-for="(terms,label) in cfg.alerts.topic_rules" :key="label">
-          <b>{{label}}</b>
-          <el-input :model-value="terms.join(', ')" placeholder="关键词用逗号分隔" @change="v=>cfg.alerts.topic_rules[label]=words(v)"/>
-          <el-select :model-value="cfg.alerts.topic_levels[label] || ''" aria-label="分类风险"
-            @update:model-value="value=>value?cfg.alerts.topic_levels[label]=value:delete cfg.alerts.topic_levels[label]">
-            <el-option label="仅分类" value=""/><el-option label="普通风险" value="normal"/><el-option label="严重投诉" value="severe"/>
-          </el-select>
-          <el-button @click="delete cfg.alerts.topic_rules[label];delete cfg.alerts.topic_levels[label]">移除</el-button>
+      <section v-if="cfg.alerts.topic_rules" class="topics-editor" data-area="topics" tabindex="-1">
+        <div class="topic-tools">
+          <label>严重投诉关键词　<input :disabled="!editable || busy" :value="cfg.alerts.severe.join(',')" @change="e=>cfg.alerts.severe=words(e.target.value)"></label>
+          <el-button @click="addingTopic=!addingTopic">{{addingTopic?'取消添加':'＋ 添加分类'}}</el-button>
         </div>
-        <div class="line">
+        <div v-if="addingTopic" class="topic-tools">
           <el-input v-model.trim="newTopic" maxlength="30" placeholder="新分类名称"/>
           <el-button :disabled="!newTopic || newTopic in cfg.alerts.topic_rules || Object.keys(cfg.alerts.topic_rules).length>=30"
-            @click="cfg.alerts.topic_rules[newTopic]=[newTopic];newTopic=''">新增分类</el-button>
+            @click="cfg.alerts.topic_rules[newTopic]=[newTopic];newTopic='';addingTopic=false">新增分类</el-button>
         </div>
-      </fieldset>
+        <div class="topic-line" v-for="(terms,label) in cfg.alerts.topic_rules" :key="label">
+          <input :disabled="!editable || busy" maxlength="30" aria-label="分类名称" :value="label" @change="renameTopic(label,$event.target)">
+          <input :disabled="!editable || busy" :aria-label="label+'关键词'" :value="terms.join(',')" placeholder="关键词用逗号分隔" @change="e=>cfg.alerts.topic_rules[label]=words(e.target.value)">
+          <select :disabled="!editable || busy" :value="cfg.alerts.topic_levels[label] || ''" :aria-label="label+'分类风险'"
+            @change="e=>e.target.value?cfg.alerts.topic_levels[label]=e.target.value:delete cfg.alerts.topic_levels[label]">
+            <option value="">普通</option><option value="normal">风险</option><option value="severe">严重</option>
+          </select>
+          <el-button @click="delete cfg.alerts.topic_rules[label];delete cfg.alerts.topic_levels[label]">移除</el-button>
+        </div>
+        <label class="topic-tools">普通风险词
+          <input :disabled="!editable || busy" :value="cfg.alerts.negative.join(',')" @change="e=>cfg.alerts.negative=words(e.target.value)" placeholder="用逗号或换行分隔">
+        </label>
+      </section>
       </template>
       <template v-if="!navigate || area==='alerts'">
-      <el-form-item label="跨店 SPU 监控" v-if="editable && !globalMode">
-        <el-select multiple filterable clearable v-model="cfg.alerts.cross_stores" placeholder="默认仅本店，选择参与监控的其他店铺" :disabled="cfg.cross_restricted">
-          <el-option v-for="s in stores.filter(s=>s.manage && s.id!==store.id && s.platform!=='tiktok')" :key="s.id" :value="s.id" :label="s.code+' · '+s.name"/>
-        </el-select>
-        <p v-if="cfg.cross_restricted">您没有完整店铺权限，请联系管理员调整监控范围。</p>
-        <p v-else>参与店铺均须启用预警。按各店差评口径汇总，使用本店阈值，仅向有全部店铺权限的人员生成预览。</p>
-      </el-form-item>
+
       <fieldset v-if="cfg.alerts.product_limits">
-        <legend>商品异常预览 · 按店铺和平台商品分别计算</legend>
-        <small>集中差评按最近若干小时滚动计算。其他天数含今天，按北京时间自然日计算。评分下降与前一等长期间比较。</small>
-
-
-
-
-
-
-
-
-
+        <details><summary>预警计算口径</summary>
+          <p>默认按店铺和平台商品分别计算，跨店 SPU 请在单店设置。</p>
+          <p>集中差评按最近若干小时滚动计算。其他天数含今天，按北京时间自然日计算。评分下降与前一等长期间比较。</p>
+        </details>
 
       </fieldset>
       </template>
@@ -547,11 +545,6 @@ async function applyCopy(){
         </el-form-item>
       </template>
 
-
-
-
-
-
       </template>
       <p v-if="!navigate || area==='clock'">新案从首次同步入库起按店铺工作日历计时，存量案件保留原截止时间。历史回补不触发通知。关闭通知仍保留低星跟进。</p>
       <template v-if="!navigate || area==='notice'">
@@ -559,7 +552,8 @@ async function applyCopy(){
       <p>群通知待核实机器人授权与成员范围，暂不可用。未取得已发消息标识，原卡片更新不可用，处理状态以本页为准。</p>
       </template>
     </template>
-    <article v-if="(navigate && ['reply','clock','alerts'].includes(area)) || (!navigate && tab!=='templates')">
+    <details v-if="(navigate && ['reply','clock','alerts'].includes(area)) || (!navigate && tab!=='templates')" :open="!navigate || area==='clock' || !!trial" class="trial-panel">
+      <summary>评价试算与预警预览</summary>
       <p>首次同步时间（北京时间）<el-date-picker v-model="trialStart" type="datetime" value-format="YYYY-MM-DD HH:mm:ss" placeholder="留空使用当前时间"/></p>
       <p v-if="trial?.clock">首次同步 {{stamp(trial.clock.start)}} · 临期 {{stamp(trial.clock.warning)}} · 截止 {{stamp(trial.clock.due)}} · 超时升级 {{stamp(trial.clock.escalation)}}</p>
       <div class="line"><el-input-number v-model="stars" :min="1" :max="5"/> 星
@@ -574,7 +568,7 @@ async function applyCopy(){
       <p v-if="trial?.trace">{{trial.trace.template ? '命中模板 '+trial.trace.template+' · 优先级 '+trial.trace.priority : trial.trace.reason}}</p>
       <p v-if="trial">{{levels[trial.level] || '无风险'}} · {{trial.reasons.join('、')}} · {{trial.owner || '待分配'}} · {{trial.hours ? trial.hours+' 小时' : '无时限'}} · {{({manual:'转人工',auto:'命中自动规则，已禁发',confirm:'需确认',skip:'不可回复'})[trial.mode]}} · {{trial.suggestion}}</p>
       <p v-for="r in trial?.routes" :key="r.channel+(r.id || r.name)">{{r.name}} · {{r.role}} · {{r.channel}} · {{r.reason}}</p>
-    </article>
+    </details>
     <div v-if="!navigate || (tab!=='alerts' && !globalMode)" class="line"><template v-if="!navigate"><el-button type="primary" :disabled="globalMode && !changedSections.length && !deliveryDirty" @click="submit(false)">{{globalMode?'确认全局变更':'保存配置'}}</el-button><el-button @click="reload">重新加载</el-button></template>
       <template v-if="tab!=='alerts' && !globalMode">
         <el-select v-model="target" placeholder="复制到店铺" @change="copy=null"><el-option v-for="s in stores.filter(s=>s.manage && s.id!==store.id && s.platform!=='tiktok')" :key="s.id" :value="s.id" :label="s.name"/></el-select>
@@ -596,6 +590,9 @@ async function applyCopy(){
 .settings{padding:17px 19px 18px;background:#fff;border:1px solid #e1e8f2;border-radius:8px;color:#273956;font:13px/1.55 "Microsoft YaHei UI","Microsoft YaHei",sans-serif}
 .settings header{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .settings header strong{font-size:16px}
+.settings header :deep(.el-button){font:inherit;border-color:#d3dfef;margin:0;height:32px;padding:0 10px}
+.settings header :deep(.el-button--primary){border-color:transparent}
+.trial-panel summary,.settings fieldset summary{cursor:pointer}
 .rc.settings nav{gap:18px;border-bottom:1px solid #e1e8f2;padding:0;margin:13px 0}
 .settings nav button:not(.el-button){background:none;color:inherit;border:0;border-bottom:3px solid transparent;font:inherit;font-weight:400;cursor:pointer;height:39px;padding:8px 1px}
 .settings nav button[aria-pressed=true]{font-weight:600;color:#285be7;border-color:currentColor}
@@ -620,8 +617,18 @@ blockquote{white-space:pre-wrap;margin:12px 0;color:#526984}
 .topic-line :deep(.el-input),.risk-words :deep(.el-form-item){flex:1;min-width:170px}
 .topic-line :deep(.el-select){width:112px}
 .event-line,.time-limits,.report-settings{background:#f7f9fd;border:1px solid #e1e8f2;border-radius:6px;padding:7px 14px}
-.event-line label{display:flex;align-items:center;gap:8px}
-.event-line :deep(.el-input){max-width:380px}
+.event-line label{display:flex;align-items:center;gap:9px}
+.settings .event-settings{margin:0;display:grid;grid-template-columns:minmax(0,1fr);gap:13px}
+.settings .event-settings legend{float:left;font-weight:400;min-height:32px;display:flex;align-items:center;margin:0}
+.rc .event-line{min-height:47px;box-sizing:border-box;display:grid;grid-template-columns:148px minmax(0,1fr);gap:14px;align-items:center;padding:12px 14px;border:1px solid #e1e8f2;background:#f8faff;border-radius:6px;margin:0}
+.default-aggregate{border:1px solid #d3dfef;background:white;border-radius:4px;padding:5px 12px}
+.event-values{display:flex;flex-wrap:wrap;align-items:center;gap:9px}
+.event-line>label{display:block}
+.event-line>label input{accent-color:#285be7;vertical-align:middle}
+.event-values .window,.event-values .minimum{gap:0}
+.event-values .window input,.event-values .minimum input{margin-left:4px}
+.event-line input[type=number]{width:78px;height:32px;box-sizing:border-box;border:1px solid #d3dfef;border-radius:4px;font:inherit;color:inherit;padding:0 10px}
+@media(max-width:1150px){.rc .event-line{grid-template-columns:1fr}}
 .event-line :deep(.el-input-number),.time-limits :deep(.el-input-number){width:106px}
 .time-limits :deep(.el-form-item),.report-settings :deep(.el-form-item){margin:0}
 .route-line :deep(.el-select){width:260px}
@@ -653,4 +660,14 @@ blockquote{white-space:pre-wrap;margin:12px 0;color:#526984}
 .sync-policy label :deep(.el-select),.sync-policy label :deep(.el-input-number){width:84px}
 .platform-info :deep(summary){cursor:pointer;border:1px solid #dce5f1;text-align:center;padding:6px;background:#fff;border-radius:5px}
 .platform-info :deep(details[open] summary){color:#285be7}
+
+.topics-editor{display:flex;flex-direction:column;gap:13px}
+.topic-tools{display:flex;align-items:center;gap:9px}
+.topic-tools button{margin-left:auto}
+.topic-tools>label{display:flex;align-items:center;flex-wrap:wrap;min-width:0}
+.topic-tools input{width:310px;max-width:100%}
+.topics-editor .topic-line{display:grid;grid-template-columns:174px minmax(0,1fr) 70px 48px;gap:9px;margin:0}
+.topics-editor input,.topics-editor select,.topics-editor :deep(.el-button){box-sizing:border-box;border:1px solid #d4deeb;border-radius:5px;font:inherit;color:inherit;height:calc(1.55em + 12px);background:white;padding:0 10px;min-width:0}
+.topics-editor input:disabled,.topics-editor select:disabled{background:#f4f6fa}
+@media(max-width:1100px){.topics-editor .topic-line{grid-template-columns:115px minmax(0,1fr) 70px 48px}}
 </style>

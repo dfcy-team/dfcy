@@ -779,7 +779,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
   </template>
   <template v-else-if="config">
   <div v-if="!configStore || pending || checkingAccess" class="config-scope">
-    <el-select filterable :model-value="globalShop?0:configStore?.id" placeholder="选择配置范围" @change="id=>guard(()=>{multi=false;platform='';chooseShop(id || null)})">
+    <el-select filterable :class="{'global-scope':globalShop}" :model-value="globalShop?0:configStore?.id" placeholder="选择配置范围" @change="id=>guard(()=>{multi=false;platform='';chooseShop(id || null)})">
       <el-option v-if="canSetDefaults" :value="0" label="全局默认"/>
       <el-option v-for="s in shops" :key="s.id" :value="s.id" :label="[s.code,s.name,s.manage?'':'只读'].filter(Boolean).join(' · ')"/>
     </el-select>
@@ -797,7 +797,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       :stores="shops" :tab="tab" @saved="refreshScope">
       <template #scope>
   <div class="config-scope">
-    <el-select filterable :model-value="globalShop?0:configStore?.id" placeholder="选择配置范围" @change="id=>guard(()=>{multi=false;platform='';chooseShop(id || null)})">
+    <el-select filterable :class="{'global-scope':globalShop}" :model-value="globalShop?0:configStore?.id" placeholder="选择配置范围" @change="id=>guard(()=>{multi=false;platform='';chooseShop(id || null)})">
       <el-option v-if="canSetDefaults" :value="0" label="全局默认"/>
       <el-option v-for="s in shops" :key="s.id" :value="s.id" :label="[s.code,s.name,s.manage?'':'只读'].filter(Boolean).join(' · ')"/>
     </el-select>
@@ -1070,7 +1070,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
 .scope-row.reply-summary{padding:0}
 .platform-note,.reply-summary details{font-size:12px;color:#58708c}
 summary{cursor:pointer}
-.config-scope{display:flex;align-items:center;flex-wrap:wrap;gap:10px;flex:1;background:white}.config-scope .el-select{width:clamp(100px,9vw,180px)}.config-scope span{margin-right:auto}
+.config-scope{display:flex;align-items:center;flex-wrap:wrap;gap:10px;flex:1;background:white}.config-scope .el-select{width:164px}.config-scope .el-select.global-scope{width:96px}.config-scope span{margin-right:auto}
 .handover{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;min-height:68px;margin-top:13px;background:white;border:1px solid #e1e8f2;border-radius:8px;padding:12px 19px}
 .handover button:not(.el-button){background:none;border:0;font:inherit;color:inherit;padding:0;cursor:pointer}
 .handover button[aria-pressed=true]{color:#285be7}
