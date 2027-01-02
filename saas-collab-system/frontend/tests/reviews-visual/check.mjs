@@ -90,6 +90,25 @@ try {
   }
   await page.getByRole('button', { name: '返回原页面' }).click()
   await page.locator('.product-link').first().waitFor()
+  await page.locator('#tab-issues').click()
+  await page.locator('.handover').waitFor()
+  await capture('issues')
+  assert.equal(await rows.first().locator('td').count(),6)
+  assert.ok((await rows.nth(1).boundingBox()).y + (await rows.nth(1).boundingBox()).height <= 1040)
+  await page.getByRole('button',{name:'预警记录',exact:true}).waitFor()
+  await page.locator('#tab-templates').click()
+  for (const [title, selector, expected] of [
+    ['基础设置','.ratings select',5], ['回复管理','[data-area="reply"]',1],
+    ['问题分类','.topic-line',1], ['预警设置','.event-line',8],
+    ['处理时限','.time-limits .el-input-number',8], ['飞书通知','.route-line',12]
+  ]) {
+    const tab=page.locator('.rc nav').getByRole('button',{name:title,exact:true})
+    await tab.click()
+    await page.locator(selector).first().waitFor()
+    assert.equal(await tab.getAttribute('aria-pressed'),'true')
+    assert.equal(await page.locator(selector+':visible').count(),expected,title)
+    await capture(title)
+  }
   assert.deepEqual(errors, [])
 } finally {
   await browser.close()

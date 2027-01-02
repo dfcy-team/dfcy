@@ -939,7 +939,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       </el-table>
     </template>
     <el-table v-else class="review-grid" ref="table" :data="result?.rows || []" row-key="id" empty-text="当前范围没有评价" @selection-change="rows=>checked=rows">
-      <el-table-column type="selection" width="70" :selectable="r=>tab==='list' || (r.manage && r.issue.state!=='resolved')"/>
+      <el-table-column type="selection" width="70" :selectable="r=>tab==='list' || (r.manage && !!r.issue && r.issue.state!=='resolved')"/>
       <el-table-column label="商品信息" min-width="275">
         <template #default="{row:r}">
             <div class="cell-product">
