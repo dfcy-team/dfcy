@@ -8,10 +8,16 @@ const emit=defineEmits(['section','history','saved'])
 const root=ref(null)
 const props = defineProps({ store:Object, stores:Array, tab:String, navigate:Boolean, defaultsOnly:Boolean, initialArea:String })
 const addingTopic=ref(false)
+const fallbackTopic=name=>['无内容差评','其他'].includes(name)
 function renameTopic(previous, input){
   const name=input.value.trim()
   const alerts=cfg.value.alerts
   if(name===previous){input.value=previous;return}
+  if(!alerts.topic_rules[previous].length && !fallbackTopic(name)){
+    input.value=previous
+    ElMessage.warning('改为普通分类前，请先填写关键词')
+    return
+  }
   if(!name || name in alerts.topic_rules){
     input.value=previous
     ElMessage.warning('分类名称不能为空或重复')
@@ -236,6 +242,7 @@ async function applyCopy(){
     <el-button v-if="!globalMode" link @click="emit('history','reply')">历史回复记录</el-button>
   </nav>
   <div v-if="navigate" class="source-note">
+
     {{areas[area]}} · {{globalMode?'全局默认，仅影响继承该区域的店铺，保留各店覆盖。回复规则继承后停用。':cfg.overrides?.includes(area)?'单店覆盖':cfg.default_sections?.includes(area)?'继承全局默认':'系统默认'}}
     <span>版本 {{globalMode?cfg.defaults_version:cfg.version}}　</span>
     <span v-if="globalMode">变更区域 {{changedSections.map(k=>areas[k]).concat(deliveryDirty?['外发开关']:[]).join('、') || '无'}}</span>
@@ -491,25 +498,26 @@ async function applyCopy(){
       <section v-if="cfg.alerts.topic_rules" class="topics-editor" data-area="topics" tabindex="-1">
         <div class="topic-tools">
           <label>严重投诉关键词　<input :disabled="!editable || busy" :value="cfg.alerts.severe.join(',')" @change="e=>cfg.alerts.severe=words(e.target.value)"></label>
+        <label class="extra-risk">普通风险词
+          <input :disabled="!editable || busy" :value="cfg.alerts.negative.join(',')" @change="e=>cfg.alerts.negative=words(e.target.value)" placeholder="逗号分隔">
+        </label>
           <el-button @click="addingTopic=!addingTopic">{{addingTopic?'取消添加':'＋ 添加分类'}}</el-button>
         </div>
         <div v-if="addingTopic" class="topic-tools">
           <el-input v-model.trim="newTopic" maxlength="30" placeholder="新分类名称"/>
           <el-button :disabled="!newTopic || newTopic in cfg.alerts.topic_rules || Object.keys(cfg.alerts.topic_rules).length>=30"
-            @click="cfg.alerts.topic_rules[newTopic]=[newTopic];newTopic='';addingTopic=false">新增分类</el-button>
+            @click="cfg.alerts.topic_rules[newTopic]=fallbackTopic(newTopic)?[]:[newTopic];newTopic='';addingTopic=false">新增分类</el-button>
         </div>
         <div class="topic-line" v-for="(terms,label) in cfg.alerts.topic_rules" :key="label">
           <input :disabled="!editable || busy" maxlength="30" aria-label="分类名称" :value="label" @change="renameTopic(label,$event.target)">
-          <input :disabled="!editable || busy" :aria-label="label+'关键词'" :value="terms.join(',')" placeholder="关键词用逗号分隔" @change="e=>cfg.alerts.topic_rules[label]=words(e.target.value)">
+          <input :disabled="!editable || busy" :aria-label="label+'关键词'" :value="terms.join(',')" :placeholder="fallbackTopic(label)?'未命中关键词时自动归类':'关键词用逗号分隔'" @change="e=>cfg.alerts.topic_rules[label]=words(e.target.value)">
           <select :disabled="!editable || busy" :value="cfg.alerts.topic_levels[label] || ''" :aria-label="label+'分类风险'"
             @change="e=>e.target.value?cfg.alerts.topic_levels[label]=e.target.value:delete cfg.alerts.topic_levels[label]">
             <option value="">普通</option><option value="normal">风险</option><option value="severe">严重</option>
           </select>
           <el-button @click="delete cfg.alerts.topic_rules[label];delete cfg.alerts.topic_levels[label]">移除</el-button>
         </div>
-        <label class="topic-tools">普通风险词
-          <input :disabled="!editable || busy" :value="cfg.alerts.negative.join(',')" @change="e=>cfg.alerts.negative=words(e.target.value)" placeholder="用逗号或换行分隔">
-        </label>
+
       </section>
       </template>
       <template v-if="!navigate || area==='alerts'">
@@ -662,12 +670,14 @@ blockquote{white-space:pre-wrap;margin:12px 0;color:#526984}
 .platform-info :deep(details[open] summary){color:#285be7}
 
 .topics-editor{display:flex;flex-direction:column;gap:13px}
-.topic-tools{display:flex;align-items:center;gap:9px}
+.topic-tools{line-height:1.55;display:flex;align-items:center;gap:9px}
 .topic-tools button{margin-left:auto}
+.topic-tools .extra-risk{margin-left:12px;gap:10px}
+.topic-tools{flex-wrap:wrap}
 .topic-tools>label{display:flex;align-items:center;flex-wrap:wrap;min-width:0}
 .topic-tools input{width:310px;max-width:100%}
 .topics-editor .topic-line{display:grid;grid-template-columns:174px minmax(0,1fr) 70px 48px;gap:9px;margin:0}
-.topics-editor input,.topics-editor select,.topics-editor :deep(.el-button){box-sizing:border-box;border:1px solid #d4deeb;border-radius:5px;font:inherit;color:inherit;height:calc(1.55em + 12px);background:white;padding:0 10px;min-width:0}
+.topics-editor input,.topics-editor select,.topics-editor :deep(.el-button){box-sizing:border-box;border:1px solid #d4deeb;border-radius:5px;font:inherit;color:inherit;height:auto;line-height:1.55;min-height:32px;background:white;padding:5px 10px;min-width:0}
 .topics-editor input:disabled,.topics-editor select:disabled{background:#f4f6fa}
 @media(max-width:1100px){.topics-editor .topic-line{grid-template-columns:115px minmax(0,1fr) 70px 48px}}
 </style>

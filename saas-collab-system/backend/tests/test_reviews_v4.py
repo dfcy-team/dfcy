@@ -2166,3 +2166,27 @@ def test_issue_archives_and_elapsed_day_do_not_redefine_escalation(setup):
     result = read("elapsed24")
     assert [r["id"] for r in result["rows"]] == [row.pk]
     assert result["handoff"]["elapsed24"] == result["handoff"]["legacy"] == 1
+
+
+def test_unmatched_negative_categories_follow_store_rating_and_manual_correction(setup):
+    from apps.sales_reviews.models import ProductReview, ReviewPolicy
+    from apps.sales_reviews.workspace import PolicyInput
+    from tests.test_reviews_v3 import BASE
+
+    client, actor, store, row = setup
+    categories = {"质量": ["broken"], "无内容差评": [], "其他": []}
+    assert PolicyInput().validate_topic_rules(categories) == categories
+    assert not PolicyInput(data={"topic_rules": {"质量": []}}, partial=True).is_valid()
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts={
+        "stars": [1, 2], "good": [4, 5], "topic_rules": categories})
+    row.stars, row.text = 2, ""
+    row.save()
+    for text, stars, manual in [("bad", 1, None), ("broken", 2, None), ("ok", 3, None), ("", 2, "\n质量\n")]:
+        ProductReview.objects.create(store=store, platform=row.platform, shop=row.shop, posted=row.posted,
+            external_id=f"topic-{stars}-{text}", text=text, stars=stars, corrected_topics=manual)
+    summary = client.get(BASE, {"view": "stats"}).data["data"]
+    assert summary["topics"] == {"质量": 2, "无内容差评": 1, "其他": 1}
+    for name, count in summary["topics"].items():
+        result = client.get(BASE, {"view": "list", "topic": name}).data["data"]
+        assert result["count"] == count
+        assert all(r["topics"] == [name] for r in result["rows"])

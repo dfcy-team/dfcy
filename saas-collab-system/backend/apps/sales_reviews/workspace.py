@@ -234,6 +234,14 @@ def topic_filter(name, groups):
         matches = Q()
         for term in terms:
             matches |= Q(text__icontains=term)
+        if not terms and name in ("无内容差评", "其他"):
+            matches = Q(sentiment="low") | Q(issue__isnull=False)
+            blank = Q(text__regex=r"^\s*$")
+            matches &= blank if name == "无内容差评" else ~blank
+            for rules in groups.values():
+                for words, stores in rules.items():
+                    for word in words:
+                        matches &= ~Q(store_id__in=stores, text__icontains=word)
         if matches:
             condition |= Q(store_id__in=stores_for_rule, corrected_topics__isnull=True) & matches
     return condition
@@ -616,7 +624,8 @@ def serialize_rows(rows, managed, detail=False):
         rules = policies.get(r.store_id, {})
         result["sentiment"] = ("low" if r.stars in rules.get("stars", DEFAULT["stars"]) else
                                "good" if r.stars in rules.get("good", DEFAULT["good"]) else "neutral")
-        result["topics"] = sorted(topics(r.text, rules, r.corrected_topics))
+        result["topics"] = sorted(topics(r.text, rules, r.corrected_topics,
+                                         negative=result["sentiment"] == "low" or hasattr(r, "issue")))
         if attempt and attempt.status == "sent":
             result["reply_method"] = "自动回复" if attempt.automatic else "人工回复"
         elif r.replied:
@@ -940,6 +949,8 @@ def read(request):
     if view == "report":
         from .reports import report
         return report(qs, p, now, user, selected, managed)
+    if p.get("topic") in ("无内容差评", "其他"):
+        qs = classified(qs, selected)
     if view in ("stats", "product") and p.get("topic"):
         qs = qs.filter(topic_filter(p["topic"], topic_groups(qs)))
     if view == "product":
@@ -1143,9 +1154,11 @@ class PolicyInput(sz.Serializer):
         return owners
 
     topic_rules = sz.DictField(child=sz.ListField(child=sz.CharField(max_length=60),
-                                                min_length=1, max_length=30), required=False)
+                                                max_length=30), required=False)
 
     def validate_topic_rules(self, rules):
+        if any(not terms and name not in ("无内容差评", "其他") for name, terms in rules.items()):
+            raise sz.ValidationError("普通分类至少需要一个关键词")
         if not 1 <= len(rules) <= 30 or any(
                 not name.strip() or name != name.strip() or len(name)>30 or len(name.splitlines()) != 1 for name in rules):
             raise sz.ValidationError("请配置 1 至 30 个名称有效的问题分类")
