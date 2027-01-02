@@ -827,10 +827,11 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       </div>
     </section>
     <section v-if="tab==='issues' && result?.handoff" class="handover" aria-label="主管交班">
-      <button v-for="key in ['unassigned','soon','late','elapsed24']" :key="key" :aria-pressed="activeShortcut===key" @click="handoffFilter(key)">
+      <button v-for="key in ['unassigned','soon','late']" :key="key" :aria-pressed="activeShortcut===key" @click="handoffFilter(key)">
         {{issueShortcuts[key]}} <b>{{result.handoff[key]}}</b>
       </button>
       <button :aria-pressed="!!query.no_receiver" @click="handoffFilter('no_receiver')">无人可通知 <b>{{result.handoff.missing}}</b></button>
+      <button class="late-day" :aria-pressed="query.stage==='elapsed24'" @click="handoffFilter('elapsed24')">超时 24 小时 {{result.handoff.elapsed24}}</button>
       <small>最早截止 {{beijingMinute(result.handoff.earliest)}}　最久超时 {{Math.floor((result.handoff.oldest || 0)/60)}} 小时（自然时间）</small>
       <details><summary>交班说明</summary>
         全部授权店铺未结案 {{badge}} · 当前筛选 {{count}} · 当前范围不限日期在办工单 {{result.handoff.actual}} · 未建单历史低星 {{result.handoff.legacy}}
@@ -949,7 +950,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
                 <small>{{r.sku || '未知规格'}}{{r.variant?' · '+r.variant:''}}</small>
               </div>
             </div>
-            <button class="order-link" @click="openReview(r.id,'处理')">订单与售后</button>
+            <button class="order-link" @click="openReview(r.id,'订单')">订单与售后</button>
         </template>
       </el-table-column>
       <el-table-column label="买家评价 / 中文翻译" min-width="511">
@@ -979,19 +980,23 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
       </el-table-column>
       <el-table-column :label="tab==='list'?'回复及处理状态':'回复与处理状态'" min-width="219">
         <template #default="{row:r}">
+          <div class="reply-label">
           <span class="review-tag" :class="{sent:r.replied}" :title="r.reply_reason || r.response || r.reply_state">{{r.reply_method || (r.reply_state==='待回复'?'未回复':r.reply_state)}}</span>
+          <details v-if="tab==='issues' && r.issue" class="case-info">
+            <summary>{{levels[r.issue.level]}} · {{r.issue.historical?'历史归档':'时限'}}</summary>
+            <small>截止 {{beijingMinute(r.issue.due)}}</small>
+            <el-button link @click="openReview(r.id,'历史')">查看记录{{r.response?'与回复内容':''}}</el-button>
+            {{r.issue.reasons?.join('、')}} · {{r.issue.owner?(r.issue.bound?'已绑定':'未绑定'):'待分配'}}
+            <small>{{r.issue.notes}} 备注 · {{r.issue.notifications}} 条预警预览</small>
+            <small v-if="r.issue.calendar_active">倒计时为自然时间，进度按工作时段</small>
+          </details>
+          </div>
             <div v-if="r.issue">{{r.issue.state==='working' && !r.issue.owner_name?'待分配':stages[r.issue.state]}} {{r.issue.owner_name}}
               <small v-if="r.issue.state!=='resolved'" :class="{overdue:now>=Date.parse(r.issue.due)}" :title="'截止 '+stamp(r.issue.due)">{{remaining(r.issue)}}</small>
               <small class="owner-missing" v-if="!r.issue.owner && r.issue.state!=='resolved'">负责人通知不可达</small>
             </div>
             <el-button v-if="r.response && tab==='list'" link @click="openReview(r.id,'历史')">查看已回复内容</el-button>
-          <details v-if="tab==='issues' && r.issue" class="case-info">
-            <summary>{{levels[r.issue.level]}} · {{r.issue.historical?'历史归档':beijingMinute(r.issue.due)}}</summary>
-            <el-button v-if="r.response" link @click="openReview(r.id,'历史')">查看已回复内容</el-button>
-            {{r.issue.reasons?.join('、')}} · {{r.issue.owner?(r.issue.bound?'已绑定':'未绑定'):'待分配'}}
-            <small>{{r.issue.notes}} 备注 · {{r.issue.notifications}} 条预警预览</small>
-            <small v-if="r.issue.calendar_active">倒计时为自然时间，进度按工作时段</small>
-          </details>
+
           <el-progress v-if="tab==='issues' && r.issue && r.issue.state!=='resolved'" :percentage="progress(r.issue)" :show-text="false" :stroke-width="3" :color="now>=Date.parse(r.issue.due)?'#bf4539':'#31857e'"/>
         </template>
       </el-table-column>
@@ -1005,7 +1010,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
           <div v-else class="row-actions">
             <el-button link type="primary" @click="openReview(row.id,'回复')">查看详情</el-button>
             <el-button link type="primary" @click="openReview(row.id,'处理')">{{row.manage?'处理差评':'处理记录'}}</el-button>
-            <el-button link type="primary" @click="openReview(row.id,'历史')">查看记录</el-button>
+            <el-button link type="primary" @click="openReview(row.id,'订单')">查看订单</el-button>
           </div>
         </template>
       </el-table-column>
@@ -1078,7 +1083,14 @@ summary{cursor:pointer}
 .handover small{margin:auto}
 .handover details[open]{flex-basis:100%}
 .case-info{line-height:1.55}
-.compactIssues .review-grid :deep(tr>:is(:nth-child(3),:nth-child(4),:nth-child(5)) .cell){padding-left:8px}
+.compactIssues .reply-label{display:flex;align-items:center;flex-wrap:wrap;gap:4px}
+.compactIssues .case-info[open]{flex-basis:100%}
+.compactIssues .case-info summary{cursor:pointer}
+.compactIssues .result-head{padding-bottom:14px}
+.handover button:not(.el-button){padding:0 6px}
+.handover button.late-day{color:#c5433b}
+
+.compactIssues.catalog .review-grid :deep(tr>:is(:nth-child(3),:nth-child(4),:nth-child(5)) .cell){padding-left:8px}
 .compactIssues .review-grid :deep(.cell small.overdue){color:#c5433b}
 .compactIssues :deep(.el-table td.el-table__cell){padding:5px 0}
 .compactIssues .el-image{width:42px;height:36px}

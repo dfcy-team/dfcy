@@ -6,6 +6,7 @@ import ReviewCard from './ReviewCard.vue'
 import { ElMessageBox, ElMessage } from 'element-plus'
 import { ref, computed, watch, onBeforeUnmount, nextTick } from 'vue'
 import { get, post, stamp, beijingMinute, stages, actions, allowed, levels, states } from './reviewWorkspace'
+const ordersVisible=ref(false)
 const props=defineProps({ id:Number, initialPanel:String, followFirst:Boolean, remaining:Function, nextId:Number, hasNextPage:Boolean, canSeekReply:Boolean })
 const emit=defineEmits(['close','next','changed','seek'])
 const categories=ref([]), brokenVideos=ref([])
@@ -127,7 +128,12 @@ function mayLeave(){
 const changed=ref(false), unavailable=ref(false)
 let generation=0
 async function load(){
-  if(row.value?.id!==props.id){panel.value=props.initialPanel || (props.followFirst?"处理":"回复");keepDraft();brokenVideos.value=[]}
+  if(row.value?.id!==props.id){
+    ordersVisible.value=props.initialPanel==='订单'
+    panel.value=ordersVisible.value?'处理':props.initialPanel || (props.followFirst?'处理':'回复')
+    keepDraft()
+    brokenVideos.value=[]
+  }
   const n=++generation
   cacheHint.value=sourceDraft.value=language.value=''
   changed.value=unavailable.value=false
@@ -218,12 +224,12 @@ async function follow(operation,afterId){
     <div id="review-product" class="product-head" :class="{unpictured:!row.picture}">
       <el-image v-if="row.picture" :src="row.picture" fit="contain" style="width:48px;height:48px"/>
       <div><b>{{row.title || row.product}}</b><small>{{row.sku}}　{{row.variant}}</small></div>
-      <el-popover trigger="click" :width="300">
+      <el-popover v-model:visible="ordersVisible" trigger="click" :width="300">
         <template #reference><button class="sheet-button">订单与售后</button></template>
         <a v-if="row.order_id" :href="'/sales-management/orders?review_order='+row.order_id" target="_blank" rel="noopener">查看订单 {{row.linked_order}} · {{row.order_status}}</a>
         <span v-else>{{row.order_reason || '未关联可见订单'}}</span>
         <p>{{row.after_reason || '可在处理分区查看关联售后'}}</p>
-        <el-button link @click="panel='处理'">售后与处理记录</el-button>
+        <el-button link @click="panel='处理';ordersVisible=false">售后与处理记录</el-button>
       </el-popover>
     </div>
     <p v-if="row.manage && (restored || note || sourceDraft || text!==(row.suggestion || ''))">
