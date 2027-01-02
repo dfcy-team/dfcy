@@ -981,12 +981,13 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
         <template #default="{row:r}">
           <span class="review-tag" :class="{sent:r.replied}" :title="r.reply_reason || r.response || r.reply_state">{{r.reply_method || (r.reply_state==='待回复'?'未回复':r.reply_state)}}</span>
             <div v-if="r.issue">{{r.issue.state==='working' && !r.issue.owner_name?'待分配':stages[r.issue.state]}} {{r.issue.owner_name}}
-              <small v-if="r.issue.state!=='resolved'" :title="'截止 '+stamp(r.issue.due)">{{remaining(r.issue)}}</small>
+              <small v-if="r.issue.state!=='resolved'" :class="{overdue:now>=Date.parse(r.issue.due)}" :title="'截止 '+stamp(r.issue.due)">{{remaining(r.issue)}}</small>
               <small class="owner-missing" v-if="!r.issue.owner && r.issue.state!=='resolved'">负责人通知不可达</small>
             </div>
-            <el-button v-if="r.response" link @click="openReview(r.id,'历史')">查看已回复内容</el-button>
+            <el-button v-if="r.response && tab==='list'" link @click="openReview(r.id,'历史')">查看已回复内容</el-button>
           <details v-if="tab==='issues' && r.issue" class="case-info">
             <summary>{{levels[r.issue.level]}} · {{r.issue.historical?'历史归档':beijingMinute(r.issue.due)}}</summary>
+            <el-button v-if="r.response" link @click="openReview(r.id,'历史')">查看已回复内容</el-button>
             {{r.issue.reasons?.join('、')}} · {{r.issue.owner?(r.issue.bound?'已绑定':'未绑定'):'待分配'}}
             <small>{{r.issue.notes}} 备注 · {{r.issue.notifications}} 条预警预览</small>
             <small v-if="r.issue.calendar_active">倒计时为自然时间，进度按工作时段</small>
@@ -1069,7 +1070,7 @@ onBeforeUnmount(()=>{generation++;clearInterval(timer)})
 .scope-row.reply-summary{padding:0}
 .platform-note,.reply-summary details{font-size:12px;color:#58708c}
 summary{cursor:pointer}
-.config-scope{display:flex;align-items:center;flex-wrap:wrap;gap:10px;flex:1;background:white}.config-scope .el-select{width:220px}.config-scope span{margin-right:auto}
+.config-scope{display:flex;align-items:center;flex-wrap:wrap;gap:10px;flex:1;background:white}.config-scope .el-select{width:clamp(100px,9vw,180px)}.config-scope span{margin-right:auto}
 .handover{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;min-height:68px;margin-top:13px;background:white;border:1px solid #e1e8f2;border-radius:8px;padding:12px 19px}
 .handover button:not(.el-button){background:none;border:0;font:inherit;color:inherit;padding:0;cursor:pointer}
 .handover button[aria-pressed=true]{color:#285be7}
@@ -1077,6 +1078,8 @@ summary{cursor:pointer}
 .handover small{margin:auto}
 .handover details[open]{flex-basis:100%}
 .case-info{line-height:1.55}
+.compactIssues .review-grid :deep(tr>:is(:nth-child(3),:nth-child(4),:nth-child(5)) .cell){padding-left:8px}
+.compactIssues .review-grid :deep(.cell small.overdue){color:#c5433b}
 .compactIssues :deep(.el-table td.el-table__cell){padding:5px 0}
 .compactIssues .el-image{width:42px;height:36px}
 .review-tools :deep(.el-button){padding:5px 8px;height:28px}

@@ -218,7 +218,7 @@ async function applyCopy(){
     <button type="button" v-for="(label,key) in areas" :key="key" :aria-pressed="area===key" @click="locate(key)">{{label}}</button>
 
 
-    <el-button v-if="area==='reply'" link @click="locate(tab==='templates'?'rules':'reply')">{{tab==='templates'?'自动回复规则':'回复模板'}}</el-button>
+
     <el-button v-if="!globalMode" link @click="emit('history','reply')">历史回复记录</el-button>
   </nav>
   <div v-if="navigate" class="source-note">
@@ -261,27 +261,61 @@ async function applyCopy(){
         </template>
       </details>
     </fieldset>
-    <template v-if="tab==='templates'">
-      <h3 data-area="reply" tabindex="-1">回复模板 · {{globalMode?'继承后规则停用':store.name}}</h3>
-      <article v-for="(t,i) in cfg.templates" :key="i">
-        <div class="line">
+    <template v-if="navigate?area==='reply':tab==='rules'">
+      <div class="config-tools">
+        <span v-if="globalMode">全局规则继承后停用，需在单店试算后启用</span>
+        <el-switch v-if="!globalMode" v-model="cfg.auto_enabled" active-text="好评自动规则（仅试算）"/>
+        <el-button @click="addRule">新增规则</el-button>
+        <el-button type="primary" @click="submit(true)">试算最近 120 条</el-button>
+      </div>
+
+      <article class="rule-row" v-for="(r,i) in cfg.rules" :key="i" :data-area="'rule-'+i" tabindex="-1">
+        <div class="line"><el-switch v-model="r.enabled" :disabled="globalMode" active-text="启用"/>
+          <el-checkbox-group v-model="r.stars"><el-checkbox v-for="n in [4,5]" :key="n" :value="n">{{n}} 星</el-checkbox></el-checkbox-group>
+          <el-select v-model="r.content_mode" placeholder="旧规则 · 仅评分需确认">
+            <el-option label="有文字" value="text"/><el-option label="无文字" value="empty"/><el-option label="全部内容" value="all"/>
+          </el-select>
+          <el-select v-model="r.template" placeholder="选择模板"><el-option v-for="t in valid" :key="t.name" :value="t.name" :label="t.name+' · '+t.language"/></el-select>
+          <el-select v-model="r.language" placeholder="目标语言"><el-option v-for="lang in [...new Set(valid.map(t=>t.language))]" :key="lang" :value="lang"/></el-select>
+          <el-select v-model="r.alternatives" multiple collapse-tags collapse-tags-tooltip placeholder="其他候选模板"><el-option v-for="t in valid.filter(t=>t.name!==r.template)" :key="t.name" :value="t.name" :label="t.name+' · '+t.language"/></el-select>
+          延迟分钟 <el-input-number v-model="r.delay_minutes" :min="0" :max="1440"/>
+          优先级 <el-input-number v-model="r.priority" :min="1" :max="999"/>
+          <el-button @click="cfg.rules.splice(i,1)">删除</el-button></div>
+        <div class="risk-words">        <el-form-item v-for="key in ['include','exclude']" :key="key" :label="key==='include'?'包含任一词':'排除任一词'">
+          <el-input  :model-value="r[key].join(', ')" @change="v=>r[key]=words(v)" placeholder="用逗号或换行分隔"/>
+        </el-form-item></div>
+      </article>
+
+    </template>
+    <template v-if="tab==='templates' || (navigate && area==='reply')">
+
+      <div class="config-tools" data-area="reply" tabindex="-1">
+        <strong>回复模板</strong>
+        <el-button @click="addTemplate">新增模板</el-button>
+      </div>
+      <article class="template-row" v-for="(t,i) in cfg.templates" :key="i">
+        <div class="template-grid">
           <el-input v-model="t.name" placeholder="模板名称" maxlength="60" :disabled="!!references(t)"/>
+          <el-input v-model="t.site" maxlength="10" placeholder="全部站点"/>
           <el-select v-model="t.language" filterable allow-create placeholder="语言"><el-option v-for="lang in ['en','fil','ms','id','th','vi','zh']" :key="lang" :value="lang"/></el-select>
-          <el-input v-model="t.site" maxlength="10" placeholder="站点编码，空为通用"/>
-          <el-switch v-model="t.enabled" active-text="启用" :disabled="!!references(t)"/>
-          <span>引用 {{references(t)}} 条</span><el-button :disabled="!!references(t)" @click="cfg.templates.splice(i,1)">删除</el-button>
-        </div>
-        <details v-if="references(t)">
-          <summary>查看受影响规则 · {{t.site || '通用站点'}} · {{t.language}}</summary>
+        <el-input v-model="t.content" type="textarea" :rows="2" aria-label="模板内容" maxlength="500" show-word-limit/>
+          <el-switch v-model="t.enabled" aria-label="启用模板" :disabled="!!references(t)"/>
+          <el-button :disabled="!!references(t)" @click="cfg.templates.splice(i,1)">删除</el-button>
+
+        <details class="template-info">
+          <summary>引用 {{references(t)}} 条 · 效果预览</summary>
+          <blockquote>{{t.content}}</blockquote>
+
           <p v-for="{r,i:index} in related(t)" :key="index">
             <el-button link type="primary" @click="locate('rule-'+index)">规则 {{index+1}} · 优先级 {{r.priority}}</el-button>
             {{r.enabled?'已启用':'已停用'}} · {{r.stars.join('、')}} 星 · {{r.language || '沿用模板语言'}}
           </p>
         </details>
-        <el-input v-model="t.content" type="textarea" :rows="3" maxlength="500" show-word-limit/>
-        <blockquote>效果预览 · {{t.content}}</blockquote>
+        </div>
+
+
       </article>
-      <el-button @click="addTemplate">新增模板</el-button> 有规则引用时须先解除引用才能改名、停用或删除。
+      <small>有规则引用时须先解除引用才能改名、停用或删除。风险或排除词优先转人工，优先级数字越小越优先。</small>
     </template>
     <template v-else-if="tab==='rules'">
       <template v-if="!navigate || area==='base'">
@@ -308,34 +342,14 @@ async function applyCopy(){
         <small>随到期的定时同步复查。Lazada 覆盖最近 7 天，Shopee 按可查分页读取。官方累计评分更新接口待核实。</small>
       </div></div><div><b>接口与平台说明</b><p>按平台授权与接口可用范围读取。未返回评价不能认定为删除。官方累计评分不可用时展示已同步评价的均分。</p><p>历史评价仅限人工逐条确认，重新启用不会自动补发。</p></div></div>
       </template>
-      <template v-if="!navigate || area==='reply'">
-        <el-switch v-if="!globalMode" v-model="cfg.auto_enabled" active-text="好评自动规则（仅试算）"/>
-      <p>按店铺好评星级、站点与语言匹配。旧规则四星需确认，风险或排除词优先转人工。优先级数字越小越优先。</p>
-      <article v-for="(r,i) in cfg.rules" :key="i" :data-area="'rule-'+i" tabindex="-1">
-        <div class="line"><el-switch v-model="r.enabled" :disabled="globalMode" active-text="启用"/>
-          <el-checkbox-group v-model="r.stars"><el-checkbox v-for="n in [4,5]" :key="n" :value="n">{{n}} 星</el-checkbox></el-checkbox-group>
-          <el-select v-model="r.content_mode" placeholder="旧规则 · 仅评分需确认">
-            <el-option label="有文字" value="text"/><el-option label="无文字" value="empty"/><el-option label="全部内容" value="all"/>
-          </el-select>
-          <el-select v-model="r.template" placeholder="选择模板"><el-option v-for="t in valid" :key="t.name" :value="t.name" :label="t.name+' · '+t.language"/></el-select>
-          <el-select v-model="r.language" placeholder="目标语言"><el-option v-for="lang in [...new Set(valid.map(t=>t.language))]" :key="lang" :value="lang"/></el-select>
-          <el-select v-model="r.alternatives" multiple placeholder="其他候选模板"><el-option v-for="t in valid.filter(t=>t.name!==r.template)" :key="t.name" :value="t.name" :label="t.name+' · '+t.language"/></el-select>
-          延迟分钟 <el-input-number v-model="r.delay_minutes" :min="0" :max="1440"/>
-          优先级 <el-input-number v-model="r.priority" :min="1" :max="999"/>
-          <el-button @click="cfg.rules.splice(i,1)">删除</el-button></div>
-        <el-form-item v-for="key in ['include','exclude']" :key="key" :label="key==='include'?'包含任一词':'排除任一词'">
-          <el-input type="textarea" :model-value="r[key].join(', ')" @change="v=>r[key]=words(v)" placeholder="用逗号或换行分隔"/>
-        </el-form-item>
-      </article>
-      <el-button @click="addRule">新增规则</el-button>
-      </template>
+
     </template>
     <template v-else>
 
       <div class="line">
       <template v-if="!navigate || area==='alerts'">
       <el-switch v-if="!globalMode" v-model="cfg.alerts.enabled" active-text="预警预览"/>
-        <el-switch v-model="cfg.alerts.auto_assign" active-text="自动分配"/>
+
       </template>
       <template v-if="!navigate || area==='notice'">
         <el-checkbox-group v-model="cfg.alerts.channels"><el-checkbox value="internal">站内</el-checkbox><el-checkbox value="feishu">飞书</el-checkbox></el-checkbox-group>
@@ -481,6 +495,7 @@ async function applyCopy(){
       </fieldset>
       </template>
       <template v-if="!navigate || area==='clock'">
+      <el-switch v-model="cfg.alerts.auto_assign" active-text="自动分配"/>
       <div class="line time-limits" data-area="clock" tabindex="-1">      <el-form-item label="严重投诉（小时）"><el-input-number v-model="cfg.alerts.severe_hours" :min="1" :max="168"/></el-form-item><el-form-item v-for="n in 4" :key="n" :label="['一星','二星','三星','高星风险'][n-1]+' · 时限（小时）'"><el-input-number v-model="cfg.alerts.hours[n-1]" :min="1" :max="168"/></el-form-item></div>
       <div class="line time-limits">        <el-form-item label="预警阈值 %"><el-input-number v-model="cfg.alerts.threshold" :min="1" :max="99"/></el-form-item>
         <el-form-item label="超时升级（工作小时）"><el-input-number v-model="cfg.alerts.escalation_hours" :min="1" :max="720"/></el-form-item>
@@ -514,7 +529,7 @@ async function applyCopy(){
       <p>群通知待核实机器人授权与成员范围，暂不可用。未取得已发消息标识，原卡片更新不可用，处理状态以本页为准。</p>
       </template>
     </template>
-    <article v-if="tab!=='templates' && (!navigate || ['reply','clock','alerts'].includes(area))">
+    <article v-if="(navigate && ['reply','clock','alerts'].includes(area)) || (!navigate && tab!=='templates')">
       <p>首次同步时间（北京时间）<el-date-picker v-model="trialStart" type="datetime" value-format="YYYY-MM-DD HH:mm:ss" placeholder="留空使用当前时间"/></p>
       <p v-if="trial?.clock">首次同步 {{stamp(trial.clock.start)}} · 临期 {{stamp(trial.clock.warning)}} · 截止 {{stamp(trial.clock.due)}} · 超时升级 {{stamp(trial.clock.escalation)}}</p>
       <div class="line"><el-input-number v-model="stars" :min="1" :max="5"/> 星
@@ -566,14 +581,14 @@ async function applyCopy(){
 .settings{padding:17px 19px 18px;background:#fff;border:1px solid #e1e8f2;border-radius:8px;color:#273956;font:13px/1.55 "Microsoft YaHei UI","Microsoft YaHei",sans-serif}
 .settings header{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .settings header strong{font-size:16px}
-.rc.settings nav{gap:22px;border-bottom:1px solid #e1e8f2;padding:0;margin:12px 0}
-.settings nav button:not(.el-button){background:none;color:inherit;border:0;border-bottom:2px solid transparent;font:inherit;font-weight:600;cursor:pointer;height:40px;padding:0}
-.settings nav button[aria-pressed=true]{color:#285be7;border-color:currentColor}
-.source-note{background:#edf4ff;padding:9px 12px;margin-bottom:12px;border-radius:5px}
-.ratings{display:flex;gap:20px;flex-wrap:wrap;margin:14px 0}
-.ratings b{width:100%}
-.ratings select{font:inherit;border:1px solid #d7dfeb;border-radius:4px;height:32px;width:70px;margin-left:6px;background:white}
-.sync-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(360px,100%),1fr));gap:14px;margin-bottom:14px}
+.rc.settings nav{gap:18px;border-bottom:1px solid #e1e8f2;padding:0;margin:13px 0}
+.settings nav button:not(.el-button){background:none;color:inherit;border:0;border-bottom:3px solid transparent;font:inherit;font-weight:400;cursor:pointer;height:39px;padding:8px 1px}
+.settings nav button[aria-pressed=true]{font-weight:600;color:#285be7;border-color:currentColor}
+.source-note{background:#eef5ff;color:#25529c;padding:9px 12px;margin-bottom:13px;border-radius:5px}
+.ratings{display:flex;gap:13px 22px;flex-wrap:wrap;margin:13px 0}
+.ratings b{width:100%;font-size:14px}
+.ratings select{font:inherit;border:1px solid #d7dfeb;border-radius:4px;height:32px;width:70px;margin-left:12px;background:white;padding:0 10px;color:inherit}
+.sync-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(360px,100%),1fr));gap:12px;margin-bottom:13px}
 .sync-grid>div{padding:14px;background:#f7f9fd;border:1px solid #e1e8f2;border-radius:6px}
 
 .rc nav{display:flex;flex-wrap:wrap;gap:6px;padding:8px 0}
@@ -597,4 +612,22 @@ blockquote{white-space:pre-wrap;margin:12px 0;color:#526984}
 .route-line :deep(.el-select){width:260px}
 .route-line :deep(.el-checkbox){margin-right:12px}
 .route-line{border-bottom:1px solid #edf1f7;padding:4px 0;margin:0}
+
+.rc .template-row,.rc .rule-row{padding:10px 14px;margin:10px 0;background:#f7f9fd;border-color:#e1e8f2;border-radius:6px}
+.template-grid{display:grid;grid-template-columns:164px 98px 132px minmax(180px,1fr) auto auto auto;align-items:center;gap:10px}
+.template-grid :deep(.el-select),.template-grid :deep(.el-input){width:100%}
+.template-row details{font-size:12px;color:#526586}
+.rule-row .line :deep(.el-select){width:138px}
+.rule-row .line :deep(.el-input-number){width:102px}
+@media(max-width:1250px){.template-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.template-grid :deep(.el-textarea){grid-column:1/-1}}
+
+.config-tools{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:13px 0}
+.config-tools>:first-child{margin-right:auto}
+.rc .rule-row{margin:13px 0;padding:0;border:none;background:transparent}
+.rc .rule-row .line{margin:0 0 13px}
+.rc .rule-row .risk-words :deep(.el-form-item){margin-bottom:0}
+.rc .template-row{padding:12px 14px;margin:13px 0}
+.template-info[open]{grid-column:1/-1}
+.template-info summary{cursor:pointer;color:#285be7}
+.template-grid :deep(.el-textarea__inner){min-height:54px}
 </style>
