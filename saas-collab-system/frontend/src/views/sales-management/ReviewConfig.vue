@@ -261,6 +261,63 @@ async function applyCopy(){
         </template>
       </details>
     </fieldset>
+      <template v-if="tab==='rules' && (!navigate || area==='base')">
+      <div v-if="navigate" class="ratings"><b>星级定义</b>
+        <label v-for="n in 5" :key="n">{{n}} 星
+          <select :disabled="!editable || busy" :value="cfg.alerts.stars.includes(n)?'stars':cfg.alerts.good.includes(n)?'good':'neutral'" @change="setRating(n,$event.target.value)">
+            <option value="stars">差评</option><option value="neutral">中评</option><option value="good">好评</option>
+          </select>
+        </label>
+      </div>
+      <template v-else>
+      <el-form-item label="差评星级"><el-checkbox-group v-model="cfg.alerts.stars"><el-checkbox v-for="n in 5" :key="n" :value="n" :disabled="cfg.alerts.good.includes(n)">{{n}} 星</el-checkbox></el-checkbox-group></el-form-item>
+      <el-form-item label="好评星级"><el-checkbox-group v-model="cfg.alerts.good"><el-checkbox v-for="n in 5" :key="n" :value="n" :disabled="cfg.alerts.stars.includes(n)">{{n}} 星</el-checkbox></el-checkbox-group></el-form-item>
+      <p>未选中的星级计入中评。命中投诉词的评价保留原星级。</p>
+      </template>
+      </template>
+    <template v-if="!navigate || area==='base'">
+      <div :class="{'sync-grid':tab==='rules'}" data-area="base" tabindex="-1">
+        <div v-if="tab==='rules'" class="sync-policy">
+          <b>同步策略</b>
+          <label>自动增量
+            <el-select :model-value="cfg.sync_minutes || cfg.interval*60" @change="setIntervalMinutes">
+              <el-option v-for="n in [5,10,15,60,180,1440]" :key="n" :value="n" :label="n<60?String(n):n/60+' 小时'"/>
+            </el-select>
+            {{cfg.sync_minutes?'分钟':''}}
+            <el-switch v-if="!globalMode" v-model="cfg.scheduled" active-text="定时同步"/>
+          </label>
+          <label v-if="!cfg.sync_minutes">北京时间起始小时 <el-input-number v-model="cfg.hour" :min="0" :max="23"/></label>
+          <label>评价变更复查 <el-input-number v-model="cfg.alerts.recheck_hours" :controls="false" :min="1" :max="168"/> 小时</label>
+          <label>官方评分更新 <span>平台接口待核实</span></label>
+          <span>首次接入历史补录不触发待办、预警或自动回复</span>
+          <span>定时复查 · Lazada 最近 7 天，Shopee 按可查分页读取</span>
+        </div>
+        <div :class="{'platform-info':tab==='rules'}">
+          <template v-if="tab==='rules'">
+          <b>接口与平台说明</b>
+          <p>按平台授权读取，未返回评价不能认定为删除。官方累计评分不可用时展示已同步评价均分。</p>
+          <p>历史评价仅限人工逐条确认，重新启用不会自动补发。</p>
+          </template>
+    <fieldset v-if="cfg.delivery">
+      <details :open="!navigate">
+      <summary>外发开关 · {{globalMode?'全局默认':'单店设置'}} · {{cfg.transport_enabled?'按已保存开关执行':'系统保护中，仅预览'}} · 已修改 {{deliveryDirty?'是':'否'}}</summary>
+      <p><template v-if="!cfg.transport_enabled">当前仅可预览。设置开启不会发送消息或创建待发任务。</template>自动任务不补发历史内容。人工回复历史评价需逐条确认。</p>
+      <div v-for="(label,key) in deliveryLabels" :key="key" class="line">
+        <b>{{label}}</b>
+        <el-radio-group :model-value="cfg.delivery[key] ?? 'inherit'" @change="value=>cfg.delivery[key]=value==='inherit'?null:value" :aria-label="label">
+          <el-radio-button v-if="!globalMode" value="inherit">继承全局</el-radio-button>
+          <el-radio-button :value="false">关闭</el-radio-button>
+          <el-radio-button :value="true">开启</el-radio-button>
+        </el-radio-group>
+        <span>{{globalMode?'全局默认':cfg.delivery[key]==null?'继承全局':'单店覆盖'}} · 已保存 {{stateLabel(JSON.parse(saved).delivery[key] ?? cfg.delivery_defaults[key])}}</span>
+        <strong v-if="deliveryDirty">{{impact(key)}}</strong>
+      </div>
+      </details>
+    </fieldset>
+          <ReviewFormula/>
+        </div>
+      </div>
+      </template>
     <template v-if="navigate?area==='reply':tab==='rules'">
       <div class="config-tools">
         <span v-if="globalMode">全局规则继承后停用，需在单店试算后启用</span>
@@ -317,34 +374,7 @@ async function applyCopy(){
       </article>
       <small>有规则引用时须先解除引用才能改名、停用或删除。风险或排除词优先转人工，优先级数字越小越优先。</small>
     </template>
-    <template v-else-if="tab==='rules'">
-      <template v-if="!navigate || area==='base'">
-      <div v-if="navigate" class="ratings"><b>星级定义</b>
-        <label v-for="n in 5" :key="n">{{n}} 星
-          <select :disabled="!editable || busy" :value="cfg.alerts.stars.includes(n)?'stars':cfg.alerts.good.includes(n)?'good':'neutral'" @change="setRating(n,$event.target.value)">
-            <option value="stars">差评</option><option value="neutral">中评</option><option value="good">好评</option>
-          </select>
-        </label>
-      </div>
-      <template v-else>
-      <el-form-item label="差评星级"><el-checkbox-group v-model="cfg.alerts.stars"><el-checkbox v-for="n in 5" :key="n" :value="n" :disabled="cfg.alerts.good.includes(n)">{{n}} 星</el-checkbox></el-checkbox-group></el-form-item>
-      <el-form-item label="好评星级"><el-checkbox-group v-model="cfg.alerts.good"><el-checkbox v-for="n in 5" :key="n" :value="n" :disabled="cfg.alerts.stars.includes(n)">{{n}} 星</el-checkbox></el-checkbox-group></el-form-item>
-      <p>未选中的星级计入中评。命中投诉词的评价保留原星级。</p>
-      </template>
-      </template>
-      <template v-if="!navigate || area==='base'">
-      <div class="sync-grid"><div><b>同步设置</b>      <div class="line" data-area="base" tabindex="-1"><el-switch v-if="!globalMode" v-model="cfg.scheduled" active-text="定时同步"/>
-        <el-select :model-value="cfg.sync_minutes || cfg.interval*60" @change="setIntervalMinutes">
-          <el-option v-for="n in [5,10,15,60,180,1440]" :key="n" :value="n" :label="n<60?'每 '+n+' 分钟':'每 '+n/60+' 小时'"/>
-        </el-select>
-        <template v-if="!cfg.sync_minutes">北京时间起始小时 <el-input-number v-model="cfg.hour" :min="0" :max="23"/></template>
-        <label>评价变更复查 <el-input-number v-model="cfg.alerts.recheck_hours" :min="1" :max="168"/> 小时</label>
-        <small>随到期的定时同步复查。Lazada 覆盖最近 7 天，Shopee 按可查分页读取。官方累计评分更新接口待核实。</small>
-      </div></div><div><b>接口与平台说明</b><p>按平台授权与接口可用范围读取。未返回评价不能认定为删除。官方累计评分不可用时展示已同步评价的均分。</p><p>历史评价仅限人工逐条确认，重新启用不会自动补发。</p></div></div>
-      </template>
-
-    </template>
-    <template v-else>
+    <template v-else-if="tab==='alerts'">
 
       <div class="line">
       <template v-if="!navigate || area==='alerts'">
@@ -545,35 +575,20 @@ async function applyCopy(){
       <p v-if="trial">{{levels[trial.level] || '无风险'}} · {{trial.reasons.join('、')}} · {{trial.owner || '待分配'}} · {{trial.hours ? trial.hours+' 小时' : '无时限'}} · {{({manual:'转人工',auto:'命中自动规则，已禁发',confirm:'需确认',skip:'不可回复'})[trial.mode]}} · {{trial.suggestion}}</p>
       <p v-for="r in trial?.routes" :key="r.channel+(r.id || r.name)">{{r.name}} · {{r.role}} · {{r.channel}} · {{r.reason}}</p>
     </article>
-    <div class="line"><template v-if="!navigate"><el-button type="primary" :disabled="globalMode && !changedSections.length && !deliveryDirty" @click="submit(false)">{{globalMode?'确认全局变更':'保存配置'}}</el-button><el-button @click="reload">重新加载</el-button></template>
+    <div v-if="!navigate || (tab!=='alerts' && !globalMode)" class="line"><template v-if="!navigate"><el-button type="primary" :disabled="globalMode && !changedSections.length && !deliveryDirty" @click="submit(false)">{{globalMode?'确认全局变更':'保存配置'}}</el-button><el-button @click="reload">重新加载</el-button></template>
       <template v-if="tab!=='alerts' && !globalMode">
         <el-select v-model="target" placeholder="复制到店铺" @change="copy=null"><el-option v-for="s in stores.filter(s=>s.manage && s.id!==store.id && s.platform!=='tiktok')" :key="s.id" :value="s.id" :label="s.name"/></el-select>
         <el-button :disabled="!target" @click="plan">复制预览</el-button>
       </template>
     </div>
-    <fieldset v-if="cfg.delivery && (!navigate || area==='base')">
-      <details :open="!navigate">
-      <summary>外发开关 · {{globalMode?'全局默认':'单店设置'}} · {{cfg.transport_enabled?'按已保存开关执行':'系统保护中，仅预览'}} · 已修改 {{deliveryDirty?'是':'否'}}</summary>
-      <p><template v-if="!cfg.transport_enabled">当前仅可预览。设置开启不会发送消息或创建待发任务。</template>自动任务不补发历史内容。人工回复历史评价需逐条确认。</p>
-      <div v-for="(label,key) in deliveryLabels" :key="key" class="line">
-        <b>{{label}}</b>
-        <el-radio-group :model-value="cfg.delivery[key] ?? 'inherit'" @change="value=>cfg.delivery[key]=value==='inherit'?null:value" :aria-label="label">
-          <el-radio-button v-if="!globalMode" value="inherit">继承全局</el-radio-button>
-          <el-radio-button :value="false">关闭</el-radio-button>
-          <el-radio-button :value="true">开启</el-radio-button>
-        </el-radio-group>
-        <span>{{globalMode?'全局默认':cfg.delivery[key]==null?'继承全局':'单店覆盖'}} · 已保存 {{stateLabel(JSON.parse(saved).delivery[key] ?? cfg.delivery_defaults[key])}}</span>
-        <strong v-if="deliveryDirty">{{impact(key)}}</strong>
-      </div>
-      </details>
-    </fieldset>
+
     <article v-if="copy">
       <template v-if="copy.rules">追加 {{copy.items.length}} 条停用规则。缺少启用模板 {{copy.missing.map(r=>r.template).join('、') || '无'}}</template>
       <template v-else><p v-for="t in copy.templates" :key="t.name">{{t.name}} · {{t.conflict?'同名跳过':'以停用状态追加'}}</p></template>
       <el-button :disabled="!!copy.missing.length" @click="applyCopy">确认复制</el-button>
     </article>
   </el-form>
-  <ReviewFormula/>
+  <ReviewFormula v-if="navigate && area!=='base'"/>
 </section>
 <slot v-else name="scope"/>
 </template>
@@ -630,4 +645,12 @@ blockquote{white-space:pre-wrap;margin:12px 0;color:#526984}
 .template-info[open]{grid-column:1/-1}
 .template-info summary{cursor:pointer;color:#285be7}
 .template-grid :deep(.el-textarea__inner){min-height:54px}
+
+.sync-grid>div{min-height:250px}
+.sync-policy{display:flex;align-items:start;flex-direction:column;gap:13px}
+.sync-grid b{font-size:14px}
+.sync-policy label{display:flex;gap:10px;align-items:center;flex-wrap:wrap;min-height:32px}
+.sync-policy label :deep(.el-select),.sync-policy label :deep(.el-input-number){width:84px}
+.platform-info :deep(summary){cursor:pointer;border:1px solid #dce5f1;text-align:center;padding:6px;background:#fff;border-radius:5px}
+.platform-info :deep(details[open] summary){color:#285be7}
 </style>
