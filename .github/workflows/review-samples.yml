@@ -1,0 +1,31 @@
+name: Review sample layout
+on:
+  pull_request:
+    paths:
+      - 'saas-collab-system/frontend/src/views/sales-management/*Review*.vue'
+      - 'saas-collab-system/frontend/tests/reviews-visual/**'
+      - '.github/workflows/review-samples.yml'
+permissions:
+  contents: read
+jobs:
+  reviews:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: saas-collab-system/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm ci --ignore-scripts
+      - run: npx vitest run tests/sales-reviews.spec.js
+      - name: Check sample geometry in Chrome
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/review-browser" playwright-core@1.51.1
+          VITE_USE_MOCK=false CHROME_BIN="$(command -v google-chrome)" node tests/reviews-visual/check.mjs "$RUNNER_TEMP/review-browser/node_modules" "$RUNNER_TEMP/review-screens"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: review-screens
+          path: ${{ runner.temp }}/review-screens/

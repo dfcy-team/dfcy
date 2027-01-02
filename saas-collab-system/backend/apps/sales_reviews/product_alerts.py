@@ -19,11 +19,16 @@ TOPICS = {"破损": ("破损", "broken", "damaged"), "包装": ("包装", "packa
           "缺件": ("缺件", "missing parts"), "物流": ("物流", "late delivery")}
 
 
-def topics(text, policy, corrected=None):
+def topics(text, policy, corrected=None, *, negative=False):
     if corrected is not None:
         return set(corrected.strip().splitlines())
     value = _normalize(text or "")
-    return {key for key, terms in policy.get("topic_rules", TOPICS).items() if any(_normalize(term) in value for term in terms)}
+    rules = policy.get("topic_rules", TOPICS)
+    labels = {key for key, terms in rules.items() if any(_normalize(term) in value for term in terms)}
+    fallback = "其他" if (text or "").strip() else "无内容差评"
+    if negative and not labels and rules.get(fallback) == []:
+        labels.add(fallback)
+    return labels
 
 
 def windows(now, policy):

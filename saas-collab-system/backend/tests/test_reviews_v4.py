@@ -311,6 +311,8 @@ def test_product_page_scope_and_periods(setup):
     result = client.get(BASE, {"view": "product", "store_id": store.pk, "product": "p"}).data["data"]
     assert result["lifetime"]["total"] == result["week"]["total"] == result["month"]["total"] == 1
     assert result["keywords"]["broken"] == 1
+    assert result["keyword_scores"]["broken"] == 1
+    assert result["topic_scores"] == {key: 1 for key in result["topics"]}
     assert result["comparison"][0]["avg"] == 1
     assert result["master"] is False
 
@@ -1963,6 +1965,7 @@ def test_two_platform_three_variants_drill_and_empty_days(setup):
     data = client.get(BASE, params).data["data"]
     assert [point["total"] for point in data["trend"]] == [0,0,6]
     assert len(data["comparison"]) == 6
+    assert sorted((r["total"],r["avg"]) for r in data["sku_summary"]) == [(2,1),(2,2),(2,3)]
     assert {g["platform"]: (g["valid"],g["avg"]) for g in data["by_platform"]} == {
         "shopee":(3,2), "lazada":(3,2)}
     assert {g["store_id"]:g["total"] for g in data["by_store"]} == {store.pk:3,peer.pk:3}
@@ -1974,6 +1977,8 @@ def test_two_platform_three_variants_drill_and_empty_days(setup):
     ReviewPolicy.objects.create(store=peer, alerts={"topic_rules":{"质量":["defective"]}}, editor=actor)
     result = client.get(BASE, params).data["data"]
     assert result["keywords"]["broken"] == 3
+    assert result["keyword_scores"]["broken"] == 2
+    assert result["topic_scores"]["破损"] == 2
     hits = client.get(BASE,dict(params,view="list",keyword="broken")).data["data"]["rows"]
     assert {r["id"] for r in hits} == {pk for (s,k),pk in ids.items() if s==store.pk}
     for shop in (store,peer):
@@ -2138,3 +2143,50 @@ def test_unchanged_config_keeps_default_topics_and_alerts_inherited(setup):
     cfg["alerts"]["topic_rules"]["包装"].append("box")
     assert client.post(url, cfg, format="json").status_code == 200
     assert ReviewPolicy.objects.get(store=store).overrides == ["topics"]
+
+
+def test_issue_archives_and_elapsed_day_do_not_redefine_escalation(setup):
+    from tests.test_reviews_v3 import BASE
+    from apps.sales_reviews.models import ProductReview
+    from django.utils import timezone
+    client, actor, store, row = setup
+    now = timezone.now()
+    row.first_seen_at = now - timedelta(hours=30)
+    row.save()
+    case = detect(row, dict(DEFAULT, enabled=True))
+    case.due = now - timedelta(hours=25)
+    case.snapshot = dict(case.snapshot, escalation_hours=48)
+    case.save()
+    legacy = ProductReview.objects.create(store=store, shop="9", platform="shopee", stars=2,
+        external_id="archive-only", posted=now - timedelta(hours=2))
+    def read(stage):
+        return client.get(BASE, {"view":"issues", "stage":stage}).data["data"]
+    assert [r["id"] for r in read("archive")["rows"]] == [legacy.pk]
+    assert read("late24")["count"] == 0
+    result = read("elapsed24")
+    assert [r["id"] for r in result["rows"]] == [row.pk]
+    assert result["handoff"]["elapsed24"] == result["handoff"]["legacy"] == 1
+
+
+def test_unmatched_negative_categories_follow_store_rating_and_manual_correction(setup):
+    from apps.sales_reviews.models import ProductReview, ReviewPolicy
+    from apps.sales_reviews.workspace import PolicyInput
+    from tests.test_reviews_v3 import BASE
+
+    client, actor, store, row = setup
+    categories = {"质量": ["broken"], "无内容差评": [], "其他": []}
+    assert PolicyInput().validate_topic_rules(categories) == categories
+    assert not PolicyInput(data={"topic_rules": {"质量": []}}, partial=True).is_valid()
+    ReviewPolicy.objects.create(store=store, editor=actor, alerts={
+        "stars": [1, 2], "good": [4, 5], "topic_rules": categories})
+    row.stars, row.text = 2, ""
+    row.save()
+    for text, stars, manual in [("bad", 1, None), ("broken", 2, None), ("ok", 3, None), ("", 2, "\n质量\n")]:
+        ProductReview.objects.create(store=store, platform=row.platform, shop=row.shop, posted=row.posted,
+            external_id=f"topic-{stars}-{text}", text=text, stars=stars, corrected_topics=manual)
+    summary = client.get(BASE, {"view": "stats"}).data["data"]
+    assert summary["topics"] == {"质量": 2, "无内容差评": 1, "其他": 1}
+    for name, count in summary["topics"].items():
+        result = client.get(BASE, {"view": "list", "topic": name}).data["data"]
+        assert result["count"] == count
+        assert all(r["topics"] == [name] for r in result["rows"])

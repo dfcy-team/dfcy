@@ -234,6 +234,14 @@ def topic_filter(name, groups):
         matches = Q()
         for term in terms:
             matches |= Q(text__icontains=term)
+        if not terms and name in ("无内容差评", "其他"):
+            matches = Q(sentiment="low") | Q(issue__isnull=False)
+            blank = Q(text__regex=r"^\s*$")
+            matches &= blank if name == "无内容差评" else ~blank
+            for rules in groups.values():
+                for words, stores in rules.items():
+                    for word in words:
+                        matches &= ~Q(store_id__in=stores, text__icontains=word)
         if matches:
             condition |= Q(store_id__in=stores_for_rule, corrected_topics__isnull=True) & matches
     return condition
@@ -334,12 +342,16 @@ def filter_reviews(qs, p, now):
     if p.get("view") == "issues":
         qs = priority(qs)
         stage = p.get("stage", "open")
-        if stage in ("open", "late", "late24", "soon", "backlog"):
+        if stage in ("open", "late", "late24", "elapsed24", "soon", "backlog"):
             qs = qs.exclude(stage="resolved")
         if p.get("unassigned") == "1":
             qs = qs.exclude(stage="resolved").filter(Q(stage="unassigned") | unavailable_owners(qs))
         if stage == "late":
             qs = qs.filter(deadline__lte=now)
+        elif stage == "archive":
+            qs = qs.filter(Q(issue__isnull=True) | Q(issue__historical=True) | Q(imported_history=True))
+        elif stage == "elapsed24":
+            qs = qs.filter(deadline__lte=now-timedelta(hours=24))
         elif stage == "late24":
             qs = qs.filter(escalation_at__lte=now)
         elif stage == "backlog":
@@ -350,6 +362,10 @@ def filter_reviews(qs, p, now):
             qs = qs.filter(Q(stage=stage) | unavailable_owners(qs))
         elif stage not in ("all", "open"):
             qs = qs.filter(stage=stage)
+        if p.get("status") == "archive":
+            qs = qs.filter(Q(issue__isnull=True) | Q(issue__historical=True) | Q(imported_history=True))
+        elif p.get("status") in ("unassigned", "working", "checking", "resolved"):
+            qs = qs.filter(stage=p["status"])
         if p.get("owner"):
             owner = p["owner"][:80]
             qs = qs.filter(Q(issue__owner__full_name__icontains=owner) | Q(issue__owner__username__icontains=owner))
@@ -412,13 +428,19 @@ def stats(qs, params, now, user=None):
         shop["change"] = shop["avg"] - before if before and shop["avg"] else None
     groups_by_topic = topic_groups(qs)
     aliases = {f"category_{i}": name for i, name in enumerate(groups_by_topic)}
-    values = qs.aggregate(**{key: Count("pk", filter=topic_filter(name, groups_by_topic))
-                             for key, name in aliases.items()})
-    counts = {aliases[key]: value for key, value in values.items()}
+    filters = {key: topic_filter(name, groups_by_topic) for key, name in aliases.items()}
+    aggregates = {key: Count("pk", filter=condition) for key, condition in filters.items()}
+    if params.get("view") == "product":
+        aggregates.update({f"avg_{key}": Avg("stars", filter=condition & Q(stars__range=(1, 5)))
+                           for key, condition in filters.items()})
+    values = qs.aggregate(**aggregates)
+    counts = {name: values[key] for key, name in aliases.items()}
     incidents = ReviewEvent.objects.filter(store_id__in=qs.values("store_id"), kind="product_alert",
-                                          finished__isnull=True).values_list("store_id", "action", "data")
+                                          finished__isnull=True).order_by("-pk").values_list("store_id", "action", "data")
     abnormal = {}
+    action_order = {}
     for store, action, data in incidents:
+        action_order.setdefault(action, len(action_order))
         item = abnormal.setdefault((store, data["product"]), dict(store_id=store, product=data["product"], labels=[]))
         if action not in item["labels"]:
             item["labels"].append(action)
@@ -438,6 +460,8 @@ def stats(qs, params, now, user=None):
              for d in (start.date()+timedelta(days=i) for i in range((end-start).days))]
     summary = dict(**active, **qs.aggregate(**totals()), trend=trend,
                    shops=shops, abnormal=list(abnormal.values()), topics={k: v for k, v in counts.items() if v})
+    if params.get("view") == "product":
+        summary["topic_scores"] = {name: values[f"avg_{key}"] for key, name in aliases.items() if values[key]}
     if params.get("overview") == "1":
         return summary
     distribution = dict(qs.values_list("stars").annotate(n=Count("pk")))
@@ -464,6 +488,8 @@ def stats(qs, params, now, user=None):
         group["avg"] = group["points"]/group["valid"] if group["valid"] else None
 
     def sort_key(g):
+        if params.get("sort") == "anomaly":
+            return -len(g["labels"]), -g["low"], g["mapped"] or 0, g["shop_key"], g["product_key"], g["sku_key"]
         rank = {"volume": -g["total"], "low": -g["low"], "rate": -g["low"] / max(g["valid"], 1)}.get(
             params.get("sort"), g["avg"] or 6)
         return rank, g["mapped"] or 0, g["shop_key"], g["product_key"], g["sku_key"]
@@ -483,7 +509,9 @@ def stats(qs, params, now, user=None):
     for group in groups.values():
         variants = group["variants"]
         group["labels"] = sorted({label for v in variants
-            for label in abnormal.get((v["store_id"], v["product"]), {}).get("labels", [])})
+            for label in abnormal.get((v["store_id"], v["product"]), {}).get("labels", [])}, key=action_order.get)
+        if params.get("anomalous") == "1" and not group["labels"]:
+            continue
         if params.get("problems") == "1" and not (group["low"] or group["labels"]):
             continue
         if labels and not labels.issubset(group["labels"]):
@@ -554,11 +582,11 @@ def catalog(rows):
     details = PlatformProductDetail.objects.filter(store_id__in={r.store_id for r in rows},
         tenant_id=rows[0].store.tenant_id, platform_product_id__in={r.product for r in rows}).order_by("pk")
     result = {}
-    for d in details.values("store_id", "platform_product_id", "platform_sku", "title", "platform_image_url"):
+    for d in details.values("store_id", "platform_product_id", "platform_sku", "title", "platform_image_url", "variant"):
         key = (d["store_id"], d["platform_product_id"])
         value = (d["title"], image(d["platform_image_url"]))
-        result.setdefault(key, value)
-        result[key+(d["platform_sku"],)] = value
+        result.setdefault(key, (*value, ""))
+        result[key+(d["platform_sku"],)] = (*value, d["variant"] if d["platform_sku"] else "")
     return result
 
 
@@ -579,7 +607,7 @@ def serialize_rows(rows, managed, detail=False):
                 .exclude(open_id="").values_list("user_id", flat=True)) if owners else set()
     results = []
     for r in rows:
-        title, picture = products.get((r.store_id, r.product, r.sku), products.get((r.store_id, r.product), ("", "")))
+        title, picture, variant = products.get((r.store_id, r.product, r.sku), products.get((r.store_id, r.product), ("", "", "")))
         issue = issue_for(r)
         attempt = getattr(r, "attempt", None)
         chinese, note = translation(r)
@@ -587,8 +615,8 @@ def serialize_rows(rows, managed, detail=False):
         state = ("平台已删除" if r.removed_at else "已回复" if r.replied or (attempt and attempt.status == "sent") else
                  "平台拒绝" if attempt and attempt.status == "rejected" else "待核实" if attempt else
                  "平台限制回复" if r.reply_restricted else "平台不可回复或状态未知" if r.replied is None else "待回复")
-        result = dict(id=r.pk, removed_at=r.removed_at, first_seen_at=r.first_seen_at, imported_history=r.imported_history, store=r.store_id, name=r.store.name, site=r.store.country_code,
-            platform=r.platform, title=title, picture=picture, product=r.product, sku=r.sku, posted=r.posted,
+        result = dict(id=r.pk, removed_at=r.removed_at, first_seen_at=r.first_seen_at, imported_history=r.imported_history, store=r.store_id, store_code=r.store.code, name=r.store.name, site=r.store.country_code,
+            platform=r.platform, title=title, picture=picture, variant=variant, product=r.product, sku=r.sku, posted=r.posted,
             stars=r.stars, text=r.text, chinese=chinese, translation=note, manage=can,
             videos=[safe for src in (r.videos or []) if (safe := image(src))],
             images=[safe for src in (r.images or []) if (safe := image(src))], response=r.response,
@@ -596,7 +624,8 @@ def serialize_rows(rows, managed, detail=False):
         rules = policies.get(r.store_id, {})
         result["sentiment"] = ("low" if r.stars in rules.get("stars", DEFAULT["stars"]) else
                                "good" if r.stars in rules.get("good", DEFAULT["good"]) else "neutral")
-        result["topics"] = sorted(topics(r.text, rules, r.corrected_topics))
+        result["topics"] = sorted(topics(r.text, rules, r.corrected_topics,
+                                         negative=result["sentiment"] == "low" or hasattr(r, "issue")))
         if attempt and attempt.status == "sent":
             result["reply_method"] = "自动回复" if attempt.automatic else "人工回复"
         elif r.replied:
@@ -727,19 +756,40 @@ def product_summary(qs, params, now, user):
             variant["can_map"] = bool(variant["sku"] and variant["store_id"] in managed and
                                       (not variant["internal"] or variant["master_id"]))
     period = dated(scope, "posted", params)
+    result["sku_summary"] = list(period.exclude(sku="").values("sku").annotate(
+        **totals(), latest=Max("posted")).order_by("-latest", "sku"))
     result["comparison"] = list(period.values("platform", "store_id", "store__code", "product", "sku").annotate(
         **totals()).order_by("-total", "store__code", "sku"))
+    names = {}
+    for store_id, product, sku, name in PlatformProductDetail.objects.filter(
+            tenant_id=F("store__tenant_id"), store_id__in=period.values("store_id"),
+            platform_product_id__in=period.values("product")).exclude(variant="").values_list(
+                "store_id", "platform_product_id", "platform_sku", "variant"):
+        names.setdefault((store_id, product, sku), set()).add(name)
+    by_sku = {}
+    for row in result["comparison"]:
+        variants = names.get((row["store_id"], row["product"], row["sku"]), set())
+        by_sku.setdefault(row["sku"], set()).update(variants)
+    for row in result["sku_summary"]:
+        variants = by_sku.get(row["sku"], set())
+        row["variant"] = next(iter(variants)) if len(variants) == 1 else ""
     result["by_platform"] = list(period.values("platform").annotate(**totals()).order_by("platform"))
     result["by_store"] = list(period.values("platform", "store_id", "store__code").annotate(
-        **totals()).order_by("platform", "store__code", "store_id"))
+        **totals(), latest=Max("posted")).order_by("-latest", "store__code", "store_id"))
     assignments = keyword_stores(period)
     words = {}
+    result["keyword_scores"] = {}
     keys = list(assignments)
     for start in range(0, len(keys), 100):
         chunk = keys[start:start+100]
-        counts = period.aggregate(**{f"word_{i}": Count("pk", filter=Q(
-            text__icontains=term, store_id__in=assignments[term])) for i, term in enumerate(chunk)})
-        words.update({term: counts[f"word_{i}"] for i, term in enumerate(chunk)})
+        conditions = [Q(text__icontains=term, store_id__in=assignments[term]) for term in chunk]
+        values = period.aggregate(
+            **{f"word_{i}": Count("pk", filter=q) for i, q in enumerate(conditions)},
+            **{f"avg_{i}": Avg("stars", filter=q & Q(stars__range=(1, 5))) for i, q in enumerate(conditions)})
+        for i, term in enumerate(chunk):
+            if values[f"word_{i}"]:
+                words[term] = values[f"word_{i}"]
+                result["keyword_scores"][term] = values[f"avg_{i}"]
     result["keywords"] = {k: v for k, v in sorted(words.items(), key=lambda pair: -pair[1]) if v}
     buckets = period.filter(posted__gte=datetime.combine(result["trend"][0]["date"], time.min, BJ)).annotate(day=Cast(F("posted")+timedelta(hours=8), DateField())).values(
         "day", "stars").annotate(n=Count("pk"))
@@ -899,6 +949,8 @@ def read(request):
     if view == "report":
         from .reports import report
         return report(qs, p, now, user, selected, managed)
+    if p.get("topic") in ("无内容差评", "其他"):
+        qs = classified(qs, selected)
     if view in ("stats", "product") and p.get("topic"):
         qs = qs.filter(topic_filter(p["topic"], topic_groups(qs)))
     if view == "product":
@@ -927,6 +979,9 @@ def read(request):
             soon=Count("pk", filter=Q(warning__lte=now, deadline__gt=now)),
             late=Count("pk", filter=Q(deadline__lte=now)),
             late24=Count("pk", filter=Q(escalation_at__lte=now)),
+            elapsed24=Count("pk", filter=Q(deadline__lte=now-timedelta(hours=24))),
+            legacy=Count("pk", filter=Q(issue__isnull=True)),
+            actual=Count("pk", filter=Q(issue__isnull=False)),
             backlog=Count("pk", filter=Q(issue__next_check__lte=now)),
             waiting_since=Min("issue__next_check", filter=Q(issue__next_check__lte=now)),
             oldest=Min("deadline", filter=Q(deadline__lte=now)))
@@ -1099,9 +1154,11 @@ class PolicyInput(sz.Serializer):
         return owners
 
     topic_rules = sz.DictField(child=sz.ListField(child=sz.CharField(max_length=60),
-                                                min_length=1, max_length=30), required=False)
+                                                max_length=30), required=False)
 
     def validate_topic_rules(self, rules):
+        if any(not terms and name not in ("无内容差评", "其他") for name, terms in rules.items()):
+            raise sz.ValidationError("普通分类至少需要一个关键词")
         if not 1 <= len(rules) <= 30 or any(
                 not name.strip() or name != name.strip() or len(name)>30 or len(name.splitlines()) != 1 for name in rules):
             raise sz.ValidationError("请配置 1 至 30 个名称有效的问题分类")
