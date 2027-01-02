@@ -1176,7 +1176,8 @@ header span{margin-right:auto}
 .filters .review-tools :deep(.el-input__wrapper),.filters .review-tools :deep(.el-select__wrapper){height:29px;min-height:29px;padding:3px 7px}
 .filters .review-tools :deep(.el-input__inner::placeholder){color:#757575}
 .filters .review-tools :deep(.el-select__placeholder){color:#12325c}
-.filters .review-tools>.el-button{margin:0;padding:5px 10px}
+.filters .review-tools>.el-button{margin:0;padding:5px 10px;font-weight:400}
+.filters .review-tools>.el-button:not(.el-button--primary){color:#12325c}
 .filters .review-tools>details:not([open]){order:1}
 .filters .review-tools .el-select{width:86px}
 .filters .shop-search{--el-input-border-color:#c9d8ef}

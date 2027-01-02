@@ -99,7 +99,7 @@ onBeforeUnmount(()=>revision++)
 <template>
 <main class="product-review">
   <div class="product-actions">
-    <el-button link type="primary" @click="$emit('back')">返回原页面</el-button>
+    <el-button class="back-to-reviews" link type="primary" @click="$emit('back')">返回原页面</el-button>
     <a v-if="masterLinks.length===1" :href="'/products/master/'+masterLinks[0][0]" target="_blank" rel="noopener">商品管理 ↗</a>
     <details v-else-if="masterLinks.length"><summary>商品管理</summary>
       <a v-for="[id,label] in masterLinks" :key="id" :href="'/products/master/'+id" target="_blank" rel="noopener">{{label}} ↗</a>
@@ -355,6 +355,7 @@ onBeforeUnmount(()=>revision++)
 .persistent-summary p{margin:0}
 .persistent-summary.pictured>div:first-of-type{line-height:0}
 .product-review>.product-actions:first-child{min-height:32px}
+.product-review .back-to-reviews{width:93px;height:auto;font:inherit;font-weight:400;color:#285be7;padding:2px 3px;border:0}
 @media(max-width:1150px){.persistent-summary,.persistent-summary.pictured{grid-template-columns:1fr}.persistent-summary.pictured{grid-template-columns:86px 1fr}.scores{grid-column:1/-1}}
 
 .product-review h2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin:0;font-size:18px}
