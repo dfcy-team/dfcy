@@ -531,11 +531,22 @@ async function applyCopy(){
       </fieldset>
       </template>
       <template v-if="!navigate || area==='clock'">
-      <el-switch v-model="cfg.alerts.auto_assign" active-text="自动分配"/>
-      <div class="line time-limits" data-area="clock" tabindex="-1">      <el-form-item label="严重投诉（小时）"><el-input-number v-model="cfg.alerts.severe_hours" :min="1" :max="168"/></el-form-item><el-form-item v-for="n in 4" :key="n" :label="['一星','二星','三星','高星风险'][n-1]+' · 时限（小时）'"><el-input-number v-model="cfg.alerts.hours[n-1]" :min="1" :max="168"/></el-form-item></div>
-      <div class="line time-limits">        <el-form-item label="预警阈值 %"><el-input-number v-model="cfg.alerts.threshold" :min="1" :max="99"/></el-form-item>
-        <el-form-item label="超时升级（工作小时）"><el-input-number v-model="cfg.alerts.escalation_hours" :min="1" :max="720"/></el-form-item>
-        <el-form-item label="超时重复间隔（小时）"><el-input-number v-model="cfg.alerts.repeat" :min="1" :max="48"/></el-form-item>
+      <div class="clock-owners">
+        <el-checkbox v-model="cfg.alerts.auto_assign">自动分配</el-checkbox>
+        <label v-for="[key,label] in [['owner','默认负责人'],['supervisor','主管']]" :key="key">{{ label }}
+          <el-select v-model="cfg.alerts[key]" :aria-label="label" filterable clearable :value-on-clear="null">
+            <el-option v-for="u in cfg.staff" :key="u.id" :value="u.id" :label="u.name+(u.bound?' · 飞书已绑定':' · 未绑定')"/>
+          </el-select>
+        </label>
+      </div>
+      <div class="line time-limits" data-area="clock" tabindex="-1">
+        <label>严重投诉 <el-input-number v-model="cfg.alerts.severe_hours" :controls="false" :min="1" :max="168"/> 小时</label>
+        <label v-for="n in 4" :key="n">{{ ['一星','二星','三星','高星风险'][n-1] }} <el-input-number v-model="cfg.alerts.hours[n-1]" :controls="false" :min="1" :max="168"/> 小时</label>
+      </div>
+      <div class="line time-limits clock-escalation">
+        <label>临期百分比 <el-input-number v-model="cfg.alerts.threshold" :controls="false" :min="1" :max="99"/></label>
+        <label>超时重复间隔（小时） <el-input-number v-model="cfg.alerts.repeat" :controls="false" :min="1" :max="48"/></label>
+        <label>升级时长（工作小时） <el-input-number v-model="cfg.alerts.escalation_hours" :controls="false" :min="1" :max="720"/></label>
       </div>
       <el-form-item label="北京时间工作日历">
         <el-switch :model-value="!!cfg.alerts.calendar" active-text="按工作时段" inactive-text="连续计时"
@@ -637,7 +648,8 @@ blockquote{white-space:pre-wrap;margin:12px 0;color:#526984}
 .event-values .window input,.event-values .minimum input{margin-left:4px}
 .event-line input[type=number]{width:78px;height:32px;box-sizing:border-box;border:1px solid #d3dfef;border-radius:4px;font:inherit;color:inherit;padding:0 10px}
 @media(max-width:1150px){.rc .event-line{grid-template-columns:1fr}}
-.event-line :deep(.el-input-number),.time-limits :deep(.el-input-number){width:106px}
+.event-line :deep(.el-input-number){width:106px}
+.time-limits :deep(.el-input-number){width:78px}
 .time-limits :deep(.el-form-item),.report-settings :deep(.el-form-item){margin:0}
 .route-line :deep(.el-select){width:260px}
 .route-line :deep(.el-checkbox){margin-right:12px}
@@ -669,7 +681,11 @@ blockquote{white-space:pre-wrap;margin:12px 0;color:#526984}
 .platform-info :deep(summary){cursor:pointer;border:1px solid #dce5f1;text-align:center;padding:6px;background:#fff;border-radius:5px}
 .platform-info :deep(details[open] summary){color:#285be7}
 
-.topics-editor{display:flex;flex-direction:column;gap:13px}
+.clock-owners,.clock-owners label,.time-limits label{display:flex;gap:6px;align-items:center}
+.clock-owners{flex-wrap:wrap;margin-bottom:13px}
+.clock-owners :deep(.el-select){width:142px}
+.time-limits.clock-escalation{background:transparent;padding:0;border:0}
+.topics-editor{display:flex;flex-direction:column;gap:13px;color:#172942;font-family:"Microsoft YaHei UI","Microsoft YaHei",Arial,sans-serif}
 .topic-tools{line-height:1.55;display:flex;align-items:center;gap:9px}
 .topic-tools button{margin-left:auto}
 .topic-tools .extra-risk{margin-left:12px;gap:10px}
