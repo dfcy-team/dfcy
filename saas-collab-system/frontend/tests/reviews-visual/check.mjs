@@ -1,39 +1,40 @@
 import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
-import { mkdir } from 'node:fs/promises'
-import { createServer } from 'vite'
+import { build, preview } from 'vite'
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 
 const { chromium } = await import(pathToFileURL(resolve(process.argv[2], 'playwright-core/index.mjs')))
 const output = process.argv[3]
 await mkdir(output, { recursive: true })
-const server = await createServer({
-  optimizeDeps: { entries: ['tests/reviews-visual/entry.js'] },
-  server: { host: '127.0.0.1', port: 0, hmr: false },
+const dist = await mkdtemp(resolve(tmpdir(), 'review-visual-'))
+await build({
+  build: {
+    outDir: dist, emptyOutDir: false, copyPublicDir: false, cssCodeSplit: false,
+    rollupOptions: {
+      input: resolve('tests/reviews-visual/entry.js'),
+      output: { entryFileNames:'sample.js', assetFileNames:'[name][extname]' }
+    }
+  },
   plugins: [{
     name: 'isolated-reviews-test',
     enforce: 'pre',
     resolveId(id, importer) {
-      if (id === '../../api/request' && /\/(SalesReviews\.vue|reviewWorkspace\.js)/.test(importer || '')) {
+      if (id === '../../api/request' && importer?.includes('/sales-management/')) {
         return resolve('tests/reviews-visual/fixtures.js').replaceAll('\\', '/')
       }
-    },
-    configureServer(s) {
-      s.middlewares.use((req, res, next) => {
-        if (req.url !== '/sales-management/reviews') return next()
-        res.setHeader('Content-Type', 'text/html; charset=utf-8')
-        res.end('<div id="app"></div><script type="module" src="/tests/reviews-visual/entry.js"></script>')
-      })
     }
   }]
 })
-await server.listen()
+await writeFile(resolve(dist,'index.html'), '<meta charset="utf-8"><link rel="stylesheet" href="/style.css"><div id="app"></div><script type="module" src="/sample.js"></script>')
+const server = await preview({configFile:false, build:{outDir:dist}, preview:{host:'127.0.0.1',port:0}})
 const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN })
 try {
   const origin = server.resolvedUrls.local[0]
   const page = await browser.newPage({ viewport: { width: 1920, height: 1040 } })
   const errors = []
-  page.on('pageerror', e => errors.push(e.message))
+  page.on('pageerror', e => { errors.push(e.message); console.error(e.name, e.message) })
   await page.route('**/*', route => {
     const req = route.request()
     if (!req.url().startsWith(origin) || req.method() !== 'GET' || new URL(req.url()).pathname.startsWith('/api/')) return route.abort()
